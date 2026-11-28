@@ -1,3 +1,4 @@
+import { independentSessionImages } from "./independent-session-images.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
@@ -20,33 +21,37 @@ const entries = {
   boxlite: "packages/boxlite-node/src/main.ts",
 };
 
+export async function runtimeSourceClosure(root, entry) {
+  return build({
+    absWorkingDir: root,
+    entryPoints: [entry],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    packages: "external",
+    write: false,
+    metafile: true,
+    logLevel: "silent",
+    plugins: [
+      {
+        name: "inspect-workspace-source",
+        setup(builder) {
+          builder.onResolve({ filter: /^@pi-cloud\// }, (args) => ({
+            path: require.resolve(args.path, { paths: [dirname(args.importer)] }),
+          }));
+        },
+      },
+    ],
+  });
+}
+
 /** This inspects runtime imports, including statically resolvable dynamic imports.
  * It does not replace Docker COPY/asset identities or actual image boot checks,
  * and does not grant a component release merely because a bundle tree-shakes. */
 export async function checkRoleSourceClosure(root, outputPath) {
   const roles = {};
   for (const [role, entry] of Object.entries(entries)) {
-    const result = await build({
-      absWorkingDir: root,
-      entryPoints: [entry],
-      bundle: true,
-      platform: "node",
-      format: "esm",
-      packages: "external",
-      write: false,
-      metafile: true,
-      logLevel: "silent",
-      plugins: [
-        {
-          name: "inspect-workspace-source",
-          setup(builder) {
-            builder.onResolve({ filter: /^@pi-cloud\// }, (args) => ({
-              path: require.resolve(args.path, { paths: [dirname(args.importer)] }),
-            }));
-          },
-        },
-      ],
-    });
+    const result = await runtimeSourceClosure(root, entry);
     const imported = Object.keys(result.metafile.inputs).sort();
     const dockerfile =
       role === "worker"
@@ -110,6 +115,31 @@ export async function checkRoleSourceClosure(root, outputPath) {
     console.log(
       `role_source_closure_passed role=${role} imported=${imported.length} contributing=${bytes.size} external=${externalImports.length}`,
     );
+  }
+  const contextRules = new Set((await readFile(root + "/.dockerignore", "utf8")).split("\n"));
+  for (const [role, family, entry, assets] of independentSessionImages) {
+    const dockerfile =
+      "packages/" + (family === "worker" ? "supervisor-host" : "control-plane") + "/Dockerfile";
+    const copies = (await readFile(root + "/" + dockerfile, "utf8"))
+      .replace(/\\\r?\n\s*/g, " ")
+      .split("\n")
+      .filter((line) => line.startsWith("COPY ") && !line.includes("--from="))
+      .flatMap((line) => line.trim().split(/\s+/).slice(1, -1));
+    const closure = await runtimeSourceClosure(root, entry);
+    for (const file of [...Object.keys(closure.metafile.inputs), ...assets]) {
+      assert(
+        copies.some((src) => src === file || file.startsWith(src + "/")),
+        role + " missing from matched image: " + file,
+      );
+      if (file.startsWith("scripts/"))
+        assert(contextRules.has("!" + file), role + " missing from Docker context: " + file);
+      if (family === "worker")
+        assert(
+          !/^packages\/(control-plane|accounting)\//.test(file),
+          "Worker imports control-side source: " + file,
+        );
+    }
+    console.log("matched_session_entry_passed role=" + role + " entry=" + entry);
   }
   if (outputPath)
     await writeFile(

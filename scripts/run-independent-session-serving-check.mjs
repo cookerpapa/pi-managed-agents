@@ -1,3 +1,4 @@
+import { independentSessionImages } from "./lib/independent-session-images.mjs";
 // Isolated database and RF3 brokers; the only external dependency is the
 // explicitly configured provider. No credentials, prompts or responses are reported.
 import assert from "node:assert/strict";
@@ -109,7 +110,13 @@ try {
   ];
   const mgEnv = { PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN_FILE: "/run/pma/management" },
     enEnv = { PI_CLOUD_SUPERVISOR_ENROLLMENT_TOKEN_FILE: "/run/pma/enroll" };
+  const matchedControl = process.env.PI_CLOUD_CHECK_CONTROL_IMAGE;
+  const matchedWorker = process.env.PI_CLOUD_CHECK_WORKER_IMAGE;
+  assert(Boolean(matchedControl) === Boolean(matchedWorker), "Specify both matched role images");
   function role(name, roleName, env, files, command = [], imageTag = tag) {
+    const spec = independentSessionImages.find(([role]) => role === roleName);
+    const matched =
+      spec && imageTag === tag && (spec[1] === "worker" ? matchedWorker : matchedControl);
     const label = "pma-" + name + "-" + suffix;
     docker([
       "run",
@@ -127,8 +134,8 @@ try {
       ...Object.entries({ ...config, ...env }).flatMap(([k, v]) => ["-e", k + "=" + v]),
       ...mount(dbFile, "database"),
       ...files,
-      "pi-managed-agents/segment-" + roleName + ":" + imageTag,
-      ...command,
+      matched || "pi-managed-agents/segment-" + roleName + ":" + imageTag,
+      ...(matched && !command.length ? ["/app/" + spec[2]] : command),
     ]);
     names.push(label);
     clean.push(() => docker(["rm", "-f", label]));
@@ -712,7 +719,15 @@ try {
     // A had no tool intent. B issues a fresh model request with the updated catalog.
     assert.deepEqual(external.remote.state.calls, []);
     assert.deepEqual(to.state.calls, ["echo"]);
-    assert.equal((await pool.query(`select from pma_segments.messages where run_id=$1 and role='toolResult'`, [submitted.turnId])).rowCount,1);
+    assert.equal(
+      (
+        await pool.query(
+          `select from pma_segments.messages where run_id=$1 and role='toolResult'`,
+          [submitted.turnId],
+        )
+      ).rowCount,
+      1,
+    );
   } else if (load && process.argv.includes("--command-releases")) {
     const { checkCommandReleases } =
       await import("./experiments/minimal-session-storage/check-command-releases.mjs");

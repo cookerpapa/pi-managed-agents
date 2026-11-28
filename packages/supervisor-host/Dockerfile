@@ -94,6 +94,38 @@ COPY packages/supervisor-host/tsconfig.json packages/supervisor-host/tsconfig.js
 COPY packages/supervisor-host/src packages/supervisor-host/src
 COPY --from=pma-dependencies packages/workspace-runtime/package.json packages/workspace-runtime/package.json
 COPY packages/workspace-runtime/src packages/workspace-runtime/src
+# Serving sources and disk-loaded assets for the matched independent Session cutover.
+COPY packages/runtime-core/src/control-tool-catalog.ts \
+  packages/runtime-core/src/tool-catalog-reader.ts packages/runtime-core/src/
+COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
+  scripts/experiments/minimal-session-storage/continuation-environment.mjs \
+  scripts/experiments/minimal-session-storage/conversation-world.mjs \
+  scripts/experiments/minimal-session-storage/family-inboxes.mjs \
+  scripts/experiments/minimal-session-storage/family-presentation.mjs \
+  scripts/experiments/minimal-session-storage/independent-session-leases.mjs \
+  scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \
+  scripts/experiments/minimal-session-storage/mailbox-claims.mjs \
+  scripts/experiments/minimal-session-storage/moving-checkpoint.mjs \
+  scripts/experiments/minimal-session-storage/open-segment-native.mjs \
+  scripts/experiments/minimal-session-storage/projection-statements.mjs \
+  scripts/experiments/minimal-session-storage/ready-projection-sql.mjs \
+  scripts/experiments/minimal-session-storage/retained-family-read.mjs \
+  scripts/experiments/minimal-session-storage/segment-disk-history.mjs \
+  scripts/experiments/minimal-session-storage/segment-history-reader.mjs \
+  scripts/experiments/minimal-session-storage/segment-history-sqlite.mjs \
+  scripts/experiments/minimal-session-storage/segment-input-worker.mjs \
+  scripts/experiments/minimal-session-storage/segment-mail-reader.mjs \
+  scripts/experiments/minimal-session-storage/segment-wake.mjs \
+  scripts/experiments/minimal-session-storage/segment-warm-history.mjs \
+  scripts/experiments/minimal-session-storage/segment-worker-tools.mjs \
+  scripts/experiments/minimal-session-storage/session-prefix.mjs \
+  scripts/experiments/minimal-session-storage/steer-hint.mjs \
+  scripts/experiments/minimal-session-storage/turn-binding.mjs \
+  scripts/experiments/minimal-session-storage/wake-channel.mjs \
+  scripts/experiments/minimal-session-storage/workspace-operations.mjs scripts/experiments/minimal-session-storage/
+COPY scripts/serving/independent-session/config.mjs \
+  scripts/serving/independent-session/process.mjs \
+  scripts/serving/independent-session/worker.mjs scripts/serving/independent-session/
 RUN test ! -e /app/packages/control-plane && test ! -e /app/packages/accounting \
     && cd /app/packages/supervisor-host \
     && node --import tsx --input-type=module --eval "await import('./src/runtime.ts'); await import('./src/tools/worker-tool-runtime.ts'); await import('@pi-cloud/runtime-core/direct-session-kafka'); await import('@pi-cloud/sandbox-supervisor'); await import('@earendil-works/pi-durable')" \

@@ -1,83 +1,28 @@
+import { independentSessionImages } from "./lib/independent-session-images.mjs";
 // Copy the runtime import closure over the maintained dependency images. No
 // host node_modules, deployment files, credentials or test programs enter the context.
 import { mkdtemp, cp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
 import { join, dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { runtimeSourceClosure } from "./lib/role-source-closure.mjs";
 import { execFileSync } from "node:child_process";
-import { build } from "esbuild";
-const root = process.cwd(),
-  require = createRequire(import.meta.url);
+const root = process.cwd();
 const tag = process.argv[2];
 if (!/^[a-z0-9][a-z0-9_.-]{0,90}$/.test(tag ?? "")) throw Error("Specify an image tag");
 const control = process.env.PI_CLOUD_SEGMENT_CONTROL_BASE_IMAGE,
   worker = process.env.PI_CLOUD_SEGMENT_WORKER_BASE_IMAGE;
 if (!control || !worker) throw Error("Specify the maintained control-plane and Worker base images");
-const segment = "scripts/experiments/minimal-session-storage/";
-const sqlAssets = [
-  "schema",
-  "flow-segments",
-  "fork-layout",
-  "fork-pin",
-  "writer-seals",
-  "catalog-history",
-  "fork-maintenance",
-  "flow-transcript-points",
-  "flow-page-turns",
-  "fork-input-assets",
-  "subagent-deliveries",
-  "independent-session-leases",
-  "turn-snapshots",
-  "session-inputs",
-  "turn-ready",
-  "mailbox-claims",
-].map((n) => segment + n + ".sql");
 const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const dirty = !!execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim();
 const revision = commit + (dirty ? "-dirty" : "");
 const lock = JSON.parse(await readFile("package-lock.json", "utf8"));
 const verified = new Set();
-for (const [role, base, entry, assets] of [
-  [
-    "migrate",
-    control,
-    "scripts/serving/independent-session/migrate.mjs",
-    [...sqlAssets, "scripts/serving/independent-session/turn-references.sql"],
-  ],
-  ["subagents", control, "packages/control-plane/src/independent-session-subagents-main.mjs", []],
-  ["tool-host", control, "packages/control-plane/src/independent-session-tool-host-main.mjs", []],
-  ["api", control, "packages/control-plane/src/independent-session-api-main.mjs", []],
-  ["projector", control, "packages/control-plane/src/independent-session-projector-main.mjs", []],
-  [
-    "worker",
-    worker,
-    "packages/supervisor-host/src/independent-session-worker-main.mjs",
-    [segment + "segment-history-sqlite.mjs"],
-  ],
-]) {
+for (const [role, family, entry, assets] of independentSessionImages) {
+  const base = family === "worker" ? worker : control;
   const out = await mkdtemp(join(tmpdir(), "pma-role-"));
   try {
-    const result = await build({
-      entryPoints: [entry],
-      bundle: true,
-      platform: "node",
-      format: "esm",
-      packages: "external",
-      write: false,
-      metafile: true,
-      logLevel: "silent",
-      plugins: [
-        {
-          name: "workspace-imports",
-          setup(b) {
-            b.onResolve({ filter: /^@pi-cloud\// }, (args) => ({
-              path: require.resolve(args.path, { paths: [dirname(args.importer)] }),
-            }));
-          },
-        },
-      ],
-    });
+    const result = await runtimeSourceClosure(root, entry);
     if (!verified.has(base)) {
       const deps = [
         "@earendil-works/pi-durable",
