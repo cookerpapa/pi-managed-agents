@@ -233,6 +233,7 @@ process.on("message", async (msg) => {
       ]);
       tools = await segmentWorkerTools({
         job,
+        delegationPoint: (lane, call) => runtime.delegationPoint(lane, call),
         opened,
         catalog: catalog?.view,
         versions: cfg.versionedTools ? new ToolCatalogReader(storage.db) : undefined,

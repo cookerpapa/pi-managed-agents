@@ -1,3 +1,4 @@
+import { durableControlIntent } from "@pi-cloud/protocol";
 import { bashLogFrames, foldBashProposals } from "./bash-intent-log.mjs";
 import { projectWorld } from "./conversation-world.mjs";
 import { projectChildOutcomes } from "./child-outcomes.mjs";
@@ -483,6 +484,47 @@ export class ReadyProjection {
           count: 1,
         });
         draft.frame.strict = true;
+      }
+      if (
+        this.independentSessions &&
+        f.kind === "durable_commit" &&
+        !covered &&
+        !draft.frame.rejected &&
+        view?.writer === f.scope.writerId
+      ) {
+        for (const ref of r.nativeDispatches ?? []) {
+          const point = ref.delegationPoint;
+          if (!point) continue;
+          const native = durableControlIntent(f.commit, ref);
+          const ordinal = f.commit.writes.findIndex(
+            (w) => w.type === "task" && w.value.id === ref.taskId,
+          );
+          const assistant = f.commit.writes[ordinal]?.value.input?.assistant;
+          assert(
+            Number.isSafeInteger(assistant) &&
+              point.through <= f.commit.seq &&
+              ref.toolName === "subagent",
+          );
+          const intent = {
+            toolName: ref.toolName,
+            nativeCallId: native.callId,
+            arguments: native.arguments,
+            operationId: ref.operationId,
+            sequence: f.commit.seq,
+            conversationId: ref.conversationId,
+            taskId: ref.taskId,
+            assistantEntry: assistant,
+            requestEntry: point.requestEntry,
+            contextAnchor: ref.contextAnchor,
+            contextThrough: point.through,
+          };
+          draft.frame.ops.push({
+            kind: "delegation-intent",
+            args: [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, ordinal, intent],
+            count: 1,
+          });
+          draft.frame.strict = true;
+        }
       }
       if (r.stagePresentation && !draft.frame.rejected)
         draft.after.push(r.stagePresentation(view, previous?.rootInputDoc));

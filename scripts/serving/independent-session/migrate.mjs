@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { legacyInventory, retireLegacyAndInstall } from "./legacy-retirement.mjs";
 import { readFile, writeFile } from "node:fs/promises";
+const executionScopes = () => readFile(new URL("./execution-scopes.sql", import.meta.url), "utf8");
 const turnReferences = () => readFile(new URL("./turn-references.sql", import.meta.url), "utf8");
 import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { installation, schema, readSchema } from "./config.mjs";
@@ -42,7 +43,7 @@ export async function migrate(config) {
         rows: [row],
       } = await c.query("select * from pma_segments.installation");
       if (
-        ![1, 2, 3, 4, 5, 6, 7].includes(row?.version) ||
+        ![1, 2, 3, 4, 5, 6, 7, 8].includes(row?.version) ||
         row.topic !== config.topic ||
         row.partitions !== config.partitions
       )
@@ -180,6 +181,27 @@ export async function migrate(config) {
         }
         await c.query("update installation set version=7");
       }
+      if (row.version < 8) {
+        await c.query("begin");
+        await c.query("set local synchronous_commit=on");
+        await c.query(
+          "lock table public.supervisor_connections,public.session_leases,turns in share row exclusive mode",
+        );
+        if (
+          (
+            await c.query(`select from public.session_leases where released_at is null union all
+          select from public.supervisor_connections where state='active' and expires_at>clock_timestamp() union all
+          select from turns where started_at is not null and state in ('queued','running','cancel_requested') limit 1`)
+          ).rowCount
+        )
+          throw Error(
+            "Drain all writers and settle interrupted Turns before switching delegation history",
+          );
+        await installCatalogHistory(c);
+        await c.query(await executionScopes());
+        await c.query("update installation set version=8");
+        await c.query("commit");
+      }
       // Both role revisions can read with either index. Install the replacement
       // first so a cancelled concurrent build never removes the working path.
       const replacement = (
@@ -234,7 +256,8 @@ export async function migrate(config) {
         "create table installation(singleton boolean primary key default true check(singleton),version int not null,topic text not null,partitions int not null)",
       );
       await c.query(await turnReferences());
-      await c.query("insert into installation(version,topic,partitions) values(7,$1,$2)", [
+      await c.query(await executionScopes());
+      await c.query("insert into installation(version,topic,partitions) values(8,$1,$2)", [
         config.topic,
         config.partitions,
       ]);

@@ -264,7 +264,7 @@ try {
         ).rows[0].retired,
         null,
       );
-      assert.equal((await c.query("select version from installation")).rows[0].version, 7);
+      assert.equal((await c.query("select version from installation")).rows[0].version, 8);
       assert.deepEqual(
         (
           await c.query(

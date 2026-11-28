@@ -186,6 +186,7 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
             "conversationId",
             "toolName",
             "contextAnchor",
+            "delegationPoint",
             "bindingId",
             "environment",
             "implementation",

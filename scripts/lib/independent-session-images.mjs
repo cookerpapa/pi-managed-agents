@@ -23,7 +23,11 @@ export const independentSessionImages = [
     "migrate",
     "control",
     "scripts/serving/independent-session/migrate.mjs",
-    [...sqlAssets, "scripts/serving/independent-session/turn-references.sql"],
+    [
+      ...sqlAssets,
+      "scripts/serving/independent-session/turn-references.sql",
+      "scripts/serving/independent-session/execution-scopes.sql",
+    ],
   ],
   ["subagents", "control", "packages/control-plane/src/independent-session-subagents-main.mjs", []],
   ["tool-host", "control", "packages/control-plane/src/independent-session-tool-host-main.mjs", []],

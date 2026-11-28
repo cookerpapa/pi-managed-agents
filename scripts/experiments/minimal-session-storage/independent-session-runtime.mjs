@@ -4,7 +4,7 @@ import { serveSegmentDelegations } from "./segment-delegation-service.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
-import { durableControlIntent } from "@pi-cloud/protocol";
+
 import { NamedSubagentClient } from "../../../packages/control-plane/src/named-subagent-client.ts";
 import {
   AcceptedFamilyCheckpoint,
@@ -428,27 +428,14 @@ export class IndependentSessionRuntime {
       if (!this.subagents) throw Error("Independent subagent admission endpoint is unavailable");
       let through, origin;
       if (!ref.recovery && ref.toolName === "subagent") {
-        const source = durableControlIntent(fact.commit, ref);
-        const doc = owner.witness
-          .snapshot()
-          .records.find(
-            (row) =>
-              row.write.record?.kind === "pi-cloud.run" &&
-              row.write.record.scope.conversationId === ref.conversationId,
-          )?.write.content.value;
-        const request = doc?.delegationRequest;
-        if (
-          !request?.calls.includes(source.callId) ||
-          (ref.contextAnchor !== null && request.at !== ref.contextAnchor) ||
-          !Number.isSafeInteger(request.through)
-        )
-          throw Error("Delegation does not match the accepted model request");
-        through = request.through;
+        const point = ref.delegationPoint;
+        if (!point) throw Error("Missing accepted delegation request point");
+        through = point.through;
         const task = fact.commit.writes.find((w) => w.type === "task" && w.value.id === ref.taskId);
         const assistantEntry = task?.value.input?.assistant;
-        if (!Number.isSafeInteger(assistantEntry) || !Number.isSafeInteger(request.at))
+        if (!Number.isSafeInteger(assistantEntry) || !Number.isSafeInteger(point.requestEntry))
           throw Error("Missing founding delegation coordinates");
-        origin = { assistantEntry, requestEntry: request.at };
+        origin = { assistantEntry, requestEntry: point.requestEntry };
       }
       if (current() && (await admit()) && current())
         this.subagents.offer(fact, ref, through, origin);

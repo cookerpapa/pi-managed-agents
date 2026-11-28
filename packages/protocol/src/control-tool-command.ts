@@ -45,6 +45,7 @@ export type CandidateControlToolCommand = Readonly<{
   toolName: string;
   arguments: Record<string, unknown>;
   contextAnchor: number | null;
+  delegationPoint?: { requestEntry: number; through: number };
   bindingId?: string;
   environment?: ToolEnvironmentRequest;
   implementation?: ToolImplementation;
@@ -64,6 +65,7 @@ export type ControlToolDispatch = Readonly<{
   conversationId: number;
   toolName: string;
   contextAnchor: number | null;
+  delegationPoint?: { requestEntry: number; through: number };
   bindingId?: string;
   environment?: ToolEnvironmentRequest;
   implementation?: ToolImplementation;
@@ -113,6 +115,17 @@ export function parseControlToolDispatch(value: unknown): ControlToolDispatch {
     "args" in v
   )
     throw new Error("Invalid control Tool dispatch reference");
+  if (
+    v.delegationPoint &&
+    (v.toolName !== "subagent" ||
+      v.recovery ||
+      !Number.isSafeInteger(v.delegationPoint.requestEntry) ||
+      v.delegationPoint.requestEntry < 1 ||
+      !Number.isSafeInteger(v.delegationPoint.through) ||
+      v.delegationPoint.through < 1 ||
+      (v.contextAnchor !== null && v.contextAnchor !== v.delegationPoint.requestEntry))
+  )
+    throw Error("Invalid delegation request position");
   const recovery = v.recovery;
   if (v.replyRecovery !== undefined) {
     const reply = parseToolReplyRecovery(v.replyRecovery);

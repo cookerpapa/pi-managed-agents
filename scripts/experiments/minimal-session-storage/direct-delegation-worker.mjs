@@ -158,6 +158,7 @@ export async function waitingDelegation(scope, mode, name) {
         conversationId: c.conversationId,
         toolName: c.toolName,
         contextAnchor: c.contextAnchor,
+        ...(c.delegationPoint ? { delegationPoint: c.delegationPoint } : {}),
         operationId: c.operationId,
         replyTopic,
       }));
@@ -212,6 +213,10 @@ export async function waitingDelegation(scope, mode, name) {
         handles.push(live, await prepare());
         return {
           ...live,
+          command: {
+            ...live.command,
+            delegationPoint: await runtime.delegationPoint(v.conversationId, v.callId),
+          },
           result: () => {
             arrived.resolve();
             return live.result();

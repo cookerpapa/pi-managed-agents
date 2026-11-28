@@ -214,6 +214,7 @@ export async function startIndependentWorker() {
       tools = await segmentWorkerTools({
         scoped,
         job,
+        delegationPoint: (lane, call) => runtime.delegationPoint(lane, call),
         opened,
         catalog: catalog.view,
         versions,

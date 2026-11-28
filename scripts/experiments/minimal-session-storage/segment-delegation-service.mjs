@@ -5,8 +5,8 @@ import {
 import { ToolCatalogAuthority } from "../../../packages/control-plane/src/tool-catalog-authority.ts";
 import { createHash } from "node:crypto";
 import { sql } from "kysely";
-import { readSealedDelegationIntent } from "@pi-cloud/pi-session-postgres/durable";
-import { historyScope } from "./open-segment-native.mjs";
+
+import { historyScope, readDelegationIntent } from "./open-segment-native.mjs";
 import { ChildNameConflict } from "./fork-storage.mjs";
 import Fastify from "fastify";
 import { installNamedSubagentEndpoint } from "../../../packages/control-plane/src/named-subagent-endpoint.ts";
@@ -93,8 +93,8 @@ export async function serveSegmentDelegations(
       };
       let intent;
       if ("recover" in o.input) {
-        intent = await readSealedDelegationIntent(
-          store.db,
+        intent = await readDelegationIntent(
+          store.pool,
           historyScope(s, caller.flow_id),
           topic,
           o.lane,

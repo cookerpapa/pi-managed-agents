@@ -1,9 +1,5 @@
 import { MemoryStorage } from "@earendil-works/pi-durable";
-import {
-  readSealedFamily,
-  hydrateSealedFamily,
-  readSealedDelegationIntent,
-} from "@pi-cloud/pi-session-postgres/durable";
+import { readSealedFamily, hydrateSealedFamily } from "@pi-cloud/pi-session-postgres/durable";
 import { loadPriorRoot } from "./retained-family-read.mjs";
 export const historyScope = (s, flow) => ({
   ...s,
@@ -11,6 +7,30 @@ export const historyScope = (s, flow) => ({
   sessionId: flow,
   leaseSessionId: s.sessionId,
 });
+export async function readDelegationIntent(pool, s, topic, lane, task) {
+  const {
+    rows: [r],
+  } = await pool.query(
+    `select i.content from messages i where i.tenant_id=$1 and i.pi_session_id=$2 and i.run_id=$3
+    and i.role='pma.delegation' and i.tool_task_id=$4 and i.conversation_id=$5 and i.source_topic=$6 and exists(
+      select from messages b join session_leases old on old.tenant_id=b.tenant_id and old.lease_id=b.sealed_writer_id
+      where b.tenant_id=i.tenant_id and b.pi_session_id=i.pi_session_id and b.run_id=i.run_id and b.role='pma.writer-seal'
+        and b.source_topic=i.source_topic and b.source_partition=i.source_partition and b.source_offset>i.source_offset
+        and old.pi_session_id=$7 and old.fencing_token=$8 and old.writer_seal_offset=b.source_offset and old.released_at is not null)`,
+    [
+      s.tenantId,
+      s.piSessionId,
+      s.runId,
+      task,
+      lane,
+      topic,
+      s.leaseSessionId ?? s.sessionId,
+      s.fencingToken - 1,
+    ],
+  );
+  if (!r) throw Error("Missing sealed delegation intent");
+  return JSON.parse(r.content);
+}
 // Imported messages remain physically in their ancestor. Only the destination's
 // native roots/documents and its subsequent writes enter its own Kafka stream.
 export async function openSegmentNative(
@@ -88,7 +108,7 @@ export async function openSegmentNative(
         family,
         load,
         originalControlIntent: (lane, task) =>
-          readSealedDelegationIntent(store.db, s, topic, lane, task),
+          readDelegationIntent(store.pool, s, topic, lane, task),
       };
     }
     await loadPriorRoot(store.pool, s, restored, {

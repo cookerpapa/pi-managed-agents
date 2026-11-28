@@ -775,6 +775,22 @@ export class DurableAgentSession {
     }
     return result;
   }
+  async delegationPoint(conversationId: number, callId: string) {
+    const run = await this.#harness.snapshot(
+      CloudRunDocument,
+      conversationId as ConversationId,
+      BACKGROUND_CONTEXT,
+    );
+    const request = run?.delegationRequest as
+      { at?: number; through?: number; calls?: string[] } | undefined;
+    if (
+      !request?.calls?.includes(callId) ||
+      !Number.isSafeInteger(request.at) ||
+      !Number.isSafeInteger(request.through)
+    )
+      throw Error("Missing original model request for the delegation");
+    return { requestEntry: request.at!, through: request.through! };
+  }
   async childAnchor(conversationId: number, nativeCallId?: string): Promise<number | undefined> {
     const state = await this.#harness.snapshot(
       CloudRunDocument,

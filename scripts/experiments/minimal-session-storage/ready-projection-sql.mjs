@@ -74,7 +74,13 @@ async function installProjectionFunctions(
           case op->>'kind'
           ${
             independent
-              ? `when 'catalog-selection' then
+              ? `when 'delegation-intent' then
+            insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id)
+            values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,'pma.delegation',(a->4)::text,p_topic,p_partition,(frame->>'offset')::bigint,
+              (a#>>'{4,sequence}')::bigint,(a->>3)::int,(a#>>'{4,conversationId}')::bigint,(a#>>'{4,taskId}')::bigint,(a#>>'{4,assistantEntry}')::bigint)
+            on conflict(tenant_id,pi_session_id,commit_seq,ordinal) do nothing;
+            ok:=true; n:=1;
+          when 'catalog-selection' then
             insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset)
             values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,'pma.tool-catalog',(a->3)::text,p_topic,p_partition,(frame->>'offset')::bigint)
             on conflict(source_topic,source_partition,source_offset) where role='pma.tool-catalog' do nothing;

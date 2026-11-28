@@ -74,6 +74,18 @@ export async function checkCommandReleases({
       90000,
     );
     assert.equal(children.length, 1);
+    const {
+      rows: [original],
+    } = await pool.query(
+      `select content::jsonb as intent from pma_segments.messages
+      where run_id=$1 and role='pma.delegation'`,
+      [turn],
+    );
+    assert.equal(original.intent.arguments.name, "child-0");
+    assert(
+      original.intent.requestEntry > 0 &&
+        original.intent.contextThrough <= original.intent.sequence,
+    );
     const calls = [];
     await until("both versioned commands in Kafka", async () => {
       const records = await new Promise((ok, fail) =>

@@ -21,6 +21,7 @@ export async function segmentWorkerTools({
   mailbox,
   codec,
   childAnchor,
+  delegationPoint,
   versions,
   scoped,
 }) {
@@ -197,14 +198,23 @@ export async function segmentWorkerTools({
         .filter((b) => b.offered && !b.tool.recoveryOnly)
         .map((b) => b.tool.name),
     close: () => life.abort(),
-    prepare(v) {
+    async prepare(v) {
       const tool = current().find((b) => b.tool.name === v.toolName)?.tool;
       if (!tool) throw Error("Tool is no longer available");
-      return withToolInvocation({ id: "task:" + v.taskId, nativeToolCallId: v.callId }, () =>
-        v.recovery
-          ? tool.prepareRecovery(v.callId, v.args, v.context.abortSignal, originals.get(v.taskId))
-          : tool.prepareExecution(v.callId, v.args, v.context.abortSignal),
+      const point =
+        v.toolName === "subagent" && !v.recovery
+          ? await delegationPoint(v.conversationId, v.callId)
+          : undefined;
+      const prepared = await withToolInvocation(
+        { id: "task:" + v.taskId, nativeToolCallId: v.callId },
+        () =>
+          v.recovery
+            ? tool.prepareRecovery(v.callId, v.args, v.context.abortSignal, originals.get(v.taskId))
+            : tool.prepareExecution(v.callId, v.args, v.context.abortSignal),
       );
+      return point
+        ? { ...prepared, command: { ...prepared.command, delegationPoint: point } }
+        : prepared;
     },
   };
 }
@@ -222,6 +232,7 @@ export async function segmentControlReferences(commit, effects, scope, replies) 
       conversationId: c.conversationId,
       toolName: c.toolName,
       contextAnchor: c.contextAnchor,
+      ...(c.delegationPoint ? { delegationPoint: c.delegationPoint } : {}),
       operationId: c.operationId,
       replyTopic: replies.replyTopic,
       ...(c.recovery ? { recovery: c.recovery } : {}),
