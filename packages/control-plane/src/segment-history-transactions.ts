@@ -17,6 +17,7 @@ export function segmentHistoryTransactions(
     dest: string | null,
     turn: string | null,
     entry: string | null,
+    key: string | null,
   ) => {
     try {
       const {
@@ -25,7 +26,7 @@ export function segmentHistoryTransactions(
         members: string[];
         removed_turns: string;
       }>`select * from ${sql.id(schema, "detach_message_window")}(
-        ${tenant}::uuid,${source}::uuid,${dest}::uuid,${turn}::uuid,1::bigint,${entry}::bigint,'web')`.execute(
+        ${tenant}::uuid,${source}::uuid,${dest}::uuid,${turn}::uuid,1::bigint,${entry}::bigint,'web',${key}::text)`.execute(
         tx,
       );
       if (!row) throw Error("Missing history detach result");
@@ -61,7 +62,7 @@ export function segmentHistoryTransactions(
         throw error;
       }
     },
-    async prune(tx, t, s, r) {
+    async prune(tx, t, s, r, key) {
       const { members, removed_turns } = await detach(
         tx,
         t,
@@ -69,6 +70,7 @@ export function segmentHistoryTransactions(
         crypto.randomUUID(),
         r.turnId,
         r.entryId,
+        key,
       );
       if (members.length) {
         await unbindSessionTargets(tx, t, members);
@@ -83,7 +85,7 @@ export function segmentHistoryTransactions(
       return { turns: Number(removed_turns), children: members.length };
     },
     async retire(tx, t, s) {
-      return (await detach(tx, t, s, null, null, null)).members;
+      return (await detach(tx, t, s, null, null, null, null)).members;
     },
   };
 }

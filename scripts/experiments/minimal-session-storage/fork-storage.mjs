@@ -20,9 +20,14 @@ export async function installForkStudy(pool, token) {
   await installForkTables(pool);
 }
 
+export async function installForkMaintenance(db) {
+  await db.query(await readFile(new URL("fork-maintenance.sql", import.meta.url), "utf8"));
+}
+
 export async function installForkTables(pool) {
   for (const file of ["flow-segments.sql", "fork-layout.sql", "flow-transcript-points.sql"])
     await pool.query(await readFile(new URL(file, import.meta.url), "utf8"));
+  await installForkMaintenance(pool);
   const paging = await readFile(new URL("flow-page-turns.sql", import.meta.url), "utf8");
   for (const order of ["asc", "desc"]) await pool.query(paging.replaceAll("PAGE_ORDER", order));
 }
@@ -52,7 +57,7 @@ export async function setForkLayout(pool, enabled, cover = true) {
   try {
     await c.query("begin");
     await c.query(
-      "truncate flow_input_assets,conversation_worlds,messages,inboxes,runs,fork_requests,sessions,flow_segments,fork_gc,flows",
+      "truncate flow_input_assets,conversation_worlds,messages,inboxes,runs,fork_requests,sessions,flow_segments,fork_gc,session_history_edits,flows",
     );
     await installForkLayout(c, enabled, cover);
     await c.query("commit");

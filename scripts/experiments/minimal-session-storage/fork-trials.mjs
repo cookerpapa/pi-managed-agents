@@ -1,3 +1,4 @@
+import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -412,10 +413,10 @@ async function verifyForkOwnership(pool, storage, t) {
   assert(!(await storage.page(t, s.session)).some((r) => Number(r.entry_id) === s.mid.entry));
   assert((await storage.page(t, a)).some((r) => Number(r.entry_id) === s.mid.entry));
   await storage.retire(t, s.session);
-  await storage.collect(t);
+  await collectAfterGrace(storage, t);
   assert.equal(await storage.fork(t, s.session, s.mid, key), a);
   await storage.retire(t, a);
-  await storage.collect(t);
+  await collectAfterGrace(storage, t);
   const obsolete = await pool.query("select * from prefix_message($1,$2,$3,$4,$5,$6)", [
     t,
     a,
@@ -436,7 +437,7 @@ async function verifyForkOwnership(pool, storage, t) {
     await storage.agentConfiguration(t, nested),
   );
   for (const id of [nested, side]) await storage.retire(t, id);
-  await storage.collect(t);
+  await collectAfterGrace(storage, t);
   for (const table of ["messages", "runs", "flow_segments", "flows", "sessions"]) {
     assert.equal(
       (await pool.query("select count(*)::int n from " + table + " where tenant_id=$1", [t]))
@@ -476,10 +477,10 @@ async function verifyForkOwnership(pool, storage, t) {
   }
   const target = await fork;
   await retire;
-  await storage.collect(t);
+  await collectAfterGrace(storage, t);
   assert.equal((await storage.page(t, target)).length, 8);
   await storage.retire(t, target);
-  await storage.collect(t);
+  await collectAfterGrace(storage, t);
   return {
     idempotent: true,
     activeSourceFork: true,
@@ -567,11 +568,11 @@ async function measureNested(pool, storage, t, depth) {
   const middle = await storage.fork(t, target, data.mid);
   assert.equal((await storage.page(t, middle)).length, 9);
   for (const id of ids) await storage.retire(t, id);
-  await storage.collect(t);
+  await collectAfterGrace(storage, t);
   assert.equal((await storage.page(t, target, depth + 30)).length, depth + 16);
   await storage.retire(t, target);
   await storage.retire(t, middle);
-  await storage.collect(t);
+  await collectAfterGrace(storage, t);
   return {
     depth,
     first: times[0],

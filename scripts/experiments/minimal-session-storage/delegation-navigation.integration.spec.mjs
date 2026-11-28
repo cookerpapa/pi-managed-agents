@@ -1,3 +1,4 @@
+import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
@@ -323,7 +324,7 @@ it.skipIf(!endpoint)(
       assert.deepEqual(await labels(y), ["Y"]);
       assert.deepEqual(await labels(root), ["A", "B"]);
       await api.deleteConversation(root);
-      await rt.store.collect(tenant);
+      await collectAfterGrace(rt.store, tenant);
       assert.deepEqual(await labels(g), ["A", "B", "P", "M", "N"]);
       await assert.rejects(path(x), (e) => e.status === 404);
     } finally {

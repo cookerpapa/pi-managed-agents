@@ -274,6 +274,7 @@ export type MessageHistoryMutations = {
     tenant: string,
     source: string,
     request: CreateConversationPruneRequest,
+    key: string,
   ): Promise<{ turns: number; children: number }>;
   retire(tx: Transaction<Database>, tenant: string, source: string): Promise<string[]>;
 };
@@ -919,6 +920,19 @@ export class ConversationTreeService {
     const requestSha256 = sha256(request);
     try {
       return await this.#database.transaction().execute(async (transaction) => {
+        const session = await transaction
+          .selectFrom("sessions")
+          .select([
+            "id",
+            "state",
+            "session_kind as sessionKind",
+            "conversation_fork_entry_id as forkEntryId",
+            "pruned_at as prunedAt",
+          ])
+          .where("tenant_id", "=", tenantId)
+          .where("id", "=", sessionId)
+          .forUpdate()
+          .executeTakeFirst();
         const replay = await transaction
           .selectFrom("conversation_prune_operations")
           .selectAll()
@@ -944,19 +958,6 @@ export class ConversationTreeService {
           };
         }
 
-        const session = await transaction
-          .selectFrom("sessions")
-          .select([
-            "id",
-            "state",
-            "session_kind as sessionKind",
-            "conversation_fork_entry_id as forkEntryId",
-            "pruned_at as prunedAt",
-          ])
-          .where("tenant_id", "=", tenantId)
-          .where("id", "=", sessionId)
-          .forUpdate()
-          .executeTakeFirst();
         if (
           session === undefined ||
           session.prunedAt !== null ||
@@ -1001,7 +1002,13 @@ export class ConversationTreeService {
 
         if (this.#messageHistory) {
           await sql`set local synchronous_commit=on`.execute(transaction);
-          const count = await this.#messageHistory.prune(transaction, tenantId, sessionId, request);
+          const count = await this.#messageHistory.prune(
+            transaction,
+            tenantId,
+            sessionId,
+            request,
+            idempotencyKey,
+          );
           const now = new Date();
           await transaction
             .updateTable("sessions")

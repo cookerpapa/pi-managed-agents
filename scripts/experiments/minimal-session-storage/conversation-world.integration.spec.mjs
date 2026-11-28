@@ -1,3 +1,4 @@
+import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -182,7 +183,7 @@ it("copies a lane's current observation once and preserves independent forks thr
     assert.equal(await last(source), a);
     await forks.retire(tenant, source);
     await forks.retire(tenant, first);
-    await forks.collect(tenant);
+    await collectAfterGrace(forks, tenant);
     assert.equal(await last(nested), b);
     assert.equal(await last(second), a);
     for (const id of [second, childBranch, nested]) await forks.retire(tenant, id);

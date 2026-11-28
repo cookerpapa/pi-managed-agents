@@ -1,3 +1,4 @@
+import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import { openPageApi } from "./flow-page-api.mjs";
 // Acceptance through the public Session client, an RF3 projector, and two Worker processes.
 import assert from "node:assert/strict";
@@ -366,7 +367,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       ["start A"],
     );
     await historyApi.deleteConversation(s);
-    await rt.store.collect(t);
+    await collectAfterGrace(rt.store, t);
     assert.equal(
       (
         await pool.query("select count(*)::int n from user_or_agent_messages where session_id=$1", [
@@ -377,7 +378,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     );
     assert.deepEqual(await inheritedPage(), beforeDelete);
     await historyApi.deleteConversation(branch);
-    await rt.store.collect(t);
+    await collectAfterGrace(rt.store, t);
     assert.equal(
       (
         await pool.query(

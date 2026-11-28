@@ -2,6 +2,10 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Record segmented history edits, delay physical collection for seven days, and verify final-reference collection through the serving maintenance role. [Recovery comparison](reports/retained-source-cursor-20261128.md).
+
+- [ ] Evaluate an assignment-time PG ownership guard and proof of a reclaimed Kafka prefix before removing the per-batch partition cursor.
+
 - [ ] Complete the remaining #52 storage and cutover gates, including sustained settlement latency after ordered terminal arbitration. [Serving race, regression fixes and upgrade measurements](reports/independent-session-claim-settlement-20261128.md).
 
 - [ ] Deliver the [#52 integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md) through the serving images and the matched release operator. First slice: create the Turn on claim and reproduce the scheduled-input/steer race through the public API.

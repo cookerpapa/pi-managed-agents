@@ -1,5 +1,7 @@
 # Architecture
 
+[ADR-0380](adr/0380-session-history-retirement.md) makes history edits durable and reclaims unreferenced segmented history after its grace period.
+
 [ADR-0379](adr/0379-independent-session-cutover.md) defines the next independent Session cutover. The [first serving checks](reports/independent-session-claim-settlement-20261128.md) record the terminal ordering failure and the owner-approved decision.
 
 [ADR-0378](adr/0378-independent-turn-references.md) assigns the isolated installation’s schedule, device binding, validation, issue-job and Skill references to Turns. Pending attachment tickets belong to mailbox inputs.

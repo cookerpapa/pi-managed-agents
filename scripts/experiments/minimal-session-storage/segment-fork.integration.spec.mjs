@@ -1,3 +1,4 @@
+import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 // Exercise the same Fork transaction and history reader that the browser calls.
 // Only the candidate history relations live in a separate schema.
 import assert from "node:assert/strict";
@@ -383,7 +384,7 @@ it.skipIf(!url)(
       const replayKey = randomUUID();
       await assert.rejects(api.pruneConversation(q, a, "10", replayKey));
       await api.deleteConversation(p);
-      await store.collect(t);
+      await collectAfterGrace(store, t);
       assert.equal(await objects.reap(age), 2);
       assert.equal(await openImage(peer, image), "retained bytes");
       assert(JSON.stringify((await api.getConversation(q, {})).turns).includes("public-B"));
@@ -411,7 +412,7 @@ it.skipIf(!url)(
         [10],
       );
       await api.deleteConversation(q);
-      await store.collect(t);
+      await collectAfterGrace(store, t);
       assert.deepEqual(
         (await store.page(t, rootFork)).map((x) => Number(x.entry_id)),
         [10],
@@ -423,11 +424,11 @@ it.skipIf(!url)(
       const raced = await Promise.allSettled([
         ...Array.from({ length: 8 }, () => store.fork(t, rootFork, { run: a, lane: 1, entry: 10 })),
         store.retire(t, rootFork),
-        store.collect(t),
+        collectAfterGrace(store, t),
       ]);
       assert.equal(raced[8].status, "fulfilled");
       assert.equal(raced[9].status, "fulfilled");
-      await store.collect(t);
+      await collectAfterGrace(store, t);
       for (const result of raced.slice(0, 8)) {
         if (result.status === "rejected") {
           assert.match(result.reason.message, /Unknown Fork source/);
@@ -439,7 +440,7 @@ it.skipIf(!url)(
         );
         await store.retire(t, result.value);
       }
-      await store.collect(t);
+      await collectAfterGrace(store, t);
       assert.equal(await objects.reap(age), 2);
       assert.equal(blobs.size, 0);
       for (const table of ["flow_segments", "flows", "messages", "runs", "sessions"])

@@ -11,6 +11,7 @@ import {
 import { projectionTemplates } from "../../experiments/minimal-session-storage/projection-statements.mjs";
 import {
   installForkTables,
+  installForkMaintenance,
   installForkLayout,
   installForkAttachmentChecks,
 } from "../../experiments/minimal-session-storage/fork-storage.mjs";
@@ -97,6 +98,12 @@ export async function migrate(config) {
         await c.query("begin");
         await c.query(await turnReferences());
         await c.query("update pma_segments.installation set version=3");
+        await c.query("commit");
+      }
+      if (!(await c.query("select to_regclass('pma_segments.session_history_edits') as edits")).rows[0].edits) {
+        await c.query("begin");
+        await c.query("set local synchronous_commit=on");
+        await installForkMaintenance(c);
         await c.query("commit");
       }
       // Both role revisions can read with either index. Install the replacement

@@ -19,6 +19,7 @@ const sqlAssets = [
   "schema",
   "flow-segments",
   "fork-layout",
+  "fork-maintenance",
   "flow-transcript-points",
   "flow-page-turns",
   "fork-input-assets",

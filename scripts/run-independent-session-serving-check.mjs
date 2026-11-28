@@ -331,7 +331,9 @@ try {
   await until("Tool host ready", () => health(toolPort), 45000);
   let external;
   if (load) {
-    const remote = await httpMcpFixture();
+    const remote = await httpMcpFixture(
+      process.argv.includes("--cursor-owner") ? { holdCallNumber: 2 } : {},
+    );
     clean.push(() => remote.close());
     const connections = new McpConnectionService(db, new McpCredentialVault(toolKey));
     const actor = { tenantId: identity.tenantId, userId: identity.ownerUserId, role: "owner" },
@@ -353,25 +355,35 @@ try {
     external = { name, remote };
   }
   const executorPort = await port();
-  role("subagents", "subagents", { ...mgEnv, PORT: executorPort }, mount(management, "management"));
-  await until("Subagent executor ready", () => health(executorPort), 45000);
-  const projectorRole = role(
-    "projector",
-    "projector",
-    {
-      ...mgEnv,
-      ...enEnv,
-      PORT: projectorPort,
-      PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
-      PI_CLOUD_TOOL_HOST_URL: url(toolPort),
-      PI_CLOUD_SEGMENT_WAKE_PORT: wakePort,
-      PI_CLOUD_SEGMENT_MANAGEMENT_TEMPLATES: JSON.stringify(
-        hostPorts.map((p) => "http://{supervisorId}:" + p),
-      ),
-      PI_CLOUD_SEGMENT_CAPACITY: capacity,
-    },
-    [...mount(management, "management"), ...mount(enroll, "enroll")],
+  const commandRole = role(
+    "subagents",
+    "subagents",
+    { ...mgEnv, PORT: executorPort },
+    mount(management, "management"),
   );
+  await until("Subagent executor ready", () => health(executorPort), 45000);
+  const launchProjector = (name, httpPort, schedulerPort) =>
+    role(
+      name,
+      "projector",
+      {
+        ...mgEnv,
+        ...enEnv,
+        ...(process.argv.includes("--cursor-owner")
+          ? { PGAPPNAME: name === "projector" ? "cursor-old" : "cursor-new" }
+          : {}),
+        PORT: httpPort,
+        PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
+        PI_CLOUD_TOOL_HOST_URL: url(toolPort),
+        PI_CLOUD_SEGMENT_WAKE_PORT: schedulerPort,
+        PI_CLOUD_SEGMENT_MANAGEMENT_TEMPLATES: JSON.stringify(
+          hostPorts.map((p) => "http://{supervisorId}:" + p),
+        ),
+        PI_CLOUD_SEGMENT_CAPACITY: capacity,
+      },
+      [...mount(management, "management"), ...mount(enroll, "enroll")],
+    );
+  const projectorRole = launchProjector("projector", projectorPort, wakePort);
   await until("Projector ready", () => health(projectorPort), 45000);
   const apiRole = role(
     "api",
@@ -534,6 +546,11 @@ try {
     tapeHash = createHash("sha256").update(tape).digest("hex");
     mixedFile = await file("mixed-trace", tape);
   }
+  if (load && process.argv.includes("--derived-source")) {
+    const { installDerivedRecoveryCheck } =
+      await import("./experiments/minimal-session-storage/check-derived-projection-position.mjs");
+    await installDerivedRecoveryCheck(pool);
+  }
   const startWorker = async (i) => {
     const label = role(
       "worker-" + i,
@@ -547,6 +564,7 @@ try {
           "http://pma-segment-" + suffix + "-" + i + ":" + hostPorts[i],
         PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
         PI_CLOUD_SEGMENT_WAKE_URL: "ws://127.0.0.1:" + wakePort + "/internal/segment-work",
+        ...(process.argv.includes("--cursor-owner") ? { PI_CLOUD_SEGMENT_LEASE_MS: "120000" } : {}),
         PI_CLOUD_SEGMENT_BOOT_DIR: "/tmp/segment-boot",
         ...(process.argv.includes("--terminal-order") ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" } : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
@@ -608,6 +626,50 @@ try {
       startWorker,
       until,
       stop: process.argv.includes("--with-stop"),
+    });
+  } else if (load && process.argv.includes("--cursor-owner")) {
+    const { checkCursorOwner } =
+      await import("./experiments/minimal-session-storage/check-derived-projection-position.mjs");
+    await checkCursorOwner({
+      pool,
+      api,
+      session,
+      fake,
+      tool: external.name,
+      remoteCalls: () => external.remote.state.calls.length,
+      startWorker,
+      until,
+      epochGuard: process.argv.includes("--assignment-guard"),
+      derived: process.argv.includes("--derived"),
+      pause: (name) => {
+        const target = name === "projector" ? projectorRole : name;
+        docker(["pause", target]);
+        return target;
+      },
+      resume: (name) => docker(["unpause", name]),
+      startReplacement: async () =>
+        launchProjector("replacement-projector", await port(), await port()),
+    });
+  } else if (load && process.argv.includes("--cursor-gc")) {
+    const { checkCursorGc } =
+      await import("./experiments/minimal-session-storage/check-derived-projection-position.mjs");
+    await checkCursorGc({
+      api,
+      pool,
+      session,
+      project,
+      identity,
+      fake,
+      startWorker,
+      until,
+      admin,
+      topic,
+      brokers: kafka.brokers,
+      partitions,
+      restartCollector: async () => {
+        docker(["restart", "-t", "3", commandRole]);
+        await until("command executor restarted", () => health(executorPort), 30000);
+      },
     });
   } else if (load && process.argv.includes("--stream-replay")) {
     assert(!mixed && !profileClaims);

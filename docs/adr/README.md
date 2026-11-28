@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0380](0380-session-history-retirement.md) separates Session edits from deferred physical collection and documents the Projector handoff constraint.
+
 [ADR-0379](0379-independent-session-cutover.md) defines the mailbox and recovery changes for the integrated #52 cutover.
 
 [ADR-0378](0378-independent-turn-references.md) moves business references onto independent Turns and their mailbox inputs.

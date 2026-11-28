@@ -1,3 +1,4 @@
+import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 // Readiness diagnostic: can the retained PG data distinguish two valid native
 // Forks after the Session log has rotated? All DDL belongs to disposable schemas.
 import assert from "node:assert/strict";
@@ -307,16 +308,16 @@ async function pgHistory(base, admin, scope, trace, ids, sampleFork) {
     assert.equal(await forks.fork(scope.tenantId, scope.piSessionId, point, forkKey), repeated);
     await forks.retire(scope.tenantId, repeated);
     await forks.retire(scope.tenantId, scope.piSessionId, point);
-    await forks.collect(scope.tenantId);
+    await collectAfterGrace(forks, scope.tenantId);
     assert.deepEqual(
       (await forks.agentConfiguration(scope.tenantId, scope.piSessionId)).value,
       trace.forkDocument,
     );
     await forks.retire(scope.tenantId, scope.piSessionId);
-    await forks.collect(scope.tenantId);
+    await collectAfterGrace(forks, scope.tenantId);
     const nested = await forks.fork(scope.tenantId, dest, point);
     await forks.retire(scope.tenantId, dest);
-    await forks.collect(scope.tenantId);
+    await collectAfterGrace(forks, scope.tenantId);
     const config = await forks.agentConfiguration(scope.tenantId, nested),
       visible = await forks.page(scope.tenantId, nested);
     assert.deepEqual(visible, page);
@@ -341,7 +342,7 @@ async function pgHistory(base, admin, scope, trace, ids, sampleFork) {
       await cold.close(ctx);
     }
     await forks.retire(scope.tenantId, nested);
-    await forks.collect(scope.tenantId);
+    await collectAfterGrace(forks, scope.tenantId);
     // Only the branch at B survives now. Its base points to the later version,
     // but its visible A must still be forkable with the earlier configuration.
     const older = await forks.fork(scope.tenantId, later, point);
@@ -350,7 +351,7 @@ async function pgHistory(base, admin, scope, trace, ids, sampleFork) {
       trace.forkDocument,
     );
     await forks.retire(scope.tenantId, later);
-    await forks.collect(scope.tenantId);
+    await collectAfterGrace(forks, scope.tenantId);
     // A first locally authored Entry can precede any local configuration change.
     const run = randomUUID(),
       writer = randomUUID(),
@@ -387,13 +388,13 @@ async function pgHistory(base, admin, scope, trace, ids, sampleFork) {
     ]);
     const leaf = await forks.fork(scope.tenantId, older, { lane: 1, run, entry: own });
     await forks.retire(scope.tenantId, older);
-    await forks.collect(scope.tenantId);
+    await collectAfterGrace(forks, scope.tenantId);
     assert.deepEqual(
       (await forks.agentConfiguration(scope.tenantId, leaf)).value,
       trace.forkDocument,
     );
     await forks.retire(scope.tenantId, leaf);
-    await forks.collect(scope.tenantId);
+    await collectAfterGrace(forks, scope.tenantId);
     assert.equal((await pool.query("select count(*)::int n from messages")).rows[0].n, 0);
     return {
       retained,

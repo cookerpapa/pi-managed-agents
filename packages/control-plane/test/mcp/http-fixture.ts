@@ -7,6 +7,7 @@ export async function httpMcpFixture(
     token?: string;
     port?: number;
     control?: boolean;
+    holdCallNumber?: number;
     imageData?: string;
   } = {},
 ) {
@@ -108,7 +109,7 @@ export async function httpMcpFixture(
     if (message.method === "tools/call") {
       const name = message.params.name;
       state.calls.push(name);
-      if (name === "hold") {
+      if (name === "hold" || state.calls.length === options.holdCallNumber) {
         held.add((text) => send({ content: [{ type: "text", text }] }));
         return;
       }
