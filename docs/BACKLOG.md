@@ -4,7 +4,7 @@
 
 - [x] Record segmented history edits, delay physical collection for seven days, and verify final-reference collection through the serving maintenance role. [Recovery comparison](reports/retained-source-cursor-20261128.md).
 
-- [ ] First remove ordinary-message Turn updates and the native_work_handoff column, writers and readers together. Verify the same-Turn cold restart, real next model request and tool outcomes on this schema. [Integrated acceptance order](reports/independent-session-cutover-plan-20261128.zh.md).
+- [ ] Integrate versioned `subagent` and `send_message` declarations into the existing platform catalog and route them to the Session command executor. Record the first and changed catalog selections in internal history. Replace the embedded declarations, ordinary-message Turn updates and the separate native_work_handoff writer and readers together. Verify same-Turn cold takeover before any tool intent exists, in-flight versioned dispatch and idempotent creation and mail. [Integrated acceptance order](reports/independent-session-cutover-plan-20261128.zh.md).
 
 - [ ] Then evaluate retained-source recovery, proof of a reclaimed Kafka prefix and any required ownership guard using the append-only candidate for both arms.
 

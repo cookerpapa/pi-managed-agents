@@ -4,14 +4,16 @@
 
 ## 下一项工作与验收顺序
 
-1. **先清退两条旧路径，同时接好对应读端。** 在 #52 的同一套服务上，迁移、普通正文 SQL、封口、领取、冷启动和网页读取一起改。候选 schema 移除 `turns.native_work_handoff`；普通正文事务只追加正式消息，故障封口追加有序边界并在同事务关闭旧 writer。Turn 保存领取、冻结设置及执行生命周期。旧代码的具体依赖见下表。
-2. **跑通完整执行和恢复。** 从真实输入开始，跟到工具回包、文字输出、封口和下一次模型请求。无缓存的 Worker B 在旧 writer 封口投影后从 PG 接回同一个 Turn。刷新网页、换 Projector、连续丢失 Projector 和 Worker 都在这组服务上验证。需要补展示的 Kafka 回看只产生展示效果。
-3. **最后裁决游标与性能。** 对照组与实验组都先通过前两项，再改变分区进度策略。重跑同一在途 SQL、PG 崩溃、删除最后一个 Fork 等实验，指出哪条仍然存在的权威记录受到影响。用同一组镜像完成正确性、吞吐与收尾长尾验收后再配套发布。既有镜像只用于复现旧行为。
+1. **先确定恢复依赖的事实和工具调用合同。** 用同一次模型请求贯穿 Worker、Kafka、Projector 和执行器。明确请求选用的目录版本、每条意图的目标执行器与版本，以及已有的操作身份和继承位置。普通 Tool host、`subagent`、`send_message` 都进入这一步。Skill 包版本和 MCP 连接的授权规则见第 5 节。
+2. **在同一候选迁移中替换旧写端和读端。** 将选版事实、意图和 writer 封口接到正式写入入口，将 Worker 冷加载、Projector 派发和网页读取接到各自的新数据源。同一次配套变更接好两个命名工具的可信目录发布、Worker 订阅和执行器版本路由，随后删除下表中的旧写入、旧恢复和本机固定声明。普通正文和流式片段的写入预算在这里检查。此阶段保留现有分区游标作为对照。
+3. **验证目录激活顺序与真实恢复。** 在候选安装上先部署能解释 V1、V2 的处理器或对应版本端点，再通过现有发布入口激活 V2。用原 Worker 和空缓存的替代 Worker 各走一遍 V1 → V2，包括模型尚未返回、意图已在途、操作已登记三个时刻。完成收信、工具回包、封口、网页重连、父子独立接手及连续丢失 Projector 和 Worker 的验收后，才用这组镜像评估性能。
+4. **最后比较游标、压测和发布。** 在上述布局上串行比较保留游标与按来源推导位置，重测在途 SQL、PG 崩溃和删除最后一个 Fork。用实际可见消息/s、分区积压及收尾 p95/p99 决定能否切换。早期镜像和独立脚本只提供对照数据。
 
 | 清退对象 | 同一次迁移必须改掉的依赖 |
 | --- | --- |
 | 普通消息附带的 Turn 更新 | 从实际 Projector 消费入口跟进 `project_ready` 与正文 SQL，清退写 `projection_state/first/pin` 和 Turn 展示进度的分支。正式消息保存来源和展示覆盖位置，历史页与 SSE 从对应的可见历史和流式控制器衔接。协议要求的输入采用回执仍按 input_id 落信箱。[投影 SQL](../../scripts/experiments/minimal-session-storage/ready-projection-sql.mjs) · [正文 SQL](../../scripts/experiments/minimal-session-storage/projection-statements.mjs) |
 | 故障时打包的 `native_work_handoff` | 改掉 Projector 封口时生成和回写整包、以包证明封口、以非空字段识别接手、Worker 冷读整包恢复 Pi、从包恢复展示序号和委派身份的路径。解除仅为重造此包而强制回看活跃 writer 首条 Kafka 输出的依赖。原生提交与业务仍需的委派、等待事实分别追到其权威来源。封口记录表达旧代际的截止位置及原因；目标存储没有改名的整包、双写或兼容回读。[领取与封口](../../scripts/experiments/minimal-session-storage/independent-session-leases.mjs) · [Projector](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs) · [冷加载](../../scripts/experiments/minimal-session-storage/open-segment-native.mjs) · [委派执行](../../scripts/experiments/minimal-session-storage/segment-delegation-service.mjs) |
+| Worker 内置的 `subagent`、`send_message` | 现在目录变化只重建动态工具，两项内置声明仍来自 Worker 镜像，旧命令分类还要求委派引用没有 implementation。改目录发布、Worker 注册与参数准备、Kafka 引用校验、Projector 单路派发和执行器接单。切换后同名只注册一次，目录缺项或禁用时不会被内置定义重新加入。重新分配分区也不应让同一个调用同时命中 Tool host 和会话命令执行器。[当前注册](../../packages/supervisor-host/src/tools/worker-tool-runtime.ts) · [当前命令分类](../../scripts/experiments/minimal-session-storage/workspace-operations.mjs) |
 
 验收用新装和排空后迁移两条路径。查实际表结构、视图和已安装 SQL 函数，确认生产候选不再依赖旧列；用 SQL 观测区分普通完整回答、工具调用／结果、纯流式片段和真正的领取／封口事务。普通正文引起的 Turn 更新为零，第一片和后续纯流式片段引起的 PG 写入均为零。下表是这次交付的服务入口清单，序号仅用于定位职责。
 
@@ -19,9 +21,9 @@
 | --- | --- | --- |
 | 0 · 基线和发布装配 | [服务进程](../../scripts/serving/independent-session)、[构建](../../scripts/build-independent-session-images.mjs)、[联调入口](../../scripts/run-independent-session-serving-check.mjs)、[发布器](../../scripts/run-matched-release.mjs) | 比对候选与生产 manifest、启动命令、数据库与 topic 配置。用同一个真实 HTTP 输入追踪到浏览器、PG、Kafka。冻结该 trace 的语义和计数。 |
 | 1 · 收信与领取 | [信箱](../../scripts/experiments/minimal-session-storage/segment-inputs.mjs)、[定向唤醒](../../scripts/experiments/minimal-session-storage/segment-wake.mjs)、[领取与封口](../../scripts/experiments/minimal-session-storage/independent-session-leases.mjs)、[定时入口](../../scripts/serving/independent-session/schedules.mjs)、[委派执行器](../../scripts/serving/independent-session/subagents.mjs) | 在线发信、定时投信、两个 Worker 抢同一会话、晚到输入、Worker 接手，检查实际 Turn 数和输入归属。 |
-| 2 · 日志与投影 | [迁移](../../scripts/serving/independent-session/migrate.mjs)、[实际分区消费者](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs)、[投影批处理](../../scripts/experiments/minimal-session-storage/ready-projection.mjs)、[批量 SQL](../../scripts/experiments/minimal-session-storage/ready-projection-sql.mjs) | 一条消息走过真实 Worker、Kafka、Projector。用 SQL 统计核对首个片段、后续片段、完整回答和封口各写了什么。 |
+| 2 · 日志、选版与投影 | [迁移](../../scripts/serving/independent-session/migrate.mjs)、[实际分区消费者](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs)、[投影批处理](../../scripts/experiments/minimal-session-storage/ready-projection.mjs)、[批量 SQL](../../scripts/experiments/minimal-session-storage/ready-projection-sql.mjs) | 一条消息走过真实 Worker、Kafka、Projector。用 SQL 统计核对选版、首个片段、后续片段、完整回答和封口各写了什么。 |
 | 3 · 展示与恢复 | [Worker](../../scripts/serving/independent-session/worker.mjs)、[冷启动](../../scripts/experiments/minimal-session-storage/open-segment-native.mjs)、[Projector 服务](../../scripts/serving/independent-session/projector.mjs)、[流式缓存](../../packages/runtime-core/src/session-live-view.ts)、[SSE](../../packages/runtime-core/src/session-event-stream.ts)、[公共 API](../../scripts/serving/independent-session/api.mjs) | 浏览器当场刷新、清空缓存、杀 Worker、杀 Projector、重新分配分区、PG 崩溃。检查实际显示、后继模型输入、终态和外部调用次数。 |
-| 4 · 目录、工具、现网功能 | [Skill 市场](../../packages/control-plane/src/skill-market-service.ts)、[MCP](../../packages/control-plane/src/mcp)、[独立工具执行入口](../../packages/control-plane/src/independent-session-tool-host-main.mjs)、同一套 Worker、API、资源管理与 Guest | 真实安装、卸载、目录更新、MCP 服务、Guest、文件及手动压缩在候选产品路径中通过。 |
+| 4 · 目录、工具、现网功能 | [平台目录协议](../../packages/protocol/src/tool-catalog-publication.ts)、[Worker 工具注册](../../packages/supervisor-host/src/tools/worker-tool-runtime.ts)、[会话命令执行器](../../scripts/serving/independent-session/subagents.mjs)、[Skill 市场](../../packages/control-plane/src/skill-market-service.ts)、[MCP](../../packages/control-plane/src/mcp)、[独立工具执行入口](../../packages/control-plane/src/independent-session-tool-host-main.mjs)、同一套 Worker、API、资源管理与 Guest | 在同一候选中验证平台目录热更新、创建与发信的版本路由、Skill 安装与卸载、MCP 服务、Guest、文件及手动压缩。 |
 | 5 · 切换 | [配套发布流程](../MATCHED_RELEASE.md) | 在同一源码和镜像上完成集成、压力、故障、切换和线上冒烟。 |
 
 目标合同由 [ADR-0379](../adr/0379-independent-session-cutover.md) 和 [ADR-0380](../adr/0380-session-history-retirement.md) 记录，早期实验按其实际版本解释。#52 原题使用“父子共用物理 Session、接回原工具等待”的旧前提，执行时同步其验收描述，保留失去 Worker 后无重复工具副作用的验收目的，并区分不同工具的恢复合同。
@@ -38,7 +40,7 @@
 
 | 数据 | 写入与读取合同 |
 | --- | --- |
-| `messages` | 稳定正文、已采用输入、正式 Tool Call/Tool Result、已确认执行意图、必要配置历史和执行边界按其既有语义追加。来源列区分 topic、partition、offset、同一事实里的项目序号。Pi 原生 commit_seq、ordinal、entry_id 保持原义。展示游标单列或显式映射，一批含多个展示事件时也能区分。 |
+| `messages` | 稳定正文、已采用输入、正式 Tool Call/Tool Result、已确认执行意图、必要配置历史和执行边界按其既有语义追加。本 Turn 首次选用或实际切换平台工具目录时追加内部选版行，保留真实来源位置。用户聊天、模型上下文和 Fork 导航过滤这类行。来源列区分 topic、partition、offset、同一事实里的项目序号。Pi 原生 commit_seq、ordinal、entry_id 保持原义。展示游标单列或显式映射，一批含多个展示事件时也能区分。 |
 | 开始、接手与封口 | 内部行携带逻辑 Session、所属 Flow、Turn、writer 代际、边界类型、原因及其真实来源。有序的开始／接手在该 writer 的正文之前可见；领取同步登记和 Kafka 中出现的位置分别表达，不能伪造 offset 或占用 Pi 的原生 ID。故障封口关闭旧 writer，后继接手同一 Turn。正常结束、失败、用户停止保留各自原因。边界追加与执行状态转换同事务；对照组的分区进度也在该事务内推进。网页正文、模型上下文、Fork 可见范围分别过滤内部行。 |
 | `turns`、`session_leases` | 保存本轮冻结设置、领取、撤销、封口和代际等执行事实。普通正文按分区及 writer 代际的有序内存视图接纳，合批 INSERT；普通正文不 UPDATE Turn。移除随正文覆盖 projection_state、projection_first、projection_pin 或展示进度的写入，并替换依赖这些字段的恢复与读取路径。输入正式采用可在同事务更新其信箱行。投影重复可重放，迟到 writer 的正文和效果均不得通过。 |
 | 分区恢复位置 | 对照组沿用 `accepted_fact_projection_offsets`，在已有稳定事务中推进 next_offset。优先验证取消每批游标更新的方案，按本分区保留下来的 Kafka 来源事实推导安全重读位置。验收见下文。两组均要求纯流式片段零 PG 写入。 |
@@ -47,7 +49,7 @@
 
 ### 删除与裁剪方案（已确认）
 
-删除和裁剪以逻辑 Session 为单位。七天宽限、独立于正文的操作记录及正式命令执行器的每日维护入口已接入候选版本，并验证了源会话和最后一个 Fork 分别删除时的行为。复用当前的 [裁剪事务](../../scripts/experiments/minimal-session-storage/fork-layout.sql) 和 [公开 API 适配](../../packages/control-plane/src/segment-history-transactions.ts)。在同步事务内，以稳定操作 ID 去重，取得与领取兼容的锁并复核无活动 writer，固定保留到的原始 Flow/Entry 及提交上界，切换可见历史，记录原历史版本、保留位置、新版本、时间和受影响的 Session。整会话删除保留独立于已删除 Session 行的操作记录。相同操作重试返回原结果。操作记录不写入共享正文、不伪造 Kafka 来源位置，也不创建可领取的 Turn。
+删除和裁剪以逻辑 Session 为单位。七天宽限、独立于正文的操作记录及正式命令执行器的每日维护入口已接入候选版本，并验证了源会话和最后一个 Fork 分别删除时的行为。复用当前的 [裁剪事务](../../scripts/experiments/minimal-session-storage/fork-maintenance.sql) 和 [公开 API 适配](../../packages/control-plane/src/segment-history-transactions.ts)。在同步事务内，以稳定操作 ID 去重，取得与领取兼容的锁并复核无活动 writer，固定保留到的原始 Flow/Entry 及提交上界，切换可见历史，记录原历史版本、保留位置、新版本、时间和受影响的 Session。整会话删除保留独立于已删除 Session 行的操作记录。相同操作重试返回原结果。操作记录不写入共享正文、不伪造 Kafka 来源位置，也不创建可领取的 Turn。
 
 当前 `fork_gc` 每个租户、物理 Flow 最多一行。裁剪事务已经把失去直接引用的 Flow、受影响的祖先段和配置来源用 UPSERT 登记到该表。为工作项增加最早可回收时间。一次新的删除或裁剪再次影响同一 Flow 时，将扫描位置重置到开头，最早回收时间至少覆盖本次操作后的七天。重试同一操作不延后期限。第一版允许整个 Flow 因重复裁剪而延迟回收，观测最老到期工作及积压字节。每日维护任务按到期索引取工，复用现有每事务最多检查 512 个正文键的收集函数。删除无引用的数据与推进扫描位置同事务，崩溃后接着扫描；扫描结束移除工作项，操作记录与工作项分别管理。共享前缀、配置及附件按实际引用保留。若墓碑还用于拒绝旧 Kafka 记录，只有旧位置确实退出可重放范围，或另有可靠的拒绝依据时才回收墓碑。接入正式维护入口，验证不调用测试的 collect 帮手也能回收。这里不使用用户定时投信或 Pi Worker。
 
@@ -67,7 +69,7 @@
 | 同批多条、异步提交已返回但 WAL 未持久化，PG 与 Projector 同时退出 | 在同一分区有 A、B 交错的前提下，注入故障后与基准逐项比对正式正文、采用回执、writer 边界与 Turn 状态。故意延迟前一个事务并尝试让后一个事务先提交；如出现高位行掩盖低位缺口，B 不通过。 |
 | 旧 Projector 的事务与新所有者交接、控制记录没有正文行 | 现有 SQL 同时把分区进度行用作事务锁、预期前缀校验和重复批次判定。B 必须证明这些职责由现有分区所有权与事务边界承接，或单独列出所需的低频保护。旧 writer 无写入权，正常/故障封口按有序位置只生效一次。已取得派发许可的 Bash、MCP、Skill 修改和子 Agent 创建都不得因回看重复执行。 |
 | 人工 Fork、连续裁剪、删除最后引用，回收中断及七天边界 | 源会话裁回 B 后，分叉仍能读到 C、D；最后引用解除且宽限期到后才回收。观察删除与 GC 之间、GC 中途和 GC 完成后三次重启。过期旧记录不会复活历史。Kafka 实际日志起点超过推导位置时，分别验证“已覆盖后被回收”与“可能有未投影记录已过期”。无法区分时显式报告缺口，不宣称已追平。 |
-| 稳定正文已落库，其他 Session 尚有半截回复或原生工具等待 | 分区正常投影完成后仍能补网页半截，并通过“先丢 Projector，再丢 Worker”接回同一 Turn。单凭分区最大值不能省略展示及原生状态各自需要的后缀。 |
+| 稳定正文已落库，其他 Session 尚有半截回复或原生工具等待 | 分区正常投影完成后仍能补网页半截，并通过“先丢 Projector，再丢 Worker”接回同一 Turn。网页展示可按需补读 Kafka。接手 Worker 从已封口的 PG 历史恢复执行。 |
 
 比较固定 20 工具混合负载，以及空闲七天、流式多而稳定记录少、集中删除三种恢复负载。报告可见消息/s、分区 lag、收尾 p95/p99、PG 游标更新次数、锁等待、CPU/WAL、来源索引代价，并单列冷恢复耗时和额外重读量。正确性通过且常态写入成本与恢复代价可接受时，采用 B 并移除旧依赖。若仍需要持久的前缀保护，先用失败轨迹解释缺的保证，再比较仅在交接或低频边界记录进度的代价。取消每批游标写入仍以该实验结果为准。
 
@@ -84,16 +86,26 @@
 | --- | --- | --- |
 | 单独重启 Projector 或 rebalance | 同一启动入口冷读 PG fencing。对照组从 next_offset 继续，候选组从上述按分区推导的安全位置重读。可验证且完整的展示缓存直接续接。失效分配不能再投影或派发。 | 最后封口在 100，101–105 已进 Kafka 但 PG 仍只看到封口：新消息全部投影。裁剪或回收使重读位置变早时，保留历史、封口与外部效果仍然正确。 |
 | 缓存丢失、PG 已提交尚未派发 M2 | 完整消息由 PG 补；尚未完成的展示按受影响 Session 的最新可用正文覆盖点，从同一 offset 的正确批内位置重建。没有正文用该代有序开始。多个受影响会话按分区取最早安全位置，捕获固定目标后和增量交接。复用原分区所有者，修复模式只交付展示。 | A 的片段 101/102 与 B 的完整消息 103 交错，PG next_offset 为 104。先只杀 Projector、再清 SSD、再注入提交后中断，各自验证在 M3 到来前得到正确 M2。回放时所有外部执行器收到零次重复派发。 |
-| Worker A 崩溃、B 接手 | 旧代际封口同步提交后，B 领取原 Turn，读本轮冻结设置、所属 Session 的可见历史、适用的压缩点与保留后缀、已采用和待发输入，以及能按操作 ID 定位的执行事实。恢复 Pi 不要求 B 启动 Session 日志消费者。 | 在无 `native_work_handoff` 列、Worker 空缓存的安装上验证下一次实际模型输入、已采用输入不重放、未完成 Bash 按 unknown 收尾、承诺接回原等待的 MCP 不重复调用；同时验证父子独立接手、压缩后恢复和用户 Stop。 |
+| Worker A 崩溃、B 接手 | 旧代际封口同步提交后，B 领取原 Turn，读本轮冻结设置、所属 Session 的可见历史、适用的压缩点与保留后缀、已采用和待发输入，以及指向原模型请求的工具目录版本和按操作 ID 定位的执行事实。恢复 Pi 不要求 B 启动 Session 日志消费者。 | 在无 `native_work_handoff` 列、Worker 空缓存的安装上验证下一次实际模型输入、已采用输入不重放、未完成 Bash 按 unknown 收尾、承诺接回原等待的 MCP 不重复调用；同时验证父子独立接手、压缩后恢复和用户 Stop。 |
 | PG 异步投影数据丢失 | 按恢复后的 PG 进度重新取得分区、定下此次追赶目标；依赖一致投影的 API 读取、领取与新效果在相关分区越过该目标后放行。Kafka 消费组提交位置与外部效果的已有派发许可单独处理。 | PG 崩溃和普通重启分别测；故意造出 Kafka 消费位置领先 PG，验证重建、无重复收费或外部调用。7 天轮转下区分单会话缺失的私有旧后缀和整分区未投影数据缺口，前者隔离并明确标记中断，后者停止该分区并报告。 |
 
 普通 Bash 有正式结果则采用；故障交接时只有意图则结算 unknown，让 Agent 自行查证，不重跑 Bash。Stop 给原操作发精确取消，Pi 可结束等待，网页和模型收到的提示不能声称进程已实际退出。MCP 等仍承诺接回原响应的协议，按原操作身份、通道、截止时间办理。命名子 Agent 创建保持幂等、执行器确认，不能因展示重放、超时或旧回包再建一个孩子。执行侧维护物理绑定与有界派发；慢设备不能阻塞整分区。
 
 **缺事实时怎样处理。** 先逐项写明“恢复时需要作什么决定、可以从哪条已接受的记录读出”。旧版试验出现过正文相同而原生请求重试次数、下一可分配 ID 不同的样本，这只证明旧表缺少区分这两个现场的信息。用目标格式重跑并检查可观察后果，例如是否重复执行工具、重用 ID 或丢失已采用的输入。确有缺口时，提交最小复现、缺少的具体事实、它第一次被可靠地知道的时刻和增量写入成本，再评审是否记录它。在此之前将对应能力标为未验证；故障封口保持为有序边界。
 
-## 5. Skill、MCP 和其他现网入口
+## 5. 工具目录、执行器与其他现网入口
 
-- 平台普通 Tool 保持全局目录、按模型请求固定的实现和在途旧版本保留期。显式禁用在执行准入时拒绝并给出正式工具结果。个人、项目、组织范围的 Skill/MCP 在领取或重连时加载授权快照，复用管理连接按活跃 scope 推送 revision 提醒。空闲会话下次再加载，通知遗漏可补快照；用户变化不广播给所有 Worker，也不为每个用户建 topic。
+### 平台工具、子 Agent 创建与发信
+
+- **发布和执行。** 管理员通过既有的目录发布者将平台快照写到 `pi-cloud.tool-catalog.v2`。每个保留的目录代际都能解析出各工具的声明、执行器和该执行器的实现版本。两种执行器可各自升级。普通工具由 Tool host 执行，`subagent` 和 `send_message` 由会话命令执行器执行并回包。Projector 将已接纳的意图派给指定执行器，展示重放仅修复展示。保留当前父子会话的工具可见范围和授权检查。
+- **Worker 订阅和选版。** 冷启动加载最新授权快照，运行中接收快照更新。Worker 在本 Turn 首次选定目录或实际切换版本时，先将版本引用写入有序 Kafka 日志并获确认，再用它请求模型。同一请求的所有串行、并行调用都沿用该版本，下一次模型请求可采用已发布的新版本。每条执行意图携带对应实现引用；相同选版连续调用 20 次，PG 只追加一条选版记录。重放时按来源去重。
+- **恢复与版本保留。** 空缓存 Worker 接手同一 Turn 时，从故障封口前的内部选版行取回原请求使用的目录，并从保留的目录版本加载定义。已形成的意图按自身携带的版本解释。命令执行器接单前处理显式禁用和旧版过期，并返回明确结果。沿用七天过渡期。可选参数、说明和默认值的变化由发布的声明与对应的执行器共同支持；新增确实需要 Worker 采集的上下文，才升级 Worker 协议。
+- **创建和发信。** 版本决定怎样解释参数。原操作 ID 和已有的命名规则继续负责去重，`branch` 取父请求当时的继承截止点，`fresh` 保持独立上下文。创建和首封输入同事务，发信沿用信箱回执。`send_message` 的紧急和普通投递分别保留 steer、follow-up 的语义。
+- **验收。** 管理员先给 `subagent` 增加可选参数，再发布一个参数格式相同、默认行为不同的版本。在同一 Worker 进程验证下一次模型请求看到新定义；清空 Worker 缓存，在请求尚无工具意图时杀 A，B 应继续用 V1。让 V1 意图迟到，分别验证旧处理器按 V1 解释、显式禁用和过期时拒绝。对创建与发信分别重放同一已登记操作，检查只有一个子 Session、一封信和原回执。记录声明出现次数、实际执行器、使用版本和 PG 选版行数。
+
+### Skill、MCP 与其余入口
+
+- 个人、项目、组织范围的 Skill/MCP 在领取或重连时加载授权快照，复用管理连接按活跃 scope 推送 revision 提醒。空闲会话下次再加载，通知遗漏可补快照；用户变化不广播给所有 Worker，也不为每个用户建 topic。
 - Skill 目录在下一次模型请求生效。提示词只带有效 Skill 的名称、说明和能力要求。模型使用 `read_skill` 时携带采样时选定的不可变包版本；由 Skill 执行器在需要时准备沙箱文件并返回说明、可用路径，读取本身不执行脚本。使用 `manage_skill(publish/install/uninstall)` 管理；建议发布默认给自己安装，可显式仅发布。市场限组织内分享。目录取个人、项目、组织授权后的有效集合。
 - 修改目录和登记通知同一事务，调用按 operation ID 去重。回包带 scope、base_revision、revision 和变化项。Worker 在下一次采样前达到回包要求的最低 revision；连续则本地应用、缺口则重读授权快照、迟到通知去重。故障接手也能找回已确认的最低 revision。测试“回包比订阅先到”、在途 v1 遇到 v2、卸载个人项后项目仍提供同名 Skill、显式禁用、不同租户同名资源。
 - 接入现有 MCP 管理页和授权服务。成员管理个人连接，组织共享由获授权角色管理；保存连接、远端发现完成和可用工具出现分别反馈。普通 Tool 的版本保留不替代 MCP 执行前对连接可用性、授权、凭据撤销的核对。凭据只在执行侧使用。
