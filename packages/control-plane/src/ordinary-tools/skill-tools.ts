@@ -105,9 +105,12 @@ export function createSkillTools(
       fileOffset?: number;
       softwareOffset?: number;
     };
-    const catalog = (await service.runCatalog(call.scope.tenantId, call.scope.runId)).sort((a, b) =>
-      a.versionId.localeCompare(b.versionId),
-    );
+    const catalog =
+      service.scopedDirectory && input.action === "read" && input.versionId
+        ? [await service.pinnedVersion(call.scope.tenantId, input.versionId)]
+        : (await service.runCatalog(call.scope.tenantId, call.scope.runId)).sort((a, b) =>
+            a.versionId.localeCompare(b.versionId),
+          );
     if (!current()) throw new Error("Skill Tool owner changed");
     if (input.action === "list") {
       const candidates = catalog.filter((v) => !input.cursor || v.versionId > input.cursor);
@@ -370,7 +373,13 @@ export function createSkillTools(
           });
           if (!current()) throw Error("Skill uninstall caller changed");
           const result = await service.uninstall(actor, packageId, { kind: "personal" }, revision);
+          const minimum = service.scopedDirectory
+            ? await service.directoryRevision(actor.tenantId, actor.userId)
+            : 0;
           return {
+            ...(minimum
+              ? { directoryHint: { scope: "skill:" + actor.userId, minGeneration: minimum } }
+              : {}),
             result: {
               content: [
                 {
@@ -379,8 +388,8 @@ export function createSkillTools(
                     packageId,
                     scope: "personal",
                     ...result,
-                    effectiveFrom: "next_run",
-                    currentRunSelectionUnchanged: true,
+                    effectiveFrom: service.scopedDirectory ? "next_model_request" : "next_run",
+                    currentRunSelectionUnchanged: !service.scopedDirectory,
                     sharedInstallationsUnchanged: true,
                     publishedPackageRetained: true,
                     workspaceFilesRetained: true,

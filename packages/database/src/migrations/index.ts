@@ -1,3 +1,4 @@
+import * as scopedDirectories from "./233_scoped_directories.ts";
 import * as sessionCommandCatalog from "./232_session_command_catalog.ts";
 import * as scheduleMailboxDelivery from "./231_schedule_mailbox_delivery.ts";
 import * as toolHostVersions from "./230_tool_host_versions.ts";
@@ -431,6 +432,7 @@ export const migrationProvider: MigrationProvider = {
       "230_tool_host_versions": toolHostVersions,
       "231_schedule_mailbox_delivery": scheduleMailboxDelivery,
       "232_session_command_catalog": sessionCommandCatalog,
+      "233_scoped_directories": scopedDirectories,
     };
   },
 };

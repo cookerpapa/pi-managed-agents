@@ -25,6 +25,7 @@ export async function openWakeRouter(host, path, fail, port = 0, token, onSteerA
   const connections = new Map(),
     waiting = new Set(),
     directory = new Map(),
+    interests = new Map(),
     probes = new WeakSet();
   let stage,
     timer,
@@ -205,16 +206,40 @@ export async function openWakeRouter(host, path, fail, port = 0, token, onSteerA
       previous.terminate();
     }
     connections.set(id, socket);
+    const watching = new Set();
     stats.joins++;
     socket.on("error", () => socket.terminate());
     socket.on("close", () => {
       removeOffer(socket);
+      for (const scope of watching) {
+        const peers = interests.get(scope);
+        peers?.delete(socket);
+        if (!peers?.size) interests.delete(scope);
+      }
       if (connections.get(id) === socket) connections.delete(id);
       if (continuations.size) drainContinuations();
     });
     socket.on("message", (raw) => {
       if (connections.get(id) !== socket) return;
       const frame = raw.toString();
+      if (frame.startsWith("watch:") || frame.startsWith("unwatch:")) {
+        const [op, scope] = frame.split(":");
+        if (!/^[0-9a-f-]{36}\/(tenant|project|personal)\/[0-9a-f-]{36}$/.test(scope ?? ""))
+          return socket.close(1008);
+        if (op === "watch") {
+          if (!watching.has(scope) && watching.size >= 65535) return socket.close(1008);
+          watching.add(scope);
+          if (!interests.has(scope)) interests.set(scope, new Set());
+          interests.get(scope).add(socket);
+          socket.send("dir:" + scope + "/both/0");
+        } else {
+          watching.delete(scope);
+          const peers = interests.get(scope);
+          peers?.delete(socket);
+          if (!peers?.size) interests.delete(scope);
+        }
+        return;
+      }
       if (onSteerAck && frame.startsWith("seen:")) {
         const match =
           /^seen:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):([1-9][0-9]{0,18})$/.exec(frame);
@@ -334,6 +359,20 @@ export async function openWakeRouter(host, path, fail, port = 0, token, onSteerA
     port: server.address().port,
     notify,
     notifySegment,
+    notifyDirectory(payload) {
+      const parts = payload.split("/");
+      if (parts.length !== 5 || !["skill", "mcp"].includes(parts[3]) || !/^[0-9]+$/.test(parts[4]))
+        return;
+      const peers = interests.get(parts.slice(0, 3).join("/"));
+      for (const socket of peers ?? []) {
+        if (socket.bufferedAmount >= 65536) socket.terminate();
+        else if (socket.readyState === WebSocket.OPEN) socket.send("dir:" + payload);
+      }
+    },
+    repairDirectories() {
+      for (const socket of connections.values())
+        if (socket.readyState === WebSocket.OPEN) socket.send("dir:reset");
+    },
     notifyStop(id, writer) {
       const socket = connections.get(id);
       if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 65536)
@@ -380,6 +419,7 @@ export function connectClaimWorker({
   execute,
   fail,
   onRegistered,
+  onDirectory,
   onSteer,
   onStop,
   token,
@@ -510,6 +550,10 @@ export function connectClaimWorker({
     current.on("message", (raw) => {
       if (stopped || socket !== current) return;
       const frame = raw.toString();
+      if (frame.startsWith("dir:")) {
+        onDirectory?.(frame.slice(4));
+        return;
+      }
       if (onStop && frame.startsWith("stop:")) {
         onStop(frame.slice(5));
         return;
@@ -554,6 +598,10 @@ export function connectClaimWorker({
   connect();
   return {
     stats,
+    watchDirectory(scope, enable) {
+      if (online && !stopped && socket.readyState === WebSocket.OPEN)
+        socket.send((enable ? "watch:" : "unwatch:") + scope);
+    },
     ackSteer(writer, revision) {
       if (
         online &&

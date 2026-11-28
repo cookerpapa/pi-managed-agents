@@ -1,4 +1,4 @@
-import { readRunSkillCatalog } from "@pi-cloud/runtime-core/run-skill-catalog";
+import { SessionDirectories } from "./directories.mjs";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { FamilyModelPermits } from "../../../packages/supervisor-host/src/family-model-permits.ts";
@@ -113,10 +113,11 @@ export async function startIndependentWorker() {
     brokers: config.brokers,
     replicas: 3,
     instanceId: identity.bootId,
-    minimumGenerations: () => versions.minimumGenerations(),
+    minimumGenerations: () => versions.minimumGenerations(true),
   });
   const images = await configuredImageAttachments(store.db);
   const inputs = new SegmentMailReader(store.db);
+  const directories = new SessionDirectories(store.pool, worker);
   async function execute(job) {
     const scope = job.scope,
       executionReference = createExecutionReference(
@@ -152,6 +153,7 @@ export async function startIndependentWorker() {
     const modelTasks = new Map();
     let runtime,
       tools,
+      scoped,
       pump,
       lease,
       sequence = 0;
@@ -208,7 +210,9 @@ export async function startIndependentWorker() {
             presentation.live[w.record.id] = { conversation: 1, value: w.content.value };
         }
       }
+      scoped = await directories.open(job);
       tools = await segmentWorkerTools({
+        scoped,
         job,
         opened,
         catalog: catalog.view,
@@ -233,7 +237,9 @@ export async function startIndependentWorker() {
       const root = await runtime.bind(
         {
           ...binding,
-          skillCatalog: await readRunSkillCatalog(store.db, scope.tenantId, job.id),
+          get skillCatalog() {
+            return tools.skillCatalog();
+          },
           runId: job.id,
           initialRequestId: initial,
           conversationId: 1,
@@ -249,11 +255,13 @@ export async function startIndependentWorker() {
           prepareRemote: tools.prepare,
           toolHostVersion: tools.version,
           beforeYield: async () => {
-            if (tools.advance()) await runtime.refreshRemoteTools(tools.definitions.current());
+            if (await tools.refresh())
+              await runtime.refreshRemoteTools(tools.definitions.current());
           },
           afterToolRound: async (task, context) => {
             await pump.postTools(task, context);
-            if (tools.advance()) await runtime.refreshRemoteTools(tools.definitions.current());
+            if (await tools.refresh())
+              await runtime.refreshRemoteTools(tools.definitions.current());
           },
           openModel: async (request, native) => {
             if (!native) throw Error("Missing native model task");
@@ -381,6 +389,7 @@ export async function startIndependentWorker() {
         await runtime?.close();
       } finally {
         tools?.close();
+        scoped?.close();
       }
     }
   }

@@ -480,6 +480,20 @@ export class WorkerToolRuntime {
                     name: definition.name,
                     description: definition.description,
                     parameters: definition.parameters as import("typebox").TSchema,
+                    ...(this.options.publishedSessionCommands &&
+                    definition.environment.kind === "skill"
+                      ? {
+                          prepareArguments: (input: unknown) => {
+                            const a = input as Record<string, unknown>;
+                            return a?.action === "read"
+                              ? {
+                                  ...a,
+                                  versionId: selectRunSkill(scope.skillCatalog ?? [], a).versionId,
+                                }
+                              : input;
+                          },
+                        }
+                      : {}),
                     replay:
                       definition.commandRelease && definition.name === "subagent"
                         ? "safe"

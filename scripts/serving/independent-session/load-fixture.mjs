@@ -7,7 +7,7 @@ import {
   FakeResponsesServer,
   benchmarkPrompt,
 } from "../../../packages/fake-model-server/src/responses-server.ts";
-export async function servingLoadFixture(key) {
+export async function servingLoadFixture(key, observe) {
   const model = "pma-benchmark-serving-text",
     provider = new FakeResponsesServer({ model, apiKey: key });
   await provider.start();
@@ -34,6 +34,7 @@ export async function servingLoadFixture(key) {
             : bytes
         ).toString(),
       );
+      observe?.(body);
       body.model = model;
       const upstream = await fetch(provider.origin + "/v1/responses", {
         method: "POST",

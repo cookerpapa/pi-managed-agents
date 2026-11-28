@@ -1,3 +1,6 @@
+import { McpConnectionService } from "../../../packages/control-plane/src/mcp/connection-service.ts";
+import { McpCredentialVault } from "../../../packages/control-plane/src/mcp/credential-vault.ts";
+import { SkillMarketService } from "../../../packages/control-plane/src/skill-market-service.ts";
 import { AttachmentReaper, configuredImageAttachments } from "@pi-cloud/session-attachments";
 import { ExecutionTargetService } from "../../../packages/control-plane/src/execution-target-service.ts";
 import { readInputUploadsForUpdate } from "../../../packages/control-plane/src/workspace-upload-service.ts";
@@ -25,6 +28,9 @@ const pendingReads = new Set([
   "/v1/conversations/:id/compact/:id",
 ]);
 const supportedWrites = new Set([
+  "/v1/mcp/connections/:id",
+  "/v1/mcp/connections/:id/refresh",
+  "/v1/skills/:id/installation",
   "/v1/auth/login",
   "/v1/auth/logout",
   "/v1/projects",
@@ -52,6 +58,15 @@ export async function startIndependentSessionApi() {
   let app, images, reaper;
   try {
     images = await configuredImageAttachments(db, reads, undefined, schema);
+    const vault = process.env.PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE
+      ? new McpCredentialVault(await secret("PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY"))
+      : undefined;
+    const skills = new SkillMarketService({
+      database: db,
+      turnContexts: reads,
+      ...(images ? { blobs: images.blobs } : {}),
+    });
+    await skills.initialize();
     const auth = new WebAuthenticationService({
       database: db,
       enabled: false,
@@ -62,6 +77,8 @@ export async function startIndependentSessionApi() {
     app = await createControlPlaneApplication({
       database: db,
       schedules,
+      skills,
+      mcp: new McpConnectionService(db, vault),
       executionTargets: new ExecutionTargetService({ database: reads, independentTurns: true }),
       conversationReadDatabase: reads,
       rootMessageHistory: true,

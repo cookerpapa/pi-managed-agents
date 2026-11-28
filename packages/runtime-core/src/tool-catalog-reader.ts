@@ -5,9 +5,11 @@ import type { ToolCatalogWatermark, ToolCatalogPublication } from "@pi-cloud/pro
 /** Cold view watermark and immutable definitions needed to resume an interrupted request. */
 export class ToolCatalogReader {
   constructor(readonly database: Kysely<Database>) {}
-  async minimumGenerations(): Promise<readonly ToolCatalogWatermark[]> {
+  async minimumGenerations(platformOnly = false): Promise<readonly ToolCatalogWatermark[]> {
     const { rows } = await sql<{ scope: string; generation: string }>`
-      select scope,generation::text from tool_catalog_publication`.execute(this.database);
+      select scope,generation::text from tool_catalog_publication ${platformOnly ? sql`where scope='platform'` : sql` `}`.execute(
+      this.database,
+    );
     return rows.map((row) => ({ scope: row.scope, generation: Number(row.generation) }));
   }
 

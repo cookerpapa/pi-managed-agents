@@ -1942,6 +1942,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   if (mcpOpen)
     return (
       <McpConnections
+        canMutate={identity.role !== "viewer"}
         api={api}
         owner={identity.role === "owner"}
         onClose={() => setMcpOpen(false)}

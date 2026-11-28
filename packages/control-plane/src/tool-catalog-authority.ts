@@ -146,7 +146,7 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
           and c.revision=${input.mcp!.revision} and c.tenant_id=${input.mcp!.tenantId}::uuid
           and c.owner_user_id=${input.mcp!.ownerUserId}::uuid and c.visibility=${input.mcp!.visibility}
           and (not ${input.mcp!.enabled} or (c.enabled and c.deleted_at is null
-            and c.status='ready' and c.checked_revision=c.revision))`.execute(tx);
+            and c.status='ready' and c.checked_revision=c.revision)) for share of c`.execute(tx);
         if (!current.rows.length) throw new Error("MCP connection or Tool release changed");
       }
       const route = input.versioned && {

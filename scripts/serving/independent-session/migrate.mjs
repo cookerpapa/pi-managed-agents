@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
-import { readFile } from "node:fs/promises";
+import { legacyInventory, retireLegacyAndInstall } from "./legacy-retirement.mjs";
+import { readFile, writeFile } from "node:fs/promises";
 const turnReferences = () => readFile(new URL("./turn-references.sql", import.meta.url), "utf8");
 import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { installation, schema, readSchema } from "./config.mjs";
@@ -40,7 +42,7 @@ export async function migrate(config) {
         rows: [row],
       } = await c.query("select * from pma_segments.installation");
       if (
-        ![1, 2, 3, 4, 5, 6].includes(row?.version) ||
+        ![1, 2, 3, 4, 5, 6, 7].includes(row?.version) ||
         row.topic !== config.topic ||
         row.partitions !== config.partitions
       )
@@ -169,6 +171,15 @@ export async function migrate(config) {
         await c.query("update installation set version=6");
         await c.query("commit");
       }
+      if (row.version < 7) {
+        const publicDb = createDatabase({ connectionString: config.url });
+        try {
+          await runMigrations(publicDb, "up");
+        } finally {
+          await publicDb.destroy();
+        }
+        await c.query("update installation set version=7");
+      }
       // Both role revisions can read with either index. Install the replacement
       // first so a cancelled concurrent build never removes the working path.
       const replacement = (
@@ -185,51 +196,49 @@ export async function migrate(config) {
       await c.query("drop index concurrently if exists pma_segments.active_projection_start");
       return;
     }
-    if (
-      known.existing &&
-      (
-        await c.query(
-          "select 1 where exists(select from public.sessions) or exists(select from public.workers)",
-        )
-      ).rowCount
-    )
-      throw Error("Use a fresh isolated Session database");
+    const planPath = config.retirementPlanFile;
+    const approved = planPath ? JSON.parse(await readFile(planPath, "utf8")) : undefined;
+    if (known.existing) {
+      const old = await legacyInventory(c);
+      if ((old.sessions.length || approved) && !isDeepStrictEqual(old, approved))
+        throw Error("Legacy Session inventory differs from the approved cutover plan");
+    }
     const publicDb = createDatabase({ connectionString: config.url });
     try {
       await runMigrations(publicDb, "up");
     } finally {
       await publicDb.destroy();
     }
-    await c.query("begin");
-    await c.query(
-      "create schema " +
-        schema +
-        ";create schema " +
-        readSchema +
-        ";set local search_path=" +
-        schema +
-        ",public",
-    );
-    await installSessionTables(c);
-    await installPrefixSql(c, projectionTemplates);
-    await installForkTables(c);
-    await installForkLayout(c);
-    await installForkAttachmentChecks(c);
-    await installWorkspaceRoutes(c);
-    await installIndependentSessionLeases(c);
-    await c.query("create view " + readSchema + ".sessions as select * from public.sessions");
-    await c.query(
-      "create table session_terminal_events (like public.session_terminal_events including defaults including constraints including indexes)",
-    );
-    await c.query(
-      "create table installation(singleton boolean primary key default true check(singleton),version int not null,topic text not null,partitions int not null)",
-    );
-    await c.query(await turnReferences());
-    await c.query("insert into installation(version,topic,partitions) values(6,$1,$2)", [
-      config.topic,
-      config.partitions,
-    ]);
-    await c.query("commit");
+    await retireLegacyAndInstall(c, approved, async () => {
+      await c.query(
+        "create schema " +
+          schema +
+          ";create schema " +
+          readSchema +
+          ";set local search_path=" +
+          schema +
+          ",public",
+      );
+      await installSessionTables(c);
+      await installPrefixSql(c, projectionTemplates);
+      await installForkTables(c);
+      await installForkLayout(c);
+      await installForkAttachmentChecks(c);
+      await installWorkspaceRoutes(c);
+      await installIndependentSessionLeases(c);
+      await c.query("create view " + readSchema + ".sessions as select * from public.sessions");
+      await c.query(
+        "create table session_terminal_events (like public.session_terminal_events including defaults including constraints including indexes)",
+      );
+      await c.query(
+        "create table installation(singleton boolean primary key default true check(singleton),version int not null,topic text not null,partitions int not null)",
+      );
+      await c.query(await turnReferences());
+      await c.query("insert into installation(version,topic,partitions) values(7,$1,$2)", [
+        config.topic,
+        config.partitions,
+      ]);
+    });
   } catch (e) {
     await c.query("rollback").catch(() => {});
     throw e;
@@ -237,5 +246,24 @@ export async function migrate(config) {
     await c.end();
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  await migrate(await installation());
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const config = await installation();
+  if (process.argv[2] === "--inventory" && process.argv[3]) {
+    const c = new pg.Client({ connectionString: config.url });
+    await c.connect();
+    try {
+      await writeFile(process.argv[3], JSON.stringify(await legacyInventory(c)) + "\n", {
+        mode: 0o600,
+        flag: "wx",
+      });
+    } finally {
+      await c.end();
+    }
+  } else {
+    if (process.argv.length !== 2) throw Error("Unknown Session migration option");
+    await migrate({
+      ...config,
+      retirementPlanFile: process.env.PI_CLOUD_SEGMENT_RETIREMENT_PLAN_FILE,
+    });
+  }
+}

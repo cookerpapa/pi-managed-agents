@@ -41,11 +41,11 @@ const notFound = (): never => {
 const conflict = (): never => {
   throw new ControlPlaneStoreError("conflict", "MCP connection changed; refresh before saving");
 };
-const requireOwner = (actor: Actor) => {
-  if (actor.role !== "owner")
+const requireManager = (actor: Actor, visibility: "personal" | "organization") => {
+  if (actor.role === "viewer" || (visibility === "organization" && actor.role !== "owner"))
     throw new TenantRequestContextError(
       "authorization_denied",
-      "Only a tenant owner can manage MCP connections",
+      "Shared MCP connections require a tenant owner; personal connections require write access",
     );
 };
 
@@ -80,7 +80,10 @@ export class McpConnectionService {
       checkedAt: row.checked_at ? new Date(row.checked_at).toISOString() : null,
       toolCount: row.tools.length,
       allowedTools: row.allowed_tools,
-      canEdit: actor.role === "owner" && row.owner_user_id === actor.userId,
+      canEdit:
+        row.owner_user_id === actor.userId &&
+        actor.role !== "viewer" &&
+        (row.visibility === "personal" || actor.role === "owner"),
     };
   }
 
@@ -115,8 +118,8 @@ export class McpConnectionService {
   }
 
   async save(actor: Actor, id: string, raw: McpConnectionChange) {
-    requireOwner(actor);
     const input = parseMcpConnectionChange(raw);
+    requireManager(actor, input.visibility);
     const allowed = input.allowedTools === null ? null : [...input.allowedTools].sort();
     const hash = createHash("sha256")
       .update(JSON.stringify({ actor: actor.userId, id, ...input, allowedTools: allowed }))
@@ -131,6 +134,7 @@ export class McpConnectionService {
       const old = rows[0];
       if (old && (old.tenant_id !== actor.tenantId || old.owner_user_id !== actor.userId))
         return notFound();
+      if (old) requireManager(actor, old.visibility);
       if (old?.deleted_at) return conflict();
       if (old?.last_change_hash === hash) return;
       if ((old?.revision ?? null) !== input.expectedRevision) return conflict();
@@ -181,7 +185,7 @@ export class McpConnectionService {
     return { removed: true };
   }
   async #change(actor: Actor, id: string, expectedRevision: string, remove: boolean) {
-    requireOwner(actor);
+    requireManager(actor, "personal");
     const hash = createHash("sha256")
       .update(JSON.stringify({ actor: actor.userId, id, expectedRevision, remove }))
       .digest("hex");
@@ -193,6 +197,7 @@ export class McpConnectionService {
         );
       const old = rows[0];
       if (!old) return notFound();
+      requireManager(actor, old.visibility);
       if (old.last_change_hash === hash) return;
       if (old.deleted_at || old.revision !== expectedRevision) return conflict();
       await sql`update mcp_connections set revision=revision+1,last_change_hash=${hash},

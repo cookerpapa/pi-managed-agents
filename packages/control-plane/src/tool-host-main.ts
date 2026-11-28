@@ -39,6 +39,7 @@ export async function startToolHost(
   options: {
     mcpTurnAdmittedByProjector?: boolean;
     sessionCommandCatalog?: boolean;
+    scopedDirectoryNotices?: boolean;
     turnReadUrl?(url: string): string;
     scheduleService?(db: ReturnType<typeof createDatabase>): SessionScheduleService;
     ordinaryTools?: ControlToolRegistry;
@@ -178,7 +179,9 @@ export async function startToolHost(
           ...(init as Parameters<typeof proxyFetch>[1]),
           dispatcher: egress,
         })) as unknown as typeof fetch,
-      publish: publishScoped,
+      publish: options.scopedDirectoryNotices
+        ? (snapshot) => authority.confirmPublished(snapshot)
+        : publishScoped,
       report: (event) => operationalLog({ service: "pi-cloud-tool-host", level: "warn", event }),
     });
     cleanup.push(() => mcp!.close());
@@ -385,6 +388,9 @@ export async function startToolHost(
             toolCallId: call.nativeCallId,
             isError: outcome.isError ?? false,
             result: outcome.result,
+            ...("directoryHint" in outcome && outcome.directoryHint
+              ? { directoryHint: outcome.directoryHint }
+              : {}),
           });
           const packed = await encodeSessionImages(
             images?.codec,

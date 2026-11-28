@@ -132,3 +132,5 @@
 !scripts/serving/independent-session/subagents.mjs
 !scripts/serving/independent-session/turn-references.sql
 !scripts/serving/independent-session/worker.mjs
+!scripts/serving/independent-session/directories.mjs
+!scripts/serving/independent-session/legacy-retirement.mjs

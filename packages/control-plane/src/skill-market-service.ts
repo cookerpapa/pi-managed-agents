@@ -392,6 +392,30 @@ export class SkillMarketService {
       this.options.catalog?.() ?? [],
     );
   }
+  get scopedDirectory() {
+    return this.options.turnContexts !== undefined;
+  }
+  async pinnedVersion(tenantId: string, id: string) {
+    const {
+      rows: [r],
+    } = await sql<VersionRow>`select v.*,p.name from skill_versions v join skill_packages p
+      on p.tenant_id=v.tenant_id and p.id=v.package_id where v.tenant_id=${tenantId}::uuid and v.id=${id}::uuid and v.published`.execute(
+      this.options.database,
+    );
+    if (!r) return notFound();
+    return version(r);
+  }
+  async directoryRevision(tenant: string, actor: string) {
+    const {
+      rows: [r],
+    } = await sql<{
+      revision: string;
+    }>`select revision::text from directory_revisions where tenant_id=${tenant}::uuid
+      and directory='skill' and scope_kind='personal' and scope_id=${actor}::uuid`.execute(
+      this.options.database,
+    );
+    return Number(r?.revision ?? 0);
+  }
   async runCatalog(tenantId: string, runId: string): Promise<SkillVersion[]> {
     return readRunSkillCatalog(this.options.database, tenantId, runId);
   }

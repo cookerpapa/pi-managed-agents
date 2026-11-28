@@ -49,9 +49,17 @@ it("persists scoped connections once, seals credentials, enforces CAS and preven
       "not found",
     );
     await expect(service.read({ ...actor, userId: randomUUID() }, id)).rejects.toThrow("not found");
-    await expect(service.save({ ...actor, role: "member" }, randomUUID(), input)).rejects.toThrow(
-      "owner",
-    );
+    const personalId = randomUUID();
+    const member = { ...actor, role: "member" as const };
+    expect((await service.save(member, personalId, input)).connection.canEdit).toBe(true);
+    await expect(
+      service.save(member, personalId, {
+        ...input,
+        expectedRevision: "1",
+        visibility: "organization",
+      }),
+    ).rejects.toThrow("owner");
+    await service.remove(member, personalId, "1");
     await expect(service.save(actor, id, { ...input, expectedRevision: "9" })).rejects.toThrow(
       "changed",
     );

@@ -23,10 +23,12 @@ type Draft = {
 export function McpConnections({
   api,
   owner,
+  canMutate,
   onClose,
 }: {
   api: PiCloudApi;
   owner: boolean;
+  canMutate: boolean;
   onClose(): void;
 }) {
   const { language, t } = useI18n(),
@@ -136,7 +138,7 @@ export function McpConnections({
           {say("返回会话", "Back to chat")}
         </button>
         <h1>{say("MCP 工具", "MCP tools")}</h1>
-        {owner && (
+        {canMutate && (
           <button
             type="button"
             disabled={busy}
@@ -226,7 +228,7 @@ export function McpConnections({
                 onChange={(e) => change({ visibility: e.target.value as Draft["visibility"] })}
               >
                 <option value="personal">{say("仅我", "Only me")}</option>
-                <option value="organization">{say("组织成员", "Organization")}</option>
+                {owner && <option value="organization">{say("组织成员", "Organization")}</option>}
               </select>
             </label>
             <label>

@@ -123,7 +123,8 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/turn-binding.mjs \
   scripts/experiments/minimal-session-storage/wake-channel.mjs \
   scripts/experiments/minimal-session-storage/workspace-operations.mjs scripts/experiments/minimal-session-storage/
-COPY scripts/serving/independent-session/config.mjs \
+COPY scripts/serving/independent-session/directories.mjs \
+  scripts/serving/independent-session/config.mjs \
   scripts/serving/independent-session/process.mjs \
   scripts/serving/independent-session/worker.mjs scripts/serving/independent-session/
 RUN test ! -e /app/packages/control-plane && test ! -e /app/packages/accounting \

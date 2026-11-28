@@ -39,7 +39,7 @@ export class McpConnectionController {
   }
   @Put(":id")
   save(@Req() request: FastifyRequest, @Param("id") id: unknown, @Body() body: unknown) {
-    const actor = this.identity.requireOwner(request);
+    const actor = this.identity.resolve(request);
     return this.connections.save(
       actor,
       parseUuidPathParameter(id, "id"),
@@ -49,7 +49,7 @@ export class McpConnectionController {
   @Post(":id/refresh")
   refresh(@Req() request: FastifyRequest, @Param("id") id: unknown, @Body() body: unknown) {
     return this.connections.refresh(
-      this.identity.requireOwner(request),
+      this.identity.resolve(request),
       parseUuidPathParameter(id, "id"),
       this.#parse(() => parseMcpConnectionRevision(body)),
     );
@@ -57,7 +57,7 @@ export class McpConnectionController {
   @Delete(":id")
   remove(@Req() request: FastifyRequest, @Param("id") id: unknown, @Body() body: unknown) {
     return this.connections.remove(
-      this.identity.requireOwner(request),
+      this.identity.resolve(request),
       parseUuidPathParameter(id, "id"),
       this.#parse(() => parseMcpConnectionRevision(body)),
     );

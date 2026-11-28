@@ -40,6 +40,7 @@ export class PostgresQueueWake {
 export class PostgresNotificationWake extends PostgresQueueWake {
   readonly #connectionString: string;
   readonly #channel: string;
+  readonly #other: { channel: string; reconnected(): void } | undefined;
   #client: Client | undefined;
   #opening: Promise<void> | undefined;
   #closed = false;
@@ -52,10 +53,14 @@ export class PostgresNotificationWake extends PostgresQueueWake {
     connectionString: string,
     channel: string,
     handlePayload?: (payload: string) => boolean,
+    other?: { channel: string; reconnected(): void },
   ) {
     super();
     this.#handlePayload = handlePayload;
     if (!/^[a-z_][a-z0-9_]{0,62}$/.test(channel)) throw new Error("Invalid notification channel");
+    if (other && !/^[a-z_][a-z0-9_]{0,62}$/.test(other.channel))
+      throw Error("Invalid notification channel");
+    this.#other = other;
     this.#connectionString = connectionString;
     this.#channel = channel;
   }
@@ -97,7 +102,7 @@ export class PostgresNotificationWake extends PostgresQueueWake {
       if (
         !this.#closed &&
         this.#client === client &&
-        message.channel === this.#channel &&
+        (message.channel === this.#channel || message.channel === this.#other?.channel) &&
         !this.#handlePayload?.(message.payload ?? "")
       )
         this.notify();
@@ -106,6 +111,10 @@ export class PostgresNotificationWake extends PostgresQueueWake {
       await client.connect();
       if (this.#closed || this.#client !== client) return;
       await client.query(`listen "${this.#channel}"`);
+      if (this.#other) {
+        await client.query(`listen "${this.#other.channel}"`);
+        this.#other.reconnected();
+      }
       // LISTEN takes effect before this wake. Scan again for anything committed
       // before registration, even if the first startup scan was already empty.
       if (!this.#closed && this.#client === client) this.notify();

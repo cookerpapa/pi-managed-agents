@@ -59,6 +59,7 @@ export class SegmentWorker {
   #observer;
   #active = new Map();
   #control;
+  #directoryInterests = new Map();
   #hintRepair;
   #fullRepairDue = false;
   #pending = 0;
@@ -302,6 +303,25 @@ export class SegmentWorker {
     }, this.#coordinator.heartbeatIntervalMs);
     this.#timer.unref?.();
   }
+  watchDirectories(scopes, notify) {
+    for (const key of scopes) {
+      if (!this.#directoryInterests.has(key)) {
+        this.#directoryInterests.set(key, new Set());
+        this.#control?.watchDirectory(key, true);
+      }
+      this.#directoryInterests.get(key).add(notify);
+    }
+    return () => {
+      for (const key of scopes) {
+        const listeners = this.#directoryInterests.get(key);
+        listeners?.delete(notify);
+        if (listeners && !listeners.size) {
+          this.#directoryInterests.delete(key);
+          this.#control?.watchDirectory(key, false);
+        }
+      }
+    };
+  }
   async serve({ scheduler, signal, execute, onError }) {
     if (this.#serving) throw Error("Worker already serving");
     const until = AbortSignal.any([signal, this.#stop.signal]);
@@ -314,7 +334,17 @@ export class SegmentWorker {
       slots: this.capacity,
       onSteer: (writer, revision) => this.#notice(writer, revision),
       onStop: (writer) => this.#active.get(writer)?.stop.abort(),
+      onDirectory: (frame) => {
+        if (frame === "reset") {
+          for (const listeners of this.#directoryInterests.values()) for (const f of listeners) f();
+        } else {
+          const [tenant, kind, id, directory, revision] = frame.split("/");
+          for (const f of this.#directoryInterests.get([tenant, kind, id].join("/")) ?? [])
+            f(directory, revision, [tenant, kind, id].join("/"));
+        }
+      },
       onRegistered: () => {
+        for (const key of this.#directoryInterests.keys()) this.#control?.watchDirectory(key, true);
         this.warmHistory.advertiseAll();
         for (const active of this.#active.values()) active.steerHint.mark();
         this.#repairHints(true);
@@ -550,7 +580,9 @@ export class SegmentLeaseProjection {
       await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,
         source_topic,source_partition,source_offset)
         values(${s.tenantId}::uuid,${r.flow_id}::uuid,${s.runId}::uuid,'pma.writer-seal',
-          ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint)`.execute(tx);
+          ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint)`.execute(
+        tx,
+      );
       return true;
     });
   }

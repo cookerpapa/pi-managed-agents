@@ -236,8 +236,14 @@ export class McpToolHostRuntime {
     const turnCheck = this.options.turnAdmittedByProjector
       ? sql``
       : sql`join runs r on r.id=${command.scope.runId}::uuid and r.session_id=s.id and r.tenant_id=s.tenant_id`;
-    const { rows } = await sql<McpConnectionRow>`select c.* from mcp_connections c
-      join tool_catalog_publication p on p.scope='mcp:'||c.id::text
+    const { rows } = await sql<
+      McpConnectionRow & { generation: string; admitted: boolean }
+    >`select c.*,p.generation,
+        (c.enabled and c.deleted_at is null and c.status='ready' and c.checked_revision=c.revision
+         and (p.mcp->>'revision')::bigint=c.revision and (p.mcp->>'enabled')::boolean and
+         ${identity.generation}::bigint between greatest(c.admission_generation,
+            coalesce((c.tool_generations->>${command.toolName})::bigint,1)) and p.generation) as admitted
+      from mcp_connections c join tool_catalog_publication p on p.scope='mcp:'||c.id::text
       join tool_catalog_publication a on a.scope='platform' and a.release_id=p.release_id
         ${platform ? sql`and a.generation=${platform.generation} and a.catalog::jsonb->>'revision'=${platform.catalog.revision}` : sql``}
       join sessions s on s.tenant_id=c.tenant_id and s.id=${command.scope.sessionId}::uuid
@@ -247,24 +253,37 @@ export class McpToolHostRuntime {
         and s.pi_conversation_id=${command.conversationId} and s.session_kind='conversation'
         and s.created_by_user_id is not null
         and (c.visibility='organization' or c.owner_user_id=s.created_by_user_id)
-        and c.enabled and c.deleted_at is null and c.status='ready' and c.checked_revision=c.revision
-        and (p.mcp->>'revision')::bigint=c.revision and (p.mcp->>'enabled')::boolean
-        and p.generation=${identity.generation} and p.published_generation=p.generation
-        and p.release_id=${identity.releaseId} and p.release_id=${this.options.releaseId}`.execute(
-      this.options.database,
-    );
+        and p.published_generation=p.generation and p.release_id=${identity.releaseId}
+        and p.release_id=${this.options.releaseId}`.execute(this.options.database);
     const row = rows[0];
-    const tool = row?.tools.find(
+    if (!row || !current() || signal.aborted) throw new McpInvocationRefused();
+    const refresh =
+      identity.generation < Number(row.generation)
+        ? { directoryHint: { scope, minGeneration: Number(row.generation) } }
+        : {};
+    const tool = row.tools.find(
       (t) =>
         t.platformName === command.toolName &&
         (row.allowed_tools === null || row.allowed_tools.includes(t.name)),
     );
-    if (!row || !tool || !current() || signal.aborted) throw new McpInvocationRefused();
+    if (!row.admitted || !tool)
+      return {
+        isError: true,
+        ...refresh,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: "The MCP connection or tool has changed. This call was not sent. Check the current tools before deciding whether to call again.",
+            },
+          ],
+        },
+      };
     try {
       const connection = await this.#connection(row);
       if (!current() || signal.aborted) throw new McpInvocationRefused();
       const outcome = await connection.call(tool, command.arguments, signal);
-      return normalizeCompletedControlResult(command, outcome);
+      return { ...normalizeCompletedControlResult(command, outcome), ...refresh };
     } catch (error) {
       if (error instanceof McpInvocationRefused) throw error;
       if (signal.aborted) throw signal.reason;

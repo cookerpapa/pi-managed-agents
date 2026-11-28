@@ -77,22 +77,35 @@ export async function serveSegmentScheduler(
     token,
     receipts.receive,
   );
-  const wake = new PostgresNotificationWake(connectionString, channel, (payload) => {
-    if (payload.startsWith("[")) {
-      const hint = JSON.parse(payload);
-      router.notifySegment(hint);
+  const wake = new PostgresNotificationWake(
+    connectionString,
+    channel,
+    (payload) => {
+      if (
+        payload.includes("/personal/") ||
+        payload.includes("/tenant/") ||
+        payload.includes("/project/")
+      ) {
+        router.notifyDirectory(payload);
+        return true;
+      }
+      if (payload.startsWith("[")) {
+        const hint = JSON.parse(payload);
+        router.notifySegment(hint);
+        return true;
+      }
+      if (payload.startsWith("stop:")) {
+        const [, id, writer] = payload.split(":");
+        router.notifyStop(id, writer);
+        return true;
+      }
+      if (!payload.startsWith("steer:")) return false;
+      const [, id, writer, revision] = payload.split(":");
+      router.notifySteer(id, writer, revision);
       return true;
-    }
-    if (payload.startsWith("stop:")) {
-      const [, id, writer] = payload.split(":");
-      router.notifyStop(id, writer);
-      return true;
-    }
-    if (!payload.startsWith("steer:")) return false;
-    const [, id, writer, revision] = payload.split(":");
-    router.notifySteer(id, writer, revision);
-    return true;
-  });
+    },
+    { channel: "pi_cloud_scoped_directories", reconnected: () => router.repairDirectories() },
+  );
   router.configure({ ...stage, tickMs });
   const listen = (async () => {
     let observed = wake.generation;
@@ -129,6 +142,7 @@ export function connectSegmentWorker({
   onSteer,
   onStop,
   onRegistered,
+  onDirectory,
 }) {
   checkToken(scheduler.token);
   return connectClaimWorker({
@@ -143,5 +157,6 @@ export function connectSegmentWorker({
     onSteer,
     onStop,
     onRegistered,
+    onDirectory,
   });
 }

@@ -27,6 +27,7 @@ export class ToolHostClient {
       baseUrl: string;
       token: string;
       revokedVersion?(generation: number, releaseId: string, name: string): Promise<boolean>;
+      scopedMcpAtHost?: boolean;
       currentEndpoint?(): Promise<string | undefined>;
       resolveVersion?(releaseId: string, generation: number): Promise<string | undefined>;
       catalog(toolName: string): ToolCatalogPublication | undefined;
@@ -49,6 +50,7 @@ export class ToolHostClient {
     const pinned = !!this.options.resolveVersion && !selected.catalogScope;
     if (
       !pinned &&
+      !(this.options.scopedMcpAtHost && selected.catalogScope) &&
       (catalog?.generation !== selected.generation ||
         catalog?.releaseId !== selected.releaseId ||
         catalog?.scope !== (selected.catalogScope ?? "platform"))

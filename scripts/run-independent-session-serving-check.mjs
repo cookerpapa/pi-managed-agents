@@ -97,9 +97,21 @@ try {
     management = await file("management", randomBytes(40).toString("base64url")),
     enroll = await file("enroll", randomBytes(40).toString("base64url"));
   let fake;
+  const offeredDirectories = [];
   if (load) {
     const key = randomBytes(32).toString("hex");
-    fake = await servingLoadFixture(key);
+    fake = await servingLoadFixture(
+      key,
+      process.argv.includes("--scoped-directories")
+        ? (body) => {
+            // Retain only the fixture's tool names and whether its synthetic Skill was shown.
+            offeredDirectories.push({
+              tools: body.tools?.map((t) => t.name) ?? [],
+              skill: JSON.stringify(body).includes("SCOPED_SKILL_CHECK"),
+            });
+          }
+        : undefined,
+    );
     clean.push(() => fake.close());
     provider = fake.url;
     keyFile = await file("load-key", key);
@@ -252,7 +264,7 @@ try {
         ).rows[0].retired,
         null,
       );
-      assert.equal((await c.query("select version from installation")).rows[0].version, 6);
+      assert.equal((await c.query("select version from installation")).rows[0].version, 7);
       assert.deepEqual(
         (
           await c.query(
@@ -420,8 +432,13 @@ try {
   const apiRole = role(
     "api",
     "api",
-    { ...mgEnv, PORT: apiPort, PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl },
-    mount(management, "management"),
+    {
+      ...mgEnv,
+      PORT: apiPort,
+      PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
+      PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
+    },
+    [...mount(management, "management"), ...mount(vaultFile, "vault")],
   );
   await until("API ready", () => health(apiPort), 45000);
   const api = new PiCloudApi((p, o) => fetch(new URL(p, apiUrl), o), identity.credential.token);
@@ -661,7 +678,22 @@ try {
     );
     return { ...receipt, turnId };
   }
-  if (load && process.argv.includes("--mcp-selection")) {
+  if (load && process.argv.includes("--scoped-directories")) {
+    const { checkScopedDirectories } =
+      await import("./experiments/minimal-session-storage/check-scoped-directories.mjs");
+    await checkScopedDirectories({
+      pool,
+      api,
+      session,
+      project,
+      identity,
+      external,
+      fake,
+      startWorker,
+      until,
+      offeredDirectories,
+    });
+  } else if (load && process.argv.includes("--mcp-selection")) {
     const first = await startWorker(0);
     const to = await httpMcpFixture();
     clean.push(() => to.close());

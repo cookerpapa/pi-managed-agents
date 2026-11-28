@@ -38,7 +38,11 @@ type Pending = {
 };
 export type ControlToolOutcome = (
   | { waiting: true; until?: number }
-  | { result: ToolResultData; isError?: boolean }
+  | {
+      result: ToolResultData;
+      isError?: boolean;
+      directoryHint?: import("@pi-cloud/protocol").DirectoryHint;
+    }
   | { packed: ImagePacked<ToolResultPayload> }
 ) & { execution?: import("@pi-cloud/protocol").ExecutionEvidence };
 type Cursor = { tenant: string; session: string; seq: string; operation: string };

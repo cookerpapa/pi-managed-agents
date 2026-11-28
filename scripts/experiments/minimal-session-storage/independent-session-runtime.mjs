@@ -203,7 +203,7 @@ export class IndependentSessionRuntime {
       brokers,
       replicas,
       instanceId,
-      minimumGenerations: () => authority.minimumGenerations(),
+      minimumGenerations: () => authority.minimumGenerations(true),
     });
     let currentRoute;
     const resolveVersion = async (releaseId, generation) => {
@@ -222,6 +222,7 @@ export class IndependentSessionRuntime {
     };
     const client = new ToolHostClient({
       baseUrl: url,
+      scopedMcpAtHost: true,
       token,
       catalog: (name) => catalog.view.publicationFor(name),
       ...(versioned

@@ -5,6 +5,7 @@ import { SegmentInputs } from "../../../scripts/experiments/minimal-session-stor
 await startToolHost({
   mcpTurnAdmittedByProjector: true,
   sessionCommandCatalog: true,
+  scopedDirectoryNotices: true,
   turnReadUrl: (url) => paths(url).read,
   scheduleService: (db) => segmentSchedules(db, new SegmentInputs(db)),
 });

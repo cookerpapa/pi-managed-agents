@@ -22,6 +22,7 @@ export async function segmentWorkerTools({
   codec,
   childAnchor,
   versions,
+  scoped,
 }) {
   const scope = job.scope;
   const originals = new Map(
@@ -46,16 +47,37 @@ export async function segmentWorkerTools({
     if (!platform) throw Error("The catalog selected for the interrupted request has expired");
   }
   let recordedGeneration = opened.catalogSelection?.generation;
+  let selectedDirectory = await scoped?.load();
+  let scopedImplementations = new Map();
   let priorLive, priorPlatform, merged;
   const directory = versions
     ? {
-        subscribe: allowed.subscribe,
+        subscribe: scoped ? () => () => {} : allowed.subscribe,
         read() {
-          const live = allowed.read();
+          const live = selectedDirectory ?? allowed.read();
           if (priorLive !== live || priorPlatform !== platform) {
+            const connections = selectedDirectory?.connections ?? [];
+            scopedImplementations = new Map(
+              connections.flatMap((c) =>
+                c.catalog.tools.map((t) => [
+                  t.name,
+                  {
+                    releaseId: c.releaseId,
+                    generation: c.generation,
+                    replay: "never",
+                    catalogScope: c.scope,
+                  },
+                ]),
+              ),
+            );
             merged = controlToolCatalog([
-              ...live.tools.filter((t) => t.name.startsWith("mcp_")),
-              ...(platform?.catalog.tools ?? []).filter((t) => t.environment.kind === "none"),
+              ...(selectedDirectory
+                ? connections.flatMap((c) => c.catalog.tools)
+                : live.tools.filter((t) => t.name.startsWith("mcp_"))),
+              ...(platform?.catalog.tools ?? []).filter(
+                (t) =>
+                  t.environment.kind === "none" || (!!scoped && t.environment.kind === "skill"),
+              ),
             ]);
             priorLive = live;
             priorPlatform = platform;
@@ -79,7 +101,9 @@ export async function segmentWorkerTools({
             generation: platform.generation,
             replay: platform.replayable.includes(name) ? "safe" : "never",
           }
-        : catalog?.implementation(name),
+        : scoped
+          ? scopedImplementations.get(name)
+          : catalog?.implementation(name),
     nativeConversations: {
       childAnchor,
       originalControlIntent: (_ref, lane, task) => {
@@ -89,13 +113,21 @@ export async function segmentWorkerTools({
       conversationDepth: async () => (job.parent_session_id ? 1 : 0),
       recoveredControlToolNames: () => [...originals.values()].map((o) => o.reply.toolName),
     },
-    wait: (id, call, name, signal, imageScope, recovery) =>
-      restoreToolReply(
+    wait: (id, call, name, signal, imageScope, recovery) => {
+      const waiting = restoreToolReply(
         recovery ? mailbox.resumeWait(id, recovery, signal) : mailbox.wait(id, call, name, signal),
         codec,
         imageScope,
         signal,
-      ),
+      );
+      return {
+        ...waiting,
+        result: waiting.result.then((r) => {
+          if (r.directoryHint) scoped?.hint(r.directoryHint);
+          return r;
+        }),
+      };
+    },
   }).create({
     command: {
       payload: {
@@ -108,6 +140,9 @@ export async function segmentWorkerTools({
         piSession: { conversationId: 1 },
         sessionKind: job.parent_session_id ? "subagent" : "conversation",
         toolCapabilities: job.workspace_grant?.tools ?? [],
+        get skillCatalog() {
+          return selectedDirectory?.skills ?? [];
+        },
       },
     },
     environment: () => {
@@ -125,7 +160,9 @@ export async function segmentWorkerTools({
           (!!versions &&
             (tool.name !== "subagent" || !job.parent_session_id) &&
             !!platform?.catalog.tools.some(
-              (t) => t.name === tool.name && t.environment.kind === "none",
+              (t) =>
+                t.name === tool.name &&
+                (t.environment.kind === "none" || (!!scoped && t.environment.kind === "skill")),
             )),
       );
   return {
@@ -141,6 +178,13 @@ export async function segmentWorkerTools({
     },
     version: () =>
       platform ? { releaseId: platform.releaseId, generation: platform.generation } : null,
+    skillCatalog: () => selectedDirectory?.skills ?? [],
+    async refresh() {
+      const directory = await scoped?.load();
+      const changed = directory !== selectedDirectory;
+      selectedDirectory = directory;
+      return this.advance() || changed;
+    },
     advance() {
       const latest = catalog?.snapshot;
       if (!versions || latest === platform) return false;

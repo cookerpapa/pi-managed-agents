@@ -9,7 +9,18 @@ export type ToolResultData = {
   details?: unknown;
   diagnostics?: { severity: "info" | "warn" | "error"; message: string; code?: string }[];
 };
+// Transport hint from the trusted catalog owner. The Worker consumes it before
+// handing the result to Pi. It grants no permission to run a tool.
+const directoryHint = Type.Object(
+  {
+    scope: Type.String({ pattern: "^(mcp|skill):[0-9a-f-]{36}$" }),
+    minGeneration: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  },
+  { additionalProperties: false },
+);
+export type DirectoryHint = { scope: string; minGeneration: number };
 export type ToolResultPayload = {
+  directoryHint?: DirectoryHint;
   toolCallId: string;
   toolName: string;
   result: ToolResultData;
@@ -79,6 +90,7 @@ export const ToolResultDataSchema = Type.Unsafe<ToolResultData>(resultData(nativ
 const payload = (result: TSchema) =>
   Type.Object(
     {
+      directoryHint: Type.Optional(directoryHint),
       toolCallId: Type.String({ minLength: 1 }),
       toolName: Type.String({ minLength: 1 }),
       result,

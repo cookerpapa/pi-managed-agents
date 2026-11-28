@@ -133,7 +133,8 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/workspace-operations.mjs \
   scripts/experiments/minimal-session-storage/workspace-route-spans.mjs \
   scripts/experiments/minimal-session-storage/writer-seals.sql scripts/experiments/minimal-session-storage/
-COPY scripts/serving/independent-session/api.mjs \
+COPY scripts/serving/independent-session/legacy-retirement.mjs \
+  scripts/serving/independent-session/api.mjs \
   scripts/serving/independent-session/config.mjs \
   scripts/serving/independent-session/history-collection.mjs \
   scripts/serving/independent-session/migrate.mjs \
