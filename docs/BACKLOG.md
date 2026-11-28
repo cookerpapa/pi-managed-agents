@@ -6,6 +6,8 @@
 
 - [ ] Integrate versioned `subagent` and `send_message` declarations into the existing platform catalog and route them to the Session command executor. Record the first and changed catalog selections in internal history. Replace the embedded declarations, ordinary-message Turn updates and the separate native_work_handoff writer and readers together. Verify same-Turn cold takeover before any tool intent exists, in-flight versioned dispatch and idempotent creation and mail. [Integrated acceptance order](reports/independent-session-cutover-plan-20261128.zh.md).
 
+- [ ] Share scoped Skill and MCP refresh notices over Worker management connections. Verify per-tool MCP admission and refresh hints, immutable Skill reads, personal uninstall and cold takeover before comparing cursor strategies. [Cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
+
 - [ ] Then evaluate retained-source recovery, proof of a reclaimed Kafka prefix and any required ownership guard using the append-only candidate for both arms.
 
 - [ ] Complete the remaining #52 storage and cutover gates, including sustained settlement latency after ordered terminal arbitration. [Serving race, regression fixes and upgrade measurements](reports/independent-session-claim-settlement-20261128.md).
