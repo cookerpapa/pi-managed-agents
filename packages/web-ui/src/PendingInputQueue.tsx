@@ -587,8 +587,9 @@ export function PendingInputQueue() {
     retryReturns,
   } = model;
   const nativeItems =
-    queue?.items.filter((item) => item.runMailboxPosition === undefined && !item.initialTurnId) ??
-    [];
+    queue?.items.filter(
+      (item) => item.runMailboxPosition === undefined && !item.initialTurnId && !item.pendingOpener,
+    ) ?? [];
   const nativeEditing = editing && !editing.initial ? editing : null;
   const editingItem =
     nativeEditing && nativeItems.find((item) => item.inputId === nativeEditing.inputId);

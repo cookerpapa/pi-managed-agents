@@ -32,6 +32,8 @@ type ResourceRow = Pick<
   | "session_id"
   | "name"
   | "timing"
+  | "behavior"
+  | "last_input_id"
   | "missed"
   | "revision"
   | "enabled"
@@ -72,13 +74,17 @@ export class SessionScheduleService {
       database: DB;
       admissionDatabase?: DB;
       environmentImageRevision?: string;
-      admitScheduledTurn?(
-        tx: Transaction<Database>,
-        scope: Scope,
-        prompt: string,
-        origin: ScheduledOrigin,
-        key: string,
-      ): Promise<string>;
+      mailbox?: {
+        table: string;
+        deliver(
+          tx: Transaction<Database>,
+          scope: Scope,
+          prompt: string,
+          origin: ScheduledOrigin,
+          key: string,
+          behavior: "steer" | "non_overlapping",
+        ): Promise<string>;
+      };
       /** Deterministic calendar tests only; production always uses PG time. */
       clock?: () => Date;
     },
@@ -104,6 +110,12 @@ export class SessionScheduleService {
       throw new ControlPlaneStoreError("not_found", "Conversation was not found");
     return row;
   }
+  #lastTurn() {
+    const port = this.options.mailbox;
+    if (!port) return sql<string | null>`p.last_run_id`;
+    return sql<string | null>`case when p.last_input_id is null then p.last_run_id else
+      (select m.turn_id from ${sql.table(port.table)} m where m.tenant_id=p.tenant_id and m.session_id=p.session_id and m.id=p.last_input_id) end`;
+  }
   #query(scope: Scope, db = this.options.database) {
     return db
       .selectFrom("session_schedules as p")
@@ -112,13 +124,17 @@ export class SessionScheduleService {
       )
       .where("s.pruned_at", "is", null)
       .where("s.session_kind", "=", "conversation")
-      .leftJoin("runs as r", "r.id", "p.last_run_id")
+      .leftJoin("runs as r", (j) =>
+        j.on("r.id", "=", this.#lastTurn()).onRef("r.tenant_id", "=", "p.tenant_id"),
+      )
       .select([
         "p.id",
         "p.session_id",
         "p.name",
         "p.timing",
         "p.missed",
+        "p.behavior",
+        "p.last_input_id",
         "p.revision",
         "p.enabled",
         "p.next_fire_at",
@@ -148,6 +164,7 @@ export class SessionScheduleService {
       name: row.name,
       timing: row.timing as ScheduleTiming,
       missed: row.missed,
+      ...(this.options.mailbox ? { behavior: row.behavior, lastInputId: row.last_input_id } : {}),
       revision: row.revision,
       state: row.enabled
         ? row.error_code
@@ -202,6 +219,11 @@ export class SessionScheduleService {
   }
   #configuration(input: CreateSchedule): CreateSchedule & { missed: "latest" | "skip" } {
     const parsed = parseCreateSchedule(input);
+    if (parsed.behavior === "steer" && !this.options.mailbox)
+      throw new ControlPlaneStoreError(
+        "invalid_request",
+        "This installation does not support scheduled steer",
+      );
     const name = parsed.name.trim();
     if (!name || /[\x00-\x1f\x7f]/.test(name))
       throw new ControlPlaneStoreError(
@@ -214,6 +236,7 @@ export class SessionScheduleService {
       timing:
         parsed.timing.kind === "after" ? parsed.timing : validateScheduleTiming(parsed.timing),
       missed: parsed.missed ?? "latest",
+      ...(parsed.behavior === "steer" ? { behavior: parsed.behavior } : {}),
     };
   }
   /** The ordinary Tool's ordered, non-replayable dispatch supplies the stable id. */
@@ -251,6 +274,7 @@ export class SessionScheduleService {
           prompt: config.prompt,
           timing: sql<Record<string, unknown>>`${JSON.stringify(resolved)}::jsonb`,
           missed: config.missed,
+          behavior: config.behavior ?? "non_overlapping",
           next_fire_at: next,
           available_at: next,
           create_request_sha256: hash,
@@ -280,6 +304,7 @@ export class SessionScheduleService {
         prompt: row.prompt,
         timing: row.timing as ScheduleTiming,
         missed: row.missed,
+        behavior: row.behavior,
         ...(input.action === "update" ? input.patch : {}),
       });
       const resolved = resolveScheduleTiming(config.timing, now);
@@ -298,6 +323,7 @@ export class SessionScheduleService {
           prompt: config.prompt,
           timing: sql<Record<string, unknown>>`${JSON.stringify(resolved)}::jsonb`,
           missed: config.missed,
+          behavior: config.behavior ?? "non_overlapping",
           enabled,
           next_fire_at: next,
           available_at: enabled ? next : null,
@@ -316,8 +342,8 @@ export class SessionScheduleService {
     return this.options.database.transaction().execute(async (tx) => {
       await this.#root(tx, scope);
       const row = await tx
-        .selectFrom("session_schedules")
-        .select(["revision", "last_run_id"])
+        .selectFrom("session_schedules as p")
+        .select(["revision", this.#lastTurn().as("last_run_id")])
         .where("tenant_id", "=", scope.tenantId)
         .where("session_id", "=", scope.sessionId)
         .where("id", "=", id)
@@ -510,17 +536,42 @@ export class SessionScheduleService {
       const timing = validateScheduleTiming(plan.timing as ScheduleTiming);
       const planned = latestScheduleTime(timing, plan.next_fire_at, now);
       const next = timing.kind === "once" ? null : nextScheduleTime(timing, now);
-      const previous = plan.last_run_id
-        ? await tx
-            .selectFrom("runs")
-            .select(["state", "recovery_requested_at", "output_seal_id", "output_sealed_at"])
-            .where("id", "=", plan.last_run_id)
-            .executeTakeFirst()
-        : undefined;
+      let overlap = false;
+      if (this.options.mailbox && plan.last_input_id) {
+        const port = this.options.mailbox;
+        const previous = (
+          await sql<{
+            mail: string;
+            state: string | null;
+            recovery_requested_at: Date | null;
+            output_seal_id: string | null;
+            output_sealed_at: Date | null;
+          }>`select m.state as mail,r.state,r.recovery_requested_at,r.output_seal_id,r.output_sealed_at
+           from ${sql.table(port.table)} m left join runs r on r.id=m.turn_id and r.tenant_id=m.tenant_id
+           where m.tenant_id=${scope.tenantId}::uuid and m.session_id=${scope.sessionId}::uuid and m.id=${plan.last_input_id}::uuid`.execute(
+            tx,
+          )
+        ).rows[0];
+        overlap =
+          !!previous &&
+          (["pending", "sending", "held"].includes(previous.mail) ||
+            (previous.mail === "placed" &&
+              plan.behavior === "non_overlapping" &&
+              previous.state !== null &&
+              busyRun({ ...previous, state: previous.state })));
+      } else if (plan.last_run_id) {
+        const previous = await tx
+          .selectFrom("runs")
+          .select(["state", "recovery_requested_at", "output_seal_id", "output_sealed_at"])
+          .where("tenant_id", "=", scope.tenantId)
+          .where("id", "=", plan.last_run_id)
+          .executeTakeFirst();
+        overlap = !!previous && busyRun(previous);
+      }
       const skipped =
-        (previous && busyRun(previous)) ||
-        (plan.missed === "skip" && now.valueOf() - planned.valueOf() > MISFIRE_GRACE_MS);
-      let lastRunId = plan.last_run_id;
+        overlap || (plan.missed === "skip" && now.valueOf() - planned.valueOf() > MISFIRE_GRACE_MS);
+      let lastRunId = plan.last_run_id,
+        lastInputId = plan.last_input_id;
       if (!skipped) {
         const origin: ScheduledOrigin = {
           kind: "schedule",
@@ -531,8 +582,16 @@ export class SessionScheduleService {
           timezone: timing.kind === "cron" ? timing.timezone : "UTC",
         };
         const key = `schedule:${plan.id}:${plan.revision}:${origin.scheduledAt}`;
-        if (this.options.admitScheduledTurn) {
-          lastRunId = await this.options.admitScheduledTurn(tx, scope, plan.prompt, origin, key);
+        if (this.options.mailbox) {
+          lastInputId = await this.options.mailbox.deliver(
+            tx,
+            scope,
+            plan.prompt,
+            origin,
+            key,
+            plan.behavior,
+          );
+          lastRunId = null;
         } else {
           const store = new ControlPlaneStore({
             database: db,
@@ -559,6 +618,7 @@ export class SessionScheduleService {
           next_fire_at: next,
           available_at: next,
           last_run_id: lastRunId,
+          last_input_id: lastInputId,
           ...(skipped ? { last_skipped_at: planned } : {}),
           error_code: null,
           error_message: null,

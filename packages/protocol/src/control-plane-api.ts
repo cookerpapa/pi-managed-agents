@@ -990,7 +990,9 @@ export const ConversationTreeEntryResourceSchema = Type.Object(
     parentEntryId: Type.Union([PiEntryIdSchema, Type.Null()]),
     turnId: UuidSchema,
     role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
-    source: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("agent")])),
+    source: Type.Optional(
+      Type.Union([Type.Literal("user"), Type.Literal("agent"), Type.Literal("schedule")]),
+    ),
     text: Type.String({ maxLength: MAX_AGENT_INPUT_CHARACTERS }),
     finalAssistant: Type.Boolean(),
     createdAt: UtcTimestampSchema,

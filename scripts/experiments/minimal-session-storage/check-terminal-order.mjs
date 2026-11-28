@@ -77,9 +77,12 @@ export async function checkTerminalOrder({
       async () =>
         (
           await pool.query(
-            `select t.state,t.output_seal_offset,l.writer_seal_offset,t.native_work_handoff is null as retired,
+            `select t.state,t.output_seal_offset,l.writer_seal_offset,m.content::jsonb->>'outcome' as seal_outcome,m.source_offset as history_offset,
+        (select count(*)::int from pma_segments.messages b where b.run_id=t.id and b.sealed_writer_id=l.lease_id) as seals,
         l.tool_bindings_closed_at is not null as revoked,l.writer_failed_at is not null as expired,e.type
         from pma_segments.turns t join public.session_leases l on l.lease_id=$2
+        join pma_segments.messages m on m.run_id=t.id and m.sealed_writer_id=l.lease_id and m.role='pma.writer-seal'
+          and m.source_topic=$3 and m.source_partition=$4 and m.commit_seq is null and m.entry_id is null
         join pma_segments.session_terminal_events e on e.event_id=t.output_seal_id
         join pma_segments.accepted_fact_projection_offsets p on p.topic=$3 and p.partition=$4 and p.next_offset>$5
         where t.id=$1 and l.released_at is not null`,
@@ -92,7 +95,9 @@ export async function checkTerminalOrder({
       state: stop ? "cancelled" : "completed",
       output_seal_offset: String(done.offset),
       writer_seal_offset: String(done.offset),
-      retired: true,
+      seals: 1,
+      seal_outcome: stop ? "cancelled" : "completed",
+      history_offset: String(done.offset),
       revoked: true,
       expired: true,
       type: stop ? "turn.cancelled" : "turn.completed",

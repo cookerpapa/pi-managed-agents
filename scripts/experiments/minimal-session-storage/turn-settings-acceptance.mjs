@@ -119,8 +119,11 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       turns: "r",
     });
     await api.updateSessionModel(s, pickA);
-    const initial = await submit("start A", "turn:" + randomUUID()),
-      t17 = initial.turnId;
+    const initial = await submit("start A", "turn:" + randomUUID());
+    assert.equal(initial.turnId, null);
+    const old = await newWorker();
+    const owner = (await old.ask({ op: "claimed" })).scope;
+    const t17 = owner.turnId;
     const active = await read(t17);
     assert.equal(active.m.modelId, pickA.modelId);
     assert(active.m.runtime.catalogRevision);
@@ -136,8 +139,6 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       ),
       (e) => e.status === 409,
     );
-    const old = await newWorker();
-    const owner = (await old.ask({ op: "claimed" })).scope;
     const started = await old.ask({ op: "execute", hold: true });
     assert.equal(started.modelId, pickA.modelId);
     assert.equal(started.cwd, active.g.cwd);
@@ -225,8 +226,9 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       await pool.query("select desired_workspace from sessions where id=$1", [branch])
     ).rows[0].desired_workspace;
     assert.deepEqual(branchWorkspace, active.g);
-    const next = await submit("continue on B", "turn:" + randomUUID()),
-      t18 = next.turnId;
+    await submit("continue on B", "turn:" + randomUUID());
+    await replacement.ask({ op: "release" });
+    const t18 = (await replacement.ask({ op: "claimed" })).scope.turnId;
     assert.notEqual(t17, t18);
     assert(
       (await api.rebindConversationWorkspace(s, second.workspaceId, key, "/home/user/server"))
@@ -241,8 +243,6 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(nextTurn.g.computeSessionId, machineId);
     assert.equal(nextTurn.g.cwd, "/home/user/server");
     assert.deepEqual((await read(t17)).g, active.g);
-    await replacement.ask({ op: "release" });
-    assert.equal((await replacement.ask({ op: "claimed" })).scope.turnId, t18);
     const answer = await replacement.ask({ op: "execute" });
     assert.equal(answer.modelId, pickB.modelId);
     assert.equal(answer.cwd, "/home/user/server");
@@ -265,9 +265,9 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     // Late mail already accepted into a closing Turn becomes an independently
     // scheduled successor using the Session's latest selection.
     await replacement.ask({ op: "release" });
-    const t19 = (await submit("last boundary", "turn:" + randomUUID())).turnId;
+    await submit("last boundary", "turn:" + randomUUID());
     const held = (await replacement.ask({ op: "claimed" })).scope;
-    assert.equal(held.turnId, t19);
+    const t19 = held.turnId;
     await api.updateSessionModel(s, pickA);
     const child = await rt.store.delegate(
       t,
@@ -280,6 +280,8 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       { run: t19, writer: held.writerId },
       { tools: ["read"] },
     );
+    const other = await newWorker();
+    assert.equal((await other.ask({ op: "claimed" })).scope.sessionId, child);
     const childSettings = (
       await pool.query(
         "select model_snapshot m,workspace_grant g from turns where session_id=(select flow_id from sessions where id=$1)",
@@ -289,8 +291,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(childSettings.m.modelId, pickB.modelId);
     assert.deepEqual(childSettings.g.tools, ["read"]);
     assert.equal(childSettings.g.computeSessionId, machineId);
-    const other = await newWorker();
-    assert.equal((await other.ask({ op: "claimed" })).scope.sessionId, child);
+
     const childAnswer = await other.ask({ op: "execute" });
     assert.equal(childAnswer.modelId, pickB.modelId);
     await where(childAnswer.turnId, "completed");
@@ -309,22 +310,24 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     const closed = await replacement.ask({ op: "finish-turn" });
     assert.equal(closed.modelId, pickB.modelId);
     await where(t19, "completed");
+    await replacement.ask({ op: "release" });
+    const receiving = (await replacement.ask({ op: "claimed" })).scope;
     const carried = (
       await pool.query("select turn_id from user_or_agent_messages where id=$1", [follow.inputId])
     ).rows[0].turn_id;
+    assert.equal(carried, receiving.turnId);
     assert.notEqual(carried, t19);
     assert.equal((await read(carried)).m.modelId, pickA.modelId);
     assert.deepEqual((await read(carried)).g, nextTurn.g);
-    await replacement.ask({ op: "release" });
-    assert.equal((await replacement.ask({ op: "claimed" })).scope.turnId, carried);
+
     const carriedAnswer = await replacement.ask({ op: "execute" });
     assert.equal(carriedAnswer.modelId, pickA.modelId);
     assert.equal(carriedAnswer.historyLoad.path, "warm");
     assert.equal(carriedAnswer.historyLoad.pgEntryBytes, 0);
     await where(carried, "completed");
     await replacement.ask({ op: "release" });
-    const interrupted = (await submit("hold for Stop", "turn:" + randomUUID())).turnId;
-    assert.equal((await replacement.ask({ op: "claimed" })).scope.turnId, interrupted);
+    await submit("hold for Stop", "turn:" + randomUUID());
+    const interrupted = (await replacement.ask({ op: "claimed" })).scope.turnId;
     await replacement.ask({ op: "execute", hold: true, abortable: true });
     const queued = await rt.inputs.admit({
       tenant: t,
@@ -348,8 +351,8 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       "held",
     );
     await replacement.ask({ op: "release" });
-    const continued = (await submit("continue payment tests", "turn:" + randomUUID())).turnId;
-    assert.equal((await replacement.ask({ op: "claimed" })).scope.turnId, continued);
+    await submit("continue payment tests", "turn:" + randomUUID());
+    const continued = (await replacement.ask({ op: "claimed" })).scope.turnId;
     const done = await replacement.ask({ op: "execute", captureInputs: true });
     const inputs = done.history.filter(
       (m) => m.includes("two payment tests failed") || m === "continue payment tests",

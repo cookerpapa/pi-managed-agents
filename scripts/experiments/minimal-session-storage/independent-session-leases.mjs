@@ -1,3 +1,4 @@
+import { lockMailboxHeads, openMailboxTurns } from "./mailbox-claims.mjs";
 import { installPhysicalTurnProjection } from "./ready-projection-sql.mjs";
 // Ownership adapter for the #52 segmented Run queue. Public Worker identities,
 // renewable leases and the on-disk epoch are the same ones the serving coordinator uses.
@@ -28,10 +29,25 @@ export async function installIndependentSessionLeases(db) {
     "turn-snapshots.sql",
   ])
     await db.query(await readFile(new URL(file, import.meta.url), "utf8"));
-  await installPhysicalTurnProjection(db);
+  await installWriterHistory(db);
+  await installCatalogHistory(db);
   await db.query(await readFile(new URL("session-inputs.sql", import.meta.url), "utf8"));
   await createUnsettledTurnIndex(db);
   await installTurnQueue(db);
+  await installMailboxClaims(db);
+}
+
+export async function installWriterHistory(db) {
+  await db.query(await readFile(new URL("writer-seals.sql", import.meta.url), "utf8"));
+}
+
+export async function installCatalogHistory(db) {
+  await db.query(await readFile(new URL("catalog-history.sql", import.meta.url), "utf8"));
+  await installPhysicalTurnProjection(db);
+}
+
+export async function installMailboxClaims(db) {
+  await db.query(await readFile(new URL("mailbox-claims.sql", import.meta.url), "utf8"));
 }
 
 export async function installTurnQueue(db) {
@@ -83,7 +99,7 @@ export class SegmentWorker {
     try {
       const jobs = await this.db.transaction().execute(async (tx) => {
         await sql`set local synchronous_commit=on`.execute(tx);
-        const selectJobs = (count, target, skip) => {
+        const selectJobs = (count, target, skip, ids) => {
           let eligible = sql`r.ready_at<=statement_timestamp()`;
           if (target) {
             const [tenant, session, turn, , flow] = target;
@@ -97,18 +113,23 @@ export class SegmentWorker {
           (select prev.workspace_grant from turns prev where prev.tenant_id=r.tenant_id and prev.session_id=r.session_id and prev.mailbox_position=r.mailbox_position-1) previous_workspace,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id limit 1),false) as has_inputs
           from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id
-          where ${eligible} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.lease_id is null and r.output_seal_id is null
+          where ${eligible} ${ids ? sql`and r.id=any(${ids}::uuid[])` : sql``} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.lease_id is null and r.output_seal_id is null
             and not exists(select from session_leases l where l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.released_at is null)
             and not exists(select from turns p where p.tenant_id=r.tenant_id and p.session_id=r.session_id and p.mailbox_position<r.mailbox_position and
               (p.state not in ('completed','failed','timed_out','cancelled') or (p.output_seal_id is not null and p.output_sealed_at is null)))
           order by r.ready_at,r.id limit ${count} for update of r,s skip locked`.execute(tx);
         };
         const candidates = hint ? (await selectJobs(1, hint)).rows : [];
-        if (candidates.length < reserved)
-          candidates.push(
-            ...(await selectJobs(reserved - candidates.length, undefined, candidates[0]?.id)).rows,
-          );
-        if (!candidates.length) return [];
+        const heads = hint && !candidates.length ? await lockMailboxHeads(tx, 1, hint) : [];
+        const preferredHead = heads[0];
+        let free = reserved - candidates.length - heads.length;
+        if (free > 0) {
+          candidates.push(...(await selectJobs(free, undefined, candidates[0]?.id)).rows);
+          free = reserved - candidates.length - heads.length;
+        }
+        if (free > 0)
+          heads.push(...(await lockMailboxHeads(tx, free, undefined, preferredHead?.id)));
+        if (!candidates.length && !heads.length) return [];
         const worker = await tx
           .selectFrom("workers")
           .select(["state", "boot_id", "supervisor_id", "max_concurrent_sessions"])
@@ -129,7 +150,15 @@ export class SegmentWorker {
           await sql`select count(*)::int used from session_leases where worker_id=${this.workerId}::uuid and released_at is null`.execute(
             tx,
           );
-        const selected = candidates.slice(0, Math.max(0, this.capacity - used));
+        const available = Math.max(0, this.capacity - used);
+        const selected = candidates.slice(0, Math.max(0, available - (preferredHead ? 1 : 0)));
+        const newIds = await openMailboxTurns(tx, heads.slice(0, available - selected.length));
+        if (newIds.length) {
+          const opened = (await selectJobs(newIds.length, undefined, undefined, newIds)).rows;
+          if (opened.length !== newIds.length)
+            throw Error("New mailbox Turn lost claim eligibility");
+          selected.push(...opened);
+        }
         if (!selected.length) return [];
         const leases = await this.#coordinator.grantPhysicalSessionBatch(
           tx,
@@ -452,6 +481,7 @@ export class SegmentLeaseProjection {
       // the writer itself is ordered by this partition's first valid boundary.
       if (!r || (recover && (r.output_seal_id !== fact.factId || !r.writer_failed_at)))
         return false;
+      let outcome = "worker_lost";
       if (recover) {
         await settleNative(tx, r);
         if (
@@ -496,6 +526,7 @@ export class SegmentLeaseProjection {
           "turn.cancelled": "cancelled",
         }[terminal.type];
         if (!state) throw Error("Invalid terminal outcome");
+        outcome = state;
         await sql`update turns set state=${state},settled_at=clock_timestamp(),output_seal_id=${fact.factId}::uuid,
           output_sealed_at=clock_timestamp(),output_seal_offset=${String(offset)}::bigint,recovery_requested_at=null,seal_offer_after=null where id=${s.runId}::uuid`.execute(
           tx,
@@ -508,6 +539,18 @@ export class SegmentLeaseProjection {
           if (!rows.length) throw Error("Terminal native state is not projected");
         }
       }
+      const seal = {
+        sealId: fact.factId,
+        sessionId: s.sessionId,
+        fencingToken: s.fencingToken,
+        outcome,
+        ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
+        occurredAt: fact.occurredAt,
+      };
+      await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,
+        source_topic,source_partition,source_offset)
+        values(${s.tenantId}::uuid,${r.flow_id}::uuid,${s.runId}::uuid,'pma.writer-seal',
+          ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint)`.execute(tx);
       return true;
     });
   }

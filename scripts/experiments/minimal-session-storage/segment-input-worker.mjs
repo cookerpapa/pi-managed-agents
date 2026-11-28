@@ -28,6 +28,8 @@ export function connectSessionInputs({
   job.stopSignal?.addEventListener("abort", abort, { once: true });
   async function content(m, signal) {
     const value = await prepare(m.body, m.uploads, signal);
+    if (m.source === "schedule" && m.scheduled_origin && typeof value === "string")
+      return "[Scheduled: " + m.scheduled_origin.name + "]\n" + value;
     return m.source === "agent" &&
       m.mode !== "input" &&
       m.sender_id !== m.session_id &&

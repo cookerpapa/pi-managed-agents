@@ -41,9 +41,19 @@ export const ScheduleTimingInputSchema = Type.Union([
 ]);
 export type ScheduleTimingInput = Static<typeof ScheduleTimingInputSchema>;
 
+const behavior = Type.Union([Type.Literal("steer"), Type.Literal("non_overlapping")], {
+  description:
+    "steer: send again after adoption; non_overlapping: follow up and wait for the receiving Turn to finish",
+});
 const missed = Type.Union([Type.Literal("latest"), Type.Literal("skip")]);
 export const CreateScheduleSchema = Type.Object(
-  { name, prompt, timing: ScheduleTimingInputSchema, missed: Type.Optional(missed) },
+  {
+    name,
+    prompt,
+    timing: ScheduleTimingInputSchema,
+    missed: Type.Optional(missed),
+    behavior: Type.Optional(behavior),
+  },
   { additionalProperties: false },
 );
 export type CreateSchedule = Static<typeof CreateScheduleSchema>;
@@ -56,6 +66,7 @@ const updateProperties = {
       prompt: Type.Optional(prompt),
       timing: Type.Optional(ScheduleTimingInputSchema),
       missed: Type.Optional(missed),
+      behavior: Type.Optional(behavior),
     },
     { additionalProperties: false, minProperties: 1 },
   ),
@@ -83,6 +94,8 @@ export const SessionScheduleSchema = Type.Object(
     prompt,
     timing: ScheduleTimingSchema,
     missed,
+    behavior: Type.Optional(behavior),
+    lastInputId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
     revision,
     state: Type.Union([
       Type.Literal("scheduled"),
@@ -163,6 +176,7 @@ export const ScheduleToolParametersSchema = Type.Object(
     prompt: Type.Optional(prompt),
     timing: Type.Optional(ScheduleTimingInputSchema),
     missed: Type.Optional(missed),
+    behavior: Type.Optional(behavior),
     id: Type.Optional(UuidSchema),
     revision: Type.Optional(revision),
     patch: Type.Optional(updateProperties.patch),

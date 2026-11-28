@@ -53,6 +53,7 @@ export const QueuedInputResourceSchema = Type.Object(
     mailboxPosition: PositiveSafeIntegerSchema,
     /** Absolute Run ordering; only present for unclaimed initial messages. */
     initialTurnId: Type.Optional(UuidSchema),
+    pendingOpener: Type.Optional(Type.Literal(true)),
     runMailboxPosition: Type.Optional(PositiveSafeIntegerSchema),
     acceptedAt: UtcTimestampSchema,
     status: Type.Union([

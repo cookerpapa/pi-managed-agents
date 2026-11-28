@@ -15,7 +15,7 @@ export async function placedInputNavigation(
   const { rows } = await sql<{
     entry_id: string;
     turn_id: string;
-    source: "user" | "agent";
+    source: "user" | "agent" | "schedule";
     preview: string;
     created_at: Date;
   }>`

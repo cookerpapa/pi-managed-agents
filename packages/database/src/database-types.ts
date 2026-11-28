@@ -1056,6 +1056,8 @@ export interface SessionScheduleTable {
   revision: GeneratedInt8;
   next_fire_at: NullableTimestamp;
   available_at: NullableTimestamp;
+  behavior: Generated<"steer" | "non_overlapping">;
+  last_input_id: GeneratedNullable<string>;
   last_run_id: GeneratedNullable<string>;
   last_skipped_at: NullableTimestamp;
   error_code: GeneratedNullable<string>;

@@ -167,12 +167,14 @@ export async function startIndependentWorker() {
       const opened = await openSegmentNative(store, job, config.topic, async (commit) => {
         const display = presentation.prepare(commit);
         const effects = runtime?.preparePublication(commit);
+        const selection = tools?.selectionChange();
         await emit({
           kind: "durable_commit",
           factId: randomUUID(),
           occurredAt: new Date().toISOString(),
           commit,
           origins: [],
+          ...(selection ? { catalogSelection: selection.selection } : {}),
           tools: await segmentControlReferences(commit, effects, scope, {
             mailbox,
             replyTopic: mailbox.topic,
@@ -180,6 +182,7 @@ export async function startIndependentWorker() {
           cancellations: [],
           display: display.display,
         });
+        selection?.confirmed();
         effects?.confirmed();
         display.confirmed();
         sequence = commit.seq;

@@ -22,6 +22,7 @@ import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { testPostgres } from "./lib/test-postgres.mjs";
 import { distribution } from "./lib/runtime-load-scheduler.mjs";
 import { createUnsettledTurnIndex } from "./experiments/minimal-session-storage/independent-session-leases.mjs";
+import { checkScheduleBehavior } from "./experiments/minimal-session-storage/check-schedule-behavior.mjs";
 import { checkTerminalOrder } from "./experiments/minimal-session-storage/check-terminal-order.mjs";
 import { defaultSessionClaimBatch } from "./experiments/minimal-session-storage/segment-wake.mjs";
 import {
@@ -244,7 +245,7 @@ try {
         ).rows[0].retired,
         null,
       );
-      assert.equal((await c.query("select version from installation")).rows[0].version, 3);
+      assert.equal((await c.query("select version from installation")).rows[0].version, 6);
       assert.deepEqual(
         (
           await c.query(
@@ -352,16 +353,40 @@ try {
       async () =>
         (await connections.read(actor, id)).tools.find((t) => t.name === "echo")?.platformName,
     );
-    external = { name, remote };
+    external = { name, remote, connections, actor, id };
   }
   const executorPort = await port();
   const commandRole = role(
     "subagents",
     "subagents",
-    { ...mgEnv, PORT: executorPort },
+    { ...mgEnv, PORT: executorPort, PI_CLOUD_COMMAND_RELEASE_ID: tag },
     mount(management, "management"),
   );
   await until("Subagent executor ready", () => health(executorPort), 45000);
+  const headers = {
+    authorization: "Bearer " + (await readFile(management, "utf8")).trim(),
+    "content-type": "application/json",
+  };
+  async function selectCommands(p) {
+    const manifest = await (await fetch(url(p) + "/internal/v1/subagents/manifest")).json();
+    const host = await (
+      await fetch(url(toolPort) + "/internal/v1/tools/manifest", { headers })
+    ).json();
+    const response = await fetch(url(toolPort) + "/internal/v1/tools/activate", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        expectedGeneration: host.selected.generation,
+        revision: host.catalog.revision,
+        releaseId: host.releaseId,
+        sessionCommands: { endpoint: url(p), releaseId: manifest.releaseId },
+      }),
+    });
+    const selected = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(selected));
+    return { generation: selected.generation, releaseId: manifest.releaseId };
+  }
+  const initialCommands = await selectCommands(executorPort);
   const launchProjector = (name, httpPort, schedulerPort) =>
     role(
       name,
@@ -613,7 +638,127 @@ try {
     await until("Worker ready", () => health(hostPorts[i]), 45000);
     return label;
   };
-  if (load && process.argv.includes("--terminal-order")) {
+  async function claimedInput(win, prompt, key) {
+    const receipt = await api.acceptTurn(win, prompt, key);
+    assert.equal(receipt.kind, "input");
+    const turnId = await until(
+      "input assigned to a Turn",
+      async () =>
+        (
+          await pool.query(
+            "select turn_id from pma_segments.user_or_agent_messages where tenant_id=$1 and session_id=$2 and id=$3",
+            [identity.tenantId, win, receipt.inputId],
+          )
+        ).rows[0]?.turn_id,
+      30000,
+    );
+    return { ...receipt, turnId };
+  }
+  if (load && process.argv.includes("--mcp-selection")) {
+    const first = await startWorker(0);
+    const to = await httpMcpFixture();
+    clean.push(() => to.close());
+    const submitted = await claimedInput(
+      session,
+      fake.prompt("mcp_selection", {
+        kind: "mcp",
+        rounds: 1,
+        toolName: external.name,
+        firstByteMs: 4000,
+      }),
+      "turn:" + randomUUID(),
+    );
+    await until("sampling with the original MCP connection", () => fake.metrics().inflight > 0);
+    docker(["kill", first]);
+    const { connection: previous } = await external.connections.read(external.actor, external.id);
+    await external.connections.save(external.actor, external.id, {
+      expectedRevision: previous.revision,
+      name: previous.name,
+      endpoint: to.url,
+      visibility: "personal",
+      enabled: true,
+      allowedTools: null,
+      credential: { kind: "bearer", token: "fixture-token" },
+    });
+    await until("revised MCP endpoint published", async () => {
+      const {
+        rows: [r],
+      } = await pool.query(
+        `select p.generation from tool_catalog_publication p join mcp_connections c on p.scope='mcp:'||c.id::text
+        where c.id=$1 and c.checked_revision=c.revision and c.status='ready' and p.mcp->>'revision'=c.revision::text and p.published_generation=p.generation and (p.mcp->>'enabled')::boolean`,
+        [external.id],
+      );
+      return r;
+    });
+    await startWorker(1);
+    await until(
+      "replacement settled interrupted tool request",
+      async () =>
+        (
+          await pool.query(
+            `select id from pma_segments.turns where id=$1 and state in ('completed','failed','cancelled')`,
+            [submitted.turnId],
+          )
+        ).rowCount,
+      65000,
+    );
+    console.log(
+      JSON.stringify({
+        event: "session.mcp.selection",
+        oldCalls: external.remote.state.calls,
+        newCalls: to.state.calls,
+      }),
+    );
+    // A had no tool intent. B issues a fresh model request with the updated catalog.
+    assert.deepEqual(external.remote.state.calls, []);
+    assert.deepEqual(to.state.calls, ["echo"]);
+    assert.equal((await pool.query(`select from pma_segments.messages where run_id=$1 and role='toolResult'`, [submitted.turnId])).rowCount,1);
+  } else if (load && process.argv.includes("--command-releases")) {
+    const { checkCommandReleases } =
+      await import("./experiments/minimal-session-storage/check-command-releases.mjs");
+    const second = await port();
+    role(
+      "commands-v2",
+      "subagents",
+      { ...mgEnv, PORT: second, PI_CLOUD_COMMAND_RELEASE_ID: tag + "-v2" },
+      mount(management, "management"),
+    );
+    await until("V2 command executor ready", () => health(second), 45000);
+    await checkCommandReleases({
+      api,
+      pool,
+      topic,
+      brokers: kafka.brokers,
+      partitions,
+      session,
+      fake,
+      until,
+      startWorker,
+      kill: (name) => docker(["kill", name]),
+      initial: initialCommands,
+      project,
+      headers,
+      executor: url(executorPort),
+      host: url(toolPort),
+      activate: () => selectCommands(second),
+    });
+  } else if (load && process.argv.includes("--schedule-behaviors")) {
+    const readUrl = new URL(pgFix.url);
+    readUrl.searchParams.set("options", "-c search_path=pma_session_reads,pma_segments,public");
+    const scheduleReads = createDatabase({ connectionString: readUrl.href });
+    clean.push(() => scheduleReads.destroy());
+    await checkScheduleBehavior({
+      api,
+      db: scheduleReads,
+      pool,
+      project,
+      identity,
+      fake,
+      startWorker,
+      until,
+      tool: external.name,
+    });
+  } else if (load && process.argv.includes("--terminal-order")) {
     assert(!mixed && !profileClaims);
     await checkTerminalOrder({
       api,
@@ -768,7 +913,8 @@ try {
     const initialCpu = await pgCpu();
     let cursor = 0;
     const begin = performance.now(),
-      ids = [];
+      windows = [];
+    let ids = [];
     const lagSamples = [],
       launchDelays = [],
       admissionAckSamples = [];
@@ -801,7 +947,11 @@ try {
         const lag = await measureLag();
         peakSampledRawLag = Math.max(peakSampledRawLag, lag);
         if (rate)
-          lagSamples.push({ ms: Math.round(performance.now() - begin), admitted: ids.length, lag });
+          lagSamples.push({
+            ms: Math.round(performance.now() - begin),
+            admitted: windows.length,
+            lag,
+          });
       } catch (e) {
         sampleError = e;
       } finally {
@@ -826,7 +976,9 @@ try {
           const sentAt = performance.now();
           const a = await api.acceptTurn(sessions[i].sessionId, prompt, key);
           admissionAckSamples.push(performance.now() - sentAt);
-          ids.push(a.turnId);
+          assert.equal(a.kind, "input");
+          assert(a.inputId);
+          windows.push(sessions[i].sessionId);
         }
       }),
     );
@@ -839,8 +991,8 @@ try {
         async () =>
           (
             await pool.query(
-              "select count(*)::int n from pma_segments.turns where id=any($1::uuid[]) and output_sealed_at is not null",
-              [ids],
+              "select count(*)::int n from pma_segments.turns where tenant_id=$2 and session_id=any($1::uuid[]) and output_sealed_at is not null",
+              [windows, identity.tenantId],
             )
           ).rows[0].n === count,
         300000,
@@ -849,8 +1001,8 @@ try {
       clearInterval(timer);
       const states = await pool.query(
         `select state,(native_work_handoff is not null) as recovering,count(*)::int as turns
-        from pma_segments.turns where id=any($1::uuid[]) group by 1,2 order by 1,2`,
-        [ids],
+        from pma_segments.turns where tenant_id=$2 and session_id=any($1::uuid[]) group by 1,2 order by 1,2`,
+        [windows, identity.tenantId],
       );
       console.error(
         JSON.stringify({
@@ -865,6 +1017,13 @@ try {
     const allSealedObservationMs = Date.now(),
       elapsedMs = performance.now() - begin;
     clearInterval(timer);
+    ids = (
+      await pool.query(
+        "select id from pma_segments.turns where tenant_id=$1 and session_id=any($2::uuid[])",
+        [identity.tenantId, windows],
+      )
+    ).rows.map((r) => r.id);
+    assert.equal(ids.length, count, "Every measured Session opens exactly one Turn");
     const finalCpu = await pgCpu();
     const {
       rows: [wal],
@@ -877,10 +1036,10 @@ try {
       rows: [timing],
     } = await pool.query(
       `select count(*) filter(where t.state='completed')::int completed,
-     percentile_cont(0.95) within group(order by extract(epoch from t.started_at-t.created_at)*1000) queue_to_grant_p95_ms,
+     percentile_cont(0.95) within group(order by extract(epoch from t.started_at-coalesce(opener.accepted_at,t.created_at))*1000) queue_to_grant_p95_ms,
      percentile_cont(0.95) within group(order by extract(epoch from e.occurred_at-t.started_at)*1000) grant_to_terminal_p95_ms,
      percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-e.occurred_at)*1000) terminal_projection_p99_ms
-     from pma_segments.turns t join pma_segments.session_terminal_events e on e.run_id=t.id where t.id=any($1::uuid[])`,
+     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key join pma_segments.session_terminal_events e on e.run_id=t.id where t.id=any($1::uuid[])`,
       [ids],
     );
     // Reconstruct the stages from recorded clocks after the load. No extra
@@ -889,7 +1048,7 @@ try {
       ? (
           await pool.query(
             `with times as materialized (
-      select t.created_at,t.started_at,e.occurred_at,t.settled_at from pma_segments.turns t
+      select coalesce(opener.accepted_at,t.created_at) as created_at,t.started_at,e.occurred_at,t.settled_at from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key
       join pma_segments.session_terminal_events e on e.run_id=t.id where t.id=any($1::uuid[])
     ), boundaries as (select q,(select min(created_at) from times)+q*($2::float8/$3)*interval '1 second' as at
       from unnest(array[0.25,0.50,0.75,1.0]::float8[]) q)
@@ -1093,7 +1252,7 @@ try {
       }
     }
     await checkServingTurnReferences({ api, apiUrl, identity, project, pool, db, fake, until });
-    const call = await api.acceptTurn(
+    const call = await claimedInput(
       session,
       fake.prompt("remote_echo", { kind: "mcp", rounds: 1, toolName: external.name }),
       "turn:" + randomUUID(),
@@ -1125,7 +1284,7 @@ try {
       tool: external.name,
     });
     if (capacity >= 2) {
-      const delegated = await api.acceptTurn(
+      const delegated = await claimedInput(
         session,
         fake.prompt("delegation", { kind: "children", children: 1 }),
         "turn:" + randomUUID(),
@@ -1188,7 +1347,7 @@ try {
       const fresh = (
         await api.createSession(project.projectId, project.workspaceId, "Stop a child", "elastic")
       ).sessionId;
-      const parent = await api.acceptTurn(
+      const parent = await claimedInput(
         fresh,
         fake.prompt("child_stop", { kind: "children", children: 1, firstByteMs: 1500 }),
         "turn:" + randomUUID(),
@@ -1219,7 +1378,7 @@ try {
         30000,
       );
     }
-    const held = await api.acceptTurn(
+    const held = await claimedInput(
       session,
       fake.prompt("stop_test", { firstByteMs: 30000 }),
       "turn:" + randomUUID(),

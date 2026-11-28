@@ -18,6 +18,9 @@ import {
 import {
   createUnsettledTurnIndex,
   installIndependentSessionLeases,
+  installMailboxClaims,
+  installWriterHistory,
+  installCatalogHistory,
   installTurnQueue,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installWorkspaceRoutes } from "../../experiments/minimal-session-storage/workspace-route-spans.mjs";
@@ -37,7 +40,7 @@ export async function migrate(config) {
         rows: [row],
       } = await c.query("select * from pma_segments.installation");
       if (
-        ![1, 2, 3].includes(row?.version) ||
+        ![1, 2, 3, 4, 5, 6].includes(row?.version) ||
         row.topic !== config.topic ||
         row.partitions !== config.partitions
       )
@@ -94,16 +97,76 @@ export async function migrate(config) {
         await c.query("update installation set version=2");
         await c.query("commit");
       }
-      if (row.version !== 3) {
+      if (row.version < 3) {
         await c.query("begin");
         await c.query(await turnReferences());
         await c.query("update pma_segments.installation set version=3");
         await c.query("commit");
       }
-      if (!(await c.query("select to_regclass('pma_segments.session_history_edits') as edits")).rows[0].edits) {
+      if (row.version < 4) {
+        // The public schedule header retains the last stable input identity.
+        const publicDb = createDatabase({ connectionString: config.url });
+        try {
+          await runMigrations(publicDb, "up");
+        } finally {
+          await publicDb.destroy();
+        }
         await c.query("begin");
         await c.query("set local synchronous_commit=on");
+        await c.query(
+          "lock table turns,sessions,user_or_agent_messages,public.session_leases,public.supervisor_connections in share row exclusive mode",
+        );
+        if (
+          (await c.query("select from public.session_leases where released_at is null limit 1"))
+            .rowCount ||
+          (
+            await c.query(
+              "select from public.supervisor_connections where state='active' and expires_at>clock_timestamp() limit 1",
+            )
+          ).rowCount
+        )
+          throw Error("Drain writers before switching mailbox admission");
+        await installMailboxClaims(c);
+        await c.query("update installation set version=4");
+        await c.query("commit");
+      }
+      if (row.version < 6) {
+        const metadata = createDatabase({ connectionString: config.url });
+        try {
+          await runMigrations(metadata, "up");
+        } finally {
+          await metadata.destroy();
+        }
+        await c.query("begin");
+        await c.query("set local synchronous_commit=on");
+        await c.query(
+          "lock table turns,sessions,public.session_leases,public.supervisor_connections in share row exclusive mode",
+        );
+        if (
+          (
+            await c.query(`select from public.session_leases where released_at is null
+          union all select from public.supervisor_connections where state='active' and expires_at>clock_timestamp() limit 1`)
+          ).rowCount
+        )
+          throw Error("Drain writers before switching ordered history");
+        if (
+          (
+            await c.query(
+              `select from turns where started_at is not null and state in ('queued','running','cancel_requested') limit 1`,
+            )
+          ).rowCount
+        )
+          throw Error("Settle interrupted Turns before switching catalog recovery");
+        if (row.version < 5) await installWriterHistory(c);
+        await installCatalogHistory(c);
+        await c.query(
+          await readFile(
+            new URL("../../experiments/minimal-session-storage/fork-pin.sql", import.meta.url),
+            "utf8",
+          ),
+        );
         await installForkMaintenance(c);
+        await c.query("update installation set version=6");
         await c.query("commit");
       }
       // Both role revisions can read with either index. Install the replacement
@@ -162,7 +225,7 @@ export async function migrate(config) {
       "create table installation(singleton boolean primary key default true check(singleton),version int not null,topic text not null,partitions int not null)",
     );
     await c.query(await turnReferences());
-    await c.query("insert into installation(version,topic,partitions) values(3,$1,$2)", [
+    await c.query("insert into installation(version,topic,partitions) values(6,$1,$2)", [
       config.topic,
       config.partitions,
     ]);

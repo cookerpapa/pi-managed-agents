@@ -1,5 +1,21 @@
 # Scheduled Agent inputs
 
+## Independent Session candidate (#52, installation v4)
+
+The schedule tool accepts one optional `behavior` on create and in the update patch. The schedule editor exposes the same setting. The command executor records an occurrence and advances its plan in a single synchronous transaction. Each occurrence has a stable mailbox input ID. A Worker opens a Turn only when it claims an idle Session. A running Session accepts scheduled mail through the ordinary Pi boundaries.
+
+| Behavior | While the previous occurrence is still pending | Once Pi has recorded the previous input as placed |
+| --- | --- | --- |
+| `steer` | Skip this firing | The next due occurrence may deliver a new steer to the same running Turn |
+| `non_overlapping` (default) | Skip this firing | Wait for the receiving Turn to settle before another occurrence. Mail sent to an already running Session uses follow-up |
+
+For example, to check a queue each minute during an incident, call `schedule` with `{"action":"create","name":"Queue check","prompt":"Check the queue","timing":{"kind":"cron","expression":"* * * * *","timezone":"Asia/Shanghai"},"behavior":"steer"}`. Change the behavior to `non_overlapping` for a periodic report. Missed-deadline policy remains independent. Repeating an admission after an uncertain response uses the same occurrence identity.
+
+Only the opener grants the plan page a Stop action. A schedule that contributed a steer or follow-up to a human or another plan's Turn cannot stop that Turn. Deleting a plan prevents future triggers. Mail already delivered and the immutable opener of an active Turn survive plan deletion.
+
+## Currently deployed Run-based path
+
+
 Deployed under ADR-0281 as `schedules-08063299`, schema 202/tool catalog version 3.
 [Delivery evidence](reports/scheduled-inputs-delivery-20261026.md) records source,
 load, live acceptance and original-asset preservation.

@@ -275,6 +275,10 @@ export function infrastructureToolDefinitions(
     },
   ];
 }
+export function isSessionCommandTool(name: unknown): name is "subagent" | "send_message" {
+  return name === "subagent" || name === "send_message";
+}
+
 export function isControlToolName(value: unknown): value is ControlToolName {
   return [
     "send_message",

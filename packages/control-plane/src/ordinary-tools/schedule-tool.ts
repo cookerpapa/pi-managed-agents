@@ -15,6 +15,7 @@ const summary = (value: SessionSchedule | SessionScheduleSummary) => ({
   state: value.state,
   timing: value.timing,
   missed: value.missed,
+  ...(value.behavior ? { behavior: value.behavior, lastInputId: value.lastInputId } : {}),
   nextFireAt: value.nextFireAt,
   lastRun: value.lastRun,
   error: value.error,
@@ -27,7 +28,11 @@ export function createScheduleTool(service: SessionScheduleService): RegisteredC
       environment: { kind: "none" },
       availability: "root",
       description:
-        "Manage time-triggered tasks for this root conversation. create requires name, prompt (the instruction for each future turn), and timing: {kind:'once',at:ISO timestamp with offset} or {kind:'after',seconds:positive integer} or {kind:'cron',expression:five-field cron,timezone:IANA zone}. Use after for relative requests; the server computes its fixed deadline from PG time. Use Asia/Shanghai unless the user specifies another timezone. Default missed=latest admits the most recent overdue occurrence; missed=skip suppresses occurrences over 60 seconds late. list accepts a cursor and returns serverTime for date-relative planning; get requires id and returns a bounded prompt page (continue with nextPromptOffset). update requires id, current revision and patch; pause/resume/delete require id and revision from list/get. Paused intervals are not replayed. Tasks use normal Run admission and wait for this conversation to be idle; they do not steer active work. The same plan does not overlap itself. Deletion stops future triggers; already admitted Runs remain independently stoppable. No Workspace or phone is allocated by this Tool. Use the user's language for the name and stored prompt.",
+        "Manage time-triggered tasks for this root conversation. create requires name, prompt (the instruction for each future turn), and timing: {kind:'once',at:ISO timestamp with offset} or {kind:'after',seconds:positive integer} or {kind:'cron',expression:five-field cron,timezone:IANA zone}. Use after for relative requests; the server computes its fixed deadline from PG time. Use Asia/Shanghai unless the user specifies another timezone. Default missed=latest admits the most recent overdue occurrence; missed=skip suppresses occurrences over 60 seconds late. list accepts a cursor and returns serverTime for date-relative planning; get requires id and returns a bounded prompt page (continue with nextPromptOffset). update requires id, current revision and patch; pause/resume/delete require id and revision from list/get. Paused intervals are not replayed. " +
+        (service.options.mailbox
+          ? "Use behavior=steer for urgent input at the next tool boundary. The next occurrence may send after the previous input is adopted. Default behavior=non_overlapping sends a follow-up and waits for its receiving Turn to end before another occurrence. Both modes skip immediately repeated occurrences while the prior input is pending."
+          : "This installation starts a scheduled Turn after the active Turn closes.") +
+        " Deleting the plan stops future triggers. Only a Turn opened by this plan can be stopped from the schedule page. No Workspace or phone is allocated by this Tool. Use the user's language for the name and stored prompt.",
       parameters: JSON.parse(JSON.stringify(ScheduleToolParametersSchema)),
     },
     // A committed mutation with a lost reply is inspected, never automatically replayed.

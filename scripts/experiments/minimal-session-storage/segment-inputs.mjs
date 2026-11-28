@@ -2,7 +2,7 @@ import { SegmentMailReader } from "./segment-mail-reader.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { SessionDefaults } from "./session-defaults.mjs";
-import { assertUserInputBudget, parseUserUploads } from "@pi-cloud/protocol";
+import { assertUserInputBudget, parseUserUploads, parseScheduledOrigin } from "@pi-cloud/protocol";
 
 const fingerprint = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export class InputConflict extends Error {}
@@ -29,11 +29,20 @@ export class SegmentInputs extends SegmentMailReader {
       uploads = [],
       requestKey = id,
       strict = false,
-      initialTurn,
+      scheduledOrigin,
     },
   ) {
-    if (!["user", "agent"].includes(source) || !["input", "steer", "follow_up"].includes(mode))
+    if (
+      !["user", "agent", "schedule"].includes(source) ||
+      !["input", "steer", "follow_up"].includes(mode)
+    )
       throw new InputConflict("Invalid input kind");
+    if (
+      source === "schedule"
+        ? !scheduledOrigin || parseScheduledOrigin(scheduledOrigin).scheduleId !== sender
+        : scheduledOrigin !== undefined
+    )
+      throw new InputConflict("Invalid schedule sender");
     uploads = parseUserUploads(uploads);
     assertUserInputBudget(text, uploads);
     if (uploads.some((file) => file.sessionId !== session))
@@ -48,7 +57,17 @@ export class SegmentInputs extends SegmentMailReader {
       );
     if (!s) throw new InputConflict("Unknown Session");
     // The API accepts immutable, ordered ticket IDs. JSONB may reorder descriptor keys on retry.
-    const hash = fingerprint([sender, source, mode, text, uploads.map((file) => file.id), strict]);
+    const hash = fingerprint([
+      sender,
+      source,
+      mode,
+      text,
+      uploads.map((file) => file.id),
+      strict,
+      ...(scheduledOrigin
+        ? [scheduledOrigin.scheduleId, scheduledOrigin.revision, scheduledOrigin.scheduledAt]
+        : []),
+    ]);
     const {
       rows: [old],
     } =
@@ -69,11 +88,19 @@ export class SegmentInputs extends SegmentMailReader {
       order by (state='cancel_requested'),mailbox_position limit 1`.execute(tx);
     const busy = current !== undefined;
     // A new message after an explicit Stop waits behind that closing Turn.
-    const held = source === "agent" && s.agent_mail_paused && !initialTurn;
+    const held = source === "agent" && s.agent_mail_paused;
     const open = busy && current.state !== "cancel_requested" && !s.agent_mail_paused;
-    if (strict && busy && !s.agent_mail_paused && !initialTurn)
+    const waiting =
+      strict &&
+      (
+        await sql`select from user_or_agent_messages
+      where tenant_id=${tenant}::uuid and session_id=${session}::uuid and turn_id is null and state='pending' limit 1`.execute(
+          tx,
+        )
+      ).rows.length > 0;
+    if (strict && ((busy && !s.agent_mail_paused) || waiting))
       throw new InputConflict("Session is busy");
-    if (open && mode === "input" && !initialTurn) throw new InputConflict("A Turn is already open");
+    if (open && mode === "input") throw new InputConflict("A Turn is already open");
     if (
       source === "user" &&
       (
@@ -83,27 +110,12 @@ export class SegmentInputs extends SegmentMailReader {
       ).rows.length
     )
       throw new InputConflict("Too many pending user messages");
-    const turn = held ? null : (initialTurn ?? (open ? current.id : randomUUID()));
-    if (!held && !initialTurn && !open) {
-      await sql`insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,input_uploads,state)
-        select ${turn}::uuid,${tenant}::uuid,${s.flow_id}::uuid,coalesce(max(mailbox_position),0)+1,
-          ${id}::uuid,${text},${JSON.stringify(uploads)}::jsonb,'queued'
-        from turns where tenant_id=${tenant}::uuid and session_id=${s.flow_id}::uuid`.execute(tx);
-      if (source === "user" && s.agent_mail_paused) {
-        await sql`update sessions set agent_mail_paused=false where tenant_id=${tenant}::uuid and id=${session}::uuid`.execute(
-          tx,
-        );
-        await sql`update user_or_agent_messages set turn_id=${turn}::uuid,state='pending'
-          where tenant_id=${tenant}::uuid and session_id=${session}::uuid and state='held'`.execute(
-          tx,
-        );
-      }
-    }
+    const turn = !held && open ? current.id : null;
     const {
       rows: [row],
     } =
-      await sql`insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,uploads,fingerprint,turn_id,starts_turn,request_key,state)
-      values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${mode},${text},${JSON.stringify(uploads)}::jsonb,${hash},${turn}::uuid,${!held && (Boolean(initialTurn) || !open)},${requestKey},${held ? "held" : "pending"}) returning *`.execute(
+      await sql`insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,uploads,fingerprint,turn_id,request_key,state,scheduled_origin)
+      values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${mode},${text},${JSON.stringify(uploads)}::jsonb,${hash},${turn}::uuid,${requestKey},${held ? "held" : "pending"},${scheduledOrigin ? JSON.stringify(scheduledOrigin) : null}::jsonb) returning *`.execute(
         tx,
       );
     return row;
@@ -251,6 +263,7 @@ export class SegmentInputs extends SegmentMailReader {
   async queue(tenant, session, sender, tx = this.db, after = 0, limit = 64) {
     return (
       await sql`select m.id,m.mode,m.body,m.uploads,m.state,m.withdrawing,m.position,m.turn_id,m.accepted_at,m.starts_turn,
+     (m.turn_id is null and m.state='pending' and not exists(select from user_or_agent_messages prior where prior.tenant_id=m.tenant_id and prior.session_id=m.session_id and prior.turn_id is null and prior.state='pending' and prior.position<m.position)) as pending_opener,
      case when m.starts_turn and r.state='queued' then r.mailbox_position end as initial_position,
      (m.steer_seen_epoch=r.fencing_token and r.state='running' and r.output_seal_id is null and l.released_at is null and l.writer_failed_at is null and l.valid_until>statement_timestamp()) as owner_notified
      from user_or_agent_messages m left join turns r on r.id=m.turn_id left join session_leases l on l.lease_id=r.lease_id where m.tenant_id=${tenant}::uuid and m.session_id=${session}::uuid and m.sender_id=${sender}::uuid and m.source='user'

@@ -37,29 +37,15 @@ async function installProbe(client, derived, epochGuard = false) {
     body = body.replaceAll(advance, "");
     assert(!body.includes("accepted_fact_projection_offsets"));
   }
-  body = replaceOnce(
-    body,
-    "for frame in select value from jsonb_array_elements(p_frames) loop",
-    `for frame in select value from jsonb_array_elements(p_frames) loop
-    perform set_config('cursor_check.source_offset',frame->>'offset',true);
-    perform set_config('cursor_check.partition',p_partition::text,true);
-    perform set_config('cursor_check.topic',p_topic,true);`,
-  );
-  await client.query(`alter table messages add column probe_topic text, add column probe_partition int, add column probe_offset bigint;
-    alter table messages alter probe_topic set default nullif(current_setting('cursor_check.topic',true),''),
-      alter probe_partition set default nullif(current_setting('cursor_check.partition',true),'')::int,
-      alter probe_offset set default nullif(current_setting('cursor_check.source_offset',true),'')::bigint;
-    create index cursor_check_source on messages(probe_topic,probe_partition,probe_offset desc) where probe_offset is not null;
+  await client.query(`create index cursor_check_source on messages(source_topic,source_partition,source_offset desc) where source_offset is not null;
     create table cursor_check_gate(session_id uuid primary key);
     create sequence cursor_check_once;
     create sequence cursor_check_old_seq minvalue 0 start 0;
     create sequence cursor_check_old_offset minvalue 0 start 0;
     create table cursor_check_result(outcome text);
     create view cursor_check_head as
-      select i.topic,p as partition,greatest(coalesce((select max(m.probe_offset) from messages m
-        where m.probe_topic=i.topic and m.probe_partition=p),-1),
-        coalesce((select max(t.output_seal_offset) from turns t where t.output_first_topic=i.topic
-          and t.output_first_partition=p),-1))+1 as next_offset
+      select i.topic,p as partition,coalesce((select max(m.source_offset) from messages m
+        where m.source_topic=i.topic and m.source_partition=p),-1)+1 as next_offset
       from installation i cross join lateral generate_series(0,i.partitions-1) p`);
   if (derived) {
     // Bootstrap and boundary callbacks in the current image address this name.

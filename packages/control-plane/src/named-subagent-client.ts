@@ -5,6 +5,7 @@ import {
   durableControlIntent,
   durableControlRecovery,
   isControlToolName,
+  isSessionCommandTool,
 } from "@pi-cloud/protocol";
 import type { DurableControlToolDispatch } from "@pi-cloud/runtime-core/accepted-fact";
 import type { KafkaAcceptedFactRecord } from "@pi-cloud/runtime-core/kafka-accepted-fact-consumer";
@@ -20,6 +21,12 @@ const offerSchema = Type.Object(
     root: uuid,
     writer: uuid,
     epoch: integer,
+    implementation: Type.Optional(
+      Type.Object(
+        { generation: integer, releaseId: Type.String({ pattern: "^[a-f0-9]{64}$" }) },
+        { additionalProperties: false },
+      ),
+    ),
     lane: integer,
     task: integer,
     operation: uuid,
@@ -49,6 +56,7 @@ export function parseSubagentOffer(value: unknown): SubagentOffer {
     !Value.Check(offerSchema, value) ||
     !TOOL_REPLY_TOPIC_PATTERN.test(value.destination) ||
     !isControlToolName(value.tool) ||
+    (value.implementation !== undefined && !isSessionCommandTool(value.tool)) ||
     ("recover" in value.input && value.tool !== "subagent")
   )
     throw Error("Invalid subagent offer");
@@ -63,6 +71,7 @@ export class NamedSubagentClient {
   constructor(
     readonly url: string,
     readonly token: string,
+    readonly resolveVersion?: (generation: number, release: string) => Promise<string | undefined>,
   ) {}
   get activeCount() {
     return this.#active.size;
@@ -87,6 +96,14 @@ export class NamedSubagentClient {
       task: ref.taskId,
       operation: ref.operationId,
       destination: ref.replyTopic,
+      ...(ref.implementation
+        ? {
+            implementation: {
+              generation: ref.implementation.generation,
+              releaseId: ref.implementation.releaseId,
+            },
+          }
+        : {}),
       tool: ref.toolName,
       anchor: ref.contextAnchor,
       ...origin,
@@ -102,14 +119,23 @@ export class NamedSubagentClient {
       bytes = Buffer.byteLength(body);
     if (this.#bytes + bytes > 16 * 1024 * 1024) return;
     this.#bytes += bytes;
-    const work = fetch(new URL(namedExecutorPath, this.url), {
-      method: "POST",
-      dispatcher: this.#pool,
-      redirect: "error",
-      headers: { "content-type": "application/json", authorization: "Bearer " + this.token },
-      body,
-      signal: AbortSignal.any([this.#abort.signal, AbortSignal.timeout(10000)]),
-    })
+    const signal = AbortSignal.any([this.#abort.signal, AbortSignal.timeout(10000)]);
+    const work = (async () => {
+      const pin = offer.implementation;
+      const endpoint =
+        pin && this.resolveVersion
+          ? await this.resolveVersion(pin.generation, pin.releaseId)
+          : undefined;
+      // An expired release goes to the command executor for a definitive refusal.
+      return fetch(new URL(namedExecutorPath, endpoint ?? this.url), {
+        method: "POST",
+        dispatcher: this.#pool,
+        redirect: "error",
+        headers: { "content-type": "application/json", authorization: "Bearer " + this.token },
+        body,
+        signal,
+      });
+    })()
       .then(async (response) => {
         await response.body?.cancel();
         if (!response.ok) throw Error("Offer not confirmed");

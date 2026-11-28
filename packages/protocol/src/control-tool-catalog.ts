@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { isControlToolName } from "./control-tools.ts";
+import { isControlToolName, isSessionCommandTool } from "./control-tools.ts";
 import { ToolEnvironmentRequirementSchema } from "./execution-target.ts";
 
 export const ControlToolCatalogDefinitionSchema = Type.Object(
@@ -9,6 +9,7 @@ export const ControlToolCatalogDefinitionSchema = Type.Object(
     description: Type.String({ minLength: 1 }),
     parameters: Type.Record(Type.String(), Type.Unknown()),
     environment: ToolEnvironmentRequirementSchema,
+    commandRelease: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     availability: Type.Optional(Type.Literal("root")),
   },
   { additionalProperties: false },
@@ -39,7 +40,11 @@ export function parseControlToolCatalog(value: unknown): ControlToolCatalog {
   for (const tool of value.tools) {
     if (
       names.has(tool.name) ||
-      isControlToolName(tool.name) ||
+      (isControlToolName(tool.name) && !isSessionCommandTool(tool.name)) ||
+      isSessionCommandTool(tool.name) !== (tool.commandRelease !== undefined) ||
+      (tool.commandRelease !== undefined &&
+        (tool.environment.kind !== "none" ||
+          (tool.name === "subagent" && tool.availability !== "root"))) ||
       ["read", "write", "edit", "bash", "workflow"].includes(tool.name) ||
       tool.parameters.type !== "object"
     )

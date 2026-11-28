@@ -1,3 +1,8 @@
+import {
+  commandManifestPath,
+  sessionCommandManifest,
+} from "../../../packages/control-plane/src/session-command-publication.ts";
+import { ToolCatalogAuthority } from "../../../packages/control-plane/src/tool-catalog-authority.ts";
 import { createHash } from "node:crypto";
 import { sql } from "kysely";
 import { readSealedDelegationIntent } from "@pi-cloud/pi-session-postgres/durable";
@@ -8,9 +13,27 @@ import { installNamedSubagentEndpoint } from "../../../packages/control-plane/sr
 import { SubagentAdmissionRefused } from "../../../packages/control-plane/src/named-subagent-store.ts";
 import { NamedSubagentExecutor } from "../../../packages/control-plane/src/named-subagent-executor.ts";
 
+// Keep a previously accepted result on redelivery, including when the catalog
+// has since been revoked. The guard and refusal commit together.
+async function refuseOffer(db, o, call, message) {
+  const hash = createHash("sha256").update(JSON.stringify(o)).digest("hex");
+  const { rows } =
+    await sql`insert into subagent_deliveries as d(operation_id,root_id,writer,caller_task,caller_lane,operation_hash,destination,call_id,tool,kind,value,due_at)
+    select ${o.operation}::uuid,r.id,${o.writer}::uuid,${o.task},${o.lane},${hash},${o.destination},${call},${o.tool},'fixed',
+      jsonb_build_object('isError',true,'text',${message}::text),clock_timestamp()
+    from (select t.id from turns t join sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
+      where t.id=${o.root}::uuid and t.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and t.state='running'
+        and t.lease_id=${o.writer}::uuid and t.fencing_token=${o.epoch} and t.output_seal_id is null for share of t) r
+    on conflict(operation_id) do update set operation_hash=d.operation_hash
+      where (d.root_id,d.writer,d.caller_task,d.caller_lane,d.destination,d.call_id,d.tool)=
+        (excluded.root_id,excluded.writer,excluded.caller_task,excluded.caller_lane,excluded.destination,excluded.call_id,excluded.tool)
+      returning operation_id`.execute(db);
+  if (!rows.length) throw new SubagentAdmissionRefused("Stale or conflicting delivery");
+}
+
 export async function serveSegmentDelegations(
   { store, inputs, topic },
-  { connectionString, publish, token, host = "127.0.0.1", port = 0 },
+  { connectionString, publish, token, host = "127.0.0.1", port = 0, executable },
 ) {
   const dispatcher = new NamedSubagentExecutor({
     db: store.db,
@@ -19,11 +42,30 @@ export async function serveSegmentDelegations(
     independentSessions: true,
   });
   const api = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+  const manifest = executable ? sessionCommandManifest(executable) : undefined;
+  const authority = new ToolCatalogAuthority(store.db);
+  if (manifest) api.get(commandManifestPath, async () => manifest);
   installNamedSubagentEndpoint(
     api,
     token,
     () => true,
     async (o) => {
+      if (manifest) {
+        const pin = o.implementation;
+        if (!pin) throw new SubagentAdmissionRefused("Missing command implementation");
+        const decision = await authority.admitOrdinary(pin.generation, pin.releaseId, o.tool);
+        if (decision !== "accepted" || manifest.releaseId !== pin.releaseId) {
+          const message =
+            decision === "disabled"
+              ? "tool_disabled: This command is disabled."
+              : "tool_version_expired: The selected command implementation is unavailable.";
+          const call = "call" in o.input ? o.input.call : undefined;
+          if (!call) throw new SubagentAdmissionRefused(message);
+          await refuseOffer(store.db, o, call, message);
+          dispatcher.wake();
+          return;
+        }
+      }
       if (o.tool === "send_message" && "args" in o.input) {
         await inputs.sendAgent(o);
         dispatcher.wake();
@@ -91,17 +133,14 @@ export async function serveSegmentDelegations(
         if (!(error instanceof ChildNameConflict)) throw error;
         // A deterministic name conflict is also a durable Tool Result. A stale
         // caller or a failed PG transaction leaves its original bounded wait.
-        const hash = createHash("sha256").update(JSON.stringify(o)).digest("hex");
-        const { rows } =
-          await sql`insert into subagent_deliveries(operation_id,root_id,writer,caller_task,caller_lane,operation_hash,destination,call_id,tool,kind,value,due_at)
-          select ${o.operation}::uuid,r.id,${o.writer}::uuid,${o.task},${o.lane},${hash},${o.destination},${intent.nativeCallId},'subagent','fixed',
-            jsonb_build_object('isError',true,'text',${"名字已被占用。已有子 Agent 的 UUID 是 " + error.childId + "。请换一个名字或联系已有的子 Agent。"}::text),clock_timestamp()
-          from (select id from turns where id=${o.root}::uuid and tenant_id=${o.tenant}::uuid and session_id=${caller.flow_id}::uuid and state='running'
-            and output_seal_id is null and lease_id=${o.writer}::uuid and fencing_token=${o.epoch} for share) r
-          on conflict(operation_id) do update set operation_hash=excluded.operation_hash where subagent_deliveries.operation_hash=excluded.operation_hash returning operation_id`.execute(
-            store.db,
-          );
-        if (!rows.length) throw new SubagentAdmissionRefused("Stale or conflicting delivery");
+        await refuseOffer(
+          store.db,
+          o,
+          intent.nativeCallId,
+          "名字已被占用。已有子 Agent 的 UUID 是 " +
+            error.childId +
+            "。请换一个名字或联系已有的子 Agent。",
+        );
       }
       dispatcher.wake();
     },

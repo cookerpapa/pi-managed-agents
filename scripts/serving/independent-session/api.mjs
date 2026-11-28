@@ -1,7 +1,7 @@
 import { AttachmentReaper, configuredImageAttachments } from "@pi-cloud/session-attachments";
 import { ExecutionTargetService } from "../../../packages/control-plane/src/execution-target-service.ts";
 import { readInputUploadsForUpdate } from "../../../packages/control-plane/src/workspace-upload-service.ts";
-import { SessionScheduleService } from "../../../packages/control-plane/src/session-schedule-service.ts";
+import { segmentSchedules } from "./schedules.mjs";
 import { createDatabase } from "@pi-cloud/database";
 import { SessionEventHub } from "@pi-cloud/runtime-core/session-event-hub";
 import { sql } from "kysely";
@@ -48,7 +48,7 @@ export async function startIndependentSessionApi() {
   const db = createDatabase({ connectionString: config.url, maxConnections: 8 }),
     reads = createDatabase({ connectionString: config.read, maxConnections: 5 });
   const inputs = (store.inputs = new SegmentInputs(store.db));
-  const schedules = new SessionScheduleService({ database: reads });
+  const schedules = segmentSchedules(reads, inputs);
   let app, images, reaper;
   try {
     images = await configuredImageAttachments(db, reads, undefined, schema);

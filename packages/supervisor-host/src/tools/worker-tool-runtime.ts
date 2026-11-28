@@ -11,6 +11,7 @@ import {
   isConversationToolOffered,
   toolExecutionTarget,
   isControlToolName,
+  isSessionCommandTool,
   parseSubagentTaskId,
   type OriginalControlToolIntent,
   type OriginalRemoteToolIntent,
@@ -62,6 +63,7 @@ export class WorkerToolRuntime {
       };
       maximumDepth: number | null;
       namedSubagents?: boolean;
+      publishedSessionCommands?: boolean;
       independentSessions?: boolean;
       subagentWaitMs?: number;
       prepareTarget?(
@@ -121,6 +123,8 @@ export class WorkerToolRuntime {
       recoveryOnly = false,
     ): TrustedAgentTool => {
       const environment = definition.environment ?? { kind: "none" as const };
+      const namedCommand =
+        this.options.publishedSessionCommands && isSessionCommandTool(definition.name);
       const mcp = ordinary && definition.name.startsWith("mcp_");
       const target = toolExecutionTarget(definition, capabilities);
       const recoverOriginalReply = async (
@@ -301,11 +305,13 @@ export class WorkerToolRuntime {
           throw new Error("tool_unavailable: This conversation has no matching execution target");
         const anchor = original
           ? original.contextAnchor
-          : ordinary
+          : ordinary && !namedCommand
             ? null
             : await this.options.nativeConversations.childAnchor(
                 scope.executionReference,
-                definition.inheritedContext?.(args) ?? false,
+                namedCommand
+                  ? definition.name === "subagent" && args.context === "branch"
+                  : (definition.inheritedContext?.(args) ?? false),
                 scope.piSession.conversationId,
                 nativeCallId,
               );
@@ -446,10 +452,12 @@ export class WorkerToolRuntime {
         } as PreparedAgentTool,
       };
     };
-    const native = infrastructureToolDefinitions(
-      this.options.namedSubagents,
-      this.options.independentSessions,
-    ).map((definition) => createBinding(definition, false));
+    const native = this.options.publishedSessionCommands
+      ? []
+      : infrastructureToolDefinitions(
+          this.options.namedSubagents,
+          this.options.independentSessions,
+        ).map((definition) => createBinding(definition, false));
     let revision: string | undefined;
     let current: readonly TrustedAgentTool[] = native;
     return {
@@ -464,19 +472,24 @@ export class WorkerToolRuntime {
         if (nextRevision !== revision) {
           current = [
             ...native,
-            ...snapshot.tools.map((definition) =>
-              createBinding(
-                {
-                  name: definition.name,
-                  description: definition.description,
-                  parameters: definition.parameters as import("typebox").TSchema,
-                  replay: "unsafe",
-                  environment: definition.environment,
-                  ...(definition.availability ? { availability: definition.availability } : {}),
-                },
-                true,
+            ...snapshot.tools
+              .filter((t) => !t.commandRelease || this.options.publishedSessionCommands)
+              .map((definition) =>
+                createBinding(
+                  {
+                    name: definition.name,
+                    description: definition.description,
+                    parameters: definition.parameters as import("typebox").TSchema,
+                    replay:
+                      definition.commandRelease && definition.name === "subagent"
+                        ? "safe"
+                        : "unsafe",
+                    environment: definition.environment,
+                    ...(definition.availability ? { availability: definition.availability } : {}),
+                  },
+                  true,
+                ),
               ),
-            ),
             ...restored
               .filter((name) => !snapshot.tools.some((t) => t.name === name))
               .map((name) =>

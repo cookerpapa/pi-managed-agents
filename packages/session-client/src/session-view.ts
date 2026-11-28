@@ -107,6 +107,7 @@ export type TranscriptItem = { historyCursor?: string; pageKey?: string } & (
 export type TurnView = {
   /** Browser-only identity connecting a provisional bubble to its actual receipt. */
   presentationKey?: string;
+  mailboxInputId?: string;
   localSubmission?: import("./composer-submission.ts").ComposerSubmissionView;
   scheduledOrigin?: import("@pi-cloud/protocol").ScheduledOrigin;
   continuesBefore?: true;
@@ -780,7 +781,8 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
     return {
       ...state,
       turns: updateTurn(state.turns, p.turnId, (turn) => {
-        if (p.initial) return { ...turn, prompt: p.text, uploads: p.uploads };
+        if (p.initial)
+          return { ...turn, mailboxInputId: p.inputId, prompt: p.text, uploads: p.uploads };
         if (turn.items.some((i) => i.kind === "user" && i.inputId === p.inputId)) return turn;
         const seq = p.sequence;
         return {

@@ -22,11 +22,12 @@ export function InitialInputMessage({
   const snapshot = queue?.queue;
   const pending = snapshot?.items.find(
     (i) =>
+      i.inputId === turn.mailboxInputId ||
       i.initialTurnId === turn.turnId ||
       (i.inputId === turn.turnId && i.runMailboxPosition !== undefined),
   );
   const item = turn.status === "queued" || pending?.initialTurnId ? pending : undefined;
-  const inputId = pending?.inputId ?? turn.turnId;
+  const inputId = pending?.inputId ?? turn.mailboxInputId ?? turn.turnId;
   const editing = queue?.editing?.initial && queue.editing.inputId === inputId;
   const menuOpen = queue?.menuInputId === inputId;
   const receipt =

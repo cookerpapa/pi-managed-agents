@@ -1,0 +1,14 @@
+alter table messages drop constraint message_record_shape,
+  add constraint message_record_shape check (
+    (role='pma.writer-seal' and sealed_writer_id is not null and source_offset is not null
+      and num_nonnulls(entry_id,document_id,conversation_id,commit_seq,ordinal,assistant_entry_id,tool_task_id,
+        source_input_id,navigation_caption,attachment_refs)=0)
+    or (role='pma.tool-catalog' and source_offset is not null and
+      num_nonnulls(sealed_writer_id,entry_id,document_id,conversation_id,commit_seq,ordinal,assistant_entry_id,tool_task_id,
+        source_input_id,navigation_caption,attachment_refs)=0)
+    or (role not in ('pma.writer-seal','pma.tool-catalog') and sealed_writer_id is null and commit_seq is not null and ordinal is not null
+      and conversation_id is not null and ((entry_id is not null and document_id is null) or
+        (entry_id is null and document_id is not null and role='pi.agent' and source_input_id is null
+          and navigation_caption is null and assistant_entry_id is null and tool_task_id is null))));
+create unique index catalog_selection_source on messages(source_topic,source_partition,source_offset) where role='pma.tool-catalog';
+create index catalog_selection_for_turn on messages(run_id,source_offset desc) where role='pma.tool-catalog';

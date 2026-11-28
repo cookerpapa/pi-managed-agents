@@ -52,6 +52,34 @@ export function withLocalSubmission(
   view: ComposerSubmissionView | null,
   queue?: InputQueueResource | null,
 ): readonly TurnView[] {
+  const head = queue?.items.find((i) => i.pendingOpener || i.initialTurnId);
+  if (
+    head &&
+    !turns.some((t) => t.mailboxInputId === head.inputId || t.turnId === head.initialTurnId) &&
+    queue?.latestRead?.inputId !== head.inputId
+  ) {
+    // A display-only bubble is derived from the current queue and vanishes on
+    // withdrawal. Never send its provisional ID to a Turn control endpoint.
+    return [
+      ...turns,
+      {
+        turnId: head.initialTurnId ?? "mail:" + head.inputId,
+        runId: head.runId,
+        mailboxInputId: head.inputId,
+        mailboxPosition: head.runMailboxPosition ?? null,
+        prompt: head.text,
+        uploads: head.uploads ?? [],
+        acceptedAt: head.acceptedAt,
+        status: "queued",
+        items: [],
+        startedSequence: null,
+        terminalSequence: null,
+        stopReason: null,
+        failure: null,
+        cancellation: null,
+      },
+    ];
+  }
   if (
     !view ||
     view.input.kind !== "turn" ||

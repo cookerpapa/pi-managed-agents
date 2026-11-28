@@ -103,10 +103,12 @@ process.on("message", async (msg) => {
     } else if (msg.op === "execute") {
       const scope = job.scope;
       let sequence = 0;
+      tools = undefined;
       replies ??= await bootMailbox();
       const opened = await openSegmentNative(storage, job, cfg.topic, async (commit) => {
         sequence = commit.seq;
         const effects = runtime?.preparePublication(commit);
+        const selection = tools?.selectionChange();
         await publish({
           kind: "durable_commit",
           scope,
@@ -114,10 +116,12 @@ process.on("message", async (msg) => {
           factId: randomUUID(),
           occurredAt: new Date().toISOString(),
           origins: [],
+          ...(selection ? { catalogSelection: selection.selection } : {}),
           display: [],
           tools: await segmentControlReferences(commit, effects, scope, replies),
           cancellations: [],
         });
+        selection?.confirmed();
         effects?.confirmed();
       });
       const models = createModels(),

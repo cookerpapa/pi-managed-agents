@@ -4,6 +4,10 @@
 
 ## 下一项工作与验收顺序
 
+**交付目标与发布入口（11 月 29 日复核）。** #52 以生产公共地址的配套切换和真实验收完成为准。所有后续提交沿用 `integrate/independent-session-runtime` 的同一条 Git 历史。先把已有的邮箱、封口、目录选版和定向领取工作固化在这条分支，再以同一源码修复和验收。将通过验收的整段历史合入 main；合入后如源码树改变，从最终树重新构建和复验受影响角色。
+
+当前隔离镜像的 [构建入口](../../scripts/build-independent-session-images.mjs) 会启动独立 Session 角色。生产 [Session API Chart](../../deploy/helm/pi-cloud-platform/templates/session-api.yaml)、[Session Runtime Chart](../../deploy/helm/pi-cloud-platform/templates/session-runtime.yaml) 和 [发布装配](../../scripts/lib/release-plan.mjs) 仍引用已有生产入口。优先将迁移、API、Worker、Projector、命令执行器、Tool host 的启动文件和所需 SQL 资产对照到生产装配，在隔离安装中用拟发布制品验证它们。特别核对真实认证和配额、附件与资源接口、Guest 准备和回包、手动压缩，以及已有数据的排空与迁移。先接发布路径，实际流量切换置于最后。以下实施和压测均以这些入口为准。
+
 1. **先确定恢复依赖的事实和工具调用合同。** 用同一次模型请求贯穿 Worker、Kafka、Projector 和执行器。明确请求选用的目录版本、每条意图的目标执行器与版本，以及已有的操作身份和继承位置。普通 Tool host、`subagent`、`send_message` 都进入这一步。平台工具选择、Skill 包版本和 MCP 意图中的连接代际分别建模。个人目录的刷新与在途调用的接单条件见第 5 节。
 2. **在同一候选迁移中替换旧写端和读端。** 将选版事实、意图和 writer 封口接到正式写入入口，将 Worker 冷加载、Projector 派发和网页读取接到各自的新数据源。同一次配套变更接好两个命名工具的可信目录发布、Worker 订阅和执行器版本路由，随后删除下表中的旧写入、旧恢复和本机固定声明。普通正文和流式片段的写入预算在这里检查。此阶段保留现有分区游标作为对照。
 3. **验证目录激活顺序与真实恢复。** 在候选安装上先部署能解释 V1、V2 的处理器或对应版本端点，再通过现有发布入口激活 V2。用原 Worker 和空缓存的替代 Worker 各走一遍 V1 → V2，包括模型尚未返回、意图已在途、操作已登记三个时刻。在第 5 节验证网页与工具触发的目录更新、跨 Worker 刷新和 MCP 按工具接单。完成收信、工具回包、封口、网页重连、父子独立接手及连续丢失 Projector 和 Worker 的验收后，才用这组镜像评估性能。

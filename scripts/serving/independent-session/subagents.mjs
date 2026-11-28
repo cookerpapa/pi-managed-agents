@@ -7,7 +7,7 @@ import { KafkaToolReplyPublisher } from "@pi-cloud/event-log";
 import { serveSegmentDelegations } from "../../experiments/minimal-session-storage/segment-delegation-service.mjs";
 import { ForkStorage } from "../../experiments/minimal-session-storage/fork-storage.mjs";
 import { SegmentInputs } from "../../experiments/minimal-session-storage/segment-inputs.mjs";
-import { installation, openStore, integer, secret } from "./config.mjs";
+import { installation, openStore, integer, secret, required } from "./config.mjs";
 
 export async function startIndependentDelegations() {
   const config = await installation();
@@ -35,6 +35,7 @@ export async function startIndependentDelegations() {
       {
         connectionString: config.write,
         token,
+        executable: required("PI_CLOUD_COMMAND_RELEASE_ID"),
         publish: (destination, reply) => replies.publish(destination, reply),
         host: process.env.HOST ?? "127.0.0.1",
         port: integer("PORT", 4320),

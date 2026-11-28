@@ -1,3 +1,4 @@
+import type { SessionCommandRoute } from "./session-command-publication.ts";
 import { ToolCatalogReader } from "@pi-cloud/runtime-core/tool-catalog-reader";
 import { controlToolCatalog } from "./control-tool-registry.ts";
 import { createHash } from "node:crypto";
@@ -30,6 +31,7 @@ type Selection = {
   versioned?: {
     endpoint: string;
     graceMs: number;
+    commands?: SessionCommandRoute;
     availability?: { name: string; disabled: boolean };
   };
 };
@@ -156,6 +158,8 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
         createHash("sha256")
           .update(JSON.stringify([input.catalog.revision, [...input.replayable].sort()]))
           .digest("hex");
+      let commands: SessionCommandRoute | null = null;
+      let commandReleaseChanged = false;
       if (route) await sql`set local synchronous_commit=on`.execute(tx);
       if (
         scope === "platform" &&
@@ -173,6 +177,35 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
            (release_id=${input.releaseId} and manifest_hash<>${manifest!}))
           and (expires_at is null or expires_at>clock_timestamp()) limit 1`.execute(tx);
         if (reused.rows.length) throw Error("Retained Tool release address or manifest conflict");
+        const prior = await sql<{
+          session_commands: SessionCommandRoute | null;
+        }>`select session_commands
+          from tool_host_versions where expires_at is null`.execute(tx);
+        commands = route.commands ?? prior.rows[0]?.session_commands ?? null;
+        commandReleaseChanged = !isDeepStrictEqual(
+          commands,
+          prior.rows[0]?.session_commands ?? null,
+        );
+        if (input.catalog.tools.some((tool) => tool.commandRelease))
+          throw Error("Command declarations require their executor manifest");
+        if (commands) {
+          if (route.commands) {
+            const conflict = await sql`select from tool_host_versions
+              where (expires_at is null or expires_at>clock_timestamp()) and
+                ((session_commands->>'endpoint'=${commands.endpoint} and session_commands->>'releaseId'<>${commands.releaseId})
+                 or (session_commands->>'releaseId'=${commands.releaseId} and session_commands<>${JSON.stringify(commands)}::jsonb))
+              limit 1`.execute(tx);
+            if (conflict.rows.length) throw Error("Retained command release changed");
+          }
+          input = {
+            ...input,
+            catalog: controlToolCatalog([...input.catalog.tools, ...commands.catalog.tools]),
+            replayable: [
+              ...input.replayable,
+              ...commands.catalog.tools.filter((t) => t.name === "subagent").map((t) => t.name),
+            ].sort(),
+          };
+        }
         if (route.availability) {
           const applied = await changeAvailability(tx, input, old, route.availability);
           if (applied) return applied;
@@ -189,6 +222,7 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
       }
       if (
         old?.release_id === input.releaseId &&
+        !commandReleaseChanged &&
         ((scope === "platform" && !route) ||
           (isDeepStrictEqual(old.mcp ?? undefined, input.mcp) &&
             (JSON.parse(old.catalog) as ControlToolCatalog).revision === input.catalog.revision))
@@ -211,8 +245,8 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
           if (known && known.endpoint !== route.endpoint)
             throw Error("Tool release requires its original endpoint");
           if (!known)
-            await sql`insert into tool_host_versions(generation,release_id,endpoint,manifest_hash,publication)
-            values(${old.generation},${old.release_id},${route.endpoint},${manifest!},${JSON.stringify(publication(old))}::jsonb)`.execute(
+            await sql`insert into tool_host_versions(generation,release_id,endpoint,manifest_hash,publication,session_commands)
+            values(${old.generation},${old.release_id},${route.endpoint},${manifest!},${JSON.stringify(publication(old))}::jsonb,${commands ? JSON.stringify(commands) : null}::jsonb)`.execute(
               tx,
             );
         }
@@ -241,8 +275,8 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
           tx,
         );
         await sql`delete from tool_host_versions where expires_at<=now()`.execute(tx);
-        await sql`insert into tool_host_versions(generation,release_id,endpoint,manifest_hash,publication)
-          values(${generation},${selected.releaseId},${route.endpoint},${manifest!},${JSON.stringify(selected)}::jsonb)`.execute(
+        await sql`insert into tool_host_versions(generation,release_id,endpoint,manifest_hash,publication,session_commands)
+          values(${generation},${selected.releaseId},${route.endpoint},${manifest!},${JSON.stringify(selected)}::jsonb,${commands ? JSON.stringify(commands) : null}::jsonb)`.execute(
           tx,
         );
       }
@@ -250,6 +284,14 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
     });
   }
 
+  async commandEndpoint(generation: number, releaseId: string) {
+    const { rows } = await sql<{
+      endpoint: string;
+    }>`select session_commands->>'endpoint' as endpoint from tool_host_versions
+      where generation=${generation} and session_commands->>'releaseId'=${releaseId}
+        and (expires_at is null or expires_at>clock_timestamp())`.execute(this.database);
+    return rows[0]?.endpoint;
+  }
   async versionEndpoint(generation: number, releaseId: string) {
     const {
       rows: [row],
@@ -279,7 +321,8 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
       rows: [r],
     } = await sql<{ disabled: boolean; available: boolean }>`select
       exists(select from tool_host_revocations where tool_name=${name} and (disabled or revoked_through>=${generation})) as disabled,
-      exists(select from tool_host_versions where generation=${generation} and release_id=${releaseId}
+      exists(select from tool_host_versions where generation=${generation} and
+        (case when ${name} in ('subagent','send_message') then session_commands->>'releaseId' else release_id end)=${releaseId}
         and (expires_at is null or expires_at>clock_timestamp()) and publication->'catalog'->'tools' @> ${JSON.stringify([{ name }])}::jsonb) as available`.execute(
       this.database,
     );

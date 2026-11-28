@@ -127,6 +127,16 @@ begin
     update fork_gc set after_seq=last_seq,after_ordinal=last_ord where tenant_id=t and flow_id=work.flow_id;
     return true;
   end if;
+  -- Boundary rows have Kafka positions and no native coordinate. Collect
+  -- them after the native scan, retaining seals of Turns still shared by a Fork.
+  delete from messages where ctid in (
+    select m.ctid from messages m join runs r on r.id=m.run_id and r.tenant_id=t
+    where m.tenant_id=t and m.pi_session_id=work.flow_id and m.role in ('pma.writer-seal','pma.tool-catalog')
+      and not exists(select from flow_segments g where g.tenant_id=t and g.source_flow=work.flow_id
+        and g.through_position>=r.mailbox_position)
+    limit 512);
+  get diagnostics chunk=row_count;
+  if chunk=512 then return true; end if;
   delete from flow_input_assets a where a.tenant_id=t and a.source_flow=work.flow_id and a.request_key<>a.run_id::text
     and not exists(select from messages m where m.tenant_id=t and m.pi_session_id=a.source_flow
       and m.run_id=a.run_id and m.source_input_id=a.request_key);

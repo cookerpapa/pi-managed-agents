@@ -1,6 +1,6 @@
 // Each SQL helper executes the original parameterized mutation. The ordered
 // loop and partition checkpoint execute in one synchronous autocommit call.
-import { projectionTemplatesFor } from "./projection-statements.mjs";
+import { insertSourceMessages, projectionTemplatesFor } from "./projection-statements.mjs";
 
 // Recovery scans the active owners of a partition and reads their checkpoint
 // state from the heap. Indexing the moving offset defeats HOT on every advance.
@@ -38,6 +38,10 @@ async function installProjectionFunctions(
   const displayAssignment = `output_first_topic=coalesce(output_first_topic,p_topic),
     output_first_partition=coalesce(output_first_partition,p_partition),output_first_offset=coalesce(output_first_offset,(frame->>'offset')::bigint),
     output_display_seq=greatest(output_display_seq,(d->>'through')::bigint),output_display_native_seq=greatest(output_display_native_seq,(d->>'seq')::bigint)`;
+  const independent = relation === "turns";
+  if (independent)
+    await db.query(`create or replace function append_source_messages(uuid,uuid,uuid,bigint,text,text,int,bigint)
+      returns setof bigint language sql volatile as $fn$ ${insertSourceMessages} $fn$`);
   await db.query(`create or replace function prefix_message(uuid,uuid,uuid,bigint,text,uuid) returns table(accepted boolean,writes int)
       language sql volatile as $fn$ ${message} $fn$;
     create or replace function prefix_presented_message(uuid,uuid,uuid,bigint,text,uuid,text,int,bigint,bigint) returns table(accepted boolean,writes int)
@@ -68,6 +72,15 @@ async function installProjectionFunctions(
           if p_relaxed and ((op->>'kind' not in ('message','tool','logged-entry','bash-intent','inbox','pin','world') and not (op->>'kind' in ('finish','log-finish') and p_allow_finish)) or
             (op->>'kind'='inbox' and (a->>6)::jsonb <> '[]'::jsonb)) then raise exception 'Control operation in asynchronous transaction'; end if;
           case op->>'kind'
+          ${
+            independent
+              ? `when 'catalog-selection' then
+            insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset)
+            values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,'pma.tool-catalog',(a->3)::text,p_topic,p_partition,(frame->>'offset')::bigint)
+            on conflict(source_topic,source_partition,source_offset) where role='pma.tool-catalog' do nothing;
+            ok:=true; n:=1;`
+              : ""
+          }
           when 'child-outcomes','delegated-outcomes' then
             perform 1 from ${relation} where tenant_id=(a->>0)::uuid and session_id=(a->>1)::uuid and id=(a->>2)::uuid
               and lease_id=(a->>3)::uuid and state in ('running','cancel_requested') for share;
@@ -134,7 +147,12 @@ async function installProjectionFunctions(
             select count(*)::int into n from prefix_finish((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::uuid,a->>4);
             ok:=n=1;
           when 'message' then
-            if d is not null and not display_written and not combine_wait_display and d->>'tenant'=a->>0 and d->>'session'=a->>1
+            ${
+              independent
+                ? `select count(*) into n from append_source_messages(
+              (a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,a->>4,p_topic,p_partition,(frame->>'offset')::bigint);
+            ok:=true;`
+                : `if d is not null and not display_written and not combine_wait_display and d->>'tenant'=a->>0 and d->>'session'=a->>1
               and d->>'run'=a->>2 and d->>'writer'=a->>5 and (d->>'seq')::bigint=(a->>3)::bigint then
               select accepted,writes into strict ok,n from prefix_presented_message(
                 (a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,a->>4,(a->>5)::uuid,
@@ -142,7 +160,8 @@ async function installProjectionFunctions(
               display_written:=true;
             else
               select accepted,writes into strict ok,n from prefix_message((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,a->>4,(a->>5)::uuid);
-            end if;
+            end if;`
+            }
           when 'inbox' then
             select accepted,writes into strict ok,n from prefix_inbox((a->>0)::uuid,(a->>1)::uuid,(a->>2)::bigint,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,a->>6,(a->>7)::uuid,(a->>8)::uuid);
           when 'finish' then

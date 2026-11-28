@@ -40,13 +40,12 @@ export async function segmentWorkerTools({
       root: !job.parent_session_id,
     }) ?? emptyDirectory;
   let platform = versions ? catalog.snapshot : undefined;
-  if (versions && opened.resumed) {
-    const saved = opened.family.handoff.state.records.find(
-      (r) => r.write.record?.kind === "pi-cloud.run" && r.write.record.scope.conversationId === 1,
-    )?.write.content.value?.toolHostVersion;
-    // Never substitute a newer handler for an interrupted request.
-    platform = saved ? await versions.versionCatalog(saved.generation, saved.releaseId) : undefined;
+  if (versions && opened.resumed && opened.catalogSelection) {
+    const saved = opened.catalogSelection;
+    platform = await versions.versionCatalog(saved.generation, saved.releaseId);
+    if (!platform) throw Error("The catalog selected for the interrupted request has expired");
   }
+  let recordedGeneration = opened.catalogSelection?.generation;
   let priorLive, priorPlatform, merged;
   const directory = versions
     ? {
@@ -67,13 +66,16 @@ export async function segmentWorkerTools({
     : allowed;
   const source = await new WorkerToolRuntime({
     namedSubagents: true,
+    publishedSessionCommands: !!versions,
     independentSessions: true,
     maximumDepth: null,
     catalog: directory,
     implementation: (name) =>
       versions && !name.startsWith("mcp_") && platform
         ? {
-            releaseId: platform.releaseId,
+            releaseId:
+              platform.catalog.tools.find((t) => t.name === name)?.commandRelease ??
+              platform.releaseId,
             generation: platform.generation,
             replay: platform.replayable.includes(name) ? "safe" : "never",
           }
@@ -121,11 +123,22 @@ export async function segmentWorkerTools({
           (tool.name === "subagent" && !job.parent_session_id) ||
           (tool.name.startsWith("mcp_") && !job.parent_session_id) ||
           (!!versions &&
+            (tool.name !== "subagent" || !job.parent_session_id) &&
             !!platform?.catalog.tools.some(
               (t) => t.name === tool.name && t.environment.kind === "none",
             )),
       );
   return {
+    selectionChange() {
+      if (!platform || recordedGeneration === platform.generation) return;
+      const selection = { generation: platform.generation, releaseId: platform.releaseId };
+      return {
+        selection,
+        confirmed() {
+          recordedGeneration = selection.generation;
+        },
+      };
+    },
     version: () =>
       platform ? { releaseId: platform.releaseId, generation: platform.generation } : null,
     advance() {

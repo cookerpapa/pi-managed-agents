@@ -46,3 +46,19 @@ After the rule change, the RF3 fault gate observed work_finished at 8 and execut
 The third upgrade completed despite the tail exceeding the default 30 s lease interval. No successful trial establishes saturation. Pure cached suffixes no longer account for a pin-only write in these runs. The common projection still updated Turns roughly 44,000 times per 480-Turn trial, including committed display and native checkpoint work.
 
 See the [implementation plan](independent-session-cutover-plan-20261128.zh.md), [candidate decision](../adr/0379-independent-session-cutover.md) and [preceding upgrade study](independent-turn-references.md).
+
+## Reproduce on the serving images
+
+Use the [candidate image setup](independent-session-serving-20261127.md#reproduce) to set the base images and TSX project. The following are serial, isolated checks. They require Docker, PG and RF3 Kafka. The load fixture supplies the model endpoint.
+
+```sh
+node scripts/build-independent-session-images.mjs issue52-ordered
+node --import tsx scripts/run-independent-session-serving-check.mjs issue52-ordered --load --terminal-order
+node --import tsx scripts/run-independent-session-serving-check.mjs issue52-ordered --load --terminal-order --with-stop
+node --import tsx scripts/run-independent-session-serving-check.mjs issue52-ordered --load --schedule-steer
+node --import tsx scripts/run-independent-session-serving-check.mjs issue52-ordered --load --stream-replay
+node --import tsx scripts/run-independent-session-serving-check.mjs issue52-ordered --load --stream-handoff --prune-first
+node --import tsx scripts/run-independent-session-serving-check.mjs issue52-ordered --load --stream-handoff --restart-projector-first
+```
+
+For throughput, use the same twenty-call input tape and digest for every arm. Use `PI_CLOUD_CHECK_PG_CPUS=2`, `PI_CLOUD_CHECK_TURNS=480`, `PI_CLOUD_CHECK_ARRIVALS_PER_SECOND=10` and `--load --mixed`. Set `PI_CLOUD_CHECK_QUEUE_UPGRADE_FROM` to the prior v2 migration image tag for the upgrade arm; omit it for a fresh install. The extra scope and fault gates above run outside the timed interval. At verification the K3s Session API and Session runtime still served `projector-idle-eof-20261118-r1`. The public issue remains open.

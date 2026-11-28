@@ -25,7 +25,7 @@ export async function installForkMaintenance(db) {
 }
 
 export async function installForkTables(pool) {
-  for (const file of ["flow-segments.sql", "fork-layout.sql", "flow-transcript-points.sql"])
+  for (const file of ["flow-segments.sql", "fork-layout.sql", "fork-pin.sql", "flow-transcript-points.sql"])
     await pool.query(await readFile(new URL(file, import.meta.url), "utf8"));
   await installForkMaintenance(pool);
   const paging = await readFile(new URL("flow-page-turns.sql", import.meta.url), "utf8");
@@ -440,18 +440,7 @@ export class ForkStorage extends SegmentHistoryReader {
       }
     }
     if (child) {
-      const initialTurn = randomUUID();
       if (this.inputs) {
-        await sql`insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state)
-          values(${initialTurn}::uuid,${t}::uuid,${target}::uuid,1,${key}::uuid,${child.task},'queued')`.execute(
-          tx,
-        );
-      } else
-        await sql`insert into runs(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,model_ref,state,workspace_grant)
-          values(${initialTurn}::uuid,${t}::uuid,${target}::uuid,1,${key}::uuid,${child.task},${child.model},'queued',${grant ? JSON.stringify(grant) : null}::jsonb)`.execute(
-          tx,
-        );
-      if (this.inputs)
         await this.inputs.admitIn(tx, {
           tenant: t,
           session: target,
@@ -460,8 +449,13 @@ export class ForkStorage extends SegmentHistoryReader {
           source: "agent",
           mode: point ? "steer" : "input",
           text: child.task,
-          initialTurn,
         });
+      } else {
+        await sql`insert into runs(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,model_ref,state,workspace_grant)
+          values(${randomUUID()}::uuid,${t}::uuid,${target}::uuid,1,${key}::uuid,${child.task},${child.model},'queued',${grant ? JSON.stringify(grant) : null}::jsonb)`.execute(
+          tx,
+        );
+      }
     }
     await sql`insert into fork_requests values(${t}::uuid,${source}::uuid,${key},${target}::uuid,${fingerprint})`.execute(
       tx,

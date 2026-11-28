@@ -470,6 +470,20 @@ export class ReadyProjection {
             seq: f.commit.seq,
           };
       }
+      if (
+        this.independentSessions &&
+        f.catalogSelection &&
+        !covered &&
+        !draft.frame.rejected &&
+        view?.writer === f.scope.writerId
+      ) {
+        draft.frame.ops.push({
+          kind: "catalog-selection",
+          args: [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, f.catalogSelection],
+          count: 1,
+        });
+        draft.frame.strict = true;
+      }
       if (r.stagePresentation && !draft.frame.rejected)
         draft.after.push(r.stagePresentation(view, previous?.rootInputDoc));
       if (intentPrefix) {

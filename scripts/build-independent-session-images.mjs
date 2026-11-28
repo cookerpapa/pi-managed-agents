@@ -19,6 +19,9 @@ const sqlAssets = [
   "schema",
   "flow-segments",
   "fork-layout",
+  "fork-pin",
+  "writer-seals",
+  "catalog-history",
   "fork-maintenance",
   "flow-transcript-points",
   "flow-page-turns",
@@ -28,6 +31,7 @@ const sqlAssets = [
   "turn-snapshots",
   "session-inputs",
   "turn-ready",
+  "mailbox-claims",
 ].map((n) => segment + n + ".sql");
 const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const dirty = !!execFileSync("git", ["status", "--porcelain"], { encoding: "utf8" }).trim();

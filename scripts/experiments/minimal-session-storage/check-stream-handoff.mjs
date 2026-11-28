@@ -24,8 +24,8 @@ export async function checkStreamHandoff({
           (
             await pool.query(
               `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id
-           where t.id=$1 and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
-              [accepted.turnId],
+           where t.idempotency_key=$1 and t.session_id=$2 and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
+              [accepted.inputId, session],
             )
           ).rows[0],
         30000,
@@ -81,16 +81,19 @@ export async function checkStreamHandoff({
       async () =>
         (
           await pool.query(
-            `select session_id,output_display_seq,native_work_handoff from pma_segments.turns
-       where id=$1 and state='queued' and native_work_handoff is not null`,
+            `select m.content::jsonb as seal
+       from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.role='pma.writer-seal'
+       join public.session_leases l on l.lease_id=m.sealed_writer_id and l.writer_seal_offset=m.source_offset
+       where t.id=$1 and t.state='queued' and l.released_at is not null`,
             [turn],
           )
         ).rows[0],
       60000,
     );
-    const state = JSON.parse(seal.native_work_handoff.nativeText);
-    const published = new Map(state.sequences).get(seal.session_id);
-    assert(published >= Math.max(...positions) && published > Number(seal.output_display_seq));
+    assert.equal(seal.seal.outcome, "worker_lost");
+    assert.equal(seal.seal.sessionId, session);
+    assert(Number.isSafeInteger(seal.seal.fencingToken) && seal.seal.fencingToken > 0);
+    const published = Math.max(...positions);
     await startWorker(1);
     await until(
       "replacement completed the same Turn and delivered its SSE terminal",
@@ -105,10 +108,12 @@ export async function checkStreamHandoff({
         where l.pi_session_id=$2 and l.writer_seal_offset is not null) as owners,
         (select count(*)::int from pma_segments.messages where run_id=t.id and role='assistant'
           and content::jsonb#>>'{model,0,stopReason}'='stop') as answers
+        ,(select array_agg(m.content::jsonb->>'outcome' order by m.source_offset) from pma_segments.messages m
+           where m.run_id=t.id and m.role='pma.writer-seal') as seals
         from pma_segments.turns t where t.id=$1`,
       [turn, session],
     );
-    assert.deepEqual(result, { state: "completed", owners: 2, answers: 1 });
+    assert.deepEqual(result, { state: "completed", owners: 2, answers: 1, seals: ["worker_lost", "completed"] });
     console.log(
       JSON.stringify({
         event: "session.stream.handoff",
@@ -182,6 +187,12 @@ export async function checkStreamReplay({
     );
     await until("first text", () => prefix.length >= 48, 20000);
     const before = prefix;
+    const turnId = (
+      await pool.query(
+        "select turn_id from pma_segments.user_or_agent_messages where session_id=$1 and id=$2",
+        [session, slow.inputId],
+      )
+    ).rows[0].turn_id;
     const other = await api.acceptTurn(
       neighbor,
       fake.prompt("advance_partition"),
@@ -192,8 +203,8 @@ export async function checkStreamReplay({
       async () =>
         (
           await pool.query(
-            "select from pma_segments.turns where id=$1 and state='completed' and output_seal_offset is not null",
-            [other.turnId],
+            "select from pma_segments.turns where idempotency_key=$1 and session_id=$2 and state='completed' and output_seal_offset is not null",
+            [other.inputId, neighbor],
           )
         ).rowCount,
       15000,
@@ -203,7 +214,7 @@ export async function checkStreamReplay({
     assert.equal(
       (
         await pool.query("select from pma_segments.messages where run_id=$1 and role='assistant'", [
-          slow.turnId,
+          turnId,
         ])
       ).rowCount,
       0,
@@ -214,8 +225,8 @@ export async function checkStreamReplay({
       "reopened SSE view contains the original uncommitted text",
       () => {
         const items =
-          latestSnapshot?.conversation.turns.find((t) => t.turnId === slow.turnId)?.transcript
-            ?.items ?? [];
+          latestSnapshot?.conversation.turns.find((t) => t.turnId === turnId)?.transcript?.items ??
+          [];
         const value = items
           .filter((i) => i.kind === "text")
           .map((i) => i.text)

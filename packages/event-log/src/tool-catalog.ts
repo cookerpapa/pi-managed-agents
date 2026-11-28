@@ -122,7 +122,8 @@ export class ToolCatalogView implements ControlToolCatalogSource {
     const entry = this.publicationFor(name);
     if (!entry) return;
     return {
-      releaseId: entry.releaseId,
+      releaseId:
+        entry.catalog.tools.find((tool) => tool.name === name)?.commandRelease ?? entry.releaseId,
       generation: entry.generation,
       replay: entry.replayable.includes(name) ? "safe" : "never",
       ...(entry.scope !== TOOL_CATALOG_KEY ? { catalogScope: entry.scope } : {}),

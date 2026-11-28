@@ -1,3 +1,10 @@
 import { startToolHost } from "./tool-host-main.ts";
 import { paths } from "../../../scripts/serving/independent-session/config.mjs";
-await startToolHost({ mcpTurnAdmittedByProjector: true, turnReadUrl: (url) => paths(url).read });
+import { segmentSchedules } from "../../../scripts/serving/independent-session/schedules.mjs";
+import { SegmentInputs } from "../../../scripts/experiments/minimal-session-storage/segment-inputs.mjs";
+await startToolHost({
+  mcpTurnAdmittedByProjector: true,
+  sessionCommandCatalog: true,
+  turnReadUrl: (url) => paths(url).read,
+  scheduleService: (db) => segmentSchedules(db, new SegmentInputs(db)),
+});

@@ -265,7 +265,8 @@ export class IndependentSessionRuntime {
   }
   connectDelegations(url, token) {
     if (this.subagents) throw Error("Subagent admission endpoint already configured");
-    this.subagents = new NamedSubagentClient(url, token);
+    const releases = new ToolCatalogAuthority(this.store.db);
+    this.subagents = new NamedSubagentClient(url, token, (g, r) => releases.commandEndpoint(g, r));
     return this.subagents;
   }
   serveDelegations(options) {

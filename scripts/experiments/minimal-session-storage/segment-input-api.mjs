@@ -155,6 +155,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
             inputId: r.id,
             runId: r.turn_id,
             ...(r.starts_turn ? { initialTurnId: r.turn_id } : {}),
+            ...(r.pending_opener ? { pendingOpener: true } : {}),
             ...(r.initial_position ? { runMailboxPosition: Number(r.initial_position) } : {}),
             text: r.body,
             uploads: r.uploads,
@@ -162,7 +163,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
             acceptedAt: r.accepted_at.toISOString(),
             status: r.withdrawing
               ? "withdrawing"
-              : r.mode === "steer"
+              : r.turn_id !== null && r.mode === "steer"
                 ? r.owner_notified
                   ? "steering"
                   : "sending"
@@ -229,25 +230,13 @@ export function installSegmentInputApi(app, inputs, authorize) {
       });
     } else m = await inputs.admit(input);
     const at = m.accepted_at.toISOString();
-    const opening = m.starts_turn && (await status(a, id));
-    if (opening && opening.opening_key === id)
-      return {
-        kind: "run",
-        sessionId: a.session,
-        runId: m.turn_id,
-        turnId: m.turn_id,
-        mailboxPosition: Number(opening.mailbox_position),
-        state: "queued",
-        acceptedAt: at,
-        replayed: Boolean(m.replayed),
-      };
     return {
       kind: "input",
       sessionId: a.session,
       inputId: id,
-      runId: m.turn_id,
-      turnId: m.turn_id,
-      delivery: m.mode,
+      runId: input.mode === "input" ? null : m.turn_id,
+      turnId: input.mode === "input" ? null : m.turn_id,
+      delivery: input.mode,
       state: "accepted",
       acceptedAt: at,
       replayed: Boolean(m.replayed),

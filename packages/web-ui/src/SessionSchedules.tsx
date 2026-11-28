@@ -22,6 +22,7 @@ type Editor = {
   expression: string;
   timezone: string;
   missed: "latest" | "skip";
+  behavior: "steer" | "non_overlapping";
 };
 const pad = (n: number) => String(n).padStart(2, "0");
 function localInput(at: string) {
@@ -42,6 +43,7 @@ function edit(value: SessionSchedule): Editor {
     expression: t.kind === "cron" ? t.expression : "0 8 * * *",
     timezone: t.kind === "cron" ? t.timezone : "Asia/Shanghai",
     missed: value.missed,
+    behavior: value.behavior ?? "non_overlapping",
   };
 }
 function timing(e: Editor): ScheduleTiming {
@@ -150,6 +152,8 @@ export function SessionSchedules({
       if (e.name !== e.original.name) patch.name = e.name;
       if (e.prompt !== e.original.prompt) patch.prompt = e.prompt;
       if (JSON.stringify(proposed) !== JSON.stringify(e.original.timing)) patch.timing = proposed;
+      if (e.original.behavior !== undefined && e.behavior !== e.original.behavior)
+        patch.behavior = e.behavior;
       if (e.missed !== e.original.missed) patch.missed = e.missed;
       if (Object.keys(patch).length)
         await api.changeSchedule(sessionId, e.original.id, {
@@ -300,6 +304,20 @@ export function SessionSchedules({
                   />
                 </label>
               </>
+            )}
+            {editor.original.behavior !== undefined && (
+              <label>
+                {t("schedule.behavior")}
+                <select
+                  value={editor.behavior}
+                  onChange={(e) =>
+                    setEditor({ ...editor, behavior: e.target.value as Editor["behavior"] })
+                  }
+                >
+                  <option value="non_overlapping">{t("schedule.nonOverlapping")}</option>
+                  <option value="steer">{t("schedule.steer")}</option>
+                </select>
+              </label>
             )}
             <label>
               {t("schedule.missed")}

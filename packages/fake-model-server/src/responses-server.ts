@@ -8,7 +8,8 @@ import { WebSocketServer, WebSocket } from "ws";
 export const BENCHMARK_MARKER = "PMA_BENCH_V1:";
 export type BenchmarkPlan = {
   id: string;
-  kind: "text" | "mcp" | "guest" | "children" | "probe";
+  kind: "text" | "mcp" | "guest" | "children" | "mail" | "probe" | "schedule";
+  behavior?: "steer" | "non_overlapping";
   firstByteMs?: number;
   chunkMs?: number;
   chunkBytes?: number;
@@ -18,6 +19,7 @@ export type BenchmarkPlan = {
   toolDelayMs?: number;
   toolResultBytes?: number;
   children?: number;
+  reportToParent?: boolean;
   fault?: "rate_limit_once" | "disconnect_once" | "hold";
 };
 type State = { plan: BenchmarkPlan; done: Set<number> };
@@ -62,7 +64,7 @@ export function parseBenchmarkPlan(value: unknown): BenchmarkPlan {
     !p ||
     typeof p.id !== "string" ||
     !/^[A-Za-z0-9_-]{1,80}$/.test(p.id) ||
-    !["text", "mcp", "guest", "children", "probe"].includes(p.kind)
+    !["text", "mcp", "guest", "children", "mail", "probe", "schedule"].includes(p.kind)
   )
     throw new Error("Invalid benchmark plan");
   for (const [key, max] of Object.entries({
@@ -603,7 +605,8 @@ export class FakeResponsesServer {
                   : {}),
                 task: benchmarkPrompt({
                   id: `${plan.id}_c${n}`,
-                  kind: "text",
+                  kind: plan.reportToParent ? "mail" : "text",
+                  rounds: 1,
                   firstByteMs: plan.firstByteMs ?? 0,
                   chunkMs: plan.chunkMs ?? 0,
                   outputBytes: plan.outputBytes ?? 1024,
@@ -615,7 +618,25 @@ export class FakeResponsesServer {
             );
         else {
           const n = remaining[0]!;
-          if (plan.kind === "probe") await tool("catalog_probe", {}, n);
+          if (plan.kind === "mail")
+            await tool(
+              "send_message",
+              { to: "parent", priority: "normal", text: "report delivered" },
+              n,
+            );
+          else if (plan.kind === "schedule")
+            await tool(
+              "schedule",
+              {
+                action: "create",
+                name: plan.id,
+                prompt: "Report status",
+                timing: { kind: "after", seconds: 3600 },
+                behavior: plan.behavior ?? "non_overlapping",
+              },
+              n,
+            );
+          else if (plan.kind === "probe") await tool("catalog_probe", {}, n);
           else if (plan.kind === "mcp")
             await tool(
               plan.toolName!,

@@ -1,3 +1,5 @@
+import * as sessionCommandCatalog from "./232_session_command_catalog.ts";
+import * as scheduleMailboxDelivery from "./231_schedule_mailbox_delivery.ts";
 import * as toolHostVersions from "./230_tool_host_versions.ts";
 import * as directoryRecovery from "./229_workspace_directory_recovery.ts";
 import * as nativeUsageAndChatHistory from "./228_native_usage_and_chat_history.ts";
@@ -427,6 +429,8 @@ export const migrationProvider: MigrationProvider = {
       "228_native_usage_and_chat_history": nativeUsageAndChatHistory,
       "229_workspace_directory_recovery": directoryRecovery,
       "230_tool_host_versions": toolHostVersions,
+      "231_schedule_mailbox_delivery": scheduleMailboxDelivery,
+      "232_session_command_catalog": sessionCommandCatalog,
     };
   },
 };

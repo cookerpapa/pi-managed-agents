@@ -1,3 +1,4 @@
+import { loadSessionCommandRoute } from "./session-command-publication.ts";
 import { McpToolHostRuntime, McpInvocationRefused } from "./mcp/tool-host-runtime.ts";
 import { McpCredentialVault } from "./mcp/credential-vault.ts";
 import Fastify from "fastify";
@@ -37,7 +38,9 @@ import {
 export async function startToolHost(
   options: {
     mcpTurnAdmittedByProjector?: boolean;
+    sessionCommandCatalog?: boolean;
     turnReadUrl?(url: string): string;
+    scheduleService?(db: ReturnType<typeof createDatabase>): SessionScheduleService;
     ordinaryTools?: ControlToolRegistry;
     versionRoute?: (serverAddress: string) => string;
     graceMs?: number;
@@ -115,10 +118,12 @@ export async function startToolHost(
       createOrdinaryToolRegistry({
         database,
         skills,
-        schedules: new SessionScheduleService({
-          database: turnReads ?? database,
-          environmentImageRevision: config.environmentImageRevision,
-        }),
+        schedules:
+          options.scheduleService?.(turnReads ?? database) ??
+          new SessionScheduleService({
+            database: turnReads ?? database,
+            environmentImageRevision: config.environmentImageRevision,
+          }),
         ...(config.enabledControlTools ? { enabled: config.enabledControlTools } : {}),
         ...(images ? { images } : {}),
         ...(generation ? { imageGeneration: generation } : {}),
@@ -234,34 +239,41 @@ export async function startToolHost(
         return quiescence.status();
       },
     );
-    app.post<{ Body: { expectedGeneration: number; releaseId: string; revision: string } }>(
-      TOOL_HOST_ACTIVATE_PATH,
-      async (request, reply) => {
-        if (
-          request.body.releaseId !== releaseId ||
-          request.body.revision !== catalog.read().revision
-        )
-          return reply.code(409).send({ error: "tool_release_mismatch" });
-        try {
-          const snapshot = await authority.select({
-            releaseId,
-            catalog: catalog.read(),
-            replayable: replayable(),
-            expectedGeneration: request.body.expectedGeneration,
-            ...(versioned ? { versioned: route() } : {}),
-          });
-          await publish(snapshot);
-          accepting = true;
-          return {
-            generation: snapshot.generation,
-            revision: catalog.read().revision,
-            ...(versioned ? { publicationRevision: snapshot.catalog.revision } : {}),
-          };
-        } catch {
-          return reply.code(409).send({ error: "tool_catalog_activation_unconfirmed" });
-        }
-      },
-    );
+    app.post<{
+      Body: {
+        expectedGeneration: number;
+        releaseId: string;
+        revision: string;
+        sessionCommands?: { endpoint: string; releaseId: string };
+      };
+    }>(TOOL_HOST_ACTIVATE_PATH, async (request, reply) => {
+      if (request.body.releaseId !== releaseId || request.body.revision !== catalog.read().revision)
+        return reply.code(409).send({ error: "tool_release_mismatch" });
+      try {
+        const requested = request.body.sessionCommands;
+        if (requested && (!options.sessionCommandCatalog || !versioned))
+          return reply.code(409).send({ error: "command_catalog_not_enabled" });
+        const commands = requested
+          ? await loadSessionCommandRoute(requested.endpoint, requested.releaseId)
+          : undefined;
+        const snapshot = await authority.select({
+          releaseId,
+          catalog: catalog.read(),
+          replayable: replayable(),
+          expectedGeneration: request.body.expectedGeneration,
+          ...(versioned ? { versioned: { ...route(), ...(commands ? { commands } : {}) } } : {}),
+        });
+        await publish(snapshot);
+        accepting = true;
+        return {
+          generation: snapshot.generation,
+          revision: catalog.read().revision,
+          ...(versioned ? { publicationRevision: snapshot.catalog.revision } : {}),
+        };
+      } catch {
+        return reply.code(409).send({ error: "tool_catalog_activation_unconfirmed" });
+      }
+    });
     if (versioned)
       app.post<{ Body: { name: string; disabled: boolean; expectedGeneration: number } }>(
         "/internal/v1/tools/availability",

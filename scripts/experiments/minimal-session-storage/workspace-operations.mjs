@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import {
   isControlToolName,
+  isSessionCommandTool,
   durableToolIntent,
   durableToolState,
   parseToolReplyRecovery,
@@ -64,24 +65,39 @@ function logicalControlReference(t) {
     isControlToolName(t.toolName) &&
     t.bindingId === undefined &&
     t.environment === undefined &&
-    t.implementation === undefined
+    (t.implementation === undefined ||
+      (isSessionCommandTool(t.toolName) && !t.implementation.catalogScope && !t.replyRecovery))
+  );
+}
+function checkSelection(value) {
+  fields(value, ["generation", "releaseId"]);
+  assert(
+    Number.isSafeInteger(value.generation) &&
+      value.generation > 0 &&
+      typeof value.releaseId === "string" &&
+      value.releaseId.length > 0 &&
+      value.releaseId.length <= 256,
   );
 }
 export function encodeWorkspaceFact(fact) {
-  const { workspaceOperations, ...base } = fact;
+  const { workspaceOperations, catalogSelection, ...base } = fact;
   assert(
     (base.tools ?? []).every(logicalControlReference) &&
       !base.cancellations?.length &&
       !(base.kind === "path_probe" && base.execution),
     "Worker cannot publish a routed operation",
   );
-  if (!workspaceOperations?.length) return encodeSessionLogFact(base);
-  for (const op of workspaceOperations) checkShape(op);
+  if (!workspaceOperations?.length && !catalogSelection) return encodeSessionLogFact(base);
+  if (catalogSelection) {
+    assert.equal(base.kind, "durable_commit");
+    checkSelection(catalogSelection);
+  }
+  for (const op of workspaceOperations ?? []) checkShape(op);
   const wire = JSON.parse(encodeSessionLogFact(base));
-  return JSON.stringify({ ...wire, workspaceOperations });
+  return JSON.stringify({ ...wire, workspaceOperations, catalogSelection });
 }
 export function decodeWorkspaceFact(bytes) {
-  const { workspaceOperations = [], ...wire } = JSON.parse(bytes.toString());
+  const { workspaceOperations = [], catalogSelection, ...wire } = JSON.parse(bytes.toString());
   assert(
     (wire.tools ?? []).every(logicalControlReference) &&
       !wire.cancellations?.length &&
@@ -89,6 +105,11 @@ export function decodeWorkspaceFact(bytes) {
     "Worker sent a routed command",
   );
   const prepared = decodeSessionLogEnvelope(wire);
+  if (catalogSelection !== undefined) {
+    assert.equal(prepared.fact.kind, "durable_commit");
+    checkSelection(catalogSelection);
+    prepared.fact = { ...prepared.fact, catalogSelection };
+  }
   assert(Array.isArray(workspaceOperations));
   if (!workspaceOperations.length) return prepared;
   const f = prepared.fact;

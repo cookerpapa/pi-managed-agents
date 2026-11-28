@@ -5,6 +5,30 @@ import { createExecutionReference } from "@pi-cloud/protocol";
 import { ExecutionTargetService } from "../../../packages/control-plane/src/execution-target-service.ts";
 import { SessionScheduleService } from "../../../packages/control-plane/src/session-schedule-service.ts";
 
+export async function readyTextUpload(pool, t, s) {
+  const upload = randomUUID(),
+    object = randomUUID(),
+    digest = createHash("sha256").update("fixture").digest("hex");
+  await pool.query(
+    "insert into public.session_attachment_objects(tenant_id,id,state,sha256,byte_length,mime_type,write_completed_at) values($1,$2,'ready',$3,7,'text/plain',now())",
+    [t, object, digest],
+  );
+  await pool.query(
+    `insert into public.session_uploads(id,tenant_id,session_id,pi_session_id,workspace_id,actor_user_id,working_directory,
+ name,path,mime_type,byte_length,sha256,state,claim_token,lease_expires_at,expires_at,attachment_id,source_reference)
+ select $1,p.tenant_id,p.id,p.pi_session_id,p.workspace_id,p.created_by_user_id,p.working_directory,'note.txt',p.working_directory||'/note.txt','text/plain',7,$3,
+ 'ready',$1,now(),now()+interval '1 day',$4,$5::jsonb from public.sessions p where p.id=$2`,
+    [
+      upload,
+      s,
+      digest,
+      object,
+      { id: object, sha256: digest, byteLength: 7, mimeType: "text/plain" },
+    ],
+  );
+  return { upload, object };
+}
+
 export async function checkServingTurnReferences({
   api,
   apiUrl,
@@ -70,14 +94,14 @@ export async function checkServingTurnReferences({
       async () =>
         (
           await query(
-            `select m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id
-      where t.id=$1 and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
-            [answer.turnId],
+            `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id
+      where t.tenant_id=$2 and t.session_id=$3 and t.idempotency_key=$1 and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
+            [answer.inputId, t, s],
           )
         )[0],
     );
     if (!keep) {
-      keep = answer.turnId;
+      keep = result.id;
       anchor = String(result.entry_id);
     }
   }
@@ -143,7 +167,7 @@ export async function checkServingTurnReferences({
     async () =>
       (
         await query(
-          "select r.id from public.session_schedules p join pma_segments.turns r on r.id=p.last_run_id and r.tenant_id=p.tenant_id where p.id=$1 and r.state='running'",
+          "select r.id from public.session_schedules p join pma_segments.user_or_agent_messages m on (m.tenant_id,m.session_id,m.id)=(p.tenant_id,p.session_id,p.last_input_id) join pma_segments.turns r on r.id=m.turn_id and r.tenant_id=p.tenant_id where p.id=$1 and r.state='running'",
           [id],
         )
       )[0]?.id,
@@ -189,26 +213,7 @@ export async function checkServingTurnReferences({
     )[0].n,
     1,
   );
-  const upload = randomUUID(),
-    object = randomUUID(),
-    digest = createHash("sha256").update("fixture").digest("hex");
-  await query(
-    "insert into public.session_attachment_objects(tenant_id,id,state,sha256,byte_length,mime_type,write_completed_at) values($1,$2,'ready',$3,7,'text/plain',now())",
-    [t, object, digest],
-  );
-  await query(
-    `insert into public.session_uploads(id,tenant_id,session_id,pi_session_id,workspace_id,actor_user_id,working_directory,
- name,path,mime_type,byte_length,sha256,state,claim_token,lease_expires_at,expires_at,attachment_id,source_reference)
- select $1,p.tenant_id,p.id,p.pi_session_id,p.workspace_id,p.created_by_user_id,p.working_directory,'note.txt',p.working_directory||'/note.txt','text/plain',7,$3,
- 'ready',$1,now(),now()+interval '1 day',$4,$5::jsonb from public.sessions p where p.id=$2`,
-    [
-      upload,
-      s,
-      digest,
-      object,
-      { id: object, sha256: digest, byteLength: 7, mimeType: "text/plain" },
-    ],
-  );
+  const { upload, object } = await readyTextUpload(pool, t, s);
   const key = "turn:" + randomUUID(),
     prompt = fake.prompt("attached_refs");
   const submit = () => api.acceptTurn(s, prompt, key, undefined, [upload], "follow_up");
