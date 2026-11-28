@@ -1,12 +1,12 @@
 # Implementation roadmap
 
-The [#52 cutover implementation plan](reports/independent-session-cutover-plan-20261128.zh.md) tracks mailbox-first admission, ordered writer boundaries, stream recovery and release through the same serving images.
+The next #52 change retires ordinary-message Turn updates and the native_work_handoff writer and readers in the same candidate. Prove cold recovery from accepted history before comparing partition guards or throughput. The [cutover plan](reports/independent-session-cutover-plan-20261128.zh.md) lists the serving entry points and acceptance order.
 
 The [independent Session integration record](reports/independent-session-reconciliation-20261128.md) tracks the November storage decisions against the serving roles and fixed mixed trace.
 
 The [direct Turn queue and Fork cache gate](reports/turn-queue-fork-receipts-20261128.md) covers the independent Session scheduler and placement receipts in the candidate images.
 
-The [isolated segmented serving gate](reports/independent-session-serving-20261127.md) takes an authenticated browser conversation through the real provider and a replacement Worker. The next vertical slice attaches the Guest tool path and measures its effect on projection.
+The [isolated segmented serving gate](reports/independent-session-serving-20261127.md) takes an authenticated browser conversation through the real provider and a replacement Worker. The Guest tool path participates in the integrated recovery and throughput gate.
 
 Pin ordinary Tool implementations during model sampling. The independent candidate routes pending calls to [retained Tool implementations](adr/0374-retained-tool-implementations.md) and applies explicit disable at execution admission.
 
