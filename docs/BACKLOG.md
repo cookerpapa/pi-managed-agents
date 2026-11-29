@@ -2,6 +2,12 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Verify the provider Dockerfile and the #52 Session Worker together with a local Responses upstream and no Metering receiver. Preserve source, attempt and writer attribution.
+- [x] Reuse the source-message INSERT plan on fresh and existing #52 installations. Verify repeated and conflicting rows and compare the same mixed trace. [Measurements](reports/session-projection-handoff-20261130.md).
+- [ ] Resolve the measured hot-partition pause/resume tail before release, preserving bounded memory, other partitions’ service and cooperative revocation.
+
+- [x] Restore takeover after a failed predecessor Turn and expose projected manual compaction status to the Session API. [Serving checks](reports/independent-session-cutover-plan-20261128.zh.md#前一轮失败后的交接与压缩状态读取).
+
 - [x] Settle the original Turn when the predecessor committed its final native answer and lost its Worker before publishing finish. Verify normal takeover, Stop and new follow-up through the same serving roles. [Failure and recovery measurements](reports/independent-session-cutover-plan-20261128.zh.md#原生回答已完成时的-worker-交接11-月-30-日).
 
 - [x] Remove the Session usage command and wire the #52 gateway journal to PostgreSQL through a receipt-only login. Keep context status and source facts. Apply the approximate elastic idle window in the same candidate. [Decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).

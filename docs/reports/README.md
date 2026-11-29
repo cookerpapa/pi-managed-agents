@@ -1,5 +1,7 @@
 # Delivery and research evidence
 
+- [#52 takeover, statement planning and gateway receipts](session-projection-handoff-20261130.md) compares identical message writes and exercises terminal-only takeover through the serving roles.
+
 - [Elastic retention and usage at 200,000 VMs](elastic-retention-and-usage-200k-20261129.md) measures renewal CPU, minute settlement and tenant statement query plans on the #52 candidate.
 
 - [Retained-source cursor and deferred history collection](retained-source-cursor-20261128.md) compares actual Kafka reassignment, 7-day grace semantics and source-position recovery after the last Fork is removed.

@@ -11,9 +11,11 @@ const IMAGE = "postgres@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d745
  * use a disposable official PG container, with no host mounts or production data. */
 export async function testPostgres(
   environment = process.env,
-  { crashable = false, standby = false } = {},
+  { crashable = false, standby = false, statementStats = false } = {},
 ) {
-  if ((standby || crashable) && environment.PI_CLOUD_POSTGRES_INTEGRATION_URL)
+  if (statementStats && (standby || crashable))
+    throw Error("Statement profiling requires the standalone fixture");
+  if ((standby || crashable || statementStats) && environment.PI_CLOUD_POSTGRES_INTEGRATION_URL)
     throw new Error("This test requires its own disposable PostgreSQL instance");
   if (environment.PI_CLOUD_POSTGRES_INTEGRATION_URL)
     return { url: environment.PI_CLOUD_POSTGRES_INTEGRATION_URL, async close() {} };
@@ -67,6 +69,21 @@ exec sleep infinity`;
         "POSTGRES_HOST_AUTH_METHOD=trust",
         IMAGE,
         ...(crashable ? ["sh", "-c", bootstrap] : []),
+        ...(statementStats
+          ? [
+              "postgres",
+              "-c",
+              "shared_preload_libraries=pg_stat_statements",
+              "-c",
+              "pg_stat_statements.track=all",
+              "-c",
+              "pg_stat_statements.track_planning=on",
+              "-c",
+              "track_io_timing=on",
+              "-c",
+              "track_wal_io_timing=on",
+            ]
+          : []),
       ],
       { timeout: 300000 },
     );

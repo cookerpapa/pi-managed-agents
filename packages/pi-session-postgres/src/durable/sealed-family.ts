@@ -541,7 +541,7 @@ export async function saveSealedFamily(
       and output_seal_id=${sealId}::uuid and recovery_requested_at is not null
       and (target.mailbox_position=1 or exists (
         select 1 from runs prior where prior.tenant_id=target.tenant_id and prior.session_id=target.session_id
-          and prior.mailbox_position=target.mailbox_position-1 and prior.state in ('completed','cancelled')
+          and prior.mailbox_position=target.mailbox_position-1 and prior.state in ('completed','cancelled','failed')
           and (prior.history_head->>'seq')::bigint between 1 and ${state.seq - 1}
           and (prior.history_head->>'nextId')::bigint between 2 and ${state.nextId}))
       and (${
@@ -734,7 +734,7 @@ export async function readSealedFamily(
         prior: { seq: number; nextId: number; floor: number; count: number; bytes: number } | null;
       }>`select r.native_work_handoff as handoff,r.projection_tools as refs,r.mailbox_position as slot,
        (select p.history_head from runs p where p.tenant_id=r.tenant_id and p.session_id=r.session_id and
-        r.mailbox_position>1 and p.mailbox_position=r.mailbox_position-1 and p.state in ('completed','cancelled')) as prior
+        r.mailbox_position>1 and p.mailbox_position=r.mailbox_position-1 and p.state in ('completed','cancelled','failed')) as prior
       ${predecessor(scope)} and r.state in ('running','cancel_requested') and active.released_at is null
         and active.writer_failed_at is null and active.writer_sealed_at is null`.execute(tx);
       if (!row) throw Error("No matching sealed native handoff for the claimed Run");

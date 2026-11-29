@@ -1,3 +1,5 @@
+import { ConversationCompactService } from "../../../packages/control-plane/src/conversation-compact-service.ts";
+import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
 // Interrupt an accepted manual compaction during chat, then complete it on a cold Worker.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -56,12 +58,29 @@ try {
   });
   await reader.start();
   await reader.waitForPartition(0);
-  const { tenantId, ownerUserId } = await createPrivateTenant(db, {
+  const account = await createPrivateTenant(db, {
     slug: "compact-source",
     ownerDisplayName: "Fixture",
   });
-  const session = randomUUID();
+  const { tenantId, ownerUserId } = account;
+  const control = new ControlPlaneStore({ database: db, ...account });
+  const { projectId, workspaceId } = await control.createProject({
+    name: "compaction source",
+    source: { kind: "empty" },
+  });
+  const { sessionId: session } = await control.createSession(
+    projectId,
+    workspaceId,
+    "compaction source",
+    "elastic",
+  );
+  const report = new ConversationCompactService({
+    database: db,
+    independentReadDatabase: rt.store.db,
+  });
   await rt.store.register(tenantId, [session]);
+  assert.equal(await report.get(tenantId, session), null);
+  await assert.rejects(report.get(randomUUID(), session), /not found/);
   async function newWorker() {
     const workerId = randomUUID(),
       bootId = randomUUID();
@@ -273,6 +292,10 @@ try {
     ).rows[0];
     if (!result) await delay(30, undefined, { signal: stop });
   } while (!result);
+  const seen = await report.get(tenantId, session, requestId);
+  assert.equal(seen?.commandId, requestId);
+  assert.equal(seen?.turnId, job.id);
+  assert.equal(seen?.state, "summarizing");
   assert.equal(result.fingerprint, fingerprint);
   assert.equal(Number(result.task), receipt.taskId);
   assert.equal(result.status, "running");
@@ -512,6 +535,8 @@ try {
     replay.release();
   }
 
+  assert.equal((await report.get(tenantId, session))?.state, "applied");
+  assert.equal(await report.get(tenantId, session, randomUUID()), null);
   const fork = await rt.store.fork(tenantId, session, { entry: late.id, lane: 1, run: job.id });
   await rt.store.retire(tenantId, session);
   await collectAfterGrace(rt.store, tenantId);

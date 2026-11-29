@@ -1,3 +1,4 @@
+import { verifyRetainedSuffix } from "./verify-retained-suffix.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import kafkaNative from "@confluentinc/kafka-javascript";
@@ -10,6 +11,7 @@ export async function checkTerminalOrder({
   partitions,
   topic,
   brokers,
+  admin,
   fake,
   startWorker,
   until,
@@ -51,7 +53,7 @@ export async function checkTerminalOrder({
         for (const record of messages) {
           const fact = JSON.parse(record.value.toString());
           if (fact.scope?.sessionId === session && !events.has(fact.kind))
-            events.set(fact.kind, { offset: record.offset, scope: fact.scope });
+            events.set(fact.kind, { offset: record.offset, scope: fact.scope, wire: record.value });
         }
       }
       return events.get(kind);
@@ -103,10 +105,60 @@ export async function checkTerminalOrder({
       expired: true,
       type: stop ? "turn.cancelled" : "turn.completed",
     });
+    // The expiry publisher can repeat its immutable offer before projection.
+    // The group must advance while the original late-seal row stays unique.
+    const publisher = new kafkaNative.KafkaJS.Kafka({
+      kafkaJS: { brokers, logLevel: kafkaNative.KafkaJS.logLevel.NOTHING },
+    }).producer({ kafkaJS: { acks: -1 } });
+    await publisher.connect();
+    let high;
+    try {
+      const [ack] = await publisher.send({
+        topic,
+        messages: [{ partition, key: session, value: forced.wire }],
+      });
+      high = BigInt(ack.baseOffset) + 1n;
+    } finally {
+      await publisher.disconnect();
+    }
+    await until(
+      "duplicate seal consumed",
+      async () => {
+        const [group] = await admin.fetchOffsets({
+          groupId: topic + "-projector",
+          topics: [topic],
+          requireStableOffsets: true,
+        });
+        const p = group?.partitions.find((p) => p.partition === partition);
+        return p && BigInt(p.offset) >= high;
+      },
+      15000,
+    );
+    const retained = (
+      await pool.query("select pma_segments.retained_projection_next($1,$2) as position", [
+        topic,
+        partition,
+      ])
+    ).rows[0].position;
+    assert(BigInt(retained) < high);
+    const suffix = await verifyRetainedSuffix(
+      brokers,
+      topic,
+      [{ partition, high: String(high), retained }],
+      pool,
+    );
+    assert(
+      suffix.some(
+        (r) => BigInt(r[1]) === high - 1n && r[2] === "execution_seal" && r[3] === "pma.late-seal",
+      ),
+    );
     console.log(
       JSON.stringify({
         event: "session.terminal.order",
         normal: done.offset,
+        groupEnd: String(high),
+        retainedEnd: retained,
+        verifiedDuplicates: suffix.length,
         expiry: forced.offset,
         ...result,
       }),

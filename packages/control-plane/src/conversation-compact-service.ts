@@ -1,3 +1,4 @@
+import { readSessionCompaction } from "./session-compaction-read.ts";
 import { rootCompaction } from "./root-input-reads.ts";
 import { receivingConversationRunId } from "@pi-cloud/runtime-core/run-readiness";
 import type { Database } from "@pi-cloud/database";
@@ -46,6 +47,7 @@ export class ConversationCompactService {
   constructor(
     readonly options: {
       rootMessageHistory?: boolean;
+      independentReadDatabase?: Kysely<Database>;
       database: Kysely<Database>;
       backendFactory?: NativeInputBackendFactory;
     },
@@ -55,6 +57,13 @@ export class ConversationCompactService {
     sessionId: string,
     commandId?: string,
   ): Promise<ConversationCompactResource | null> {
+    if (this.options.independentReadDatabase)
+      return readSessionCompaction(
+        this.options.independentReadDatabase,
+        tenantId,
+        sessionId,
+        commandId,
+      );
     return this.options.database
       .transaction()
       .setIsolationLevel("repeatable read")

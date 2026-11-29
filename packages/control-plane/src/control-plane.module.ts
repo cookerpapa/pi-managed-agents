@@ -310,6 +310,9 @@ export class ControlPlaneModule {
         {
           provide: ConversationCompactService,
           useValue: new ConversationCompactService({
+            ...(options.messageHistoryMutations?.placedInputNavigation
+              ? { independentReadDatabase: options.conversationReadDatabase ?? options.database }
+              : {}),
             rootMessageHistory: options.rootMessageHistory ?? false,
             database: options.database,
             ...(options.nativeInputBackendFactory

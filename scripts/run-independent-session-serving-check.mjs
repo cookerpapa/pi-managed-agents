@@ -3,7 +3,7 @@ import { independentSessionImages } from "./lib/independent-session-images.mjs";
 // explicitly configured provider. No credentials, prompts or responses are reported.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID, randomBytes, scryptSync, createHash } from "node:crypto";
+import { randomUUID, randomBytes, randomInt, scryptSync, createHash } from "node:crypto";
 import { mkdtemp, chmod, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,12 +54,27 @@ const clean = [],
   suffix = randomUUID().slice(0, 8),
   topic = "pma.segment." + suffix,
   partitions = 4;
+// These addresses are handed to child processes later. A port chosen from
+// the host's outbound ephemeral pool can become a client socket in between.
+const firstPort = randomInt(16000, 32000);
+let attemptedPorts = 0;
 async function port() {
-  const s = createServer();
-  await new Promise((r) => s.listen(0, "127.0.0.1", r));
-  const p = s.address().port;
-  await new Promise((r) => s.close(r));
-  return p;
+  while (attemptedPorts < 16000) {
+    const candidate = 16000 + ((firstPort - 16000 + attemptedPorts++) % 16000);
+    const server = createServer();
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(candidate, "127.0.0.1", resolve);
+      });
+    } catch (error) {
+      if (error.code === "EADDRINUSE") continue;
+      throw error;
+    }
+    await new Promise((resolve) => server.close(resolve));
+    return candidate;
+  }
+  throw Error("No local port available for the serving fixture");
 }
 async function until(label, fn, ms = 120000) {
   const end = Date.now() + ms;
@@ -73,7 +88,8 @@ async function until(label, fn, ms = 120000) {
 const docker = (args, options = {}) =>
   execFileSync("docker", args, { encoding: "utf8", ...options });
 try {
-  const pgFix = await testPostgres({});
+  const profileSql = mixed && process.argv.includes("--profile-projection-sql");
+  const pgFix = await testPostgres({}, { statementStats: profileSql });
   clean.push(() => pgFix.close());
   if (load && process.env.PI_CLOUD_CHECK_PG_CPUS)
     await pgFix.setCpuLimit(Number(process.env.PI_CLOUD_CHECK_PG_CPUS));
@@ -113,6 +129,7 @@ try {
             });
           }
         : undefined,
+      { rejectFirstRequest: process.argv.includes("--after-failed-turn") },
     );
     clean.push(() => fake.close());
     provider = fake.url;
@@ -164,6 +181,26 @@ try {
   clean.push(() => db.destroy());
   const pool = new pg.Pool({ connectionString: pgFix.url });
   clean.push(() => pool.end());
+  const receiptGateway = load && process.argv.includes("--gateway-receipts");
+  if (receiptGateway) {
+    const { startReceiptGateway } =
+      await import("./experiments/minimal-session-storage/check-serving-gateway-receipts.mjs");
+    const gateway = await startReceiptGateway({
+      image: process.env.PI_CLOUD_CHECK_PROVIDER_IMAGE,
+      tmp,
+      docker,
+      clean,
+      db,
+      pgUrl: pgFix.url,
+      upstream: fake.upstreamUrl,
+      upstreamKeyFile: keyFile,
+      port: await port(),
+      until,
+      modelId: process.env.PI_CLOUD_CHECK_MODEL ?? "gpt-6.1-sol",
+    });
+    provider = gateway.url;
+    keyFile = gateway.keyFile;
+  }
   const {
     rows: [{ installed: claimIndexInstalled }],
   } = await pool.query(
@@ -413,6 +450,7 @@ try {
     return { generation: selected.generation, releaseId: manifest.releaseId };
   }
   const initialCommands = await selectCommands(executorPort);
+  const readerProbe = "scripts/experiments/minimal-session-storage/projector-window-probe.mjs";
   const launchProjector = (name, httpPort, schedulerPort) =>
     role(
       name,
@@ -431,7 +469,21 @@ try {
           .join(","),
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
       },
-      [...mount(management, "management"), ...mount(enroll, "enroll")],
+      [
+        ...mount(management, "management"),
+        ...mount(enroll, "enroll"),
+        ...(profileSql
+          ? [
+              "--mount",
+              "type=bind,src=" +
+                fileURLToPath(new URL("../" + readerProbe, import.meta.url)) +
+                ",dst=/app/" +
+                readerProbe +
+                ",readonly",
+            ]
+          : []),
+      ],
+      profileSql ? ["/app/" + readerProbe] : [],
     );
   const projectorRole = launchProjector("projector", projectorPort, wakePort);
   await until("Projector ready", () => health(projectorPort), 45000);
@@ -467,6 +519,8 @@ try {
     if (kafkaProducerLane(session, partitions) !== 0) break;
   }
   assert.notEqual(kafkaProducerLane(session, partitions), 0);
+  assert.equal(await api.getCompaction(session), null, "Fresh Session has no compact command");
+  assert.equal(await api.getCompaction(session, randomUUID()), null);
   const denied = await fetch(apiUrl + "/v1/sessions/" + session + "/queued-inputs");
   assert.equal(denied.status, 401, "Queue reads require authentication");
   assert.equal(
@@ -669,7 +723,19 @@ try {
     );
     return { ...receipt, turnId };
   }
-  if (finishTakeover) {
+  if (receiptGateway) {
+    const { checkServingGatewayReceipts } =
+      await import("./experiments/minimal-session-storage/check-serving-gateway-receipts.mjs");
+    await checkServingGatewayReceipts({
+      startWorker,
+      claimedInput,
+      session,
+      identity,
+      until,
+      fake,
+      pool,
+    });
+  } else if (finishTakeover) {
     const { checkFinishedTakeover } =
       await import("./experiments/minimal-session-storage/check-finished-takeover.mjs");
     await checkFinishedTakeover({
@@ -681,6 +747,7 @@ try {
       claimedInput,
       until,
       docker,
+      afterFailure: process.argv.includes("--after-failed-turn"),
       action: process.argv.includes("--stop-after-loss")
         ? "stop"
         : process.argv.includes("--follow-up-after-loss")
@@ -817,6 +884,7 @@ try {
   } else if (load && process.argv.includes("--terminal-order")) {
     assert(!mixed && !profileClaims);
     await checkTerminalOrder({
+      admin,
       api,
       pool,
       session,
@@ -1040,6 +1108,13 @@ try {
           ),
         )),
       );
+    // Use the same images, admission stream, constraints and indexes for A/B.
+    // This override affects only the disposable load database.
+    if (mixed && process.argv.includes("--reference-sql-append")) {
+      const { restoreReferenceAppend } =
+        await import("./experiments/minimal-session-storage/projection-window-profile.mjs");
+      await restoreReferenceAppend(pool);
+    }
     async function pgCpu() {
       const {
         rows: [r],
@@ -1051,47 +1126,53 @@ try {
         where schemaname='pma_segments' and relname='turns'`);
       return r;
     }
+    let sqlProfile;
+    if (profileSql) {
+      const { projectionWindowProfile } =
+        await import("./experiments/minimal-session-storage/projection-window-profile.mjs");
+      sqlProfile = await projectionWindowProfile(pool);
+      clean.push(() => sqlProfile.close());
+    }
     const initialCpu = await pgCpu();
     let cursor = 0;
     const begin = performance.now(),
       windows = [];
     let ids = [];
-    const lagSamples = [],
+    const retainedSourceSamples = [],
       launchDelays = [],
       admissionAckSamples = [];
     let sampling = false,
-      peakSampledRawLag = 0,
+      peakRetainedSourceDistance = 0,
       sampleError;
-    const measureLag = async () => {
+    const retainedDistancesNow = async () => {
       const offsets = await admin.fetchTopicOffsets(topic),
         positions = await pool.query(
           "select p as partition,pma_segments.retained_projection_next($1,p) as next_offset from pma_segments.installation i cross join lateral generate_series(0,i.partitions-1) p",
           [topic],
         );
-      return offsets.reduce(
-        (n, o) =>
-          n +
-          Math.max(
-            0,
-            Number(
-              BigInt(o.high) -
-                BigInt(positions.rows.find((p) => p.partition === o.partition)?.next_offset ?? 0),
-            ),
+      return offsets.map((o) =>
+        Math.max(
+          0,
+          Number(
+            BigInt(o.high) -
+              BigInt(positions.rows.find((p) => p.partition === o.partition)?.next_offset ?? 0),
           ),
-        0,
+        ),
       );
     };
     const timer = setInterval(async () => {
       if (sampling) return;
       sampling = true;
       try {
-        const lag = await measureLag();
-        peakSampledRawLag = Math.max(peakSampledRawLag, lag);
+        const partitionLag = await retainedDistancesNow();
+        const lag = partitionLag.reduce((sum, n) => sum + n, 0);
+        await sqlProfile?.sample(lag, partitionLag);
+        peakRetainedSourceDistance = Math.max(peakRetainedSourceDistance, lag);
         if (rate)
-          lagSamples.push({
+          retainedSourceSamples.push({
             ms: Math.round(performance.now() - begin),
             admitted: windows.length,
-            lag,
+            retainedSourceDistance: lag,
           });
       } catch (e) {
         sampleError = e;
@@ -1149,8 +1230,8 @@ try {
         JSON.stringify({
           event: "session.settlement.timeout",
           turns: states.rows,
-          lastSample: lagSamples.at(-1),
-          peakSampledRawLag,
+          lastSample: retainedSourceSamples.at(-1),
+          peakRetainedSourceDistance,
         }),
       );
       throw error;
@@ -1166,6 +1247,7 @@ try {
     ).rows.map((r) => r.id);
     assert.equal(ids.length, count, "Every measured Session opens exactly one Turn");
     const finalCpu = await pgCpu();
+    await sqlProfile?.report();
     const {
       rows: [wal],
     } = await pool.query("select pg_wal_lsn_diff($1::pg_lsn,$2::pg_lsn)::float8 bytes", [
@@ -1261,20 +1343,76 @@ try {
       assert.equal(answer.n, count);
       visible = answer;
     }
-    const offsets = await admin.fetchTopicOffsets(topic),
-      { rows: positions } = await pool.query(
+    const offsets = await admin.fetchTopicOffsets(topic);
+    // A retained PG fact is a recovery anchor. Group progress independently
+    // proves the consumer has handled the fixed broker high, including records
+    // that did not produce a new history row.
+    assert.equal(offsets.length, partitions);
+    const groupStart = performance.now();
+    const committedDistances = await until(
+      "committed group progress reached the final Kafka watermark",
+      async () => {
+        const [group] = await admin.fetchOffsets({
+          groupId: topic + "-projector",
+          topics: [topic],
+          requireStableOffsets: true,
+        });
+        const distances = offsets.map((o) =>
+          Math.max(
+            0,
+            Number(
+              BigInt(o.high) -
+                BigInt(group?.partitions.find((p) => p.partition === o.partition)?.offset ?? -1),
+            ),
+          ),
+        );
+        return distances.every((d) => d === 0) && distances;
+      },
+      30000,
+    );
+    const groupConfirmMs = performance.now() - groupStart;
+    const positions = (
+      await pool.query(
         "select p as partition,pma_segments.retained_projection_next($1,p) as next_offset from pma_segments.installation i cross join lateral generate_series(0,i.partitions-1) p",
         [topic],
-      );
-    const finalLag = offsets.reduce(
-      (sum, o) =>
-        sum +
-        Number(
-          BigInt(o.high) - BigInt(positions.find((v) => v.partition === o.partition).next_offset),
-        ),
+      )
+    ).rows;
+    const retainedDistances = offsets.map((o) => ({
+      partition: o.partition,
+      high: o.high,
+      retained: positions.find((p) => p.partition === o.partition).next_offset,
+    }));
+    const retainedTail = retainedDistances.reduce(
+      (sum, o) => sum + Number(BigInt(o.high) - BigInt(o.retained)),
       0,
     );
-    assert.equal(finalLag, 0);
+    if (retainedTail !== 0)
+      console.log(
+        JSON.stringify({ event: "window.retained_suffix", partitions: retainedDistances }),
+      );
+    // A repeated seal need not move the retained PG anchor. Prove every
+    // readable trailing record is accounted for before accepting the run.
+    const finalLag = committedDistances.reduce((sum, n) => sum + n, 0);
+    if (profileSql) {
+      for (const line of docker(["logs", projectorRole], {
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      }).split("\n")) {
+        if (line.startsWith('{"event":"window.reader_sample"')) console.log(line);
+      }
+    }
+    if (retainedTail) {
+      const { verifyRetainedSuffix } =
+        await import("./experiments/minimal-session-storage/verify-retained-suffix.mjs");
+      const duplicates = await verifyRetainedSuffix(kafka.brokers, topic, retainedDistances, pool);
+      console.log(
+        JSON.stringify({
+          event: "window.verified_retained_suffix",
+          distance: retainedTail,
+          duplicates,
+        }),
+      );
+    }
     let kafkaAckToSealedObservationMs;
     if (mixed) {
       const ack = await until(
@@ -1312,7 +1450,7 @@ try {
           ? {
               targetPerSecond: rate,
               launchDelayP95Ms: launchDelays.sort((a, b) => a - b)[Math.ceil(count * 0.95) - 1],
-              lagSamples,
+              retainedSourceSamples,
               stageSamples,
               drainMs: elapsedMs - admittedMs,
             }
@@ -1333,7 +1471,8 @@ try {
         visible: visible.n,
         visiblePerSecond: (visible.n * 1000) / elapsedMs,
         finalLag,
-        peakSampledRawLag,
+        groupConfirmMs,
+        peakRetainedSourceDistance,
         ...timing,
         ...claims,
         workerSlots: capacity,

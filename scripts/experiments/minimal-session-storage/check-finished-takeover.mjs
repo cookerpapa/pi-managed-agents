@@ -11,8 +11,23 @@ export async function checkFinishedTakeover({
   until,
   docker,
   action,
+  afterFailure,
 }) {
   const first = await startWorker(0);
+  if (afterFailure) {
+    const rejected = await claimedInput(
+      session,
+      fake.prompt("prior_rejection"),
+      "turn:" + randomUUID(),
+    );
+    await until(
+      "prior failed Turn settled",
+      async () =>
+        (await pool.query("select state from pma_segments.turns where id=$1", [rejected.turnId]))
+          .rows[0]?.state === "failed",
+      30000,
+    );
+  }
   const { turnId } = await claimedInput(
     session,
     fake.prompt("finish_takeover"),
@@ -106,6 +121,7 @@ export async function checkFinishedTakeover({
     JSON.stringify({
       event: "finished_turn_takeover",
       action,
+      afterFailure,
       modelRequests: fake.metrics().completed,
       previousNativeSequence: terminal.sequence,
       finalNativeSequence: both[1].seal.nativeSequence,

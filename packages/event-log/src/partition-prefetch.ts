@@ -127,6 +127,23 @@ export class PartitionPrefetch {
     else if (part.records <= limits.partitionRecords / 2 && part.bytes <= limits.partitionBytes / 2)
       part.pressured = false;
   }
+  /** The native poll may return all requested records from one unpaused
+   * partition. Leave room for that outcome, including active handlers. Byte
+   * size is unknown until delivery and still uses the bounded suffix rewind. */
+  pollLimit(partitions: Iterable<number>, maximum: number): number {
+    let count = Math.min(
+      maximum,
+      this.limits.maximumRecords - this.#records,
+      this.limits.partitionRecords,
+    );
+    for (const partition of partitions) {
+      const part = this.#parts.get(partition);
+      if (part && !part.pressured)
+        count = Math.min(count, this.limits.partitionRecords - part.records);
+    }
+    return Math.max(1, count);
+  }
+
   paused(partition: number): boolean {
     return this.#pressured || this.#parts.get(partition)?.pressured === true;
   }

@@ -312,7 +312,7 @@ export class KafkaPartitionReader {
       );
       const epochs = this.#pollEpochs;
       this.#polling = true;
-      const count: number = draining ? 32 : 1;
+      const count: number = draining ? this.#prefetch.pollLimit(epochs.keys(), 32) : 1;
       let messages: Message[];
       try {
         messages = await new Promise<Message[]>((resolve, reject) =>

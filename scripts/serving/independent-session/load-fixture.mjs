@@ -7,7 +7,7 @@ import {
   FakeResponsesServer,
   benchmarkPrompt,
 } from "../../../packages/fake-model-server/src/responses-server.ts";
-export async function servingLoadFixture(key, observe) {
+export async function servingLoadFixture(key, observe, { rejectFirstRequest = false } = {}) {
   const model = "pma-benchmark-serving-text",
     provider = new FakeResponsesServer({ model, apiKey: key });
   await provider.start();
@@ -35,6 +35,18 @@ export async function servingLoadFixture(key, observe) {
         ).toString(),
       );
       observe?.(body);
+      if (rejectFirstRequest && diagnostics.requests === 1) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: {
+              type: "invalid_request_error",
+              message: "Owned fixture rejected its first request",
+            },
+          }),
+        );
+        return;
+      }
       body.model = model;
       const upstream = await fetch(provider.origin + "/v1/responses", {
         method: "POST",
@@ -53,6 +65,7 @@ export async function servingLoadFixture(key, observe) {
   await new Promise((r) => gateway.listen(0, "127.0.0.1", r));
   return {
     url: "http://127.0.0.1:" + gateway.address().port,
+    upstreamUrl: provider.origin,
     prompt: (id, options = {}) =>
       benchmarkPrompt({ id, kind: "text", outputBytes: 256, chunkBytes: 64, ...options }),
     metrics: () => ({ ...provider.metrics(), diagnostics }),

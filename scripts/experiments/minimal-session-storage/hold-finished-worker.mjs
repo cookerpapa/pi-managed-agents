@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 const append = KafkaWorkerProducer.prototype.append;
 KafkaWorkerProducer.prototype.append = async function (partition, record) {
   const fact = JSON.parse(record.value);
-  if (fact.kind === "work_finished") {
+  if (fact.kind === "work_finished" && fact.terminal.type === "turn.completed") {
     await writeFile(
       "/tmp/held-terminal.json",
       JSON.stringify({

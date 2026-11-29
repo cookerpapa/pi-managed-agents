@@ -12,6 +12,7 @@ import { installation, installationVersion, schema, readSchema } from "./config.
 import { installSessionTables } from "../../experiments/minimal-session-storage/segment-schema.mjs";
 import {
   activePartitionIndex,
+  installSourceMessageAppend,
   installPrefixSql,
 } from "../../experiments/minimal-session-storage/ready-projection-sql.mjs";
 import { projectionTemplates } from "../../experiments/minimal-session-storage/projection-statements.mjs";
@@ -304,6 +305,11 @@ export async function migrate(config) {
         await c.query("update installation set version=15");
         await c.query("commit");
       }
+      const {
+        rows: [append],
+      } = await c.query(`select l.lanname from pg_proc p join pg_language l on l.oid=p.prolang
+        where p.oid='pma_segments.append_source_messages(uuid,uuid,uuid,bigint,text,text,int,bigint)'::regprocedure`);
+      if (append.lanname === "sql") await installSourceMessageAppend(c);
       // Both role revisions can read with either index. Install the replacement
       // first so a cancelled concurrent build never removes the working path.
       const replacement = (

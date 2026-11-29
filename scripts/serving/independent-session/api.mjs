@@ -10,11 +10,7 @@ import { ControlPlaneStoreError } from "../../../packages/control-plane/src/cont
 import { ForkStorage } from "../../experiments/minimal-session-storage/fork-storage.mjs";
 import { SegmentInputs } from "../../experiments/minimal-session-storage/segment-inputs.mjs";
 import { installSegmentInputApi } from "../../experiments/minimal-session-storage/segment-input-api.mjs";
-const pendingReads = new Set([
-  "/v1/runs/:id",
-  "/v1/conversations/:id/compact",
-  "/v1/conversations/:id/compact/:id",
-]);
+const pendingReads = new Set(["/v1/runs/:id"]);
 const supportedWrites = new Set([
   "/v1/mcp/connections/:id",
   "/v1/mcp/connections/:id/refresh",

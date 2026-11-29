@@ -20,6 +20,14 @@ export function installPhysicalTurnProjection(db) {
   return installProjectionFunctions(db, projectionTemplatesFor(true), "turns");
 }
 
+// Keep the INSERT plan in the PG backend across Projector batches. The
+// set-returning function has the same signature and conflict checks on upgrade.
+export function installSourceMessageAppend(db) {
+  return db.query(`create or replace function append_source_messages(uuid,uuid,uuid,bigint,text,text,int,bigint)
+    returns setof bigint language plpgsql volatile as $fn$
+    begin return query ${insertSourceMessages}; end $fn$`);
+}
+
 async function installProjectionFunctions(
   db,
   { message, presentedMessage, inbox, finishAndRelease },
@@ -43,9 +51,7 @@ async function installProjectionFunctions(
   const displayAssignment = `output_first_topic=coalesce(output_first_topic,p_topic),
     output_first_partition=coalesce(output_first_partition,p_partition),output_first_offset=coalesce(output_first_offset,(frame->>'offset')::bigint),
     output_display_seq=greatest(output_display_seq,(d->>'through')::bigint),output_display_native_seq=greatest(output_display_native_seq,(d->>'seq')::bigint)`;
-  if (independent)
-    await db.query(`create or replace function append_source_messages(uuid,uuid,uuid,bigint,text,text,int,bigint)
-      returns setof bigint language sql volatile as $fn$ ${insertSourceMessages} $fn$`);
+  if (independent) await installSourceMessageAppend(db);
   await db.query(`create or replace function prefix_message(uuid,uuid,uuid,bigint,text,uuid) returns table(accepted boolean,writes int)
       language sql volatile as $fn$ ${message} $fn$;
     ${

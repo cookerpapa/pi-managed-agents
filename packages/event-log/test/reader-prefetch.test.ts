@@ -317,12 +317,13 @@ it("pauses only a full partition and preserves other partition progress", async 
     );
     expect(reader.statistics().peakRecords).toBeLessThanOrEqual(3);
     expect(reader.statistics().records).toBe(0);
+    expect(native.seeks).toHaveLength(0);
   } finally {
     release.resolve();
   }
 });
 
-it("refetches only the first unadmitted suffix per partition and holds its EOF behind it", async () => {
+it("refetches only the first suffix exceeding the unknown byte budget and holds its EOF behind it", async () => {
   const held = Promise.withResolvers<void>();
   const seen: string[] = [];
   const { reader, native, positions } = await create(
@@ -332,7 +333,7 @@ it("refetches only the first unadmitted suffix per partition and holds its EOF b
       seen.push(batch.partition + ":" + offset);
       resolveOffset(offset);
     },
-    { maximumRecords: 20, maximumBytes: 100000, partitionRecords: 2, partitionBytes: 50000 },
+    { maximumRecords: 100, maximumBytes: 100000, partitionRecords: 64, partitionBytes: 1032 },
   );
   try {
     for (let i = 0; i < 6; i++) native.add(0, i);
