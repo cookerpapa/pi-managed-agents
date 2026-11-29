@@ -12,6 +12,8 @@ export async function checkStreamHandoff({
   startWorker,
   kill,
   prune,
+  stopAfterLoss,
+  observedRequests,
 }) {
   const first = await startWorker(0);
   if (prune) {
@@ -42,6 +44,7 @@ export async function checkStreamHandoff({
   const abort = new AbortController();
   let connected = false;
   const positions = new Set();
+  let visible = "";
   let turn;
   let terminal;
   const connection = api.streamSession({
@@ -55,8 +58,9 @@ export async function checkStreamHandoff({
       if (event.type === "assistant.text.delta") {
         turn = event.turnId;
         positions.add(event.seq);
+        visible = event.payload.replace ? event.payload.text : visible + event.payload.text;
       }
-      if (event.type === "turn.completed") terminal = event;
+      if (event.type === "turn.completed" || event.type === "turn.cancelled") terminal = event;
     },
   });
   try {
@@ -72,10 +76,12 @@ export async function checkStreamHandoff({
     );
     await until(
       "original Worker emitted multiple visible partials",
-      () => positions.size >= 2,
+      () => positions.size >= 2 && (!stopAfterLoss || visible.includes("PMA_DONE handoff_text")),
       30000,
     );
+    const visibleBytes = Buffer.byteLength(visible);
     await kill(first);
+    if (stopAfterLoss) await api.cancelTurn(session, turn, "stop:" + randomUUID());
     const seal = await until(
       "old writer sealed",
       async () =>
@@ -94,6 +100,19 @@ export async function checkStreamHandoff({
     assert.equal(seal.seal.sessionId, session);
     assert(Number.isSafeInteger(seal.seal.fencingToken) && seal.seal.fencingToken > 0);
     const published = Math.max(...positions);
+    let beforeTakeover;
+    if (stopAfterLoss) {
+      const {
+        rows: [r],
+      } = await pool.query(
+        `select
+        exists(select from pma_segments.messages m where m.run_id=t.id and m.entry_id is not null and m.content like '%PMA_DONE handoff_text%') as stable,
+        position('PMA_DONE handoff_text' in coalesce(t.native_work_handoff->>'nativeText',''))>0 as legacyLiveCopy
+        from pma_segments.turns t where t.id=$1`,
+        [turn],
+      );
+      beforeTakeover = r;
+    }
     await startWorker(1);
     await until(
       "replacement completed the same Turn and delivered its SSE terminal",
@@ -101,6 +120,35 @@ export async function checkStreamHandoff({
       45000,
     );
     assert(terminal.seq > published);
+    if (stopAfterLoss) {
+      assert.equal(terminal.type, "turn.cancelled");
+      const {
+        rows: [saved],
+      } = await pool.query(
+        `select count(*)::int as native from pma_segments.messages
+        where run_id=$1 and entry_id is not null and content like '%PMA_DONE handoff_text%'`,
+        [turn],
+      );
+      const before = observedRequests.length;
+      await api.acceptTurn(session, fake.prompt("after_interruption"), "turn:" + randomUUID());
+      await until(
+        "actual next model request after Stop",
+        () => observedRequests.length > before,
+        45000,
+      );
+      const next = observedRequests.at(-1);
+      assert.equal(next.incremental, false);
+      console.log(
+        JSON.stringify({
+          event: "session.stop.during_handoff",
+          visibleBytes,
+          beforeTakeover,
+          entriesWithPartial: saved.native,
+          nextModelSawPartial: next.sawInterrupted,
+        }),
+      );
+      return;
+    }
     const {
       rows: [result],
     } = await pool.query(
@@ -113,7 +161,12 @@ export async function checkStreamHandoff({
         from pma_segments.turns t where t.id=$1`,
       [turn, session],
     );
-    assert.deepEqual(result, { state: "completed", owners: 2, answers: 1, seals: ["worker_lost", "completed"] });
+    assert.deepEqual(result, {
+      state: "completed",
+      owners: 2,
+      answers: 1,
+      seals: ["worker_lost", "completed"],
+    });
     console.log(
       JSON.stringify({
         event: "session.stream.handoff",

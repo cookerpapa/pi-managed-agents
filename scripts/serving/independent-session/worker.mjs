@@ -1,3 +1,4 @@
+import { preserveInterruptedText } from "../../../packages/sandbox-supervisor/src/durable/interrupted-text.ts";
 import { SessionDirectories } from "./directories.mjs";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
 import { resolve } from "node:path";
@@ -46,7 +47,10 @@ import { SegmentMailReader } from "../../experiments/minimal-session-storage/seg
 import { openSegmentNative } from "../../experiments/minimal-session-storage/open-segment-native.mjs";
 import { connectSessionInputs } from "../../experiments/minimal-session-storage/segment-input-worker.mjs";
 import { FamilyPresentation } from "../../experiments/minimal-session-storage/family-presentation.mjs";
-import { encodeWorkspaceFact, writerStarted } from "../../experiments/minimal-session-storage/workspace-operations.mjs";
+import {
+  encodeWorkspaceFact,
+  writerStarted,
+} from "../../experiments/minimal-session-storage/workspace-operations.mjs";
 import { turnBinding } from "../../experiments/minimal-session-storage/turn-binding.mjs";
 import { installation, openStore, secret, integer, required } from "./config.mjs";
 
@@ -350,6 +354,13 @@ export async function startIndependentWorker() {
       if (!attached && job.has_inputs) await pump.start();
       if (opened.resumed) runtime.harness.resume();
       const receipt = await pump.finish();
+      if (job.stopSignal.aborted) {
+        await preserveInterruptedText({
+          conversation: root,
+          context: ctx,
+          assertCurrent: () => job.authority.assertCurrent(),
+        });
+      }
       const ok = receipt?.status === "done";
       const terminal = job.stopSignal.aborted
         ? { type: "turn.cancelled", payload: { reason: "user_request", forced: false } }
@@ -500,7 +511,9 @@ export async function startIndependentWorker() {
     ready = true;
     return { close, failed: failed.promise };
   } catch (e) {
-    await close();
+    await close().catch((cleanup) =>
+      console.error("Worker startup cleanup failed", cleanup.name, cleanup.code),
+    );
     throw e;
   }
 }

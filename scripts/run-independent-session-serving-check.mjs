@@ -102,12 +102,14 @@ try {
     const key = randomBytes(32).toString("hex");
     fake = await servingLoadFixture(
       key,
-      process.argv.includes("--scoped-directories")
+      process.argv.includes("--scoped-directories") || process.argv.includes("--stop-after-loss")
         ? (body) => {
             // Retain only the fixture's tool names and whether its synthetic Skill was shown.
             offeredDirectories.push({
               tools: body.tools?.map((t) => t.name) ?? [],
               skill: JSON.stringify(body).includes("SCOPED_SKILL_CHECK"),
+              sawInterrupted: JSON.stringify(body.input).includes("PMA_DONE handoff_text"),
+              incremental: !!body.previous_response_id,
             });
           }
         : undefined,
@@ -309,6 +311,8 @@ try {
         configEntries: [
           { name: "min.insync.replicas", value: "2" },
           { name: "retention.ms", value: "604800000" },
+          { name: "message.timestamp.type", value: "LogAppendTime" },
+          { name: "retention.bytes", value: "-1" },
         ],
       },
     ],
@@ -417,7 +421,9 @@ try {
         PI_CLOUD_TOOL_HOST_URL: url(toolPort),
         PI_CLOUD_SEGMENT_WAKE_PORT: schedulerPort,
         PI_CLOUD_SUPERVISOR_ID_PREFIX: "pma-segment-",
-        PI_CLOUD_SUPERVISOR_MANAGEMENT_URL_TEMPLATES:hostPorts.map(p=>"http://{supervisorId}:"+p).join(","),
+        PI_CLOUD_SUPERVISOR_MANAGEMENT_URL_TEMPLATES: hostPorts
+          .map((p) => "http://{supervisorId}:" + p)
+          .join(","),
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
       },
       [...mount(management, "management"), ...mount(enroll, "enroll")],
@@ -870,6 +876,8 @@ try {
       api,
       pool,
       session,
+      stopAfterLoss: process.argv.includes("--stop-after-loss"),
+      observedRequests: offeredDirectories,
       fake,
       until,
       startWorker,
@@ -1446,7 +1454,7 @@ try {
       "PI_CLOUD_ADMIN_ORIGIN_BASE_URL=" + web,
       "-e",
       "PI_CLOUD_PUBLIC_ORIGIN_BASE_URL=" + web,
-      "pi-managed-agents/segment-web:" + tag,
+      process.env.PI_CLOUD_CHECK_WEB_IMAGE ?? "pi-managed-agents/segment-web:" + tag,
     ]);
     names.push(webName);
     clean.push(() => docker(["rm", "-f", webName]));
@@ -1616,16 +1624,16 @@ try {
 } catch (error) {
   for (const name of names) {
     try {
-      const log = spawnSync("docker", ["logs", "--tail", "25", name], { encoding: "utf8" });
+      const log = spawnSync("docker", ["logs", "--tail", "65", name], { encoding: "utf8" });
       const lines = log.stdout + "\n" + log.stderr;
       console.error(
         name,
         lines
           .split("\n")
           .filter((l) => !l.startsWith("{"))
-          .slice(-12)
+          .slice(-30)
           .join("\n")
-          .slice(0, 1100),
+          .slice(0, 2800),
       );
     } catch {}
   }

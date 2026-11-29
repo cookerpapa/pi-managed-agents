@@ -533,6 +533,36 @@ export type SourceControlRuntimeConfig = Awaited<ReturnType<typeof loadSourceCon
   allowInsecureInternalHttp: boolean;
 };
 
+export function loadWebSessionPolicy(environment: ProductionControlPlaneEnvironment = process.env) {
+  return {
+    webSessionCookieSecure: booleanValue(environment, "PI_CLOUD_WEB_SESSION_COOKIE_SECURE"),
+    webSessionTtlMs: integerValue(
+      environment,
+      "PI_CLOUD_WEB_SESSION_TTL_MS",
+      30 * 24 * 60 * 60_000,
+      60_000,
+      365 * 24 * 60 * 60_000,
+    ),
+    publicRegistration: {
+      enabled: booleanValue(environment, "PI_CLOUD_PUBLIC_REGISTRATION_ENABLED"),
+      maximumTenants: resourceLimit(
+        environment.PI_CLOUD_PUBLIC_REGISTRATION_MAXIMUM_TENANTS,
+        "PI_CLOUD_PUBLIC_REGISTRATION_MAXIMUM_TENANTS",
+      ),
+      tenantQuotas: {
+        maximumProjects: resourceLimit(
+          environment.PI_CLOUD_PUBLIC_TENANT_MAXIMUM_PROJECTS,
+          "PI_CLOUD_PUBLIC_TENANT_MAXIMUM_PROJECTS",
+        ),
+        maximumSessions: resourceLimit(
+          environment.PI_CLOUD_PUBLIC_TENANT_MAXIMUM_SESSIONS,
+          "PI_CLOUD_PUBLIC_TENANT_MAXIMUM_SESSIONS",
+        ),
+      },
+    },
+  };
+}
+
 export async function loadSessionApiConfig(
   environment: ProductionControlPlaneEnvironment = process.env,
 ) {
@@ -575,31 +605,7 @@ export async function loadSessionApiConfig(
       60_000,
       24 * 60 * 60_000,
     ),
-    webSessionCookieSecure: booleanValue(environment, "PI_CLOUD_WEB_SESSION_COOKIE_SECURE"),
-    webSessionTtlMs: integerValue(
-      environment,
-      "PI_CLOUD_WEB_SESSION_TTL_MS",
-      30 * 24 * 60 * 60_000,
-      60_000,
-      365 * 24 * 60 * 60_000,
-    ),
-    publicRegistration: {
-      enabled: booleanValue(environment, "PI_CLOUD_PUBLIC_REGISTRATION_ENABLED"),
-      maximumTenants: resourceLimit(
-        environment.PI_CLOUD_PUBLIC_REGISTRATION_MAXIMUM_TENANTS,
-        "PI_CLOUD_PUBLIC_REGISTRATION_MAXIMUM_TENANTS",
-      ),
-      tenantQuotas: {
-        maximumProjects: resourceLimit(
-          environment.PI_CLOUD_PUBLIC_TENANT_MAXIMUM_PROJECTS,
-          "PI_CLOUD_PUBLIC_TENANT_MAXIMUM_PROJECTS",
-        ),
-        maximumSessions: resourceLimit(
-          environment.PI_CLOUD_PUBLIC_TENANT_MAXIMUM_SESSIONS,
-          "PI_CLOUD_PUBLIC_TENANT_MAXIMUM_SESSIONS",
-        ),
-      },
-    },
+    ...loadWebSessionPolicy(environment),
   };
 }
 

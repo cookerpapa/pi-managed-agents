@@ -1,3 +1,4 @@
+import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 import { createDatabase } from "@pi-cloud/database";
@@ -32,6 +33,14 @@ export async function startIndependentProjector() {
     topic: config.topic,
     partitions: config.partitions,
   });
+  const logTopic = new ExecutionLogTopic(
+    {
+      ...config,
+      clientId: "pma-segment-init-" + randomUUID(),
+      replicas: integer("PI_CLOUD_KAFKA_REPLICAS", 3),
+    },
+    7 * 24 * 60 * 60 * 1000,
+  );
   const instanceId = randomUUID(),
     token = await secret("PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN"),
     stop = new AbortController();
@@ -66,8 +75,10 @@ export async function startIndependentProjector() {
   new SupervisorProvisioningGateway({
     provisioner: new SupervisorBootProvisioner({
       database: db,
-      allowedSupervisorIdPrefix: "pma-segment-",
-      managementBaseUrlTemplates: JSON.parse(required("PI_CLOUD_SEGMENT_MANAGEMENT_TEMPLATES")),
+      allowedSupervisorIdPrefix: required("PI_CLOUD_SUPERVISOR_ID_PREFIX"),
+      managementBaseUrlTemplates: required("PI_CLOUD_SUPERVISOR_MANAGEMENT_URL_TEMPLATES").split(
+        ",",
+      ),
       maximumCapacity: integer("PI_CLOUD_SEGMENT_CAPACITY", 8),
       enrollmentToken: await secret("PI_CLOUD_SUPERVISOR_ENROLLMENT_TOKEN"),
     }),
@@ -184,12 +195,14 @@ export async function startIndependentProjector() {
       );
       await control.close();
       await writer.close();
+      await logTopic.close();
       live.close();
       await Promise.all([...clients.values()].map((c) => c.close?.()));
       await Promise.all([db.destroy(), reads.destroy(), rt.store.db.destroy()]);
     }
   };
   try {
+    await logTopic.start();
     await writer.start();
     hosted = await rt.connectToolHost({
       url: required("PI_CLOUD_TOOL_HOST_URL"),

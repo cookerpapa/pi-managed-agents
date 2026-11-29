@@ -1,3 +1,5 @@
+import { loadWebSessionPolicy } from "../../../packages/control-plane/src/production-config.ts";
+import { resolvePlatformInitialModel } from "../../../packages/control-plane/src/platform-model-configuration.ts";
 import { McpConnectionService } from "../../../packages/control-plane/src/mcp/connection-service.ts";
 import { McpCredentialVault } from "../../../packages/control-plane/src/mcp/credential-vault.ts";
 import { SkillMarketService } from "../../../packages/control-plane/src/skill-market-service.ts";
@@ -31,6 +33,7 @@ const supportedWrites = new Set([
   "/v1/mcp/connections/:id",
   "/v1/mcp/connections/:id/refresh",
   "/v1/skills/:id/installation",
+  "/v1/auth/register",
   "/v1/auth/login",
   "/v1/auth/logout",
   "/v1/projects",
@@ -67,11 +70,23 @@ export async function startIndependentSessionApi() {
       ...(images ? { blobs: images.blobs } : {}),
     });
     await skills.initialize();
+    const web = loadWebSessionPolicy();
+    const sourceTenant = process.env.PI_CLOUD_PLATFORM_MODEL_SOURCE_TENANT_ID;
+    if (web.publicRegistration.enabled && !sourceTenant)
+      throw Error("Public registration needs a model source tenant");
+    const registration = {
+      ...web.publicRegistration,
+      ...(sourceTenant
+        ? { initialModel: () => resolvePlatformInitialModel(db, sourceTenant) }
+        : {}),
+    };
+    const operator = process.env.PI_CLOUD_PLATFORM_OPERATOR_TENANT_ID ?? sourceTenant;
     const auth = new WebAuthenticationService({
       database: db,
-      enabled: false,
-      maximumTenants: null,
-      tenantQuotas: { maximumProjects: null, maximumSessions: null },
+      ...registration,
+      secureCookie: web.webSessionCookieSecure,
+      sessionTtlMs: web.webSessionTtlMs,
+      ...(operator ? { platformOperatorTenantId: operator } : {}),
     });
     const hub = new SessionEventHub();
     app = await createControlPlaneApplication({
@@ -93,6 +108,9 @@ export async function startIndependentSessionApi() {
       },
       messageHistoryMutations: segmentHistoryTransactions(schema, true),
       webAuthentication: auth,
+      publicRegistration: registration,
+      ...(operator ? { platformOperatorTenantId: operator } : {}),
+      ...(sourceTenant ? { platformModelSourceTenantId: sourceTenant } : {}),
       eventRuntime: {
         eventHub: hub,
         eventStore: {
@@ -110,6 +128,7 @@ export async function startIndependentSessionApi() {
       productionHttpGateway: new ProductionHttpGateway({
         authenticator: new PostgresTenantApiAuthenticator({ database: db }),
         webSessionAuthenticator: auth,
+        publicRegistrationEnabled: web.publicRegistration.enabled,
         readiness: () => true,
       }),
       mountSessionInputs(server) {
