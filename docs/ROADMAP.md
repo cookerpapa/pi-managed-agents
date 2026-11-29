@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. Validate all remaining cold-open inputs, beyond the verified manual compaction command, before retiring the native handoff payload and the stored partition cursor. Then implement draft changelog recovery and measure the matched serving roles. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
+The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. Validate all remaining cold-open inputs, beyond the verified manual compaction command and selected range, before retiring the native handoff payload and the stored partition cursor. Then implement draft changelog recovery and measure the matched serving roles. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
 
 The [independent Session integration record](reports/independent-session-reconciliation-20261128.md) tracks the November storage decisions against the serving roles and fixed mixed trace.
 

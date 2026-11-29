@@ -45,7 +45,7 @@ export async function migrate(config) {
         rows: [row],
       } = await c.query("select * from pma_segments.installation");
       if (
-        ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(row?.version) ||
+        ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].includes(row?.version) ||
         row.topic !== config.topic ||
         row.partitions !== config.partitions
       )
@@ -205,7 +205,7 @@ export async function migrate(config) {
         await c.query("update installation set version=8");
         await c.query("commit");
       }
-      if (row.version < 10) {
+      if (row.version < 11) {
         await c.query("begin");
         await c.query(
           "lock table public.supervisor_connections,public.session_leases,turns in share row exclusive mode",
@@ -218,13 +218,13 @@ export async function migrate(config) {
           ).rowCount
         )
           throw Error(
-            "Drain existing writers and settle interrupted Turns before moving display coverage to accepted history",
+            "Drain existing writers and settle interrupted Turns before installing compaction range history",
           );
         await installDisplayHistory(c);
         await installCatalogHistory(c);
         await c.query(await executionScopes());
         await installForkMaintenance(c);
-        await c.query("drop view pma_segments.runs");
+        if (row.version < 10) await c.query("drop view pma_segments.runs");
         if (row.version < 9)
           await c.query(
             await readFile(
@@ -235,8 +235,8 @@ export async function migrate(config) {
               "utf8",
             ),
           );
-        await installDisplayReadLayout(c);
-        await c.query("update installation set version=10");
+        if (row.version < 10) await installDisplayReadLayout(c);
+        await c.query("update installation set version=11");
         await c.query("commit");
       }
       // Both role revisions can read with either index. Install the replacement
@@ -294,7 +294,7 @@ export async function migrate(config) {
       );
       await c.query(await turnReferences());
       await c.query(await executionScopes());
-      await c.query("insert into installation(version,topic,partitions) values(10,$1,$2)", [
+      await c.query("insert into installation(version,topic,partitions) values(11,$1,$2)", [
         config.topic,
         config.partitions,
       ]);

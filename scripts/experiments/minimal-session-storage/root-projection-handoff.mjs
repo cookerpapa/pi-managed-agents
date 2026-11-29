@@ -15,6 +15,7 @@ export async function reopenRootProjection(
   delegatedRuns = false,
   bashLog = false,
   physicalOwner = scope.piSessionId,
+  independentSessions = false,
 ) {
   const {
     rows: [r],
@@ -102,6 +103,20 @@ export async function reopenRootProjection(
         .map((w) => [w.record.id, w.record.scope.conversationId]),
     ),
     writer: scope.writerId,
+    ...(independentSessions
+      ? {
+          settledAnswers: writes
+            .filter(
+              (w) =>
+                w.type === "submission" &&
+                w.value.type === "input" &&
+                w.value.conversationId === 1 &&
+                w.value.status === "done" &&
+                Number.isSafeInteger(w.value.answer),
+            )
+            .map((w) => w.value.answer),
+        }
+      : {}),
     seq: state.seq,
     nextId: state.nextId,
     baseSeq: r.prior_head?.seq ?? 0,

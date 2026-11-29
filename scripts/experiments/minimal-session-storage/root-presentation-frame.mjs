@@ -67,7 +67,36 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
       w.value.kind === "pi.compaction" &&
       w.value.input.reason === "manual"
     ) {
-      const { status, outcome } = w.value.state;
+      const { status, outcome, checkpoint } = w.value.state;
+      if (
+        commandHistory &&
+        status === "running" &&
+        checkpoint?.phase === "summarize" &&
+        checkpoint.attempt === 1
+      ) {
+        const { firstKept, tail } = checkpoint;
+        assert(
+          Number.isSafeInteger(firstKept) &&
+            firstKept > 0 &&
+            Number.isSafeInteger(tail) &&
+            firstKept <= tail,
+          "Invalid selected native compaction range",
+        );
+        frame.ops.push({
+          kind: "compact-range",
+          args: [
+            f.scope.tenantId,
+            f.scope.piSessionId,
+            f.scope.runId,
+            w.value.conversationId,
+            f.commit.seq,
+            ordinal,
+            w.value.id,
+            JSON.stringify({ firstKept, tail }),
+          ],
+          count: 1,
+        });
+      }
       const result = outcome?.result;
       tasks[w.value.id] = {
         kind: "pi.compaction",

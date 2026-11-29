@@ -176,6 +176,7 @@ export function normalRootProjection(
               delegatedRuns,
               bashLog,
               physicalOwner,
+              independentSessions,
             );
           if (!current()) return { admitted: false, events: [], covers: [] };
           if (previous) view.sessions.set(scope.runId, previous);
@@ -238,12 +239,21 @@ export function normalRootProjection(
             ? "failed"
             : "cancelled";
       const s = view.sessions.get(f.scope.runId);
-      assert(
-        s &&
-          (state !== "completed" || s.lastAnswerCommit !== undefined) &&
-          s.seq === f.nativeSequence &&
-          s.writer === f.scope.writerId,
-      );
+      assert(s && s.seq === f.nativeSequence && s.writer === f.scope.writerId);
+      if (state === "completed" && s.lastAnswerCommit === undefined) {
+        // A can finish the chat while a manual summary is still running. B may
+        // then produce only the summary Entry before closing this same Turn.
+        assert(
+          independentSessions && s.settledAnswers?.length,
+          "Completion lacks a native answer receipt",
+        );
+        const answer = await sql`select from messages where tenant_id=${f.scope.tenantId}::uuid
+          and pi_session_id=${f.scope.piSessionId}::uuid and run_id=${f.scope.runId}::uuid and conversation_id=1
+          and role='assistant' and entry_id=any(${s.settledAnswers}::bigint[]) and commit_seq<=${s.seq} limit 1`.execute(
+          tx,
+        );
+        assert(answer.rows.length, "Completion lacks the preceding writer's committed answer");
+      }
       const h = {
         version: f.factId,
         ...worldRoutes(s),

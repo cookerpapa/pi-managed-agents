@@ -108,7 +108,7 @@ begin
       and (m.commit_seq,m.ordinal)>(work.after_seq,work.after_ordinal) order by m.commit_seq,m.ordinal limit 512
   ), discarded as (
     delete from messages m using page p where m.tenant_id=t and m.pi_session_id=work.flow_id
-      and m.role<>'pma.compact-request' and (m.commit_seq,m.ordinal)=(p.commit_seq,p.ordinal)
+      and m.role not in ('pma.compact-request','pma.compact-range') and (m.commit_seq,m.ordinal)=(p.commit_seq,p.ordinal)
       and not exists(select from flow_segments g where g.tenant_id=t and g.source_flow=work.flow_id
         and g.conversation_id=p.conversation_id and p.entry_id between g.first_entry and g.last_entry and p.commit_seq<=g.through_seq)
       and (p.document_id is null or (
@@ -131,7 +131,7 @@ begin
   -- them after the native scan, retaining seals of Turns still shared by a Fork.
   delete from messages where ctid in (
     select m.ctid from messages m join runs r on r.id=m.run_id and r.tenant_id=t
-    where m.tenant_id=t and m.pi_session_id=work.flow_id and m.role in ('pma.writer-start','pma.writer-seal','pma.tool-catalog','pma.compact-request')
+    where m.tenant_id=t and m.pi_session_id=work.flow_id and m.role in ('pma.writer-start','pma.writer-seal','pma.tool-catalog','pma.compact-request','pma.compact-range')
       and not exists(select from flow_segments g where g.tenant_id=t and g.source_flow=work.flow_id
         and g.through_position>=r.mailbox_position)
     limit 512);

@@ -202,7 +202,17 @@ console.log(
     })),
   ),
 );
-assert.deepEqual(a.visible, b.visible);
+for (const r of [a, b]) {
+  const facts = r.visible.flatMap((c) => c.ops.filter((op) => op.kind === "compact-range"));
+  assert.equal(facts.length, 1);
+  assert.deepEqual(JSON.parse(facts[0].args[7]), { firstKept: r.firstKept, tail: r.tail });
+}
+const withoutRange = (v) =>
+  v.visible.map((frame) => ({
+    ...frame,
+    ops: frame.ops.filter((op) => op.kind !== "compact-range"),
+  }));
+assert.deepEqual(withoutRange(a), withoutRange(b));
 assert.deepEqual(a.ledger, b.ledger);
 assert.notEqual(a.tail, b.tail);
 assert.notEqual(a.firstKept, b.firstKept);

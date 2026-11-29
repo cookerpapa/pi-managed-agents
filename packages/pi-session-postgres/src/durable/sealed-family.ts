@@ -224,10 +224,25 @@ function manualReceipts(state: SealedNativeState, runId: string) {
   }
   return result;
 }
-function withCompactInputs(
+type CompactRange = { firstKept: number; tail: number };
+type CompactSource = { instructions: string | undefined; range: CompactRange | undefined };
+function compactRange(firstKept: unknown, tail: unknown, nextId: number): CompactRange {
+  if (
+    typeof firstKept !== "number" ||
+    typeof tail !== "number" ||
+    !Number.isSafeInteger(firstKept) ||
+    !Number.isSafeInteger(tail) ||
+    firstKept < 1 ||
+    firstKept > tail ||
+    tail >= nextId
+  )
+    throw Error("Invalid selected manual compaction range");
+  return { firstKept, tail };
+}
+function withCompactSources(
   state: SealedNativeState,
   receipts: Map<number, NativeCompactReceipt>,
-  instructions?: Map<string, string | undefined>,
+  sources?: Map<string, CompactSource>,
 ): SealedNativeState {
   if (!receipts.size) return state;
   return {
@@ -239,37 +254,70 @@ function withCompactInputs(
       if (!receipt) return row;
       const input = w.value.input as Record<string, JsonValue>;
       if (input.reason !== "manual") throw Error("Compact receipt refers to a different task");
-      const { instructions: prior, ...rest } = input;
-      const value = instructions?.get(receipt.requestId);
-      if (prior === value) return row;
-      return {
-        ...row,
-        write: {
-          ...w,
-          value: {
-            ...w.value,
-            input: value === undefined ? rest : { ...rest, instructions: value },
-          },
-        },
-      };
+      const source = sources?.get(receipt.requestId);
+      if (sources && !source) throw Error("Missing manual compact source");
+      const { instructions: prior, ...args } = input;
+      let task = w.value;
+      if (prior !== source?.instructions)
+        task = {
+          ...task,
+          input:
+            source?.instructions === undefined
+              ? args
+              : { ...args, instructions: source.instructions },
+        };
+      const status = task.state;
+      if (
+        status.status === "running" ||
+        status.status === "waiting" ||
+        status.status === "pending"
+      ) {
+        const cp = status.checkpoint as Record<string, JsonValue>;
+        if (cp?.phase === "summarize" || cp?.phase === "retry") {
+          const { firstKept, tail, ...remaining } = cp;
+          if (sources && !source?.range)
+            throw Error("Missing selected manual compaction range before writer seal");
+          const range = source?.range ?? compactRange(firstKept, tail, state.nextId);
+          task = {
+            ...task,
+            state: {
+              ...status,
+              checkpoint: sources
+                ? { ...remaining, firstKept: range.firstKept, tail: range.tail }
+                : remaining,
+            },
+          };
+        } else if (cp?.phase === "select" && source?.range) {
+          throw Error("Manual compaction already selected a range");
+        }
+      }
+      return task === w.value ? row : { ...row, write: { ...w, value: task } };
     }),
   };
 }
-async function restoreCompactInputs(db: Kysely<Database>, h: Handoff) {
+async function restoreCompactSources(db: Kysely<Database>, h: Handoff) {
   if (!h.scope.leaseSessionId) return;
   const receipts = manualReceipts(h.state, h.scope.runId);
   if (!receipts.size) return;
-  const ids = Array.from(receipts.values(), (r) => r.requestId);
+  const tasks = [...receipts.keys()];
+  const ids = tasks.map((task) => receipts.get(task)!.requestId);
   const { rows } = await sql<{
     content: string;
     compact_request_id: string;
-  }>`select content,compact_request_id from messages
-    where tenant_id=${h.scope.tenantId}::uuid and pi_session_id=${h.scope.piSessionId}::uuid and run_id=${h.scope.runId}::uuid
-      and compact_request_id=any(${ids}::uuid[]) and source_topic=${h.topic} and source_partition=${h.partition}
-      and source_offset<${h.offset}::bigint and commit_seq<=${h.state.seq}::bigint`.execute(db);
+    selection: string | null;
+  }>`
+    select m.content,m.compact_request_id,b.content as selection from unnest(${ids}::uuid[],${tasks}::bigint[]) as wanted(request,task)
+    join messages m on m.compact_request_id=wanted.request and m.tenant_id=${h.scope.tenantId}::uuid
+      and m.pi_session_id=${h.scope.piSessionId}::uuid and m.run_id=${h.scope.runId}::uuid
+    left join messages b on b.run_id=m.run_id and b.compact_range_task_id=wanted.task
+      and b.tenant_id=m.tenant_id and b.pi_session_id=m.pi_session_id and b.conversation_id=m.conversation_id
+      and b.source_topic=m.source_topic and b.source_partition=m.source_partition
+      and b.source_offset>m.source_offset and b.source_offset<${h.offset}::bigint and b.commit_seq<=${h.state.seq}::bigint
+    where m.source_topic=${h.topic} and m.source_partition=${h.partition}
+      and m.source_offset<${h.offset}::bigint and m.commit_seq<=${h.state.seq}::bigint`.execute(db);
   if (rows.length !== receipts.size)
     throw Error("Missing accepted manual compact command before writer seal");
-  const texts = new Map<string, string | undefined>();
+  const sources = new Map<string, CompactSource>();
   for (const row of rows) {
     const cmd = JSON.parse(row.content) as NativeCompactReceipt & { instructions?: string };
     const receipt = receipts.get(cmd.taskId);
@@ -284,9 +332,12 @@ async function restoreCompactInputs(db: Kysely<Database>, h: Handoff) {
       compactFingerprint(cmd.instructions) !== receipt.fingerprint
     )
       throw Error("Manual compact command differs from its native receipt");
-    texts.set(cmd.requestId, cmd.instructions);
+    const saved = row.selection === null ? undefined : JSON.parse(row.selection);
+    const range =
+      saved === undefined ? undefined : compactRange(saved?.firstKept, saved?.tail, h.state.nextId);
+    sources.set(cmd.requestId, { instructions: cmd.instructions, range });
   }
-  h.state = withCompactInputs(h.state, receipts, texts);
+  h.state = withCompactSources(h.state, receipts, sources);
 }
 
 /** Validate one recovered control task using the immutable predecessor and its
@@ -378,7 +429,7 @@ export async function resumeFamilyCheckpoint(
   const h = decodePredecessor(row.handoff, scope, position.topic);
   if (h.partition !== position.partition || BigInt(h.offset) >= position.offset)
     throw Error("Invalid predecessor seal position");
-  await restoreCompactInputs(db, h);
+  await restoreCompactSources(db, h);
   return AcceptedFamilyCheckpoint.resume(
     scope.writerId,
     h.state,
@@ -405,7 +456,7 @@ export async function saveSealedFamily(
     offset: String(position.offset),
     sealId,
     nativeText: JSON.stringify(
-      scope.leaseSessionId ? withCompactInputs(state, manualReceipts(state, scope.runId)) : state,
+      scope.leaseSessionId ? withCompactSources(state, manualReceipts(state, scope.runId)) : state,
     ),
   };
   const result = await sql<{
@@ -615,7 +666,7 @@ export async function readSealedFamily(
         and active.writer_failed_at is null and active.writer_sealed_at is null`.execute(tx);
       if (!row) throw Error("No matching sealed native handoff for the claimed Run");
       const h = decodePredecessor(row.handoff, scope, topic);
-      await restoreCompactInputs(tx, h);
+      await restoreCompactSources(tx, h);
       const { ranges, pinned, archives, deferred, lanes } = sealedHistorySelection(
         h.state,
         delegatedRuns,
