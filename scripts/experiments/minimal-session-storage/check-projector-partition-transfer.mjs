@@ -1,4 +1,4 @@
-// Exercise the serving consumer's assignment and recovery callbacks without any tool effects.
+// The default trial measures assignment and cold replay. Ordered race trials also count a loopback Tool call.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,7 +17,16 @@ import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
 import { captureNativeUsage } from "./native-usage-fixture.mjs";
 import { writerStarted, encodeWorkspaceFact } from "./workspace-operations.mjs";
 
+const order = process.argv[2];
+assert(
+  !order || ["before-read", "after-read", "replacement-first", "after-seal"].includes(order),
+  "Unknown handoff trial",
+);
+assert(
+  process.argv.length <= (order ? 4 : 2) && (!process.argv[3] || process.argv[3] === "--derived"),
+);
 const dbFixture = await testPostgres({});
+let race;
 let cluster, db, registration, producer, admin;
 const members = [];
 const topic = "pma.segment.transfer-" + randomUUID();
@@ -37,8 +46,15 @@ try {
   await admin.createTopics({
     topics: [{ topic, numPartitions: partitions.length, replicationFactor: 3 }],
   });
+  if (order) {
+    const { openRecordRace } = await import("./projector-record-race.mjs");
+    race = await openRecordRace(dbFixture.url, order, process.argv[3] === "--derived");
+  }
   async function member(id) {
-    const pool = new pg.Pool({ connectionString: paths(dbFixture.url).write });
+    const pool = new pg.Pool({
+      connectionString: paths(dbFixture.url).write,
+      application_name: id,
+    });
     const rt = new IndependentSessionRuntime({ pool, topic, partitions: partitions.length });
     const resets = [],
       recoveries = [],
@@ -60,6 +76,7 @@ try {
       counts.set(key, (counts.get(key) ?? 0) + 1);
       return result;
     };
+    race?.observe(rt, id);
     const reader = rt.reader({
       brokers: cluster.brokers,
       clientId: id,
@@ -97,7 +114,7 @@ try {
       id: randomUUID(),
       source: "user",
       mode: "input",
-      text: "transfer",
+      text: order ? "Inspect twice, then answer." : "transfer",
     });
   const workerId = randomUUID(),
     bootId = randomUUID();
@@ -149,36 +166,41 @@ try {
       a.rt.projection.view.sessions.size === 4 &&
       partitions.every((p) => a.counts.get(p + "/1") === 1),
   );
-  const before = a.resets.length,
-    bootstrap = a.recoveries.length;
-  const b = await member("projector-b");
-  const turnByPartition = new Map(
-    jobs.map(({ scope }) => [kafkaProducerLane(scope.sessionId, 4), scope.runId]),
-  );
-  const restored = (member) =>
-    member.owned().length === 2 &&
-    member.owned().every((p) => member.rt.projection.view.sessions.has(turnByPartition.get(p)));
-  await until(() => restored(a) && restored(b));
-  const retained = a.owned(),
-    moved = b.owned();
-  assert.equal(new Set([...retained, ...moved]).size, 4);
-  console.log(
-    JSON.stringify({
-      partitions: 4,
-      retained,
-      moved,
-      oldOwnerClearedViews: a.resets.slice(before).map((ids) => ids.length),
-      oldOwnerRecovered: a.recoveries.slice(bootstrap),
-      oldOwnerNativeReads: retained.map((p) => a.counts.get(p + "/1")),
-      newOwnerNativeReads: moved.map((p) => b.counts.get(p + "/1")),
-      startRows: (
-        await a.rt.store.pool.query(
-          "select count(*)::int as n from messages where opening_writer_id is not null",
-        )
-      ).rows[0].n,
-    }),
-  );
+  if (race) {
+    await race.run({ a, member, producer, jobs });
+  } else {
+    const before = a.resets.length,
+      bootstrap = a.recoveries.length;
+    const b = await member("projector-b");
+    const turnByPartition = new Map(
+      jobs.map(({ scope }) => [kafkaProducerLane(scope.sessionId, 4), scope.runId]),
+    );
+    const restored = (member) =>
+      member.owned().length === 2 &&
+      member.owned().every((p) => member.rt.projection.view.sessions.has(turnByPartition.get(p)));
+    await until(() => restored(a) && restored(b));
+    const retained = a.owned(),
+      moved = b.owned();
+    assert.equal(new Set([...retained, ...moved]).size, 4);
+    console.log(
+      JSON.stringify({
+        partitions: 4,
+        retained,
+        moved,
+        oldOwnerClearedViews: a.resets.slice(before).map((ids) => ids.length),
+        oldOwnerRecovered: a.recoveries.slice(bootstrap),
+        oldOwnerNativeReads: retained.map((p) => a.counts.get(p + "/1")),
+        newOwnerNativeReads: moved.map((p) => b.counts.get(p + "/1")),
+        startRows: (
+          await a.rt.store.pool.query(
+            "select count(*)::int as n from messages where opening_writer_id is not null",
+          )
+        ).rows[0].n,
+      }),
+    );
+  }
 } finally {
+  await race?.release();
   await Promise.allSettled(members.map((m) => m.reader.close()));
   await registration?.close();
   await producer?.close();

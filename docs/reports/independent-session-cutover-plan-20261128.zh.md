@@ -112,6 +112,21 @@
 
 另用 d0b27ad5 的独立服务镜像，在网页已收到片段后先杀 Projector、再杀 Worker，随后重启 Projector 并让替代 Worker 接手，真实 HTTP/SSE 观察到同一 Turn 的两任 writer、一次最终回答、依次为 worker_lost 和 completed 的两条封口。该验收仍依赖 Worker 交接包。后续的全量草稿恢复和半截文字入模需另测。
 
+### 两任 Projector 重放同一条回答
+
+基于 503e332a 的 #52 消费入口，使用真实 PG、四分区三副本 Kafka，以及同一 Node 进程内独立连接 PG 和 Kafka 的两个 Projector 实例。分区 3 在 A 发出最终回答的 SQL 后转给 B。Pi 使用本地模拟模型，稳定回答及其展示事件走原生提交路径。实测目标回答的源 offset 为 15。两种布局都没有单独的 Projector 分区任期表。对照使用现有逐批游标；来源推导组移除了投影函数中的游标锁、比较和更新，以保留事实的最大来源位置加一恢复，旧接口通过试验视图接入。每个格子在一套独立的临时 PG 和 Kafka 上复现对应时序。
+
+| 人为控制的顺序 | 现有游标 | 从保留事实推导 |
+| --- | --- | --- |
+| A 提交成功，B 随后读取恢复位置 | B 读到 16，重放 15 以重建内存，对该回答发出 0 笔正文投影 SQL | 相同 |
+| B 读到 10，两笔 SQL 都已进入 PG，A 先提交 | A 插入，B 的投影函数返回 covered | A 插入，B 命中正文唯一键，更新原行一次，内容相同 |
+| B 读到 10，两笔 SQL 都已进入 PG，B 先提交 | B 插入，A 返回 covered | B 插入，A 命中唯一键并更新原行一次 |
+| B 插入并完成封口，再放行 A 已提交给 PG 的 SQL | A 返回 covered | A 更新 Turn 展示进度时收到 40001（Root display owner changed），整笔旧事务回滚 |
+
+八次均得到一条与原生 Entry 相同的目标回答。B 重读了先前的工具意图，回环 HTTP 服务每轮只收到一个 POST。测试向 Kafka 连发两份相同的正常结束事实，最终各有一条生效封口，Turn 均为 completed。PG 触发器分别计数 INSERT 尝试与已提交的行变更。唯一键冲突走 `DO UPDATE SET ordinal = excluded.ordinal` 时，确实提交一次 UPDATE。工具回包在测试端计数；此场景没有覆盖 PG 丢失未刷盘 WAL、裁剪回收或所有执行器。
+
+这些结果支持暂缓额外分区任期表。删除展示进度 UPDATE 会改变最后一行的保护条件，届时在目标布局重跑该场景。复现时从仓库根目录运行 [交接检查](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs)，依次传入 `before-read`、`after-read`、`replacement-first`、`after-seal`，加 `--derived` 切换到来源推导。例如运行 `TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs after-read --derived`。
+
 ## 4. 恢复、回放和真实工具
 
 | 场景 | 谁负责、从哪里恢复 | 必测结果 |

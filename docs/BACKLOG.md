@@ -14,6 +14,8 @@
 
 - [ ] Share scoped Skill and MCP refresh notices over Worker management connections. Verify per-tool MCP admission and refresh hints, immutable Skill reads, personal uninstall and cold takeover on the integrated candidate. [Cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
 
+- [x] Compare duplicate final-answer projection in both commit orders and after sealing, with and without the stored partition cursor. [Handoff matrix](reports/independent-session-cutover-plan-20261128.zh.md#两任-projector-重放同一条回答).
+
 - [ ] Remove the independent PG partition cursor on the append-only serving candidate. Verify retained-source recovery across PG crashes, delayed SQL after reassignment and history collection. Then implement cold rebuild of in-memory drafts, seal-time interrupted text and snapshot-first subscription on that installation.
 
 - [ ] Complete the remaining #52 storage and cutover gates, including sustained settlement latency after ordered terminal arbitration. [Serving race, regression fixes and upgrade measurements](reports/independent-session-claim-settlement-20261128.md).
