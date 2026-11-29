@@ -1,5 +1,7 @@
 # Delivery and research evidence
 
+- [Elastic retention and usage at 200,000 VMs](elastic-retention-and-usage-200k-20261129.md) measures renewal CPU, minute settlement and tenant statement query plans on the #52 candidate.
+
 - [Retained-source cursor and deferred history collection](retained-source-cursor-20261128.md) compares actual Kafka reassignment, 7-day grace semantics and source-position recovery after the last Fork is removed.
 
 - [Initial #52 serving checks](independent-session-claim-settlement-20261128.md) reproduce misdirected steer, mid-stream replacement and a partition-order conflict during upgrade load.

@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Measure 200,000 elastic renewals, minute settlement and tenant statement reads on the integrated #52 schema. Compare [batch sizes, query plans and collector limits](reports/elastic-retention-and-usage-200k-20261129.md).
+
 - [ ] Deliver [Turn binding and tool-driven elastic retention](adr/0381-tool-driven-elastic-retention.md) through the #52 serving and resource roles. Verify renewal/expiry races, warm and cold cache behavior, physical target continuity and BYO.
 - [ ] Integrate [#49 direct source receipts](https://github.com/cookerpapa/pi-managed-agents/issues/49) with ADR-0355 on this candidate. Verify /usage, minute settlement, late writer attribution and Metering downtime on the matched deployment.
 
