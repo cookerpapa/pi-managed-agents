@@ -140,6 +140,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/workspace-route-spans.mjs \
   scripts/experiments/minimal-session-storage/writer-seals.sql scripts/experiments/minimal-session-storage/
 COPY scripts/serving/independent-session/execution-scopes.sql \
+  scripts/serving/independent-session/physical-turn-binding.sql \
   scripts/serving/independent-session/legacy-retirement.mjs \
   scripts/serving/independent-session/api.mjs \
   scripts/serving/independent-session/config.mjs \

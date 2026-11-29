@@ -26,6 +26,11 @@ export class ToolEnvironmentCoordinator {
     readonly options: {
       bindings: Pick<SandboxBindingReader, "get">;
       management: Pick<SandboxControlClient, "create">;
+      registered?(
+        scope: AcceptedToolCommand["scope"],
+        id: string,
+        current: () => boolean,
+      ): Promise<SandboxBinding | undefined>;
     },
   ) {}
 
@@ -91,6 +96,25 @@ export class ToolEnvironmentCoordinator {
           );
         } catch (error) {
           failure = error;
+        }
+        if (this.options.registered && valid()) {
+          const route = await this.options.registered(scope, request.requestId, valid);
+          if (route && valid()) {
+            if (route.dispatchClosed)
+              throw new SandboxControlError(
+                "tool_binding_closed",
+                "Prepared Tool binding was closed",
+                false,
+              );
+            return route;
+          }
+          if (failure instanceof SandboxControlError) throw failure;
+          throw new SandboxControlError(
+            "tool_environment_pending",
+            "The resource owner did not confirm an active binding",
+            true,
+            failure,
+          );
         }
         // Publication ACK is not view application. The Kafka loop remains free
         // to consume that binding while this independently awaited preparation runs.

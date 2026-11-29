@@ -2,6 +2,9 @@ import { uploadHttp, readUploadReceipt } from "./upload-http.ts";
 import { fileTransferHttp } from "./workspace-file-transfer-http.ts";
 import {
   RESOURCE_RETENTION_PATH,
+  TOOL_RETENTION_PATH,
+  type ToolRetentionTarget,
+  parseToolRetentionCoverage,
   type PhysicalResourceUse,
   PREPARE_ENVIRONMENT_IMAGES_PATH,
   RECOVER_TOOL_ENVIRONMENT_PATH,
@@ -217,6 +220,12 @@ export class SandboxControlClient {
         true,
       );
     }
+  }
+
+  async confirmToolRetention(targets: readonly ToolRetentionTarget[]) {
+    return parseToolRetentionCoverage(
+      await this.#request(TOOL_RETENTION_PATH, this.#serviceToken, targets),
+    );
   }
 
   async retainResources(uses: readonly PhysicalResourceUse[]): Promise<void> {

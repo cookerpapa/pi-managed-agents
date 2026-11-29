@@ -132,6 +132,33 @@ export class SandboxBindingView implements SandboxBindingReader {
       entry.readers--;
     }
   }
+  /** Install a resource-owner registration during a cold preparation. A late
+   * lookup cannot overwrite revocation or a new partition assignment. */
+  async registered(
+    scope: Parameters<SandboxBindingReader["get"]>[0],
+    id: string,
+    current: () => boolean,
+    lookup: () => Promise<SandboxBindingRecord | undefined>,
+  ) {
+    if (!scope.tenantId || !scope.piSessionId || !scope.writerId) return;
+    const owner = this.owner(scope.piSessionId);
+    if (!owner || !current()) return;
+    const row = await lookup();
+    if (
+      !row ||
+      !owner() ||
+      !current() ||
+      row.tenantId !== scope.tenantId ||
+      row.piSessionId !== scope.piSessionId ||
+      row.runId !== scope.runId ||
+      row.writerId !== scope.writerId ||
+      row.bindingId !== id
+    )
+      return;
+    const entry = this.#entry(routeKey(row.tenantId, row.runId, id));
+    this.#apply(entry, row, BigInt(row.revision));
+    return entry.route;
+  }
   consume(change: SessionControlChange, current: () => boolean): Promise<void> {
     return change.entity === "sandbox_binding" ? this.#change(change, current) : Promise.resolve();
   }

@@ -174,7 +174,8 @@ export class ToolCommandDispatcher {
           event: "tool.prepared_dispatch_failed",
         }),
       );
-      if (!command.environment && !queued.queued) await result;
+      const toolRetained = known && "toolDrivenRetention" in known && known.toolDrivenRetention;
+      if (!command.environment && !toolRetained && !queued.queued) await result;
       return;
     }
     if (record.fact.kind === "tool_cancel") {
@@ -273,7 +274,7 @@ export class ToolCommandDispatcher {
       } catch {
         /* Observation only. */
       }
-      await this.options.executor.submit(route, command, source);
+      await this.options.executor.submit(route, command, source, current);
       this.#delivered++;
     } catch (error) {
       this.#abandoned++;

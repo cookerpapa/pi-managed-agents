@@ -233,13 +233,16 @@ export class PostgresSandboxBindings implements SandboxBindings {
         "binding.revision",
       ]);
   }
-  async get(scope: ToolLogFact["scope"], bindingId: string): Promise<SandboxBinding | undefined> {
+  async get(
+    scope: ToolLogFact["scope"],
+    bindingId: string,
+  ): Promise<SandboxBindingRecord | undefined> {
     return (await this.#query()
       .where("binding.binding_id", "=", bindingId)
       .where("binding.tenant_id", "=", scope.tenantId!)
       .where("binding.writer_id", "=", scope.writerId)
       .where("binding.run_id", "=", scope.runId)
-      .executeTakeFirst()) as unknown as SandboxBinding | undefined;
+      .executeTakeFirst()) as unknown as SandboxBindingRecord | undefined;
   }
   async closeWriter(scope: ToolLogFact["scope"], cancelOutstanding = false): Promise<void> {
     const closed = await this.database.transaction().execute(async (tx) => {

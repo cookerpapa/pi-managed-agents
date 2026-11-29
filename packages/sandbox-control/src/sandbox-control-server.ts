@@ -1,6 +1,10 @@
 import { Readable } from "node:stream";
 import {
   RESOURCE_RETENTION_PATH,
+  TOOL_RETENTION_PATH,
+  parseToolRetentionTargets,
+  type ToolRetentionCoverage,
+  type ToolRetentionTarget,
   parseResourceRetention,
   type PhysicalResourceUse,
   PREPARE_ENVIRONMENT_IMAGES_PATH,
@@ -56,6 +60,7 @@ const MAXIMUM_TERMINAL_PENDING_INPUT_FRAMES = 128;
 export { SANDBOX_CONTROL_TERMINAL_PATH };
 
 export type SandboxControlServerOptions = {
+  confirmToolRetention?(targets: ToolRetentionTarget[]): Promise<ToolRetentionCoverage>;
   retainResources?(uses: readonly PhysicalResourceUse[]): Promise<number>;
   environmentRecovery?: {
     route(sessionId: string): Promise<string | undefined>;
@@ -260,6 +265,19 @@ export class SandboxControlServer {
       requestTimeout: 0,
       keepAliveTimeout: 5_000,
     });
+    if (options.confirmToolRetention)
+      this.#server.post(TOOL_RETENTION_PATH, { bodyLimit: 64 * 1024 }, async (request, reply) => {
+        if (!this.#authorized(request.headers.authorization)) return reply.code(401).send();
+        if (!this.#ready || (options.readiness && !options.readiness()))
+          return reply.code(503).send();
+        let targets;
+        try {
+          targets = parseToolRetentionTargets(request.body);
+        } catch {
+          return reply.code(400).send();
+        }
+        return options.confirmToolRetention!(targets);
+      });
     if (options.retainResources)
       this.#server.post(
         RESOURCE_RETENTION_PATH,

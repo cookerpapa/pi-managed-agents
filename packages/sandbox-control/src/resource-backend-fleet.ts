@@ -1,3 +1,4 @@
+import { confirmElasticToolUse } from "./resource-idle-expiry.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { PostgresNotificationWake } from "@pi-cloud/database";
@@ -215,6 +216,12 @@ export async function createResourceBackendFleet(options: Options) {
     managementOnly: true,
     metrics: options.metrics,
     executionBaseUrl: config.sessionExecutionBaseUrl,
+    confirmToolRetention: (targets) =>
+      confirmElasticToolUse(
+        database,
+        [...entries].filter(([, e]) => e.runtime.ready).map(([id]) => id),
+        targets,
+      ),
     retainResources: async (uses) => {
       let count = 0;
       for (const entry of entries.values())

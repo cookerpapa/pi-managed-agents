@@ -84,3 +84,41 @@ export async function claimIdleExpiry(
   // The existing allocation-close trigger fences all related Tool bindings.
   return rows;
 }
+
+// Only trusted execution calls this path after admission. Lock in a stable
+// order and use the PG clock after acquiring the locks. A late expiry scan
+// can lose to renewal, but a closed physical allocation never reopens.
+export async function confirmElasticToolUse(
+  database: Kysely<Database>,
+  domains: readonly string[],
+  targets: readonly import("@pi-cloud/protocol").ToolRetentionTarget[],
+) {
+  if (!domains.length || !targets.length) return [];
+  return database.transaction().execute(async (tx) => {
+    await sql`set local synchronous_commit=on`.execute(tx);
+    const { rows } = await sql<{ tenantId: string; id: string; reuseMs: number }>`
+      with requested as materialized (select distinct tenant,id from jsonb_to_recordset(${JSON.stringify(targets.map((t) => ({ tenant: t.tenantId, id: t.id })))}::jsonb) q(tenant uuid,id uuid)),
+      locked as materialized (
+        select r.tenant_id,r.workspace_runtime_id,r.idle_expires_at,
+          (r.creation_spec->>'retentionWindowMs')::bigint * interval '1 millisecond' as retention
+        from workspace_runtimes r join requested q on q.tenant=r.tenant_id and q.id=r.workspace_runtime_id
+        where r.sandbox_domain_id=any(${[...domains]}::text[]) and r.state='allocated' and not r.allocation_closed
+          and r.idle_expires_at is not null and r.creation_spec->>'retentionWindowMs' is not null
+        order by r.workspace_runtime_id for update of r
+      ), observed as materialized (select clock_timestamp() as at from (select count(*) from locked) barrier),
+      deadlines as materialized (
+        select l.*,o.at,case when l.idle_expires_at>=o.at+l.retention then l.idle_expires_at
+          else date_trunc('minute',o.at)+interval '1 minute'+l.retention end as expires
+        from locked l cross join observed o
+      ), renewed as (
+        update workspace_runtimes r set idle_expires_at=d.expires from deadlines d where r.workspace_runtime_id=d.workspace_runtime_id
+          and d.expires>d.idle_expires_at returning r.workspace_runtime_id
+      )
+      select tenant_id as "tenantId", workspace_runtime_id as id,
+        least(60000,greatest(0,floor(extract(epoch from (expires-retention-at))*1000)))::int as "reuseMs"
+      from deadlines where expires=idle_expires_at or workspace_runtime_id in(select workspace_runtime_id from renewed)`.execute(
+      tx,
+    );
+    return rows;
+  });
+}

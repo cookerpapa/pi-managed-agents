@@ -1,3 +1,4 @@
+import type { ToolRetentionCache } from "./tool-retention-cache.ts";
 import {
   GuestExecutionRejected,
   SandboxRuntimeClientError,
@@ -25,12 +26,14 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
   constructor(
     readonly client: Pick<GuestRuntimeClient, "submitTool" | "cancelTool">,
     readonly completion: Pick<ToolCompletionIssuer, "issue">,
+    readonly retention?: Pick<ToolRetentionCache, "admit">,
   ) {}
 
   async submit(
     binding: SandboxBinding,
     command: AcceptedToolCommand,
     source: ExecutionLogPosition,
+    current: () => boolean = () => true,
   ): Promise<void> {
     const context = {
       execution: {
@@ -54,9 +57,25 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
         command.replyRecovery?.deadlineAt ??
         Date.parse(command.occurredAt) + command.request.timeoutMs + TOOL_REPLY_DELIVERY_MARGIN_MS,
     };
+    if (binding.snapshot.toolDrivenRetention) {
+      if (!current() || grant.expiresAt <= Date.now())
+        throw new GuestExecutionRejected("execution_not_started");
+      let covered = false;
+      try {
+        covered =
+          (await this.retention?.admit({
+            tenantId: command.scope.tenantId,
+            id: binding.snapshot.physicalActivationId,
+          })) ?? false;
+      } catch {
+        throw new GuestExecutionRejected("execution_not_started");
+      }
+      if (!covered || !current()) throw new GuestExecutionRejected("execution_not_started");
+    }
     const guest = await this.completion.issue(grant).catch(() => {
       throw new GuestExecutionRejected("execution_endpoint_unconfigured");
     });
+    if (!current()) throw new GuestExecutionRejected("execution_not_started");
     return this.client.submitTool(binding.descriptor.target, {
       source,
       operationId: command.request.operationId,

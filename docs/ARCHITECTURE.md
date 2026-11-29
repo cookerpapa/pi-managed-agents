@@ -1,5 +1,8 @@
 # Architecture
 
+The independent Session cutover follows [ADR-0381](adr/0381-tool-driven-elastic-retention.md) for Turn binding, tool-driven elastic retention and usage ownership. Its release checks distinguish retained capacity from observed service minutes and actual model usage from customer eligibility.
+
+
 [ADR-0380](adr/0380-session-history-retirement.md) makes history edits durable and reclaims unreferenced segmented history after its grace period.
 
 [ADR-0379](adr/0379-independent-session-cutover.md) defines the next independent Session cutover. The [first serving checks](reports/independent-session-claim-settlement-20261128.md) record the terminal ordering failure and the owner-approved decision.

@@ -25,6 +25,8 @@ export type SandboxExecutionDescriptor = Readonly<{
 export type SandboxBindingSnapshot = Readonly<{
   assignment: import("@pi-cloud/protocol").ToolSandboxAssignment;
   physicalActivationId: string;
+  /** Assigned by matched resource registration for managed elastic compute. */
+  toolDrivenRetention?: true;
   continuity?: "cold_restore" | "warm_reuse";
   turnContextSha256: string;
   executionContextSha256: string;

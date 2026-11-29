@@ -1,3 +1,4 @@
+import { confirmElasticToolUse } from "./resource-idle-expiry.ts";
 import { WorkspaceCapacityReconciler } from "./workspace-capacity-reconciler.ts";
 import { PostgresNotificationWake, type Database } from "@pi-cloud/database";
 import { operationalLog, type PiCloudMetrics } from "@pi-cloud/observability";
@@ -127,6 +128,8 @@ export async function createSandboxControl(options: {
     let server: SandboxControlServer | undefined;
     if (options.listen !== false) {
       server = new SandboxControlServer({
+        confirmToolRetention: (targets) =>
+          confirmElasticToolUse(database, [config.sandboxDomainId], targets),
         retainResources: (uses) => ownership.recordResourceUse(uses),
         host: config.host,
         port: config.port,

@@ -1,3 +1,4 @@
+import { confirmElasticToolUse } from "../src/resource-idle-expiry.ts";
 import { insertTestBinding } from "./fixtures/binding.ts";
 import { SandboxBindingView } from "../src/sandbox-binding-view.ts";
 import { kafkaProducerLane } from "../../runtime-core/src/kafka-accepted-fact.ts";
@@ -239,6 +240,44 @@ describe("PostgreSQL Sandbox control ownership", () => {
     return { ...f, spec, row, use };
   }
 
+  it("admits a due open allocation, reuses an already covered minute without rewriting it, and refuses a closed allocation", async () => {
+    const f = await idleFixture(),
+      t = { tenantId: f.tenant.tenantId, id: f.spec.activationId },
+      domains = ["sandbox-domain-0001"];
+    await sql`update workspace_runtimes set idle_expires_at=clock_timestamp()-interval '1 second'
+      where workspace_runtime_id=${t.id}::uuid`.execute(f.database);
+    const receipt = await confirmElasticToolUse(f.database, domains, [
+      t,
+      t,
+      { ...t, tenantId: randomUUID() },
+    ]);
+    expect(receipt).toHaveLength(1);
+    expect(receipt[0]).toMatchObject(t);
+    expect(receipt[0]!.reuseMs).toBeGreaterThanOrEqual(0);
+    expect(receipt[0]!.reuseMs).toBeLessThanOrEqual(60000);
+    const first = await f.row();
+    expect(first.idle_expires_at!.getTime() % 60000).toBe(0);
+    const version = async () =>
+      (
+        await sql<{
+          v: string;
+        }>`select xmin::text as v from workspace_runtimes where workspace_runtime_id=${t.id}::uuid`.execute(
+          f.database,
+        )
+      ).rows[0]!.v;
+    // Leave ample headroom even if CI pauses exactly at the civil-minute edge.
+    await sql`update workspace_runtimes set idle_expires_at=clock_timestamp()+interval '3 minutes' where workspace_runtime_id=${t.id}::uuid`.execute(
+      f.database,
+    );
+    const v = await version();
+    expect(await confirmElasticToolUse(f.database, domains, [t])).toEqual([
+      { ...t, reuseMs: 60000 },
+    ]);
+    expect(await version()).toBe(v);
+    expect(await confirmElasticToolUse(f.database, ["unrelated-domain"], [t])).toEqual([]);
+    await f.repository.closeAllocation(t.id, "workspace");
+    expect(await confirmElasticToolUse(f.database, domains, [t])).toEqual([]);
+  });
   it("persists one deadline and ignores duplicate, stale, future and wrong-resource use", async () => {
     const f = await idleFixture(),
       first = (await f.row()).idle_expires_at!;
@@ -289,6 +328,20 @@ describe("PostgreSQL Sandbox control ownership", () => {
           .where("workspace_runtime_id", "=", spec.activationId)
           .executeTakeFirstOrThrow()
       ).idle_expires_at;
+    const serviceEvidence = async () =>
+      (
+        await sql`select opened_at,observed_at,settled_through from compute_service_periods where resource_key=${"compute:" + spec.activationId}`.execute(
+          f.database,
+        )
+      ).rows;
+    const beforeRetention = await serviceEvidence();
+    expect(beforeRetention).toHaveLength(1);
+    await confirmElasticToolUse(
+      f.database,
+      ["sandbox-domain-0001"],
+      [{ tenantId: f.tenant.tenantId, id: spec.activationId }],
+    );
+    expect(await serviceEvidence()).toEqual(beforeRetention);
     const deadline = await readDeadline();
     expect(
       await f.repository.recordComputeServiceObservations([

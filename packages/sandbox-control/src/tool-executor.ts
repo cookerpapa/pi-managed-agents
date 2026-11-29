@@ -26,6 +26,7 @@ export interface SandboxToolExecutor {
     binding: SandboxBinding,
     command: AcceptedToolCommand,
     source: ExecutionLogPosition,
+    current?: () => boolean,
   ): Promise<void>;
   cancel(target: SandboxExecutionTarget, request: ToolExecutionCancellation): Promise<void>;
   handoffFailure(error: unknown): ToolHandoffFailure;

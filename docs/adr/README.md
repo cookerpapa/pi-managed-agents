@@ -1,5 +1,8 @@
 # Current architecture decisions
 
+[ADR-0381](0381-tool-driven-elastic-retention.md) specifies the #52 sandbox binding, tool admission window and accounting integration.
+
+
 [ADR-0380](0380-session-history-retirement.md) separates Session edits from deferred physical collection and documents the Projector handoff constraint.
 
 [ADR-0379](0379-independent-session-cutover.md) defines the mailbox and recovery changes for the integrated #52 cutover.

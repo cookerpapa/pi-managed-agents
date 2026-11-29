@@ -2,6 +2,9 @@
 
 ## Minimal Session storage feasibility
 
+- [ ] Deliver [Turn binding and tool-driven elastic retention](adr/0381-tool-driven-elastic-retention.md) through the #52 serving and resource roles. Verify renewal/expiry races, warm and cold cache behavior, physical target continuity and BYO.
+- [ ] Integrate [#49 direct source receipts](https://github.com/cookerpapa/pi-managed-agents/issues/49) with ADR-0355 on this candidate. Verify /usage, minute settlement, late writer attribution and Metering downtime on the matched deployment.
+
 - [x] Preserve selected native model retry deadlines across Worker takeover. Verify the remaining summary attempt uses the original selected history.
 - [x] Exercise the 4 MiB independent Session log transport through the shared Session API and the projection database. Verify warm and transferred SSE ownership using two Projectors.
 

@@ -1,3 +1,4 @@
+import { ToolRetentionCache } from "./tool-retention-cache.ts";
 import type { Database } from "@pi-cloud/database";
 import { operationalLog, type PiCloudMetrics } from "@pi-cloud/observability";
 import { KafkaToolReplyPublisher, toolReplyTopic } from "@pi-cloud/event-log";
@@ -116,6 +117,8 @@ export async function createSandboxSessionRuntime(options: {
     let nextManagement = 0;
     const environments = new ToolEnvironmentCoordinator({
       bindings: bindingView,
+      registered: (scope, id, current) =>
+        bindingView.registered(scope, id, current, () => bindings.get(scope, id)),
       management: {
         create: (request, signal) => {
           const urls = options.managementBaseUrls ?? [];
@@ -212,7 +215,15 @@ export async function createSandboxSessionRuntime(options: {
     cleanup.push(() => sessionActivity.close());
     const dispatcher = new ToolCommandDispatcher({
       routes: bindingView,
-      executor: new FixedGuestToolExecutor(client, completion),
+      executor: new FixedGuestToolExecutor(
+        client,
+        completion,
+        new ToolRetentionCache(async (targets) => {
+          const manager = retentionManagers[nextRetentionManager++ % retentionManagers.length];
+          if (!manager) throw Error("Resource manager is unavailable");
+          return manager.confirmToolRetention(targets);
+        }),
+      ),
       environments,
       metrics,
       onDispatch: (command, route) => probes.rememberTool(command, route),

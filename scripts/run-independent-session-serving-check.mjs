@@ -271,7 +271,7 @@ try {
         ).rows[0].retired,
         null,
       );
-      assert.equal((await c.query("select version from installation")).rows[0].version, 14);
+      assert.equal((await c.query("select version from installation")).rows[0].version, 15);
       assert.deepEqual(
         (
           await c.query(
@@ -509,12 +509,54 @@ try {
         },
       },
     };
-    await meter.ingest({ events: [event] });
-    await meter.ingest({ events: [event] });
+    // A's provider receipt arrives after B already used the same Turn. Preserve
+    // actual usage from both generations and count a retried delivery only once.
+    const successor = {
+      ...context,
+      invocationId: randomUUID(),
+      execution: { writerId: randomUUID(), fencingToken: 2, taskId: 11 },
+    };
+    const predecessor = {
+      ...context,
+      execution: { writerId: randomUUID(), fencingToken: 1, taskId: 11 },
+    };
+    const late = { ...event, context: predecessor };
+    await meter.ingest({ events: [{ ...event, context: successor, executionId: randomUUID() }] });
+    assert.equal((await api.getConversationUsage(session)).tokens.total, 9);
+    await meter.ingest({ events: [late] });
+    await meter.ingest({ events: [late] });
     const measured = await api.getConversationUsage(session);
-    assert.equal(measured.tokens.total, 9);
-    assert.equal(measured.includingChildren.total, 9);
+    assert.equal(measured.tokens.total, 18);
+    assert.equal(measured.includingChildren.total, 18);
     assert.equal(measured.unconfirmedRequests, 0);
+    await meter.ingest({
+      events: [
+        {
+          kind: "started",
+          context: { ...successor, invocationId: randomUUID() },
+          occurredAt: context.requestedAt,
+        },
+      ],
+    });
+    const incomplete = await api.getConversationUsage(session);
+    assert.equal(incomplete.tokens.total, 18);
+    assert.equal(incomplete.unconfirmedRequests, 1);
+    const eligibility = await pool.query(
+      "select customer_eligibility from model_billing_events where invocation_id=any($1::uuid[]) and kind='usage'",
+      [[predecessor.invocationId, successor.invocationId]],
+    );
+    assert.deepEqual(
+      eligibility.rows.map((r) => r.customer_eligibility),
+      ["pending", "pending"],
+    );
+    console.info(
+      JSON.stringify({
+        event: "session.usage.receipts",
+        actualTokens: incomplete.tokens.total,
+        unconfirmedRequests: incomplete.unconfirmedRequests,
+        qualifiedCharges: 0,
+      }),
+    );
   }
   const verifyUpgrade = process.argv.includes("--verify-claim-upgrade");
   if (verifyUpgrade) {
