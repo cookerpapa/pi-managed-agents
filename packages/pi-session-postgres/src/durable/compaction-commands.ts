@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import type { ConversationCompactResource } from "@pi-cloud/protocol";
@@ -10,6 +11,12 @@ import type {
 import type { JsonValue } from "@earendil-works/chord";
 import { DurablePostgresProjection, materializeNativeDocument } from "./postgres-projection.ts";
 import { documentAddress, type DurableScope } from "./types.ts";
+
+export function compactFingerprint(instructions = ""): string {
+  return createHash("sha256")
+    .update(JSON.stringify({ schemaVersion: 1, kind: "compact", instructions }))
+    .digest("hex");
+}
 
 export type NativeCompactReceipt = {
   requestId: string;

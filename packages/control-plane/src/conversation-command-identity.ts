@@ -1,10 +1,7 @@
 import { createHash } from "node:crypto";
 
-export function compactFingerprint(instructions = ""): string {
-  return createHash("sha256")
-    .update(JSON.stringify({ schemaVersion: 1, kind: "compact", instructions }))
-    .digest("hex");
-}
+export { compactFingerprint } from "@pi-cloud/pi-session-postgres/durable";
+
 export function compactCommandId(tenantId: string, sessionId: string, key: string): string {
   const hash = createHash("sha256")
     .update(JSON.stringify(["pi-cloud.compact.v1", tenantId, sessionId, key]))

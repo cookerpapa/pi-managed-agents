@@ -307,7 +307,8 @@ export class IndependentSessionRuntime {
     const {
       rows: [r],
     } =
-      await sql`select s.flow_id,r.native_work_handoff is not null as recovering,r.workspace_grant,
+      await sql`select s.flow_id,segment_fault_cutoff(r.tenant_id,r.id) as predecessor_cutoff,r.workspace_grant,
+        coalesce((select max(b.display_through) from messages b where b.run_id=r.id and b.sealed_writer_id is not null),0) as sealed_display,
         (select m.source_offset from messages m where m.run_id=r.id and m.opening_writer_id=r.lease_id) as start_offset from sessions s
       join turns r on r.tenant_id=s.tenant_id and r.session_id=s.flow_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
       where s.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
@@ -321,13 +322,15 @@ export class IndependentSessionRuntime {
       session: s.sessionId,
       writer: s.writerId,
       epoch: s.fencingToken,
+      displayThrough: Number(r.sealed_display),
       run: s.runId,
     };
     this.#owners.set(key, owner);
     return owner;
   }
   async #base(owner, local, record) {
-    if (owner.recovering) return resumeFamilyCheckpoint(this.store.db, local, record);
+    if (Number(owner.predecessor_cutoff) > 0)
+      return resumeFamilyCheckpoint(this.store.db, local, record);
     const seq = record.fact.commit.seq;
     return (
       (seq > 1 && (await settledFamilyBase(this.store.pool, local, seq))) ||
@@ -386,35 +389,45 @@ export class IndependentSessionRuntime {
     const local = historyScope(s, owner.flow_id);
     if (boundary) {
       let terminalEvent;
-      const changed = await this.leases.projectBoundary(record, async (tx, r, terminal, state) => {
-        if (fact.kind === "execution_seal") {
-          if (owner.start_offset !== null && !owner.sawStart)
-            throw Error("Writer start did not replay before its seal");
-          let state = owner.witness?.snapshot();
-          if (!state && r.native_work_handoff) {
-            // The successor died before its first native commit. saveSealedFamily
-            // requires the previous seal and identical contents in this transaction.
-            state = (await resumeFamilyCheckpoint(tx, local, record, true)).snapshot();
+      const changed = await this.leases.projectBoundary(
+        record,
+        async (tx, r, terminal, state, through) => {
+          if (fact.kind === "execution_seal") {
+            if (owner.start_offset !== null && !owner.sawStart)
+              throw Error("Writer start did not replay before its seal");
+            let state = owner.witness?.snapshot();
+            if (!state && Number(owner.predecessor_cutoff) > 0) {
+              // The successor died before its first native commit. saveSealedFamily
+              // requires the previous seal and identical contents in this transaction.
+              state = (await resumeFamilyCheckpoint(tx, local, record, true)).snapshot();
+            }
+            if (state?.seq) {
+              await saveSealedFamily(tx, local, record, fact.factId, state, {
+                bashIntentLog: !!this.bashLog,
+              });
+            }
+          } else {
+            await this.projection.nativeStore.projection.checkpointLiveIn(
+              tx,
+              local,
+              current,
+              fact.nativeSequence,
+            );
+            await this.projection.nativeStore.settle(tx, { ...fact, scope: local }, record, state);
           }
-          if (state?.seq) {
-            await saveSealedFamily(tx, local, record, fact.factId, state, {
-              bashIntentLog: !!this.bashLog,
-            });
-          }
-        } else {
-          await this.projection.nativeStore.projection.checkpointLiveIn(
-            tx,
-            local,
-            current,
-            fact.nativeSequence,
-          );
-          await this.projection.nativeStore.settle(tx, { ...fact, scope: local }, record, state);
-        }
-        if (this.browser && fact.kind === "work_finished")
-          terminalEvent = await this.browser.terminal(tx, { ...fact, terminal }, r.flow_id);
-        if (!current()) throw Error("Session partition revoked");
-        await this.#advance(tx, record);
-      });
+          if (this.browser && fact.kind === "work_finished")
+            terminalEvent = await this.browser.terminal(
+              tx,
+              { ...fact, terminal },
+              r.flow_id,
+              through,
+            );
+          if (!current()) throw Error("Session partition revoked");
+          await this.#advance(tx, record);
+        },
+        owner.displayThrough,
+        owner.witness?.seq ?? Number(owner.predecessor_cutoff),
+      );
       if (!changed) {
         await this.#skip(record);
         return false;
@@ -452,7 +465,16 @@ export class IndependentSessionRuntime {
         s.sessionId,
         ops,
       ));
-    if (result.admitted || (!prepared && covered)) owner.witness.observe(mapped);
+    if (result.admitted || (!prepared && covered)) {
+      owner.witness.observe(mapped, false);
+      for (const d of mapped.display) {
+        owner.displayThrough = Math.max(
+          owner.displayThrough,
+          d.coveredThrough ?? 0,
+          ...d.events.map((e) => e.event.seq),
+        );
+      }
+    }
     if (!result.admitted) return false;
     if (this.browser) {
       await this.browser.placements?.(s, owner.flow_id, fact.commit);

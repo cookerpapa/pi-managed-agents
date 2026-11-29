@@ -31,11 +31,21 @@ export async function installIndependentSessionLeases(db) {
   ])
     await db.query(await readFile(new URL(file, import.meta.url), "utf8"));
   await installWriterHistory(db);
+  await installDisplayHistory(db);
+  await installDisplayReadLayout(db);
   await installCatalogHistory(db);
   await db.query(await readFile(new URL("session-inputs.sql", import.meta.url), "utf8"));
   await createUnsettledTurnIndex(db);
   await installTurnQueue(db);
   await installMailboxClaims(db);
+}
+
+export async function installDisplayHistory(db) {
+  await db.query(await readFile(new URL("display-history.sql", import.meta.url), "utf8"));
+}
+export async function installDisplayReadLayout(db) {
+  await db.query(await readFile(new URL("retire-turn-display.sql", import.meta.url), "utf8"));
+  await db.query(await readFile(new URL("turn-read-view.sql", import.meta.url), "utf8"));
 }
 
 export async function installWriterHistory(db) {
@@ -109,9 +119,8 @@ export class SegmentWorker {
           }
           return sql`select r.id,r.tenant_id,r.session_id as flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
-          greatest(r.output_display_seq,coalesce((select p.output_display_seq from turns p
-            where p.tenant_id=r.tenant_id and p.session_id=r.session_id and p.mailbox_position<r.mailbox_position
-              and p.output_display_seq>0 order by p.mailbox_position desc limit 1),0)) as display_base,r.native_work_handoff is not null as recovering,r.mailbox_position,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,r.workspace_grant,r.environment_snapshot,
+          coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.pi_session_id=r.session_id
+            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,r.workspace_grant,r.environment_snapshot,
           (select prev.workspace_grant from turns prev where prev.tenant_id=r.tenant_id and prev.session_id=r.session_id and prev.mailbox_position=r.mailbox_position-1) previous_workspace,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id limit 1),false) as has_inputs
           from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id
@@ -425,7 +434,7 @@ export class SegmentLeaseProjection {
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
       const { rows } =
-        await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,r.output_display_seq
+        await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,segment_display_seq(r.tenant_id,r.id,r.projection_tools) as output_display_seq
         from session_leases l join turns r on r.tenant_id=l.tenant_id and r.lease_id=l.lease_id join sessions s on s.id::text=l.pi_session_id and s.tenant_id=r.tenant_id and s.flow_id=r.session_id
         where r.state in ('running','cancel_requested') and l.released_at is null and l.valid_until<=clock_timestamp() and (r.seal_offer_after is null or r.seal_offer_after<=clock_timestamp())
         order by l.valid_until,r.id limit ${limit} for update of r,l skip locked`.execute(tx);
@@ -485,7 +494,12 @@ export class SegmentLeaseProjection {
       }
     }
   }
-  async projectBoundary({ fact, topic, partition, offset }, settleNative) {
+  async projectBoundary(
+    { fact, topic, partition, offset },
+    settleNative,
+    observedThrough = 0,
+    nativeCutoff = 0,
+  ) {
     const { scope: s } = fact;
     if (
       topic !== this.topic ||
@@ -503,7 +517,7 @@ export class SegmentLeaseProjection {
         rows: [r],
       } =
         await sql`with target as materialized (select * from sessions where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid for no key update)
-        select r.state,r.stop_on_resume,r.stop_request,r.output_seal_id,r.native_work_handoff,r.projection_first,r.session_id as flow_id,l.writer_failed_at
+        select r.state,r.stop_on_resume,r.stop_request,r.output_seal_id,r.session_id as flow_id,l.writer_failed_at
         from turns r join target s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
         where r.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
           and r.fencing_token=${s.fencingToken} and l.fencing_token=r.fencing_token and l.released_at is null and r.state in ('running','cancel_requested')
@@ -512,10 +526,11 @@ export class SegmentLeaseProjection {
       // the writer itself is ordered by this partition's first valid boundary.
       if (!r || (recover && (r.output_seal_id !== fact.factId || !r.writer_failed_at)))
         return false;
+      const through = Math.max(fact.baseSequence ?? 0, observedThrough) + (recover ? 0 : 1);
       let outcome = "worker_lost";
       if (recover) {
         await settleNative(tx, r);
-        if (r.projection_first !== null || r.native_work_handoff !== null) {
+        if (nativeCutoff > 0) {
           const { rows } =
             await sql`select from turns where id=${s.runId}::uuid and native_work_handoff->>'sealId'=${fact.factId}
             and native_work_handoff->>'offset'=${String(offset)} and native_work_handoff->>'topic'=${topic}
@@ -558,7 +573,7 @@ export class SegmentLeaseProjection {
           output_sealed_at=clock_timestamp(),output_seal_offset=${String(offset)}::bigint,recovery_requested_at=null,seal_offer_after=null where id=${s.runId}::uuid`.execute(
           tx,
         );
-        await settleNative(tx, r, terminal, state);
+        await settleNative(tx, r, terminal, state, through);
         if (fact.nativeSequence > 0) {
           const { rows } =
             await sql`select from turns where id=${s.runId}::uuid and history_head->>'version'=${fact.factId}
@@ -571,13 +586,14 @@ export class SegmentLeaseProjection {
         sessionId: s.sessionId,
         fencingToken: s.fencingToken,
         outcome,
+        nativeSequence: recover ? nativeCutoff : fact.nativeSequence,
         ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
         occurredAt: fact.occurredAt,
       };
       await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,
-        source_topic,source_partition,source_offset)
+        source_topic,source_partition,source_offset,display_through)
         values(${s.tenantId}::uuid,${r.flow_id}::uuid,${s.runId}::uuid,'pma.writer-seal',
-          ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint)`.execute(
+          ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint,${through}::bigint)`.execute(
         tx,
       );
       return true;

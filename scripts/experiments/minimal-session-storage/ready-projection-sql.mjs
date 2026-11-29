@@ -36,20 +36,21 @@ async function installProjectionFunctions(
                 then jsonb_set(projection_tools,array[a->>4],a->5) else projection_tools-(a->>4) end,
                 cancel_positions=case when op->>'kind'='tool-settled' and a->6 is null then cancel_positions-(a#>>'{5,operationId}') else cancel_positions end`;
   const independent = relation === "turns";
-  const displayAssignment = `${
-    independent
-      ? ""
-      : `output_first_topic=coalesce(output_first_topic,p_topic),
-    output_first_partition=coalesce(output_first_partition,p_partition),output_first_offset=coalesce(output_first_offset,(frame->>'offset')::bigint),`
-  }
+  // Only the earlier shared-Run layout materializes display counters on its owner.
+  const displayAssignment = `output_first_topic=coalesce(output_first_topic,p_topic),
+    output_first_partition=coalesce(output_first_partition,p_partition),output_first_offset=coalesce(output_first_offset,(frame->>'offset')::bigint),
     output_display_seq=greatest(output_display_seq,(d->>'through')::bigint),output_display_native_seq=greatest(output_display_native_seq,(d->>'seq')::bigint)`;
   if (independent)
     await db.query(`create or replace function append_source_messages(uuid,uuid,uuid,bigint,text,text,int,bigint)
       returns setof bigint language sql volatile as $fn$ ${insertSourceMessages} $fn$`);
   await db.query(`create or replace function prefix_message(uuid,uuid,uuid,bigint,text,uuid) returns table(accepted boolean,writes int)
       language sql volatile as $fn$ ${message} $fn$;
-    create or replace function prefix_presented_message(uuid,uuid,uuid,bigint,text,uuid,text,int,bigint,bigint) returns table(accepted boolean,writes int)
-      language plpgsql volatile as $fn$ begin return query ${presentedMessage}; end $fn$;
+    ${
+      independent
+        ? ""
+        : `create or replace function prefix_presented_message(uuid,uuid,uuid,bigint,text,uuid,text,int,bigint,bigint) returns table(accepted boolean,writes int)
+      language plpgsql volatile as $fn$ begin return query ${presentedMessage}; end $fn$;`
+    }
     ${
       independent
         ? ""
@@ -73,8 +74,13 @@ async function installProjectionFunctions(
           perform id from sessions where tenant_id=(frame#>>'{sessionMail,0}')::uuid and flow_id=(frame#>>'{sessionMail,1}')::uuid for no key update;
           if not found then raise exception 'Missing admitted input Session'; end if;
         end if;
-        applied:=0; display_written:=false; d:=frame->'rootDisplay';
-        combine_wait_display:=d is not null and (frame->'ops' @> '[{"kind":"tool"}]' or frame->'ops' @> '[{"kind":"tool-settled"}]');
+        applied:=0;
+        ${
+          independent
+            ? ""
+            : `display_written:=false; d:=frame->'rootDisplay';
+        combine_wait_display:=d is not null and (frame->'ops' @> '[{"kind":"tool"}]' or frame->'ops' @> '[{"kind":"tool-settled"}]');`
+        }
         for op in select value from jsonb_array_elements(frame->'ops') loop
           a:=op->'args';
           if p_relaxed and ((op->>'kind' not in ('message','tool','logged-entry','bash-intent','inbox','pin','world') and not (op->>'kind' in ('finish','log-finish') and p_allow_finish)) or
@@ -82,10 +88,20 @@ async function installProjectionFunctions(
           case op->>'kind'
           ${
             independent
-              ? `when 'delegation-intent' then
-            insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id)
+              ? `when 'compact-command' then
+            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_request_id,content,role,source_topic,source_partition,source_offset)
+            values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,(a->>6)::uuid,a->>7,
+              'pma.compact-request',p_topic,p_partition,(frame->>'offset')::bigint)
+            on conflict(run_id,compact_request_id) where compact_request_id is not null do nothing;
+            if not found and not exists(select from messages m where m.run_id=(a->>2)::uuid and m.compact_request_id=(a->>6)::uuid
+              and m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid and m.conversation_id=(a->>3)::bigint
+              and m.commit_seq=(a->>4)::bigint and m.ordinal=(a->>5)::int and m.content=a->>7 and m.source_topic=p_topic and m.source_partition=p_partition)
+              then raise exception 'Conflicting manual compaction receipt' using errcode='PZ002'; end if;
+            ok:=true; n:=1;
+          when 'delegation-intent' then
+            insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id,display_through)
             values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,'pma.delegation',(a->4)::text,p_topic,p_partition,(frame->>'offset')::bigint,
-              (a#>>'{4,sequence}')::bigint,(a->>3)::int,(a#>>'{4,conversationId}')::bigint,(a#>>'{4,taskId}')::bigint,(a#>>'{4,assistantEntry}')::bigint)
+              (a#>>'{4,sequence}')::bigint,(a->>3)::int,(a#>>'{4,conversationId}')::bigint,(a#>>'{4,taskId}')::bigint,(a#>>'{4,assistantEntry}')::bigint,(a->>5)::bigint)
             on conflict(tenant_id,pi_session_id,commit_seq,ordinal) do nothing;
             ok:=true; n:=1;
           when 'catalog-selection' then
@@ -208,13 +224,17 @@ async function installProjectionFunctions(
                 on conflict(tenant_id,pi_session_id,conversation_id) do update set state=excluded.state,seen_offset=excluded.seen_offset
                   where (w.seen_offset is null or w.seen_offset<=excluded.seen_offset) and w.state#>>'{sandbox,continuityId}' is distinct from excluded.state#>>'{sandbox,continuityId}';
               end if;
-              if combine_wait_display and not display_written and d->>'tenant'=a->>0 and d->>'session'=a->>1
+              ${
+                independent
+                  ? `update turns set ${waitAssignment} where id=(a->>2)::uuid;`
+                  : `if combine_wait_display and not display_written and d->>'tenant'=a->>0 and d->>'session'=a->>1
                 and d->>'run'=a->>2 and d->>'writer'=a->>3 then
                 update ${relation} set ${waitAssignment}, ${displayAssignment} where id=(a->>2)::uuid;
                 display_written:=true;
               else
                 update ${relation} set ${waitAssignment} where id=(a->>2)::uuid;
-              end if;
+              end if;`
+              }
               n:=1;
             end if;
           when 'cancel' then
@@ -258,7 +278,10 @@ async function installProjectionFunctions(
             end if;
           end loop;
         end if;
-        if frame?'namedDisplays' then
+        ${
+          independent
+            ? ""
+            : `if frame?'namedDisplays' then
           if applied=0 then raise exception 'Child display lacks admitted source'; end if;
           for a in select value from jsonb_array_elements(frame->'namedDisplays') loop
             update ${relation} set output_display_seq=greatest(output_display_seq,(a->>'through')::bigint),
@@ -280,7 +303,8 @@ async function installProjectionFunctions(
           update ${relation} set ${displayAssignment}
             where id=(d->>'run')::uuid and tenant_id=(d->>'tenant')::uuid and session_id=(d->>'session')::uuid and lease_id=(d->>'writer')::uuid and state in ('running','cancel_requested');
           if not found then raise exception 'Root display owner changed' using errcode='40001'; end if;
-        end if;
+        end if;`
+        }
         if frame?'snapshot' then
           snap:=frame->'snapshot';
           update ${relation} set projection_first=(frame->>'offset')::bigint+1,projection_partition=p_partition,projection_pin=null,

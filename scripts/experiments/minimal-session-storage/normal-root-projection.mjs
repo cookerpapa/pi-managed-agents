@@ -1,7 +1,7 @@
 // Matched source for root Runs and explicitly validated child displays. No legacy
 // native projection. One SessionProjector owns admission, live events and grant.
 import { worldRoutes } from "./conversation-world.mjs";
-import { rootOpeningHead } from "./session-prefix.mjs";
+import { rootOpeningHead, segmentRootOpeningHead } from "./session-prefix.mjs";
 import { reopenRootProjection } from "./root-projection-handoff.mjs";
 import assert from "node:assert/strict";
 import { changedInputConfirmations } from "@pi-cloud/pi-session-postgres/durable";
@@ -159,8 +159,13 @@ export function normalRootProjection(
           openingRow;
         if (!previous && fact.commit.seq > 1) {
           openingRow =
-            (await pool.query(rootOpeningHead, [scope.runId, scope.tenantId, scope.piSessionId]))
-              .rows[0] ?? null;
+            (
+              await pool.query(independentSessions ? segmentRootOpeningHead : rootOpeningHead, [
+                scope.runId,
+                scope.tenantId,
+                scope.piSessionId,
+              ])
+            ).rows[0] ?? null;
           if (openingRow?.has_handoff)
             previous = await reopenRootProjection(
               pool,

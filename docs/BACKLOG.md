@@ -2,6 +2,9 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Move stable display coverage and the accepted writer cutoff to their source facts on the #52 serving path. Remove the physical Turn display counters and verify the late-transaction case after closure. [Cutover and pending recovery evidence](reports/independent-session-cutover-plan-20261128.zh.md).
+- [x] Retain an accepted manual compaction as an internal command and resume its original task with the same instructions on a cold #52 Worker.
+
 - [x] Stop writing the per-Turn Projector checkpoint and replay pins in the independent Session consumer. Verify cold reassignment and Worker handoff with PG rejecting any nonempty checkpoint.
 
 - [x] Record the first ordered publication per writer in message history and remove the three mutable Turn start-position columns on the #52 serving path. [Integrated cutover](reports/independent-session-cutover-plan-20261128.zh.md).

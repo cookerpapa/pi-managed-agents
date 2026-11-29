@@ -24,6 +24,8 @@ import {
   installMailboxClaims,
   installWriterHistory,
   installCatalogHistory,
+  installDisplayHistory,
+  installDisplayReadLayout,
   installTurnQueue,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installWorkspaceRoutes } from "../../experiments/minimal-session-storage/workspace-route-spans.mjs";
@@ -43,7 +45,7 @@ export async function migrate(config) {
         rows: [row],
       } = await c.query("select * from pma_segments.installation");
       if (
-        ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(row?.version) ||
+        ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(row?.version) ||
         row.topic !== config.topic ||
         row.partitions !== config.partitions
       )
@@ -198,11 +200,12 @@ export async function migrate(config) {
             "Drain all writers and settle interrupted Turns before switching delegation history",
           );
         await installCatalogHistory(c);
+        await installDisplayHistory(c);
         await c.query(await executionScopes());
         await c.query("update installation set version=8");
         await c.query("commit");
       }
-      if (row.version < 9) {
+      if (row.version < 10) {
         await c.query("begin");
         await c.query(
           "lock table public.supervisor_connections,public.session_leases,turns in share row exclusive mode",
@@ -215,21 +218,25 @@ export async function migrate(config) {
           ).rowCount
         )
           throw Error(
-            "Drain existing writers and settle interrupted Turns before enabling writer start markers",
+            "Drain existing writers and settle interrupted Turns before moving display coverage to accepted history",
           );
+        await installDisplayHistory(c);
         await installCatalogHistory(c);
+        await c.query(await executionScopes());
         await installForkMaintenance(c);
         await c.query("drop view pma_segments.runs");
-        await c.query(
-          await readFile(
-            new URL(
-              "../../experiments/minimal-session-storage/turn-history-layout.sql",
-              import.meta.url,
+        if (row.version < 9)
+          await c.query(
+            await readFile(
+              new URL(
+                "../../experiments/minimal-session-storage/turn-history-layout.sql",
+                import.meta.url,
+              ),
+              "utf8",
             ),
-            "utf8",
-          ),
-        );
-        await c.query("update installation set version=9");
+          );
+        await installDisplayReadLayout(c);
+        await c.query("update installation set version=10");
         await c.query("commit");
       }
       // Both role revisions can read with either index. Install the replacement
@@ -287,7 +294,7 @@ export async function migrate(config) {
       );
       await c.query(await turnReferences());
       await c.query(await executionScopes());
-      await c.query("insert into installation(version,topic,partitions) values(9,$1,$2)", [
+      await c.query("insert into installation(version,topic,partitions) values(10,$1,$2)", [
         config.topic,
         config.partitions,
       ]);

@@ -3,7 +3,7 @@
 create or replace view public.active_execution_scopes as
  select s.id as session_id,l.lease_id,l.worker_id,l.fencing_token,l.tenant_id,root.project_id,
    (t.workspace_grant->>'workspaceId')::uuid as workspace_id,t.id as run_id,t.id as turn_id,
-   t.output_display_seq as last_event_seq,l.valid_until,l.acquired_at,l.renewed_at,l.pi_session_id,
+   pma_segments.segment_display_seq(t.tenant_id,t.id,t.projection_tools) as last_event_seq,l.valid_until,l.acquired_at,l.renewed_at,l.pi_session_id,
    l.lease_id as writer_id,
    (t.state='running' and t.output_seal_id is null and l.tool_bindings_closed_at is null
     and l.writer_failed_at is null and l.writer_sealed_at is null) as accepting_effects

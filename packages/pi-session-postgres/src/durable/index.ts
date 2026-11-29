@@ -45,6 +45,7 @@ export {
   nativeCompactionState,
   type NativeCompactReceipt,
   type CompactState,
+  compactFingerprint,
 } from "./compaction-commands.ts";
 export {
   readHumanInputPresentation,

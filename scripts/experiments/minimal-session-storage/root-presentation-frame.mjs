@@ -1,20 +1,66 @@
+import { compactFingerprint } from "@pi-cloud/pi-session-postgres/durable";
 import assert from "node:assert/strict";
 import { applyImmutableBatches } from "@earendil-works/chord/delta";
 import { NATIVE_HUMAN_INPUT_DOCUMENT } from "@pi-cloud/protocol";
 
 // Optional root reader metadata. Display-only text never becomes a message row.
-export function foldRootPresentation(view, f, frame) {
+export function stableDisplayCoverage(fact) {
+  let through;
+  for (const { scope, coveredThrough, events } of fact.display) {
+    if (scope.sessionId !== fact.scope.sessionId || scope.turnId !== fact.scope.turnId) continue;
+    if (coveredThrough !== undefined) through = Math.max(through ?? 0, coveredThrough);
+    for (const { event } of events) {
+      if (event.type === "tool.started" || event.type === "tool.completed")
+        through = Math.max(through ?? 0, event.seq);
+    }
+  }
+  return through;
+}
+
+export function foldRootPresentation(view, f, frame, commandHistory = false) {
   const receipts = {},
     requests = {},
     tasks = {},
     submissions = {};
   let doc, latest;
-  for (const w of f.commit.writes) {
+  for (const [ordinal, w] of f.commit.writes.entries()) {
     if (w.type === "document.create" && w.record.kind === "pi-cloud.compact-request") {
       const receipt = w.content.value;
       assert(receipt.runId === f.scope.runId && receipt.requestId === w.record.key);
       latest = receipt.requestId;
       requests[latest] = receipt;
+      if (commandHistory) {
+        const task = f.commit.writes.find(
+          (item) => item.type === "task" && item.value.id === receipt.taskId,
+        )?.value;
+        assert(
+          task?.kind === "pi.compaction" &&
+            task.input?.reason === "manual" &&
+            task.conversationId === w.record.scope.conversationId,
+          "Compact receipt requires its original manual task",
+        );
+        const instructions = task.input.instructions;
+        assert(instructions === undefined || typeof instructions === "string");
+        assert.equal(
+          receipt.fingerprint,
+          compactFingerprint(instructions),
+          "Compact instructions do not match their admission receipt",
+        );
+        frame.ops.push({
+          kind: "compact-command",
+          args: [
+            f.scope.tenantId,
+            f.scope.piSessionId,
+            f.scope.runId,
+            task.conversationId,
+            f.commit.seq,
+            ordinal,
+            receipt.requestId,
+            JSON.stringify({ ...receipt, instructions }),
+          ],
+          count: 1,
+        });
+      }
     }
     if (
       w.type === "task" &&

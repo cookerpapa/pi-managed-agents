@@ -121,7 +121,7 @@ it.skipIf(!endpoint)(
             ],
           };
         await pool.query(
-          "insert into messages(tenant_id,pi_session_id,run_id,entry_id,conversation_id,role,commit_seq,ordinal,content,navigation_caption,source_input_id) values($1,$2,$3,$4,1,$5,$4,0,$6,$7,$8)",
+          "insert into messages(tenant_id,pi_session_id,run_id,entry_id,conversation_id,role,commit_seq,ordinal,content,navigation_caption,source_input_id,display_through) values($1,$2,$3,$4,1,$5,$4,0,$6,$7,$8,$4)",
           [
             tenant,
             job.flow_id,
@@ -133,7 +133,6 @@ it.skipIf(!endpoint)(
             input ?? null,
           ],
         );
-        await pool.query("update turns set output_display_seq=$2 where id=$1", [job.id, id]);
         return id;
       }
       async function place(job, boundary = "start") {

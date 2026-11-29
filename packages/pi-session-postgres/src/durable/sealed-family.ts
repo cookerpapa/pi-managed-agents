@@ -17,6 +17,8 @@ import {
   type ToolImplementation,
 } from "@pi-cloud/protocol";
 import { sql, type Kysely, type Transaction } from "kysely";
+import { compactFingerprint, type NativeCompactReceipt } from "./compaction-commands.ts";
+import type { JsonValue } from "@earendil-works/chord";
 import { nativeDelegationIntent } from "./task-delegation.ts";
 import { AcceptedFamilyCheckpoint, type SealedNativeState } from "./accepted-family-checkpoint.ts";
 
@@ -178,11 +180,16 @@ async function pendingBashAtSeal(
 // At a recoverable seal the current lease may already be marked closed inside
 // this transaction, so only a Worker cold-read also requires an active writer.
 function predecessor(scope: FamilyScope) {
+  const source = scope.leaseSessionId
+    ? sql`join messages b on b.tenant_id=r.tenant_id and b.pi_session_id=r.session_id and b.run_id=r.id
+          and b.role='pma.writer-seal' and b.content::jsonb->>'outcome'='worker_lost'
+        join session_leases old on old.tenant_id=b.tenant_id and old.pi_session_id=active.pi_session_id
+          and old.lease_id=b.sealed_writer_id and old.writer_seal_offset=b.source_offset`
+    : sql`join session_leases old on old.tenant_id=r.tenant_id and old.pi_session_id=active.pi_session_id
+          and old.lease_id=(r.native_work_handoff#>>'{scope,writerId}')::uuid
+          and old.writer_seal_offset=(r.native_work_handoff->>'offset')::bigint`;
   return sql`from runs r join session_leases active on active.tenant_id=r.tenant_id and active.lease_id=r.lease_id
-      join session_leases old on old.tenant_id=r.tenant_id and old.pi_session_id=active.pi_session_id
-        and old.lease_id=(r.native_work_handoff#>>'{scope,writerId}')::uuid
-        and old.fencing_token+1=active.fencing_token and old.writer_sealed_at is not null
-        and old.released_at is not null and old.writer_seal_offset=(r.native_work_handoff->>'offset')::bigint
+      ${source} and old.fencing_token+1=active.fencing_token and old.writer_sealed_at is not null and old.released_at is not null
       where r.id=${scope.runId}::uuid and r.tenant_id=${scope.tenantId}::uuid and r.session_id=${scope.sessionId}::uuid
         and r.turn_id=${scope.turnId}::uuid
         and active.pi_session_id=${scope.leaseSessionId ?? scope.piSessionId} and active.lease_id=${scope.writerId}::uuid
@@ -196,6 +203,90 @@ function decodePredecessor(stored: StoredHandoff, scope: FamilyScope, topic: str
   if (source.topic !== topic || source.scope.fencingToken + 1 !== scope.fencingToken)
     throw Error("Sealed family source changed");
   return { ...source, state: JSON.parse(nativeText) };
+}
+
+// In #52 the native task keeps its identity and phase during the transition
+// away from the envelope. Its user-supplied arguments have one durable owner.
+function manualReceipts(state: SealedNativeState, runId: string) {
+  const result = new Map<number, NativeCompactReceipt>();
+  for (const { write } of state.records) {
+    if (
+      write.type !== "document.create" ||
+      write.record.kind !== "pi-cloud.compact-request" ||
+      write.content.kind !== "base"
+    )
+      continue;
+    const receipt = write.content.value as NativeCompactReceipt;
+    if (receipt.runId !== runId) continue;
+    if (receipt.requestId !== write.record.key || result.has(receipt.taskId))
+      throw Error("Conflicting manual compact task identity");
+    result.set(receipt.taskId, receipt);
+  }
+  return result;
+}
+function withCompactInputs(
+  state: SealedNativeState,
+  receipts: Map<number, NativeCompactReceipt>,
+  instructions?: Map<string, string | undefined>,
+): SealedNativeState {
+  if (!receipts.size) return state;
+  return {
+    ...state,
+    records: state.records.map((row) => {
+      const w = row.write;
+      if (w.type !== "task" || w.value.kind !== "pi.compaction") return row;
+      const receipt = receipts.get(w.value.id);
+      if (!receipt) return row;
+      const input = w.value.input as Record<string, JsonValue>;
+      if (input.reason !== "manual") throw Error("Compact receipt refers to a different task");
+      const { instructions: prior, ...rest } = input;
+      const value = instructions?.get(receipt.requestId);
+      if (prior === value) return row;
+      return {
+        ...row,
+        write: {
+          ...w,
+          value: {
+            ...w.value,
+            input: value === undefined ? rest : { ...rest, instructions: value },
+          },
+        },
+      };
+    }),
+  };
+}
+async function restoreCompactInputs(db: Kysely<Database>, h: Handoff) {
+  if (!h.scope.leaseSessionId) return;
+  const receipts = manualReceipts(h.state, h.scope.runId);
+  if (!receipts.size) return;
+  const ids = Array.from(receipts.values(), (r) => r.requestId);
+  const { rows } = await sql<{
+    content: string;
+    compact_request_id: string;
+  }>`select content,compact_request_id from messages
+    where tenant_id=${h.scope.tenantId}::uuid and pi_session_id=${h.scope.piSessionId}::uuid and run_id=${h.scope.runId}::uuid
+      and compact_request_id=any(${ids}::uuid[]) and source_topic=${h.topic} and source_partition=${h.partition}
+      and source_offset<${h.offset}::bigint and commit_seq<=${h.state.seq}::bigint`.execute(db);
+  if (rows.length !== receipts.size)
+    throw Error("Missing accepted manual compact command before writer seal");
+  const texts = new Map<string, string | undefined>();
+  for (const row of rows) {
+    const cmd = JSON.parse(row.content) as NativeCompactReceipt & { instructions?: string };
+    const receipt = receipts.get(cmd.taskId);
+    if (
+      !receipt ||
+      cmd.requestId !== row.compact_request_id ||
+      cmd.requestId !== receipt.requestId ||
+      cmd.runId !== receipt.runId ||
+      cmd.fingerprint !== receipt.fingerprint ||
+      cmd.requestedAt !== receipt.requestedAt ||
+      (cmd.instructions !== undefined && typeof cmd.instructions !== "string") ||
+      compactFingerprint(cmd.instructions) !== receipt.fingerprint
+    )
+      throw Error("Manual compact command differs from its native receipt");
+    texts.set(cmd.requestId, cmd.instructions);
+  }
+  h.state = withCompactInputs(h.state, receipts, texts);
 }
 
 /** Validate one recovered control task using the immutable predecessor and its
@@ -287,6 +378,7 @@ export async function resumeFamilyCheckpoint(
   const h = decodePredecessor(row.handoff, scope, position.topic);
   if (h.partition !== position.partition || BigInt(h.offset) >= position.offset)
     throw Error("Invalid predecessor seal position");
+  await restoreCompactInputs(db, h);
   return AcceptedFamilyCheckpoint.resume(
     scope.writerId,
     h.state,
@@ -312,7 +404,9 @@ export async function saveSealedFamily(
     partition: position.partition,
     offset: String(position.offset),
     sealId,
-    nativeText: JSON.stringify(state),
+    nativeText: JSON.stringify(
+      scope.leaseSessionId ? withCompactInputs(state, manualReceipts(state, scope.runId)) : state,
+    ),
   };
   const result = await sql<{
     refs: Record<string, PendingNativeTool>;
@@ -521,6 +615,7 @@ export async function readSealedFamily(
         and active.writer_failed_at is null and active.writer_sealed_at is null`.execute(tx);
       if (!row) throw Error("No matching sealed native handoff for the claimed Run");
       const h = decodePredecessor(row.handoff, scope, topic);
+      await restoreCompactInputs(tx, h);
       const { ranges, pinned, archives, deferred, lanes } = sealedHistorySelection(
         h.state,
         delegatedRuns,

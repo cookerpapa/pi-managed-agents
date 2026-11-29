@@ -282,18 +282,35 @@ export async function openRecordRace(url, order, derived) {
           oldError || (await c.query("select from race_calls where actor='projector-a'")).rowCount,
       );
     }
-    if (oldError)
-      assert.deepEqual(oldError, { code: "40001", message: "Root display owner changed" });
+    assert.equal(
+      oldError,
+      undefined,
+      "The retired Turn display mutation must not reject a duplicate answer",
+    );
     assert(b.counts.get(partition + "/" + toolOffset) >= 1);
     const rows = (
       await c.query(
-        "select content::jsonb as body,entry_id,source_offset from messages where run_id=$1 and role='assistant' and source_offset=$2",
+        "select content::jsonb as body,entry_id,source_offset,display_through from messages where run_id=$1 and role='assistant' and source_offset=$2",
         [scope.runId, offset],
       )
     ).rows;
     assert.equal(rows.length, 1);
     assert.deepEqual(rows[0].body, answer);
     assert.equal(Number(rows[0].entry_id), answer.id);
+    assert.equal(Number(rows[0].display_through), terminal.baseSequence);
+    const {
+      rows: [coverage],
+    } = await c.query(
+      `select r.output_display_seq,m.display_through as sealed,
+      (m.content::jsonb->>'nativeSequence')::bigint as cutoff from runs r join messages m on m.run_id=r.id
+      and m.sealed_writer_id=r.lease_id where r.id=$1`,
+      [scope.runId],
+    );
+    assert.deepEqual(coverage, {
+      output_display_seq: String(terminal.baseSequence + 1),
+      sealed: String(terminal.baseSequence + 1),
+      cutoff: String(last.seq),
+    });
     assert.deepEqual(requests, ["/" + operationId]);
     const seal = (
       await c.query(

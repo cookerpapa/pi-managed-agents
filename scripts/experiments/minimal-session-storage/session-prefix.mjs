@@ -28,6 +28,9 @@ export const openingHead = openHead("");
 export const openingRootOnly = `select r.state,r.lease_id,r.mailbox_position,prior.history_head as prior_head,
  i.doc_id as inbox_id,i.items as inbox_items,i.created_seq as inbox_created from runs r ${priorJoin}
  where r.id=$1 and r.tenant_id=$2 and r.session_id=$3`;
+export const segmentRootOpeningHead = openHead(
+  "coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as has_handoff,",
+);
 export const rootOpeningHead = openHead("r.native_work_handoff is not null as has_handoff,");
 export const scopeKey = (tenant, session) => tenant + "/" + session + "/1";
 export const EMPTY_HEAD = Object.freeze({ seq: 0, nextId: 2, floor: 1, count: 0, bytes: 0 });

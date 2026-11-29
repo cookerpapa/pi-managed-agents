@@ -124,22 +124,15 @@ export async function startIndependentProjector() {
         live.eventHub.resyncSession(scope.tenantId, scope.sessionId);
       }
     },
-    async terminal(tx, fact, flow) {
+    async terminal(tx, fact, flow, through) {
       const s = fact.scope;
-      const {
-        rows: [row],
-      } =
-        await sql`update turns set output_display_seq=greatest(output_display_seq,${fact.baseSequence}::bigint)+1
-        where tenant_id=${s.tenantId}::uuid and id=${s.runId}::uuid returning output_display_seq`.execute(
-          tx,
-        );
       const event = parsePiCloudEvent({
         schemaVersion: 1,
         eventId: fact.factId,
         sessionId: s.sessionId,
         turnId: s.turnId,
         agentId: fact.agentId,
-        seq: Number(row.output_display_seq),
+        seq: through,
         occurredAt: fact.occurredAt,
         ...fact.terminal,
       });

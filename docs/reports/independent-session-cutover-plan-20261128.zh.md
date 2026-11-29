@@ -127,6 +127,16 @@
 
 这些结果支持暂缓额外分区任期表。删除展示进度 UPDATE 会改变最后一行的保护条件，届时在目标布局重跑该场景。复现时从仓库根目录运行 [交接检查](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs)，依次传入 `before-read`、`after-read`、`replacement-first`、`after-seal`，加 `--derived` 切换到来源推导。例如运行 `TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs after-read --derived`。
 
+### v10 展示覆盖与执行接手
+
+完整提交的覆盖位置进入同批末条历史行。已登记的待回包工具可在已有执行意图上携带开始位置，委派意图可直接携带该位置。纯文字片段仍在内存。生效封口与最终展示位置同事务落库，故障封口同时记录已接纳的 Pi 提交截止号。领取同一 Turn 的下一任从封口读取公开序号，依据该 Turn 已有的原生提交决定是否接回 Pi。随后校验原生状态的来源、旧 writer、封口 ID、offset 和截止号。旧的 native_work_handoff 仍供应部分运行中任务数据，已经退出网页序号和领取资格的判断。
+
+v10 物理 turns 不再有 output_display_seq、output_display_native_seq。历史页和 Fork 从只读派生值取得覆盖，领取扫描继续锁物理 Turn。排空后的升级用原有生效封口保留 v9 已知位置。迟到 SQL 在移除旧 Turn 展示 UPDATE 后重新测试，来源推导组中 A 在 B 封口后只对同一条回答产生一次同值更新，终态、封口、实际 HTTP 调用数与回答内容均正确。上表的 40001 是 v9 对照结果。
+
+**手动压缩的恢复输入。** 运行中的聊天接受手动压缩时，Pi 的任务与命令回执出现在同一次原生提交。Projector 同事务追加一条内部 pma.compact-request，保留原命令 ID、任务 ID、指纹、可选原文与来源位置。这条命令没有聊天 Entry 和导航锚点；它不会进入普通模型输入。原指令已从旧交接包的手动任务参数中去除。新 Worker 读到已封口的 Turn 后，按命令 ID 取回原文、核对任务和指纹，恢复原摘要任务。空闲时独立压缩 Turn 的网页收件及调度接入仍属后续公开 API 验收。
+
+实测 A 在聊天和摘要请求都已发出时失联，B 冷接同一 Turn。A、B 的摘要请求均包含原始多行指令，B 的普通聊天请求不含该指令。两任处理的是同一项原生任务，重复提交命令 ID 得到原回执，最终状态 applied，PG 中内部命令仅一条。[真实 PG/Kafka、Pi Harness 和本地模拟模型的复现入口](../../scripts/experiments/minimal-session-storage/check-compact-recovery-source.mjs)。此结果证明了手动命令参数的来源；其他原生运行状态仍在逐项脱离旧交接包。
+
 ## 4. 恢复、回放和真实工具
 
 | 场景 | 谁负责、从哪里恢复 | 必测结果 |

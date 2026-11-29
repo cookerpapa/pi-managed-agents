@@ -127,6 +127,10 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/tool-grant-prefix.mjs \
   scripts/experiments/minimal-session-storage/turn-ready.sql \
   scripts/experiments/minimal-session-storage/turn-snapshots.sql \
+  scripts/experiments/minimal-session-storage/turn-read-view.sql \
+  scripts/experiments/minimal-session-storage/turn-history-layout.sql \
+  scripts/experiments/minimal-session-storage/retire-turn-display.sql \
+  scripts/experiments/minimal-session-storage/display-history.sql \
   scripts/experiments/minimal-session-storage/usage-study.mjs \
   scripts/experiments/minimal-session-storage/wake-channel.mjs \
   scripts/experiments/minimal-session-storage/workspace-operation-router.mjs \

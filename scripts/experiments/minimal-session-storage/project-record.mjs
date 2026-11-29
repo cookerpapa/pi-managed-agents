@@ -1,3 +1,4 @@
+import { stableDisplayCoverage } from "./root-presentation-frame.mjs";
 // The isolated actor runs in a pinned operator image. Bundle its matching pure caption code.
 import { nativeNavigation } from "../../../packages/pi-session-postgres/src/durable/types.ts";
 import {
@@ -288,6 +289,10 @@ export async function projectRecord(
         s.floorChanged = true;
       }
     }
+  }
+  if (stage?.independentSessions && messages.length) {
+    const through = stableDisplayCoverage(f);
+    if (through !== undefined) messages.at(-1).display_through = through;
   }
   const rootMessages = messages.filter((m) => m.id !== undefined && m.conversation === 1);
   const lastAssistant = rootMessages.some((m) => m.role === "assistant");

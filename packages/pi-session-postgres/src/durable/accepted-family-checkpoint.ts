@@ -64,16 +64,19 @@ export class AcceptedFamilyCheckpoint {
   get seq() {
     return this.#seq;
   }
-  observe(f: {
-    factId: string;
-    scope: { writerId: string };
-    commit: DurableSessionCommit;
-    display: ReadonlyArray<{
-      scope: { sessionId: string };
-      coveredThrough?: number;
-      events: ReadonlyArray<{ event: { seq: number } }>;
-    }>;
-  }) {
+  observe(
+    f: {
+      factId: string;
+      scope: { writerId: string };
+      commit: DurableSessionCommit;
+      display: ReadonlyArray<{
+        scope: { sessionId: string };
+        coveredThrough?: number;
+        events: ReadonlyArray<{ event: { seq: number } }>;
+      }>;
+    },
+    trackDisplay = true,
+  ) {
     if (
       this.#writer === f.scope.writerId &&
       this.#seq === f.commit.seq &&
@@ -147,15 +150,16 @@ export class AcceptedFamilyCheckpoint {
       if (value === null) this.#records.delete(id);
       else this.#records.set(id, value);
     }
-    for (const d of f.display)
-      this.#sequences.set(
-        d.scope.sessionId,
-        Math.max(
-          this.#sequences.get(d.scope.sessionId) ?? 0,
-          d.coveredThrough ?? 0,
-          ...d.events.map((e) => e.event.seq),
-        ),
-      );
+    if (trackDisplay)
+      for (const d of f.display)
+        this.#sequences.set(
+          d.scope.sessionId,
+          Math.max(
+            this.#sequences.get(d.scope.sessionId) ?? 0,
+            d.coveredThrough ?? 0,
+            ...d.events.map((e) => e.event.seq),
+          ),
+        );
     this.#lastFact = f.factId;
     this.#writer = f.scope.writerId;
     this.#seq = f.commit.seq;

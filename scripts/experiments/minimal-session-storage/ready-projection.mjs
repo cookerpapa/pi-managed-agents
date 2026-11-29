@@ -2,7 +2,7 @@ import { durableControlIntent } from "@pi-cloud/protocol";
 import { bashLogFrames, foldBashProposals } from "./bash-intent-log.mjs";
 import { projectWorld } from "./conversation-world.mjs";
 import { projectChildOutcomes } from "./child-outcomes.mjs";
-import { foldRootPresentation } from "./root-presentation-frame.mjs";
+import { foldRootPresentation, stableDisplayCoverage } from "./root-presentation-frame.mjs";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import {
@@ -338,7 +338,7 @@ export class ReadyProjection {
           }
           projectWorld(view, f, draft.frame);
           if (r.rootPresentation) {
-            foldRootPresentation(view, f, draft.frame);
+            foldRootPresentation(view, f, draft.frame, this.independentSessions);
           }
           if (!this.independentSessions && (r.rootPresentation || this.delegatedRuns))
             projectChildOutcomes(
@@ -360,6 +360,7 @@ export class ReadyProjection {
             r.offset,
             r.workspaceBatch,
             r.rootPresentation,
+            this.independentSessions ? stableDisplayCoverage(f) : undefined,
           );
           if (this.bashLog || this.capturePrefix) foldBashProposals(view, f, draft.frame);
           if (f.tools?.length && !registered)
@@ -424,7 +425,13 @@ export class ReadyProjection {
             (registered && !draft.frame.strict && !draft.frame.anchor);
         }
       }
-      if (r.rootPresentation && !covered && !draft.frame.rejected && draft.frame.ops.length) {
+      if (
+        !this.independentSessions &&
+        r.rootPresentation &&
+        !covered &&
+        !draft.frame.rejected &&
+        draft.frame.ops.length
+      ) {
         let rootThrough = opened ? 0 : undefined;
         for (const d of f.display) {
           const through = Math.max(
@@ -509,7 +516,14 @@ export class ReadyProjection {
           };
           draft.frame.ops.push({
             kind: "delegation-intent",
-            args: [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, ordinal, intent],
+            args: [
+              f.scope.tenantId,
+              f.scope.piSessionId,
+              f.scope.runId,
+              ordinal,
+              intent,
+              stableDisplayCoverage(f),
+            ],
             count: 1,
           });
           draft.frame.strict = true;
