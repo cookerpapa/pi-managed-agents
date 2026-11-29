@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Settle the original Turn when the predecessor committed its final native answer and lost its Worker before publishing finish. Verify normal takeover, Stop and new follow-up through the same serving roles. [Failure and recovery measurements](reports/independent-session-cutover-plan-20261128.zh.md#原生回答已完成时的-worker-交接11-月-30-日).
+
 - [x] Remove the Session usage command and wire the #52 gateway journal to PostgreSQL through a receipt-only login. Keep context status and source facts. Apply the approximate elastic idle window in the same candidate. [Decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).
 - [ ] After #52, optimize tenant-scoped personal statements and assess idempotent daily and cumulative administrator summaries over model receipts and sandbox service intervals. Benchmark batch minute settlement independently of report reads. [Scale evidence](reports/elastic-retention-and-usage-200k-20261129.md).
 

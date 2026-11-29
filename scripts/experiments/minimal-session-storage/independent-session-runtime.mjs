@@ -1,3 +1,4 @@
+import { reopenRootProjection } from "./root-projection-handoff.mjs";
 import { WriterText, readWriterText } from "./writer-text.mjs";
 import { serveSegmentDelegations } from "./segment-delegation-service.mjs";
 // Compose the segmented candidate with the ordinary native projection and the
@@ -433,6 +434,24 @@ export class IndependentSessionRuntime {
       if (!current()) return false;
       this.projection.nativeStore.controlProjected(record);
       if (start === null) return false;
+      // A replacement may have nothing left to publish except work_finished.
+      // Establish its projection view at the ordered start, before *either*
+      // another Pi commit or the finish. A duplicate start must not rewind it.
+      if (!owner.sawStart && Number(owner.predecessor_cutoff) > 0) {
+        const restored = await reopenRootProjection(
+          this.store.pool,
+          historyScope(s, owner.flow_id),
+          record,
+          Number(owner.predecessor_cutoff),
+          false,
+          false,
+          this.bashLog,
+          s.sessionId,
+          true,
+        );
+        if (!current()) return false;
+        this.projection.view.sessions.set(s.runId, restored);
+      }
       owner.start_offset = start;
       owner.sawStart = true;
       return true;

@@ -330,7 +330,7 @@ it("binds the cold root projection to the sealed writer, the exact next native c
       session,
       JSON.stringify(items),
     ]);
-    expect(await reopenRootProjection(c, scope, point, 10)).toMatchObject({
+    expect(await reopenRootProjection(c, scope, point, 9)).toMatchObject({
       seq: 9,
       nextId: 20,
       writer: scope.writerId,
@@ -343,22 +343,24 @@ it("binds the cold root projection to the sealed writer, the exact next native c
       [scope, point, 11],
       [{ ...scope, turnId: randomUUID() }, point, 10],
     ]) {
-      await expect(reopenRootProjection(c, s, p, seq)).rejects.toThrow(/sealed root|sealed input/);
+      await expect(reopenRootProjection(c, s, p, seq - 1)).rejects.toThrow(
+        /sealed root|sealed input/,
+      );
     }
     await c.query("update runs set mailbox_position=2");
-    await expect(reopenRootProjection(c, scope, point, 10)).rejects.toThrow("Missing predecessor");
+    await expect(reopenRootProjection(c, scope, point, 9)).rejects.toThrow("Missing predecessor");
     await c.query(
       "insert into runs(id,tenant_id,session_id,mailbox_position,history_head,state) values($1,$2,$3,1,$4,'completed')",
       [randomUUID(), scope.tenantId, session, { seq: 5, nextId: 12, floor: 7 }],
     );
     await c.query("insert into inboxes values($1,$2,16,15,9,'[]')", [scope.tenantId, session]);
-    expect(await reopenRootProjection(c, scope, point, 10)).toMatchObject({
+    expect(await reopenRootProjection(c, scope, point, 9)).toMatchObject({
       floor: 7,
       baseSeq: 5,
       inboxes: { 4: { conversation: 1 }, 16: { conversation: 15 } },
     });
     await c.query("update inboxes set commit_seq=10");
-    await expect(reopenRootProjection(c, scope, point, 10)).rejects.toThrow("sealed input");
+    await expect(reopenRootProjection(c, scope, point, 9)).rejects.toThrow("sealed input");
   } finally {
     await c.end();
   }

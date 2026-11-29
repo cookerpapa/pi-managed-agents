@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+export async function checkFinishedTakeover({
+  api,
+  pool,
+  fake,
+  session,
+  startWorker,
+  claimedInput,
+  until,
+  docker,
+  action,
+}) {
+  const first = await startWorker(0);
+  const { turnId } = await claimedInput(
+    session,
+    fake.prompt("finish_takeover"),
+    "turn:" + randomUUID(),
+  );
+  const terminal = await until(
+    "A reached the normal finish after committing its answer",
+    () => {
+      const contents = docker([
+        "exec",
+        first,
+        "sh",
+        "-c",
+        "if test -s /tmp/held-terminal.json; then cat /tmp/held-terminal.json; fi",
+      ]);
+      return contents && JSON.parse(contents);
+    },
+    30000,
+  );
+  assert.equal(terminal.turn, turnId);
+  assert.equal(terminal.terminal, "turn.completed");
+  assert.equal(fake.metrics().completed, 1);
+  docker(["kill", first]);
+  await pool.query(
+    "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
+    [terminal.writer],
+  );
+  const seals = async () =>
+    (
+      await pool.query(
+        `select content::jsonb as seal,source_offset from pma_segments.messages where run_id=$1 and sealed_writer_id is not null order by source_offset`,
+        [turnId],
+      )
+    ).rows;
+  await until(
+    "A fault seal committed",
+    async () => (await seals())[0]?.seal.outcome === "worker_lost",
+  );
+  assert.equal((await seals())[0].seal.nativeSequence, terminal.sequence);
+  let followUp;
+  if (action === "stop") await api.cancelTurn(session, turnId, "stop:" + randomUUID());
+  if (action === "follow-up")
+    followUp = await api.acceptTurn(
+      session,
+      fake.prompt("after_finish_takeover"),
+      "mail:" + randomUUID(),
+      undefined,
+      undefined,
+      "follow_up",
+    );
+  await startWorker(1);
+  await until(
+    "B published the terminal for the same Turn",
+    async () => (await seals()).length === 2,
+    30000,
+  );
+  const both = await seals();
+  assert.deepEqual(
+    both.map((r) => r.seal.outcome),
+    ["worker_lost", action === "stop" ? "cancelled" : "completed"],
+  );
+  assert.equal(both[1].seal.fencingToken, both[0].seal.fencingToken + 1);
+  const requests = action === "follow-up" ? 2 : 1;
+  assert.equal(fake.metrics().completed, requests);
+  if (followUp) {
+    const {
+      rows: [mail],
+    } = await pool.query(
+      "select state,turn_id from pma_segments.user_or_agent_messages where id=$1",
+      [followUp.inputId],
+    );
+    assert.deepEqual(mail, { state: "placed", turn_id: turnId });
+  }
+  const {
+    rows: [result],
+  } = await pool.query(
+    `select t.state,
+    (select count(*)::int from pma_segments.messages where run_id=t.id and role='assistant') as answers,
+    (select count(*)::int from pma_segments.session_terminal_events where run_id=t.id) as terminals
+    from pma_segments.turns t where id=$1`,
+    [turnId],
+  );
+  assert.deepEqual(result, {
+    state: action === "stop" ? "cancelled" : "completed",
+    answers: requests,
+    terminals: 1,
+  });
+  const view = await api.getConversation(session);
+  assert.equal(view.turns.filter((t) => t.turnId === turnId).length, 1);
+  console.log(
+    JSON.stringify({
+      event: "finished_turn_takeover",
+      action,
+      modelRequests: fake.metrics().completed,
+      previousNativeSequence: terminal.sequence,
+      finalNativeSequence: both[1].seal.nativeSequence,
+      ...result,
+    }),
+  );
+}

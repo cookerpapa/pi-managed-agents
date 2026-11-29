@@ -10,7 +10,7 @@ export async function reopenRootProjection(
   pool,
   scope,
   position,
-  sequence,
+  sealedSequence,
   withChildren = false,
   delegatedRuns = false,
   bashLog = false,
@@ -54,7 +54,7 @@ export async function reopenRootProjection(
       h.topic === position.topic &&
       h.partition === position.partition &&
       BigInt(h.offset) < position.offset &&
-      state.seq + 1 === sequence &&
+      state.seq === sealedSequence &&
       r.queues.every((q) => Number(q.seq) <= state.seq),
     "Root projection does not match sealed input",
   );

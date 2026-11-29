@@ -88,7 +88,7 @@ it.skipIf(!source).each([false, true])(
           if (recover && !view.sessions.has(root))
             view.sessions.set(
               root,
-              await reopenRootProjection(pool, scope, pos, m.fact.commit.seq, false, true),
+              await reopenRootProjection(pool, scope, pos, m.fact.commit.seq - 1, false, true),
             );
           await view.apply(
             [{ ...pos, fact: m.fact }],

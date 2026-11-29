@@ -171,7 +171,7 @@ export function normalRootProjection(
               pool,
               scope,
               position,
-              fact.commit.seq,
+              fact.commit.seq - 1,
               !!validateChild,
               delegatedRuns,
               bashLog,

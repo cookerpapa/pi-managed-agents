@@ -573,7 +573,10 @@ try {
     tapeHash = createHash("sha256").update(tape).digest("hex");
     mixedFile = await file("mixed-trace", tape);
   }
+  const finishTakeover = load && process.argv.includes("--finish-takeover");
   const startWorker = async (i) => {
+    const finishProbe = "scripts/experiments/minimal-session-storage/hold-finished-worker.mjs";
+    const holdFinish = finishTakeover && i === 0;
     const label = role(
       "worker-" + i,
       "worker",
@@ -607,6 +610,16 @@ try {
         ...mount(management, "management"),
         ...mount(enroll, "enroll"),
         ...mount(keyFile, "provider"),
+        ...(holdFinish
+          ? [
+              "--mount",
+              "type=bind,src=" +
+                fileURLToPath(new URL("../" + finishProbe, import.meta.url)) +
+                ",dst=/app/" +
+                finishProbe +
+                ",readonly",
+            ]
+          : []),
         ...(mixed
           ? [
               ...mount(mixedFile, "mixed-trace"),
@@ -629,7 +642,13 @@ try {
             ]
           : []),
       ],
-      mixed ? ["/app/" + mixedEntry] : profileClaims ? ["/app/" + probe] : [],
+      holdFinish
+        ? ["/app/" + finishProbe]
+        : mixed
+          ? ["/app/" + mixedEntry]
+          : profileClaims
+            ? ["/app/" + probe]
+            : [],
     );
     await until("Worker ready", () => health(hostPorts[i]), 45000);
     return label;
@@ -650,7 +669,25 @@ try {
     );
     return { ...receipt, turnId };
   }
-  if (load && process.argv.includes("--scoped-directories")) {
+  if (finishTakeover) {
+    const { checkFinishedTakeover } =
+      await import("./experiments/minimal-session-storage/check-finished-takeover.mjs");
+    await checkFinishedTakeover({
+      api,
+      pool,
+      fake,
+      session,
+      startWorker,
+      claimedInput,
+      until,
+      docker,
+      action: process.argv.includes("--stop-after-loss")
+        ? "stop"
+        : process.argv.includes("--follow-up-after-loss")
+          ? "follow-up"
+          : "none",
+    });
+  } else if (load && process.argv.includes("--scoped-directories")) {
     const { checkScopedDirectories } =
       await import("./experiments/minimal-session-storage/check-scoped-directories.mjs");
     await checkScopedDirectories({
