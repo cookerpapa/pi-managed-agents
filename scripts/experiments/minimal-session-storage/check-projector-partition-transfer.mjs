@@ -22,9 +22,7 @@ assert(
   !order || ["before-read", "after-read", "replacement-first", "after-seal"].includes(order),
   "Unknown handoff trial",
 );
-assert(
-  process.argv.length <= (order ? 4 : 2) && (!process.argv[3] || process.argv[3] === "--derived"),
-);
+assert(process.argv.length <= (order ? 3 : 2));
 const dbFixture = await testPostgres({});
 let race;
 let cluster, db, registration, producer, admin;
@@ -48,7 +46,7 @@ try {
   });
   if (order) {
     const { openRecordRace } = await import("./projector-record-race.mjs");
-    race = await openRecordRace(dbFixture.url, order, process.argv[3] === "--derived");
+    race = await openRecordRace(dbFixture.url, order);
   }
   async function member(id) {
     const pool = new pg.Pool({
@@ -62,9 +60,10 @@ try {
     const reset = rt.reset.bind(rt),
       recover = rt.replayOffsets.bind(rt),
       consume = rt.consume.bind(rt);
-    rt.reset = () => {
-      resets.push([...rt.projection.view.sessions.keys()]);
-      reset();
+    rt.reset = (partitions) => {
+      const before = new Set(rt.projection.view.sessions.keys());
+      reset(partitions);
+      resets.push([...before].filter((id) => !rt.projection.view.sessions.has(id)));
     };
     rt.replayOffsets = async (bounds) => {
       recoveries.push(bounds.map((b) => b.partition));
@@ -182,6 +181,14 @@ try {
     const retained = a.owned(),
       moved = b.owned();
     assert.equal(new Set([...retained, ...moved]).size, 4);
+    const oldReads = retained.map((p) => a.counts.get(p + "/1"));
+    assert.deepEqual(oldReads, [1, 1], "Retained partitions must keep their live views");
+    await b.reader.close();
+    await until(() => a.owned().length === 4 && moved.every((p) => a.counts.get(p + "/1") === 2));
+    assert.deepEqual(
+      retained.map((p) => a.counts.get(p + "/1")),
+      [1, 1],
+    );
     console.log(
       JSON.stringify({
         partitions: 4,

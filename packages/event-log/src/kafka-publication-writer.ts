@@ -35,6 +35,10 @@ export class KafkaPublicationWriter {
     this.#options = options;
   }
 
+  get partition(): number {
+    return this.#options.partition;
+  }
+
   async start(): Promise<void> {
     if (this.#closed || !this.#options.current())
       throw new PublicationNotSentError("Publication ownership ended");

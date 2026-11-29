@@ -45,8 +45,10 @@ export type KafkaLogConsumerOptions<T> = {
   orderedEffects?: boolean;
   /** Owner discovery uses the composition's existing Admin metadata adapter. */
   readPartitionOwners?(): Promise<ReadonlyMap<number, string>>;
+  /** This group uses incremental native assignments from its first member. */
+  cooperative?: boolean;
   onReset?(): void;
-  onRevoked?(): void;
+  onRevoked?(partitions?: readonly number[]): void;
   onAssigned?(partitions: readonly number[], current: () => boolean): Promise<void>;
   replayOffsets?(
     bounds: readonly KafkaPartitionBounds[],
@@ -71,6 +73,8 @@ export class KafkaLogConsumer<T> {
   #closing = false;
   #ready = false;
   #epoch = 0;
+  #rebalanceId = 0;
+  readonly #terms = new Map<number, number>();
   #failure: unknown;
   readonly #processedOffsets = new Map<number, bigint>();
   readonly #committedOffsets = new Map<number, bigint>();
@@ -241,6 +245,7 @@ export class KafkaLogConsumer<T> {
         clientId: this.#options.clientId,
         groupId: this.#options.groupId,
         topic: this.#options.topic,
+        cooperative: this.#options.cooperative === true,
         batchRead: this.#options.batchRead === true,
         readyPrefixes: this.#options.prepareReady !== undefined,
         ...(this.#options.effectPrefixLimit
@@ -272,28 +277,44 @@ export class KafkaLogConsumer<T> {
             functions.unassign(assignments);
             return;
           }
-          const assignmentEpoch = ++this.#epoch;
+          const cooperative = this.#options.cooperative === true;
+          const assigning = error.code === CODES.ERRORS.ERR__ASSIGN_PARTITIONS;
+          const rebalance = ++this.#rebalanceId;
+          if (!cooperative) this.#epoch++;
           this.#memberCache = undefined;
-          this.#options.onRevoked?.();
-          const publicationRetirement = this.#retirePublicationWriters();
-          this.#ready = false;
-          this.#assigned.clear();
-          this.#blocked.clear();
-          for (const retry of this.#retries.values()) clearTimeout(retry.timer);
-          this.#retries.clear();
-          if (error.code !== CODES.ERRORS.ERR__ASSIGN_PARTITIONS) {
-            this.#options.onReset?.();
+          const retiredPartitions = cooperative
+            ? assigning
+              ? []
+              : assignments.map((a) => a.partition)
+            : [...new Set([...this.#assigned, ...this.#blocked.keys(), ...this.#terms.keys()])];
+          if (!cooperative) this.#ready = false;
+          for (const p of retiredPartitions) {
+            this.#assigned.delete(p);
+            this.#terms.delete(p);
+            this.#blocked.delete(p);
+            const retry = this.#retries.get(p);
+            if (retry) clearTimeout(retry.timer);
+            this.#retries.delete(p);
+          }
+          if (retiredPartitions.length || !cooperative)
+            this.#options.onRevoked?.(cooperative ? retiredPartitions : undefined);
+          const publicationRetirement = this.#retirePublicationWriters(
+            cooperative ? retiredPartitions : undefined,
+          );
+          if (!assigning) {
+            if (!cooperative) this.#options.onReset?.();
             functions.unassign(assignments);
             await publicationRetirement;
             return;
           }
           try {
             const currentAssignment = () =>
-              !retired && !this.#closing && assignmentEpoch === this.#epoch;
+              !retired && !this.#closing && rebalance === this.#rebalanceId;
             await publicationRetirement;
-            await Promise.allSettled([...this.#inflight]);
+            if (!cooperative) await Promise.allSettled([...this.#inflight]);
             if (!currentAssignment()) return;
-            this.#options.onReset?.();
+            if (!cooperative) this.#options.onReset?.();
+            for (const a of assignments) this.#terms.set(a.partition, rebalance);
             await this.#options.onAssigned?.(
               assignments.map((a) => a.partition),
               currentAssignment,
@@ -408,7 +429,7 @@ export class KafkaLogConsumer<T> {
             this.#failure = undefined;
             this.#ready = true;
           } catch (failure) {
-            if (retired || this.#closing || assignmentEpoch !== this.#epoch) return;
+            if (retired || this.#closing || rebalance !== this.#rebalanceId) return;
             // The native callback otherwise falls back to default assignment.
             // Never consume from an unverified recovery position after an error.
             functions.assign([]);
@@ -465,6 +486,9 @@ export class KafkaLogConsumer<T> {
         this.#ready = false;
         this.#epoch++;
         this.#memberCache = undefined;
+        this.#terms.clear();
+        this.#assigned.clear();
+        this.#blocked.clear();
         this.#options.onRevoked?.();
         this.#options.onReset?.();
         for (const retry of this.#retries.values()) clearTimeout(retry.timer);
@@ -486,6 +510,7 @@ export class KafkaLogConsumer<T> {
     partition: number,
     epoch: number,
   ): Promise<void> {
+    const term = this.#terms.get(partition);
     const offset = this.#processedOffsets.get(partition);
     if (offset === undefined || offset <= (this.#committedOffsets.get(partition) ?? -1n)) return;
     await consumer.commitOffset({
@@ -493,7 +518,7 @@ export class KafkaLogConsumer<T> {
       partition,
       offset: offset.toString(),
     });
-    if (epoch !== this.#epoch || this.#closing) return;
+    if (epoch !== this.#epoch || this.#closing || this.#terms.get(partition) !== term) return;
     if (offset > (this.#committedOffsets.get(partition) ?? -1n))
       this.#committedOffsets.set(partition, offset);
   }
@@ -725,15 +750,17 @@ export class KafkaLogConsumer<T> {
     partition: number,
     current: () => boolean,
   ): Promise<KafkaPublicationWriter> {
-    const reader = this.#reader;
-    if (!reader || !current()) throw new Error("Publication consumer assignment is unavailable");
+    const reader = this.#reader,
+      term = this.#terms.get(partition);
+    if (!reader || term === undefined || !current())
+      throw new Error("Publication consumer assignment is unavailable");
     const writer = new KafkaPublicationWriter({
       brokers: this.#options.brokers,
       clientId: this.#options.clientId,
       topic: this.#options.topic,
       partition,
       reader,
-      current: () => current() && this.#reader === reader,
+      current: () => current() && this.#reader === reader && term === this.#terms.get(partition),
     });
     this.#publicationWriters.add(writer);
     try {
@@ -746,8 +773,10 @@ export class KafkaLogConsumer<T> {
     }
   }
 
-  async #retirePublicationWriters(): Promise<void> {
-    const writers = [...this.#publicationWriters];
+  async #retirePublicationWriters(partitions?: readonly number[]): Promise<void> {
+    const writers = [...this.#publicationWriters].filter(
+      (w) => !partitions || partitions.includes(w.partition),
+    );
     await Promise.allSettled(writers.map((writer) => writer.close()));
     for (const writer of writers) this.#publicationWriters.delete(writer);
   }
@@ -756,12 +785,13 @@ export class KafkaLogConsumer<T> {
     if (this.#closing) throw new Error("Session Projector is closing");
     if (this.#memberCache && this.#memberCache.until >= Date.now()) return this.#memberCache.owners;
     if (!this.#membersLoading) {
-      const epoch = this.#epoch;
+      const epoch = this.#rebalanceId;
       const loading = (async () => {
         if (!this.#options.readPartitionOwners)
           throw new Error("Kafka group metadata reader is unavailable");
         const owners = new Map(await this.#options.readPartitionOwners());
-        if (epoch !== this.#epoch || this.#closing) throw new Error("Projector ownership changed");
+        if (epoch !== this.#rebalanceId || this.#closing)
+          throw new Error("Projector ownership changed");
         this.#memberCache = { owners, until: Date.now() + 1000 };
         return owners;
       })().finally(() => {

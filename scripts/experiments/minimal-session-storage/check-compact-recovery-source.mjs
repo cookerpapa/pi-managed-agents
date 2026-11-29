@@ -422,12 +422,8 @@ try {
       ])
     ).rows[0];
     const n = BigInt(
-      (
-        await replay.query(
-          "select next_offset from accepted_fact_projection_offsets where partition=0 and topic=$1",
-          [topic],
-        )
-      ).rows[0].next_offset,
+      (await replay.query("select retained_projection_next($1,0) as next_offset", [topic])).rows[0]
+        .next_offset,
     );
     async function projectRange(pos, bounds) {
       const args = [

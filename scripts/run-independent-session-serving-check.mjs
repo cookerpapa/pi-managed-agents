@@ -264,7 +264,7 @@ try {
         ).rows[0].retired,
         null,
       );
-      assert.equal((await c.query("select version from installation")).rows[0].version, 11);
+      assert.equal((await c.query("select version from installation")).rows[0].version, 12);
       assert.deepEqual(
         (
           await c.query(
@@ -351,9 +351,7 @@ try {
   await until("Tool host ready", () => health(toolPort), 45000);
   let external;
   if (load) {
-    const remote = await httpMcpFixture(
-      process.argv.includes("--cursor-owner") ? { holdCallNumber: 2 } : {},
-    );
+    const remote = await httpMcpFixture({});
     clean.push(() => remote.close());
     const connections = new McpConnectionService(db, new McpCredentialVault(toolKey));
     const actor = { tenantId: identity.tenantId, userId: identity.ownerUserId, role: "owner" },
@@ -413,16 +411,13 @@ try {
       {
         ...mgEnv,
         ...enEnv,
-        ...(process.argv.includes("--cursor-owner")
-          ? { PGAPPNAME: name === "projector" ? "cursor-old" : "cursor-new" }
-          : {}),
+
         PORT: httpPort,
         PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
         PI_CLOUD_TOOL_HOST_URL: url(toolPort),
         PI_CLOUD_SEGMENT_WAKE_PORT: schedulerPort,
-        PI_CLOUD_SEGMENT_MANAGEMENT_TEMPLATES: JSON.stringify(
-          hostPorts.map((p) => "http://{supervisorId}:" + p),
-        ),
+        PI_CLOUD_SUPERVISOR_ID_PREFIX: "pma-segment-",
+        PI_CLOUD_SUPERVISOR_MANAGEMENT_URL_TEMPLATES:hostPorts.map(p=>"http://{supervisorId}:"+p).join(","),
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
       },
       [...mount(management, "management"), ...mount(enroll, "enroll")],
@@ -595,11 +590,6 @@ try {
     tapeHash = createHash("sha256").update(tape).digest("hex");
     mixedFile = await file("mixed-trace", tape);
   }
-  if (load && process.argv.includes("--derived-source")) {
-    const { installDerivedRecoveryCheck } =
-      await import("./experiments/minimal-session-storage/check-derived-projection-position.mjs");
-    await installDerivedRecoveryCheck(pool);
-  }
   const startWorker = async (i) => {
     const label = role(
       "worker-" + i,
@@ -613,7 +603,6 @@ try {
           "http://pma-segment-" + suffix + "-" + i + ":" + hostPorts[i],
         PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
         PI_CLOUD_SEGMENT_WAKE_URL: "ws://127.0.0.1:" + wakePort + "/internal/segment-work",
-        ...(process.argv.includes("--cursor-owner") ? { PI_CLOUD_SEGMENT_LEASE_MS: "120000" } : {}),
         PI_CLOUD_SEGMENT_BOOT_DIR: "/tmp/segment-boot",
         ...(process.argv.includes("--terminal-order") ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" } : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
@@ -819,29 +808,6 @@ try {
       until,
       stop: process.argv.includes("--with-stop"),
     });
-  } else if (load && process.argv.includes("--cursor-owner")) {
-    const { checkCursorOwner } =
-      await import("./experiments/minimal-session-storage/check-derived-projection-position.mjs");
-    await checkCursorOwner({
-      pool,
-      api,
-      session,
-      fake,
-      tool: external.name,
-      remoteCalls: () => external.remote.state.calls.length,
-      startWorker,
-      until,
-      epochGuard: process.argv.includes("--assignment-guard"),
-      derived: process.argv.includes("--derived"),
-      pause: (name) => {
-        const target = name === "projector" ? projectorRole : name;
-        docker(["pause", target]);
-        return target;
-      },
-      resume: (name) => docker(["unpause", name]),
-      startReplacement: async () =>
-        launchProjector("replacement-projector", await port(), await port()),
-    });
   } else if (load && process.argv.includes("--cursor-gc")) {
     const { checkCursorGc } =
       await import("./experiments/minimal-session-storage/check-derived-projection-position.mjs");
@@ -971,7 +937,7 @@ try {
     const measureLag = async () => {
       const offsets = await admin.fetchTopicOffsets(topic),
         positions = await pool.query(
-          "select partition,next_offset from pma_segments.accepted_fact_projection_offsets where topic=$1",
+          "select p as partition,pma_segments.retained_projection_next($1,p) as next_offset from pma_segments.installation i cross join lateral generate_series(0,i.partitions-1) p",
           [topic],
         );
       return offsets.reduce(
@@ -1169,7 +1135,7 @@ try {
     }
     const offsets = await admin.fetchTopicOffsets(topic),
       { rows: positions } = await pool.query(
-        "select partition,next_offset from pma_segments.accepted_fact_projection_offsets where topic=$1",
+        "select p as partition,pma_segments.retained_projection_next($1,p) as next_offset from pma_segments.installation i cross join lateral generate_series(0,i.partitions-1) p",
         [topic],
       );
     const finalLag = offsets.reduce(

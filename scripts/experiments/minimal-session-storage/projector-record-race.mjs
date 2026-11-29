@@ -8,12 +8,11 @@ import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { toolReplyTopic } from "@pi-cloud/event-log";
 import { ControlToolDispatcher } from "../../../packages/control-plane/src/control-tool-dispatcher.ts";
 import { paths } from "../../serving/independent-session/config.mjs";
-import { installDerivedRecoveryCheck } from "./check-derived-projection-position.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
 import { captureNativeUsage } from "./native-usage-fixture.mjs";
 import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 
-const partition = 3;
+const partition = 0;
 const gate = { a: 523101, b: 523102 };
 async function wait(label, read) {
   const deadline = performance.now() + 30000;
@@ -60,7 +59,7 @@ async function gateTarget(c, offset) {
   );
 }
 
-export async function openRecordRace(url, order, derived) {
+export async function openRecordRace(url, order) {
   const pool = new pg.Pool({ connectionString: paths(url).write });
   const c = await pool.connect();
   const waiting = Promise.withResolvers(),
@@ -101,7 +100,14 @@ export async function openRecordRace(url, order, derived) {
     if (server.listening) await new Promise((resolve) => server.close(resolve));
   }
   try {
-    if (derived) await installDerivedRecoveryCheck(pool);
+    assert.equal(
+      (
+        await c.query(
+          "select to_regclass('pma_segments.accepted_fact_projection_offsets') as retired",
+        )
+      ).rows[0].retired,
+      null,
+    );
     await new Promise((resolve, reject) =>
       server.once("error", reject).listen(0, "127.0.0.1", resolve),
     );
@@ -336,13 +342,13 @@ export async function openRecordRace(url, order, derived) {
     );
     assert.equal(
       changes.filter((row) => row.phase === "AFTER" && row.operation === "UPDATE").length,
-      derived && order !== "before-read" && !oldError ? 1 : 0,
+      order !== "before-read" && !oldError ? 1 : 0,
     );
     assert(order === "before-read" ? headAtRecovery === offset + 1 : headAtRecovery <= offset);
     console.log(
       JSON.stringify({
         order,
-        derived,
+        position: "retained source",
         offset,
         headAtRecovery,
         calls,

@@ -168,24 +168,3 @@ begin
   return old;
 end $$;
 create trigger retire_segment_inbox instead of delete on inboxes for each row execute function retire_segment_inbox();
-create or replace function prefix_inbox(uuid,uuid,bigint,bigint,bigint,int,text,uuid,uuid) returns table(accepted boolean,writes int)
-language plpgsql set search_path from current as $$
-declare items_json jsonb := $7::jsonb; created bigint;
-begin
-  perform 1 from turns where tenant_id=$1 and session_id=$2 and id=$8 and lease_id=$9 and state in ('running','cancel_requested') for share;
-  if not found then return query select false,0; return; end if;
-  if $3<>1 or jsonb_typeof(items_json)<>'array' or exists(select from jsonb_array_elements(items_json) i where i->>'mode' is distinct from 'write') then
-    raise exception 'Only native maintenance may enter the independent Inbox';
-  end if;
-  update flows set native_inbox_id=$4,native_inbox_created=coalesce(native_inbox_created,$5),native_inbox_seq=$5,native_inbox_ordinal=$6
-    where tenant_id=$1 and flow_id=$2 and (native_inbox_id is null or
-      (native_inbox_id=$4 and (native_inbox_seq,native_inbox_ordinal)<($5,$6))) returning native_inbox_created into created;
-  if not found then return query select true,0; return; end if;
-  if items_json='[]'::jsonb then
-    delete from native_inbox_payloads where tenant_id=$1 and pi_session_id=$2 and conversation_id=$3;
-  else
-    insert into native_inbox_payloads values($1,$2,$3,$4,$5,$6,items_json,created)
-    on conflict(tenant_id,pi_session_id,conversation_id) do update set commit_seq=$5,ordinal=$6,items=excluded.items;
-  end if;
-  return query select true,1;
-end $$;

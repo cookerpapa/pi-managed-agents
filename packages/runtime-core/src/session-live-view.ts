@@ -44,6 +44,15 @@ export class SessionLiveView {
     }, 60000);
     this.#sweep.unref();
   }
+  revokeSessions(matches: (session: string) => boolean): void {
+    for (const id of this.#tails.keys()) {
+      if (matches(id.slice(id.indexOf("\0") + 1))) {
+        this.#dropEmpty(id);
+        this.#tails.delete(id);
+      }
+    }
+    this.eventHub.resyncMatching(matches);
+  }
   reset(): void {
     this.#tails.clear();
     this.#empty.clear();

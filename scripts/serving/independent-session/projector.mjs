@@ -84,6 +84,7 @@ export async function startIndependentProjector() {
     accept: (t, e, flow) => live.accept(t, e, flow),
     cover: (t, s, n, flow) => live.cover(t, s, n, flow),
     reset: () => live.reset(),
+    revokeSessions: (matches) => live.revokeSessions(matches),
     async placements(scope, flow, commit) {
       if (!live.eventHub.hasSubscribers(scope.tenantId, scope.sessionId)) return;
       const ids = commit.writes

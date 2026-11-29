@@ -131,7 +131,7 @@ begin
   -- them after the native scan, retaining seals of Turns still shared by a Fork.
   delete from messages where ctid in (
     select m.ctid from messages m join runs r on r.id=m.run_id and r.tenant_id=t
-    where m.tenant_id=t and m.pi_session_id=work.flow_id and m.role in ('pma.writer-start','pma.writer-seal','pma.tool-catalog','pma.compact-request','pma.compact-range')
+    where m.tenant_id=t and m.pi_session_id=work.flow_id and m.role in ('pma.writer-start','pma.writer-seal','pma.late-seal','pma.tool-catalog','pma.compact-request','pma.compact-range')
       and not exists(select from flow_segments g where g.tenant_id=t and g.source_flow=work.flow_id
         and g.through_position>=r.mailbox_position)
     limit 512);

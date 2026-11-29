@@ -105,6 +105,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/projection-statements.mjs \
   scripts/experiments/minimal-session-storage/ready-projection-sql.mjs \
   scripts/experiments/minimal-session-storage/ready-projection.mjs \
+  scripts/experiments/minimal-session-storage/retained-projection.sql \
   scripts/experiments/minimal-session-storage/retained-family-read.mjs \
   scripts/experiments/minimal-session-storage/root-presentation-frame.mjs \
   scripts/experiments/minimal-session-storage/root-projection-handoff.mjs \

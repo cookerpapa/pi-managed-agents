@@ -46,6 +46,7 @@ const matches = (s, r) =>
 
 export class IndependentSessionRuntime {
   #owners = new Map();
+  #assignments = new Map();
   #prepared = new WeakMap();
   constructor({ pool, topic, partitions = 1, selectSandbox, resolveSandbox, bashLog = false }) {
     this.store = new ForkStorage(pool);
@@ -68,28 +69,25 @@ export class IndependentSessionRuntime {
     });
   }
   async replayOffsets(bounds) {
-    // On first use only an intact, empty-origin partition can create a cursor.
-    // An existing durable position is never reset by a boot or rebalance.
-    const fresh = bounds.filter((b) => b.low === 0n).map((b) => b.partition);
-    if (fresh.length)
-      await this.store.pool.query(
-        "insert into accepted_fact_projection_offsets(topic,partition,next_offset) select $1,p,0 from unnest($2::int[]) p on conflict do nothing",
-        [this.topic, fresh],
-      );
     const view = this.projection.view;
-    const assignment = view.generation;
+    const terms = bounds.map(({ partition }) => {
+      const term = new AbortController();
+      this.#assignments.set(partition, term);
+      return term;
+    });
     const { rows } = await this.store.pool.query(
-      `select h.partition,h.next_offset,min(m.source_offset) as opening
-       from accepted_fact_projection_offsets h left join (
-         select m.source_topic,m.source_partition,m.source_offset from messages m
-         join turns r on r.id=m.run_id and r.lease_id=m.opening_writer_id
-         where r.state in ('running','cancel_requested') and m.opening_writer_id is not null
-           and m.source_topic=$1 and m.source_partition=any($2::int[])
-       ) m on m.source_topic=h.topic and m.source_partition=h.partition
-       where h.topic=$1 and h.partition=any($2::int[]) group by h.partition,h.next_offset`,
+      `select p as partition,retained_projection_next($1,p) as next_offset,
+         (select min(m.source_offset) from messages m join turns t
+           on t.id=m.run_id and t.lease_id=m.opening_writer_id
+           where t.state in ('running','cancel_requested') and m.opening_writer_id is not null
+             and m.source_topic=$1 and m.source_partition=p) as opening
+       from unnest($2::int[]) p`,
       [this.topic, bounds.map((b) => b.partition)],
     );
-    assert.equal(view.generation, assignment, "Assignment changed during bootstrap");
+    assert(
+      terms.every((term) => !term.signal.aborted),
+      "Assignment changed during bootstrap",
+    );
     const heads = new Map(rows.map((r) => [r.partition, r]));
     const starts = new Map();
     for (const bound of bounds) {
@@ -126,12 +124,13 @@ export class IndependentSessionRuntime {
       clientId,
       groupId,
       groupRecovery: true,
+      cooperative: true,
       orderedEffects: true,
       batchRead: true,
       effectPrefixLimit: this.projection.view.width,
       prepareReady: (records, current) =>
         this.prepareReady(records, current).catch((error) => failed(error, current)),
-      onRevoked: () => this.reset(),
+      onRevoked: (partitions) => this.reset(partitions),
       replayOffsets: (bounds) => this.replayOffsets(bounds),
       decode: (bytes) => {
         try {
@@ -292,7 +291,30 @@ export class IndependentSessionRuntime {
   serveDelegations(options) {
     return serveSegmentDelegations(this, options);
   }
-  reset() {
+  reset(partitions) {
+    const moved = new Set(partitions ?? this.#assignments.keys());
+    for (const p of moved) {
+      this.#assignments.get(p)?.abort();
+      this.#assignments.delete(p);
+    }
+    if (partitions) {
+      const matches = (session) => moved.has(kafkaProducerLane(session, this.partitions));
+      for (const [key, owner] of this.#owners) {
+        if (!matches(owner.session)) continue;
+        this.projection.nativeStore.projection.releaseSettled({
+          runId: owner.run,
+          writerId: owner.writer,
+        });
+        this.#owners.delete(key);
+      }
+      for (const p of moved) {
+        this.projection.view.effects.delete(p);
+        this.projection.view.next.delete(p);
+      }
+      this.hostTools?.revokePartitions(moved);
+      this.browser?.revokeSessions?.(matches);
+      return;
+    }
     this.hostTools?.reset();
     this.subagents?.reset();
     this.#owners.clear();
@@ -300,7 +322,7 @@ export class IndependentSessionRuntime {
     this.browser?.reset();
     this.projection.nativeStore.projection.reset();
   }
-  async #admitted(s) {
+  async #admitted(s, current) {
     const key = s.tenantId + "/" + s.sessionId,
       old = this.#owners.get(key);
     if (old && matches(s, old)) return old;
@@ -315,7 +337,7 @@ export class IndependentSessionRuntime {
       and r.fencing_token=${s.fencingToken} and l.fencing_token=r.fencing_token and l.released_at is null and r.state in ('running','cancel_requested')`.execute(
         this.store.db,
       );
-    if (!r) return;
+    if (!r || !current()) return;
     const owner = {
       ...r,
       tenant: s.tenantId,
@@ -327,6 +349,28 @@ export class IndependentSessionRuntime {
     };
     this.#owners.set(key, owner);
     return owner;
+  }
+  async #observeClosedWriter({ fact, topic, partition, offset }) {
+    const s = fact.scope;
+    const observed = {
+      sealId: fact.factId,
+      writerId: s.writerId,
+      fencingToken: s.fencingToken,
+      sessionId: s.sessionId,
+      kind: fact.kind,
+      occurredAt: fact.occurredAt,
+      reason: "writer_already_sealed",
+      ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
+    };
+    await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset)
+      select b.tenant_id,b.pi_session_id,b.run_id,'pma.late-seal',
+        (cast(${JSON.stringify(observed)} as jsonb) || jsonb_build_object('effectiveSealId', b.content::jsonb->>'sealId'))::text,
+        ${topic},${partition},${String(offset)}::bigint
+      from messages b where b.run_id=${s.runId}::uuid and b.sealed_writer_id=${s.writerId}::uuid and b.tenant_id=${s.tenantId}::uuid
+        and b.source_topic=${topic} and b.source_partition=${partition} and b.source_offset<${String(offset)}::bigint
+        and b.content::jsonb->>'sessionId'=${s.sessionId} and b.content::jsonb->>'fencingToken'=${String(s.fencingToken)}
+        and b.content::jsonb->>'sealId'<>${fact.factId}
+      on conflict do nothing`.execute(this.store.db);
   }
   async #base(owner, local, record) {
     if (Number(owner.predecessor_cutoff) > 0)
@@ -351,15 +395,16 @@ export class IndependentSessionRuntime {
     )
       throw Error("Invalid independent Session record");
     const boundary = fact.kind === "execution_seal" || fact.kind === "work_finished";
-    const owner = await this.#admitted(s);
+    const owner = await this.#admitted(s, current);
     if (!current()) throw Error("Session partition revoked");
     if (!owner) {
-      await this.#skip(record);
+      if (boundary) await this.#observeClosedWriter(record);
+      if (!current()) return false;
+      this.projection.nativeStore.controlProjected(record);
       return false;
     }
     if (fact.kind === "writer_started") {
       const start = await this.store.db.transaction().execute(async (tx) => {
-        await this.#advance(tx, record);
         const {
           rows: [row],
         } = await sql`with admitted as materialized (
@@ -380,6 +425,7 @@ export class IndependentSessionRuntime {
         );
         return row.source;
       });
+      if (!current()) return false;
       this.projection.nativeStore.controlProjected(record);
       if (start === null) return false;
       owner.start_offset = start;
@@ -423,13 +469,15 @@ export class IndependentSessionRuntime {
               through,
             );
           if (!current()) throw Error("Session partition revoked");
-          await this.#advance(tx, record);
         },
         owner.displayThrough,
         owner.witness?.seq ?? Number(owner.predecessor_cutoff),
       );
+      if (!current()) return false;
       if (!changed) {
-        await this.#skip(record);
+        await this.#observeClosedWriter(record);
+        if (!current()) return false;
+        this.projection.nativeStore.controlProjected(record);
         return false;
       }
       if (terminalEvent) this.browser.accept(s.tenantId, terminalEvent, owner.flow_id);
@@ -465,6 +513,7 @@ export class IndependentSessionRuntime {
         s.sessionId,
         ops,
       ));
+    if (!current()) return false;
     if (result.admitted || (!prepared && covered)) {
       owner.witness.observe(mapped, false);
       for (const d of mapped.display) {
@@ -478,6 +527,7 @@ export class IndependentSessionRuntime {
     if (!result.admitted) return false;
     if (this.browser) {
       await this.browser.placements?.(s, owner.flow_id, fact.commit);
+      if (!current()) return false;
       for (const event of result.events) this.browser.accept(s.tenantId, event, owner.flow_id);
       for (const cover of result.covers)
         this.browser.cover(s.tenantId, s.sessionId, cover.through, owner.flow_id);
@@ -504,27 +554,9 @@ export class IndependentSessionRuntime {
         origin = { assistantEntry, requestEntry: point.requestEntry };
       }
       if (current() && (await admit()) && current())
-        this.subagents.offer(fact, ref, through, origin);
+        this.subagents.offer(fact, ref, through, origin, this.#assignments.get(partition)?.signal);
     }
     return true;
-  }
-  async #advance(tx, r) {
-    // Memory-only live frames can separate the last durable position from this
-    // ordered boundary. CAS the same durable head used by project_ready.
-    const expected = this.projection.view.next.get(r.partition);
-    if (expected === undefined) throw Error("Session partition has no projection assignment");
-    const { rows } =
-      await sql`update accepted_fact_projection_offsets set next_offset=greatest(next_offset,${String(r.offset + 1n)}::bigint)
-      where topic=${r.topic} and partition=${r.partition} and (next_offset=${String(expected)}::bigint or next_offset>${String(r.offset)}::bigint) returning next_offset`.execute(
-        tx,
-      );
-    if (!rows.length) throw Error("Missing earlier projection position");
-  }
-  async #skip(r) {
-    if ((this.projection.view.next.get(r.partition) ?? 0n) > r.offset) return;
-    await this.store.db.transaction().execute((tx) => this.#advance(tx, r));
-    if ((this.projection.view.next.get(r.partition) ?? 0n) <= r.offset)
-      this.projection.nativeStore.controlProjected(r);
   }
 }
 

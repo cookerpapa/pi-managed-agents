@@ -17,6 +17,7 @@ const sqlAssets = [
   "turn-history-layout",
   "display-history",
   "retire-turn-display",
+  "retained-projection",
   "turn-read-view",
   "session-inputs",
   "turn-ready",

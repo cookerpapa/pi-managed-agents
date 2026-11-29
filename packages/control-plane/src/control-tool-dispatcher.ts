@@ -144,6 +144,10 @@ export class ControlToolDispatcher {
   #key(scope: DurableControlToolDispatch["scope"], operationId: string): string {
     return `${scope.tenantId}:${scope.piSessionId}:${operationId}`;
   }
+  revokePartitions(partitions: ReadonlySet<number>): void {
+    for (const [key, pending] of this.#pending)
+      if (partitions.has(pending.partition)) this.#remove(key);
+  }
   reset(): void {
     this.options.namedExecutor?.reset();
     this.#generation++;

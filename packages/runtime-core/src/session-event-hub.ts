@@ -370,6 +370,12 @@ export class SessionEventHub {
       subscriber.resync();
   }
 
+  resyncMatching(matches: (session: string) => boolean): void {
+    for (const current of this.#subscriptions.values()) {
+      for (const subscription of [...current])
+        if (matches(subscription.sessionId)) subscription.resync();
+    }
+  }
   resyncAll(): void {
     this.#closeInputWaiters();
     for (const current of this.#subscriptions.values()) {

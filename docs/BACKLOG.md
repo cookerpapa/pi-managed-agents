@@ -2,6 +2,9 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Remove the serving partition cursor and retain proof of physically collected offsets on the existing Flow retirement records. Rebuild only reassigned partitions during cooperative Kafka handoff.
+- [ ] Verify durable interrupted text and PG-only cold execution without the native handoff package on the same serving schema before the matched production cutover.
+
 - [x] Move stable display coverage and the accepted writer cutoff to their source facts on the #52 serving path. Remove the physical Turn display counters and verify the late-transaction case after closure. [Cutover and pending recovery evidence](reports/independent-session-cutover-plan-20261128.zh.md).
 - [x] Restore a previously selected manual summary range from its ordered history record. Verify a later chat answer, a provider retry and a crash before selection.
 - [x] Retain an accepted manual compaction as an internal command and resume its original task with the same instructions on a cold #52 Worker.

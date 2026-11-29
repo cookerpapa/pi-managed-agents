@@ -81,8 +81,10 @@ export class NamedSubagentClient {
     ref: DurableControlToolDispatch,
     through?: number,
     origin?: { requestEntry: number; assistantEntry: number },
+    assignmentSignal?: AbortSignal,
   ) {
-    if (this.#abort.signal.aborted || this.#active.size >= 1024) return;
+    if (assignmentSignal?.aborted || this.#abort.signal.aborted || this.#active.size >= 1024)
+      return;
     const source = ref.recovery
       ? durableControlRecovery(fact.commit, ref)
       : durableControlIntent(fact.commit, ref);
@@ -119,7 +121,11 @@ export class NamedSubagentClient {
       bytes = Buffer.byteLength(body);
     if (this.#bytes + bytes > 16 * 1024 * 1024) return;
     this.#bytes += bytes;
-    const signal = AbortSignal.any([this.#abort.signal, AbortSignal.timeout(10000)]);
+    const signal = AbortSignal.any([
+      this.#abort.signal,
+      ...(assignmentSignal ? [assignmentSignal] : []),
+      AbortSignal.timeout(10000),
+    ]);
     const work = (async () => {
       const pin = offer.implementation;
       const endpoint =

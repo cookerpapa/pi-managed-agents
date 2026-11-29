@@ -36,6 +36,9 @@ async function installProjectionFunctions(
                 then jsonb_set(projection_tools,array[a->>4],a->5) else projection_tools-(a->>4) end,
                 cancel_positions=case when op->>'kind'='tool-settled' and a->6 is null then cancel_positions-(a#>>'{5,operationId}') else cancel_positions end`;
   const independent = relation === "turns";
+  const advance = independent
+    ? ""
+    : "update accepted_fact_projection_offsets set next_offset=p_next where topic=p_topic and partition=p_partition;";
   // Only the earlier shared-Run layout materializes display counters on its owner.
   const displayAssignment = `output_first_topic=coalesce(output_first_topic,p_topic),
     output_first_partition=coalesce(output_first_partition,p_partition),output_first_offset=coalesce(output_first_offset,(frame->>'offset')::bigint),
@@ -62,10 +65,14 @@ async function installProjectionFunctions(
     returns text language plpgsql as $body$
     declare saved bigint; frame jsonb; op jsonb; a jsonb; ok boolean; n int; applied int; owner_state text; suppress_dispatch boolean := false; suppress_this boolean; snap jsonb; pending_usage jsonb[]; display_written boolean; combine_wait_display boolean; d jsonb;
     begin
-      select next_offset into strict saved from accepted_fact_projection_offsets
+      ${
+        independent
+          ? ""
+          : `select next_offset into strict saved from accepted_fact_projection_offsets
        where topic=p_topic and partition=p_partition for update;
       if p_next<=saved then return 'covered'; end if;
-      if saved<>p_expected then raise exception 'Partition owner or prefix changed' using errcode='40001'; end if;
+      if saved<>p_expected then raise exception 'Partition owner or prefix changed' using errcode='40001'; end if;`
+      }
       for frame in select value from jsonb_array_elements(p_frames) loop
         if p_relaxed and (coalesce((frame->>'strict')::boolean,false) or
           (jsonb_array_length(frame->'ops')>0 and (frame->>'history')::boolean is distinct from true)) then
@@ -215,6 +222,19 @@ async function installProjectionFunctions(
               and session_id=(a->>1)::uuid and id=(a->>2)::uuid and lease_id=(a->>3)::uuid and state in ('running','cancel_requested') for no key update;
             ok:=found; n:=0;
             if ok then
+              ${
+                independent
+                  ? `-- Another Projector may have settled this task while this SQL was in flight.
+              -- The native result is final even if both statements saw the same writer.
+              if snap is null and exists(select from messages m where m.run_id=(a->>2)::uuid
+                and m.tool_task_id=(a->>4)::bigint and m.role='toolResult'
+                and m.source_partition=p_partition and m.source_topic=p_topic and m.source_offset>=(a#>>'{5,offset}')::bigint)
+              then
+                if op->>'kind'='tool' then suppress_dispatch:=true; end if;
+                n:=1; applied:=applied+1; continue;
+              end if;`
+                  : ""
+              }
               if op->>'kind'='tool' and owner_state='cancel_requested' then
                 if frame?'intentPrefix' and jsonb_array_length(p_frames)>1 then
                   raise exception 'Isolate cancelling tool owner' using errcode='PZ001';
@@ -271,7 +291,7 @@ async function installProjectionFunctions(
           end case;
           if not ok then
             if jsonb_array_length(p_frames)>1 or applied>0 then raise exception 'Isolate obsolete candidate' using errcode='PZ001'; end if;
-            update accepted_fact_projection_offsets set next_offset=p_next where topic=p_topic and partition=p_partition;
+            ${advance}
             return 'obsolete';
           end if;
           if n<>(op->>'count')::int then raise exception 'Conflicting projection' using errcode='PZ002'; end if;
@@ -338,7 +358,7 @@ async function installProjectionFunctions(
         get diagnostics n = row_count;
         if n<>cardinality(pending_usage) then raise exception 'Conflicting accepted usage position' using errcode='PZ002'; end if;
       end if;
-      update accepted_fact_projection_offsets set next_offset=p_next where topic=p_topic and partition=p_partition;
+      ${advance}
       if p_relaxed then perform set_config('synchronous_commit','off',true); end if;
       return case when suppress_dispatch then 'recorded_without_dispatch' else 'applied' end;
     end $body$;`);

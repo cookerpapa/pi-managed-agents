@@ -38,6 +38,15 @@ export async function installIndependentSessionLeases(db) {
   await createUnsettledTurnIndex(db);
   await installTurnQueue(db);
   await installMailboxClaims(db);
+  await installRetainedProjection(db);
+}
+
+export async function installRetainedProjection(db) {
+  await db.query(await readFile(new URL("retained-projection.sql", import.meta.url), "utf8"));
+  await installPhysicalTurnProjection(db);
+  await db.query(
+    `do $$ begin execute format('drop table if exists %I.accepted_fact_projection_offsets',current_schema()); end $$`,
+  );
 }
 
 export async function installDisplayHistory(db) {

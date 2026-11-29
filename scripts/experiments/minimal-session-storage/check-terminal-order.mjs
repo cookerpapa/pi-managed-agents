@@ -40,10 +40,9 @@ export async function checkTerminalOrder({
     await until("model request in flight", () => fake.metrics().inflight > 0, 15000);
     await held.query("begin");
     holding = true;
-    await held.query(
-      "select next_offset from pma_segments.accepted_fact_projection_offsets where topic=$1 and partition=$2 for update",
-      [topic, partition],
-    );
+    // Hold only canonical history writes so the independent expiry controller
+    // can still observe the lease and publish the competing seal.
+    await held.query("lock table pma_segments.messages in share mode");
     const observe = async (kind) => {
       if (!events.has(kind)) {
         const messages = await new Promise((ok, fail) =>
@@ -84,7 +83,9 @@ export async function checkTerminalOrder({
         join pma_segments.messages m on m.run_id=t.id and m.sealed_writer_id=l.lease_id and m.role='pma.writer-seal'
           and m.source_topic=$3 and m.source_partition=$4 and m.commit_seq is null and m.entry_id is null
         join pma_segments.session_terminal_events e on e.event_id=t.output_seal_id
-        join pma_segments.accepted_fact_projection_offsets p on p.topic=$3 and p.partition=$4 and p.next_offset>$5
+        join pma_segments.messages late on late.run_id=t.id and late.source_topic=$3 and late.source_partition=$4 and late.source_offset=$5
+          and late.role='pma.late-seal' and late.content::jsonb->>'reason'='writer_already_sealed'
+          and late.content::jsonb->>'effectiveSealId'=t.output_seal_id::text
         where t.id=$1 and l.released_at is not null`,
             [done.scope.turnId, done.scope.writerId, topic, partition, forced.offset],
           )

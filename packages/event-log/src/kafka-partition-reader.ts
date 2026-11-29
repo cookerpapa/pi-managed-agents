@@ -10,6 +10,7 @@ import type {
 
 type Assignment = { topic: string; partition: number; offset?: number };
 export type PartitionReaderOptions = {
+  cooperative?: boolean;
   prefetch?: PrefetchLimits;
   batchRead?: boolean;
   readyPrefixes?: boolean;
@@ -56,6 +57,8 @@ export class KafkaPartitionReader {
   readonly #starts = new Map<number, number>();
   readonly #committed = new Map<number, bigint>();
   readonly #commitLocks = new Map<number, Promise<void>>();
+  readonly #assignments = new Map<number, number>();
+  #rebalanceId = 0;
   #generation = 0;
   #failed: unknown;
   #closing = false;
@@ -71,6 +74,7 @@ export class KafkaPartitionReader {
     {
       offset: K.TopicPartitionOffsetAndMetadata;
       generation: number;
+      assignment: number | undefined;
       resolve(): void;
       reject(error: unknown): void;
     }
@@ -97,7 +101,7 @@ export class KafkaPartitionReader {
       "enable.auto.offset.store": false,
       "enable.partition.eof": true,
       "isolation.level": "read_committed",
-      "partition.assignment.strategy": "range",
+      "partition.assignment.strategy": options.cooperative ? "cooperative-sticky" : "range",
       "allow.auto.create.topics": false,
       "session.timeout.ms": 10_000,
       "heartbeat.interval.ms": 1_000,
@@ -108,22 +112,39 @@ export class KafkaPartitionReader {
       "fetch.max.bytes": 1024 * 1024,
       offset_commit_cb: true,
       rebalance_cb: (error: LibrdKafkaError, assignments: Assignment[]) => {
-        this.#generation++;
-        this.#assigned.clear();
-        this.#starts.clear();
-        this.#committed.clear();
-        this.#eof.clear();
-        this.#paused.clear();
-        this.#nativePaused.clear();
-        this.#seeking.clear();
-        this.#deferredOffsets.clear();
-        this.#prefetch.clearQueued();
-        const generation = this.#generation;
+        const assigning =
+          options.cooperative && error.code === kafkaNative.CODES.ERRORS.ERR__ASSIGN_PARTITIONS;
+        const rebalanceId = ++this.#rebalanceId;
+        const retired = options.cooperative
+          ? assigning
+            ? []
+            : assignments.map((a) => a.partition)
+          : [...this.#assigned];
+        if (!options.cooperative) this.#generation++;
+        for (const p of retired) {
+          this.#assigned.delete(p);
+          this.#assignments.delete(p);
+          this.#epochs.set(p, this.#epoch(p) + 1);
+          this.#starts.delete(p);
+          this.#committed.delete(p);
+          this.#eof.delete(p);
+          this.#paused.delete(p);
+          this.#nativePaused.delete(p);
+          this.#seeking.delete(p);
+          this.#deferredOffsets.delete(p);
+          this.#prefetch.clearQueued(p);
+        }
+        // The pinned native binding exports these methods but omits both declarations.
+        const client = this.#client as KafkaConsumer & {
+          incrementalAssign(values: Assignment[]): void;
+          incrementalUnassign(values: Assignment[]): void;
+        };
         void options
           .rebalance(error, assignments, {
             assign: (values) => {
-              if (this.#closing || generation !== this.#generation) return;
-              this.#client.assign(values);
+              if (this.#closing || rebalanceId !== this.#rebalanceId) return;
+              if (options.cooperative) client.incrementalAssign(values);
+              else client.assign(values);
               // librdkafka preserves pause state for a retained partition.
               // Its old-generation handler deliberately cannot resume it;
               // reset transport pauses when the new assignment is installed.
@@ -131,12 +152,14 @@ export class KafkaPartitionReader {
               if (values.length) this.#client.resume(values);
               for (const value of values) {
                 this.#assigned.add(value.partition);
+                this.#assignments.set(value.partition, rebalanceId);
                 if (value.offset !== undefined) this.#starts.set(value.partition, value.offset);
               }
               this.#updatePauses();
             },
-            unassign: () => {
-              this.#client.unassign();
+            unassign: (values) => {
+              if (options.cooperative) client.incrementalUnassign(values);
+              else client.unassign();
             },
           })
           .catch((failure) => this.#fail(failure));
@@ -514,7 +537,8 @@ export class KafkaPartitionReader {
     if (this.#closing) return Promise.reject(new Error("Kafka consumer is closing"));
     if (this.#failed !== undefined) return Promise.reject(this.#failed);
     const offset = { ...position },
-      generation = this.#generation;
+      generation = this.#generation,
+      assignment = this.#assignments.get(position.partition);
     // Join a batch only AFTER this partition's publication guard is available.
     // A blocked partition never reserves the shared native callback.
     return this.#withCommitLock(offset.partition, async () => {
@@ -522,12 +546,19 @@ export class KafkaPartitionReader {
         this.#closing ||
         this.#failed !== undefined ||
         generation !== this.#generation ||
+        assignment !== this.#assignments.get(offset.partition) ||
         !this.#assigned.has(offset.partition)
       )
         throw new Error("Kafka commit owner changed");
       if (BigInt(offset.offset) <= (this.#committed.get(offset.partition) ?? -1n)) return;
       await new Promise<void>((resolve, reject) => {
-        this.#pendingCommits.set(offset.partition, { offset, generation, resolve, reject });
+        this.#pendingCommits.set(offset.partition, {
+          offset,
+          generation,
+          assignment,
+          resolve,
+          reject,
+        });
         this.#scheduleCommits();
       });
     });
@@ -560,6 +591,7 @@ export class KafkaPartitionReader {
         this.#closing ||
         this.#failed !== undefined ||
         request.generation !== this.#generation ||
+        request.assignment !== this.#assignments.get(request.offset.partition) ||
         !this.#assigned.has(request.offset.partition)
       ) {
         request.reject(new Error("Kafka commit owner changed"));
@@ -595,6 +627,7 @@ export class KafkaPartitionReader {
           this.#closing ||
           this.#failed !== undefined ||
           request.generation !== this.#generation ||
+          request.assignment !== this.#assignments.get(request.offset.partition) ||
           !this.#assigned.has(request.offset.partition)
         ) {
           request.reject(new Error("Kafka commit owner changed"));
@@ -605,7 +638,14 @@ export class KafkaPartitionReader {
       }
     } catch (error) {
       for (const request of valid) request.reject(error);
-      if (valid.some((request) => request.generation === this.#generation)) this.#fail(error);
+      if (
+        valid.some(
+          (request) =>
+            request.generation === this.#generation &&
+            request.assignment === this.#assignments.get(request.offset.partition),
+        )
+      )
+        this.#fail(error);
     }
   }
 
@@ -637,15 +677,19 @@ export class KafkaPartitionReader {
   ): Promise<void> {
     if (this.#closing) throw new Error("Kafka consumer is closing");
     if (this.#failed !== undefined) throw this.#failed;
-    const generation = this.#generation;
+    const generation = this.#generation,
+      assignment = this.#assignments.get(partition);
+    const owned = () =>
+      !this.#closing &&
+      generation === this.#generation &&
+      assignment !== undefined &&
+      assignment === this.#assignments.get(partition);
     await this.#withCommitLock(partition, async () => {
-      if (this.#closing || generation !== this.#generation || !this.#assigned.has(partition))
-        throw new Error("Publication partition assignment changed");
+      if (!owned()) throw new Error("Publication partition assignment changed");
       const offset = this.#committed.get(partition);
       if (offset === undefined) throw new Error("Publication dispatch boundary is not initialized");
       await send();
-      if (this.#closing || generation !== this.#generation || !this.#assigned.has(partition))
-        throw new Error("Publication owner changed before transaction commit");
+      if (!owned()) throw new Error("Publication owner changed before transaction commit");
       await new Promise<void>((resolve, reject) =>
         producer.sendOffsetsToTransaction(
           [{ topic: this.#options.topic, partition, offset: Number(offset) }],
@@ -654,8 +698,7 @@ export class KafkaPartitionReader {
           (error) => (error ? reject(error) : resolve()),
         ),
       );
-      if (this.#closing || generation !== this.#generation || !this.#assigned.has(partition))
-        throw new Error("Publication owner changed during group transaction");
+      if (!owned()) throw new Error("Publication owner changed during group transaction");
       await new Promise<void>((resolve, reject) =>
         producer.commitTransaction(5000, (error) => (error ? reject(error) : resolve())),
       );
