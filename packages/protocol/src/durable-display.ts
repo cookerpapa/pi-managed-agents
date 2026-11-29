@@ -7,6 +7,7 @@ export type DurableTextDescription = Readonly<{
   event: Omit<TextEvent, "payload"> & { payload: Omit<TextEvent["payload"], "text"> };
   source:
     | Readonly<{ kind: "empty" }>
+    | Readonly<{ kind: "fragment"; text: string }>
     | Readonly<{
         kind: "write";
         ordinal: number;
@@ -202,6 +203,11 @@ export function parseDurableTextDescription(value: unknown): DurableTextDescript
   parsePiCloudEvent({ ...v.event, payload: { ...v.event.payload, text: "" } });
   const s = v.source;
   if (s?.kind === "empty") return v;
+  if (s?.kind === "fragment") {
+    if (typeof s.text !== "string") throw new Error("Invalid display fragment");
+    parsePiCloudEvent({ ...v.event, payload: { ...v.event.payload, text: s.text } });
+    return v;
+  }
   if (
     !s ||
     !["write", "document"].includes(s.kind) ||
@@ -224,7 +230,8 @@ export function resolveDurableText(
 ): TextEvent {
   const { event, source } = parseDurableTextDescription(description);
   let text = "";
-  if (source.kind !== "empty") {
+  if (source.kind === "fragment") text = source.text;
+  else if (source.kind !== "empty") {
     let value: unknown;
     if (source.kind === "write") value = commit.writes[source.ordinal];
     else {

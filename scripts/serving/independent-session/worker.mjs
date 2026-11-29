@@ -90,6 +90,7 @@ export async function startIndependentWorker() {
     historyCache: { diskDirectory: resolve(required("PI_CLOUD_SEGMENT_BOOT_DIR"), "history") },
   });
   const publishLog = new KafkaWorkerProducer({
+    independentSessionLog: true,
     brokers: config.brokers,
     topic: config.topic,
     clientId: "pma-worker-" + identity.bootId,

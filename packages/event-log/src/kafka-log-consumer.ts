@@ -47,6 +47,7 @@ export type KafkaLogConsumerOptions<T> = {
   readPartitionOwners?(): Promise<ReadonlyMap<number, string>>;
   /** This group uses incremental native assignments from its first member. */
   cooperative?: boolean;
+  independentSessionLog?: boolean;
   onReset?(): void;
   onRevoked?(partitions?: readonly number[]): void;
   onAssigned?(partitions: readonly number[], current: () => boolean): Promise<void>;
@@ -246,6 +247,7 @@ export class KafkaLogConsumer<T> {
         groupId: this.#options.groupId,
         topic: this.#options.topic,
         cooperative: this.#options.cooperative === true,
+        independentSessionLog: this.#options.independentSessionLog === true,
         batchRead: this.#options.batchRead === true,
         readyPrefixes: this.#options.prepareReady !== undefined,
         ...(this.#options.effectPrefixLimit
@@ -721,6 +723,20 @@ export class KafkaLogConsumer<T> {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     throw new Error("Kafka replay did not reach its startup boundary");
+  }
+
+  async waitForAssignedReplay(timeoutMs = 120_000): Promise<void> {
+    const until = Date.now() + timeoutMs;
+    while (!this.#closing && Date.now() < until) {
+      if (
+        this.#ready &&
+        !this.#blocked.size &&
+        [...this.#assigned].every((p) => this.initialReplayComplete(p))
+      )
+        return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("Assigned Session partitions did not reach their startup boundaries");
   }
 
   initialReplayComplete(partition: number): boolean {

@@ -13,8 +13,11 @@ import { HttpPublicationClient } from "@pi-cloud/runtime-core/http-publication-c
 import { SessionControlOutbox } from "@pi-cloud/runtime-core/session-control-outbox";
 import { ReplicatedSandboxControlClient } from "@pi-cloud/sandbox-control/client";
 import { HttpExecutorTransport } from "@pi-cloud/sandbox-control/executor-transport";
-import { configuredImageAttachments } from "@pi-cloud/session-attachments";
-import { createControlPlaneApplication } from "./application.ts";
+import { AttachmentReaper, configuredImageAttachments } from "@pi-cloud/session-attachments";
+import {
+  createControlPlaneApplication,
+  type ControlPlaneApplicationOptions,
+} from "./application.ts";
 import { loadSessionApiConfig } from "./production-config.ts";
 import { closeControlPlaneResources } from "./close-resources.ts";
 import { ProductionHttpGateway } from "./production-http-gateway.ts";
@@ -36,7 +39,19 @@ import { runtimeModelCatalog } from "./runtime-model-catalog.ts";
 
 /** Public admission/history/UI only: no Session consumer, Worker membership,
  * lease controller, VM allocator or Tool dispatcher is started in this process. */
-export async function startSessionApi(): Promise<void> {
+type HistoryLayout = Pick<
+  ControlPlaneApplicationOptions,
+  | "conversationReadDatabase"
+  | "mountSessionInputs"
+  | "registerSessionHistory"
+  | "messageHistoryMutations"
+  | "rootMessageHistory"
+  | "flowRootHistory"
+  | "schedules"
+>;
+export async function openSessionApi(
+  prepareHistory?: () => Promise<{ layout: HistoryLayout; close(): Promise<void> }>,
+) {
   const config = await loadSessionApiConfig();
   runtimeModelCatalog();
   const cleanup: Array<() => unknown | Promise<unknown>> = [];
@@ -54,22 +69,37 @@ export async function startSessionApi(): Promise<void> {
     cleanup.push(() => observability.close());
     const database = createDatabase({ connectionString: config.databaseUrl, maxConnections: 12 });
     cleanup.push(() => database.destroy());
-    const readDatabase = createDatabase({
-      connectionString: config.databaseUrl,
-      maxConnections: 4,
-      readTimeoutMs: 5000,
-    });
-    cleanup.push(() => readDatabase.destroy());
+    const history = await prepareHistory?.();
+    if (history) cleanup.push(() => history.close());
+    const readDatabase =
+      history?.layout.conversationReadDatabase ??
+      createDatabase({
+        connectionString: config.databaseUrl,
+        maxConnections: 4,
+        readTimeoutMs: 5000,
+      });
+    if (!history?.layout.conversationReadDatabase) cleanup.push(() => readDatabase.destroy());
     const admissionDatabase = createDatabase({
       connectionString: config.databaseNotificationUrl,
       maxConnections: 3,
       checkoutTimeoutMs: 5000,
     });
     cleanup.push(() => admissionDatabase.destroy());
-    const images = await configuredImageAttachments(database);
+    const images = await configuredImageAttachments(
+      database,
+      readDatabase,
+      undefined,
+      history?.layout.messageHistoryMutations?.schema,
+    );
     if (images) {
       await images.blobs.checkHealth();
       cleanup.push(() => images.blobs.close());
+      if (history) {
+        const reaper = new AttachmentReaper(images.store, () =>
+          console.error("session.attachment_cleanup_failed"),
+        );
+        cleanup.push(() => reaper.close());
+      }
     }
     const runtimeUrl = process.env.PI_CLOUD_SESSION_RUNTIME_URL ?? "http://session-runtime:3000";
     const executionUrl =
@@ -84,6 +114,7 @@ export async function startSessionApi(): Promise<void> {
     cleanup.push(() => transport.close());
     const executionTargets = new ExecutionTargetService({
       database,
+      independentTurns: !!history,
       transport,
       publish: (ids) => changes.flushEntities("execution_binding", ids),
     });
@@ -103,7 +134,7 @@ export async function startSessionApi(): Promise<void> {
       brokers: config.kafkaBrokers,
       replicas: config.kafkaReplicas,
       instanceId: randomUUID(),
-      minimumGenerations: () => catalogAuthority.minimumGenerations(),
+      minimumGenerations: () => catalogAuthority.minimumGenerations(!!history),
     });
     cleanup.push(() => catalog.close());
     await catalog.start();
@@ -111,6 +142,7 @@ export async function startSessionApi(): Promise<void> {
     cleanup.push(() => dispatcher.close());
     const skills = new SkillMarketService({
       database,
+      ...(history ? { turnContexts: readDatabase } : {}),
       ...(images ? { blobs: images.blobs } : {}),
       catalog: () => catalog.view.read().tools,
       maximumDepth: config.subagentTreePolicy.maximumDepth,
@@ -244,22 +276,28 @@ export async function startSessionApi(): Promise<void> {
       },
       workspaceFileTransfers: managementFiles,
       ...(images ? { imageAttachmentStore: images.store } : {}),
+      ...history?.layout,
     });
     cleanup.push(() => application.close());
     await application.listen(config.port, config.host);
     ready = true;
     process.stdout.write(`PiCloud Session API listening on ${config.host}:${config.port}\n`);
-    const stop = () => {
-      void close().catch(() => {
-        process.exitCode = 1;
-      });
-    };
-    process.once("SIGINT", stop);
-    process.once("SIGTERM", stop);
+    return { close };
   } catch (error) {
     await close();
     throw error;
   }
+}
+
+export async function startSessionApi(): Promise<void> {
+  const { close } = await openSessionApi();
+  const stop = () => {
+    void close().catch(() => {
+      process.exitCode = 1;
+    });
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
 }
 
 const entrypoint = process.argv[1];

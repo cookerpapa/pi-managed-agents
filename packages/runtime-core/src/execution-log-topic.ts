@@ -1,4 +1,9 @@
-import { Admin, ConfigResourceTypes } from "@platformatic/kafka";
+import {
+  Admin,
+  ConfigResourceTypes,
+  IncrementalAlterConfigOperationTypes,
+} from "@platformatic/kafka";
+import { SESSION_LOG_KAFKA_BATCH_BYTES } from "@pi-cloud/protocol";
 import { ACCEPTED_FACT_TOPIC } from "@pi-cloud/event-log";
 
 export type ExecutionLogTopicOptions = Readonly<{
@@ -8,7 +13,19 @@ export type ExecutionLogTopicOptions = Readonly<{
   partitions: number;
   replicas: number;
   manageTopic?: boolean;
+  independentSessionLog?: boolean;
 }>;
+
+function alreadyCreated(error: unknown): boolean {
+  if (error instanceof AggregateError)
+    return error.errors.length > 0 && error.errors.every(alreadyCreated);
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "apiId" in error &&
+    error.apiId === "TOPIC_ALREADY_EXISTS"
+  );
+}
 
 export class ExecutionLogTopic {
   readonly #admin: Admin;
@@ -16,6 +33,7 @@ export class ExecutionLogTopic {
   readonly #partitions: number;
   readonly #replicas: number;
   readonly #manageTopic: boolean;
+  readonly #independentSessionLog: boolean;
   #started = false;
   constructor(
     options: ExecutionLogTopicOptions,
@@ -33,6 +51,7 @@ export class ExecutionLogTopic {
     this.#topic = options.topic ?? ACCEPTED_FACT_TOPIC;
     this.#partitions = options.partitions;
     this.#replicas = options.replicas;
+    this.#independentSessionLog = options.independentSessionLog === true;
     this.#manageTopic = options.manageTopic !== false;
     this.#admin = new Admin({
       clientId: `${options.clientId}-log-policy`,
@@ -43,6 +62,9 @@ export class ExecutionLogTopic {
   async start(): Promise<void> {
     if (this.#started) throw new Error("Execution log topic can only start once");
     const configs = [
+      ...(this.#independentSessionLog
+        ? [{ name: "max.message.bytes", value: String(SESSION_LOG_KAFKA_BATCH_BYTES) }]
+        : []),
       { name: "cleanup.policy", value: "delete" },
       { name: "retention.ms", value: String(this.brokerRetentionMs) },
       { name: "retention.bytes", value: "-1" },
@@ -51,12 +73,16 @@ export class ExecutionLogTopic {
     ];
     const topics = this.#manageTopic ? await this.#admin.listTopics() : [this.#topic];
     if (this.#manageTopic && !topics.includes(this.#topic)) {
-      await this.#admin.createTopics({
-        topics: [this.#topic],
-        partitions: this.#partitions,
-        replicas: this.#replicas,
-        configs,
-      });
+      try {
+        await this.#admin.createTopics({
+          topics: [this.#topic],
+          partitions: this.#partitions,
+          replicas: this.#replicas,
+          configs,
+        });
+      } catch (error) {
+        if (!alreadyCreated(error)) throw error;
+      }
     }
     const metadata = await this.#admin.metadata({ topics: [this.#topic], forceUpdate: true });
     const topic = metadata.topics.get(this.#topic);
@@ -79,8 +105,30 @@ export class ExecutionLogTopic {
         ?.configs.map(({ name, value }) => [name, value]),
     );
     for (const config of configs) {
+      if (config.name === "max.message.bytes") continue;
       if (actual.get(config.name) !== config.value)
         throw new Error(`AcceptedFact topic ${config.name} must be ${config.value}`);
+    }
+    if (
+      this.#independentSessionLog &&
+      !(Number(actual.get("max.message.bytes")) >= SESSION_LOG_KAFKA_BATCH_BYTES)
+    ) {
+      if (!this.#manageTopic) throw new Error("Session topic max.message.bytes is too small");
+      await this.#admin.incrementalAlterConfigs({
+        resources: [
+          {
+            resourceType: ConfigResourceTypes.TOPIC,
+            resourceName: this.#topic,
+            configs: [
+              {
+                name: "max.message.bytes",
+                configOperation: IncrementalAlterConfigOperationTypes.SET,
+                value: String(SESSION_LOG_KAFKA_BATCH_BYTES),
+              },
+            ],
+          },
+        ],
+      });
     }
     this.#started = true;
   }

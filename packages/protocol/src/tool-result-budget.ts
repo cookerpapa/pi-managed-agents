@@ -1,5 +1,8 @@
 /** The full record includes native history and its bounded display event. */
 export const MAX_EXECUTION_FACT_BYTES = 900 * 1024;
+// The independent Session transport budgets the entire UTF-8 encoded native commit.
+export const MAX_SESSION_LOG_RECORD_BYTES = 4 * 1024 * 1024;
+export const SESSION_LOG_KAFKA_BATCH_BYTES = MAX_SESSION_LOG_RECORD_BYTES + 16 * 1024;
 // Pinned Pi Durable defaults, measured on the text returned to the Harness.
 // Native upgrade tests cover bytes, LF counting and the trailing-newline boundary.
 export const MAX_SUBAGENT_RESULT_BYTES = 50 * 1024;

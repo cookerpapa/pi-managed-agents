@@ -32,12 +32,13 @@ afterEach(async () => {
   state.producers.length = 0;
   state.connect = undefined;
 });
-async function fixture() {
+async function fixture(independentSessionLog = false) {
   const failed = vi.fn();
   const producer = new KafkaWorkerProducer({
     brokers: ["fixture"],
     clientId: "boot",
     topic: "log",
+    independentSessionLog,
     onFailure: failed,
   });
   owners.push(producer);
@@ -101,6 +102,31 @@ it("does not acknowledge memory enqueue before the delivery report", async () =>
   f.native.deliver(0);
   await result;
   expect(acknowledged).toBe(true);
+});
+
+it("rejects an oversized record before enqueue and still acknowledges another Session", async () => {
+  const f = await fixture();
+  await expect(f.producer.append(0, { ...record(), value: "界".repeat(350000) })).rejects.toThrow(
+    "before enqueue",
+  );
+  expect(f.native.produce).not.toHaveBeenCalled();
+  expect(f.producer.failureSignal.aborted).toBe(false);
+  const next = f.producer.append(1, record("other-session"));
+  f.native.deliver(0);
+  await expect(next).resolves.toMatchObject({ durable: true });
+});
+
+it("accepts the full four-MiB Session record budget and rejects the following byte locally", async () => {
+  const f = await fixture(true);
+  const data = "x".repeat(4 * 1024 * 1024);
+  const valid = f.producer.append(0, { ...record(), value: data });
+  f.native.deliver(0);
+  await expect(valid).resolves.toMatchObject({ durable: true });
+  await expect(f.producer.append(0, { ...record(), value: data + "x" })).rejects.toThrow(
+    "before enqueue",
+  );
+  expect(f.native.produce).toHaveBeenCalledTimes(1);
+  expect(f.producer.failureSignal.aborted).toBe(false);
 });
 
 it("definite queue rejection leaves the shared producer usable", async () => {

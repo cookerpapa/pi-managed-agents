@@ -3,7 +3,12 @@ import kafkaNative, {
   type DeliveryReport,
   type LibrdKafkaError,
 } from "@confluentinc/kafka-javascript";
-import { PublicationNotSentError } from "@pi-cloud/protocol";
+import {
+  MAX_EXECUTION_FACT_BYTES,
+  MAX_SESSION_LOG_RECORD_BYTES,
+  SESSION_LOG_KAFKA_BATCH_BYTES,
+  PublicationNotSentError,
+} from "@pi-cloud/protocol";
 import type { KafkaPublicationRecord } from "./kafka-publication-writer.ts";
 
 type Receipt = { factId: string; durable: true };
@@ -32,6 +37,7 @@ export class KafkaWorkerProducer {
       brokers: readonly string[];
       clientId: string;
       topic: string;
+      independentSessionLog?: boolean;
       onFailure?(error: unknown): void;
     },
   ) {}
@@ -71,6 +77,9 @@ export class KafkaWorkerProducer {
       acks: -1,
       dr_cb: true,
       "message.timeout.ms": 10_000,
+      ...(this.options.independentSessionLog
+        ? { "message.max.bytes": SESSION_LOG_KAFKA_BATCH_BYTES }
+        : {}),
       "queue.buffering.max.messages": 4096,
       "queue.buffering.max.kbytes": 65536,
       "linger.ms": 1,
@@ -112,6 +121,16 @@ export class KafkaWorkerProducer {
     } catch (error) {
       return Promise.reject(error);
     }
+    const bytes = Buffer.byteLength(record.value);
+    if (
+      bytes >
+      (this.options.independentSessionLog ? MAX_SESSION_LOG_RECORD_BYTES : MAX_EXECUTION_FACT_BYTES)
+    )
+      return Promise.reject(
+        new PublicationNotSentError(
+          "Session record exceeds its encoded transport budget before enqueue",
+        ),
+      );
     const id = ++this.#next;
     return new Promise<Receipt>((resolve, reject) => {
       const timer = setTimeout(

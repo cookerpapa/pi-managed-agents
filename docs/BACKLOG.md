@@ -2,6 +2,9 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Preserve selected native model retry deadlines across Worker takeover. Verify the remaining summary attempt uses the original selected history.
+- [x] Exercise the 4 MiB independent Session log transport through the shared Session API and the projection database. Verify warm and transferred SSE ownership using two Projectors.
+
 - [x] Remove the serving partition cursor and retain proof of physically collected offsets on the existing Flow retirement records. Rebuild only reassigned partitions during cooperative Kafka handoff.
 - [ ] Verify durable interrupted text and PG-only cold execution without the native handoff package on the same serving schema before the matched production cutover.
 

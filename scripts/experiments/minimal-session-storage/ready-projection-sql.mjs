@@ -95,7 +95,17 @@ async function installProjectionFunctions(
           case op->>'kind'
           ${
             independent
-              ? `when 'compact-range' then
+              ? `when 'model-retry' then
+            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,retry_task_id,retry_attempt,content,role,source_topic,source_partition,source_offset)
+              values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,(a->>6)::bigint,(a->>7)::int,
+                a->>8,'pma.model-retry',p_topic,p_partition,(frame->>'offset')::bigint)
+              on conflict(run_id,retry_task_id,retry_attempt) where retry_task_id is not null do nothing;
+            if not found and not exists(select from messages m where m.run_id=(a->>2)::uuid and m.retry_task_id=(a->>6)::bigint and m.retry_attempt=(a->>7)::int
+              and m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid and m.conversation_id=(a->>3)::bigint and m.content=a->>8
+              and m.source_topic=p_topic and m.source_partition=p_partition and m.source_offset<=(frame->>'offset')::bigint)
+              then raise exception 'Conflicting model retry deadline' using errcode='PZ002'; end if;
+            ok:=true; n:=1;
+          when 'compact-range' then
             insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_range_task_id,content,role,source_topic,source_partition,source_offset)
             values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,(a->>6)::bigint,a->>7,
               'pma.compact-range',p_topic,p_partition,(frame->>'offset')::bigint)

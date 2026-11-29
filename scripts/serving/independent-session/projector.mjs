@@ -1,3 +1,7 @@
+import {
+  projectorAddress,
+  projectorClientId,
+} from "../../../packages/runtime-core/src/projector-address.ts";
 import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
@@ -36,6 +40,7 @@ export async function startIndependentProjector() {
   const logTopic = new ExecutionLogTopic(
     {
       ...config,
+      independentSessionLog: true,
       clientId: "pma-segment-init-" + randomUUID(),
       replicas: integer("PI_CLOUD_KAFKA_REPLICAS", 3),
     },
@@ -83,14 +88,28 @@ export async function startIndependentProjector() {
       enrollmentToken: await secret("PI_CLOUD_SUPERVISOR_ENROLLMENT_TOKEN"),
     }),
   }).install(control.server);
+  const nodeHost = process.env.POD_IP ?? "127.0.0.1";
+  const advertised = new URL(
+    process.env.PI_CLOUD_PROJECTOR_ADVERTISED_URL ??
+      `http://${nodeHost.includes(":") ? `[${nodeHost}]` : nodeHost}:${integer("PORT", 3000)}`,
+  ).href;
+  const groupId = config.topic + "-projector";
   const reader = rt.reader({
     brokers: config.brokers,
-    clientId: "pma-projector-" + instanceId,
-    groupId: config.topic + "-projector",
+    clientId: projectorClientId(advertised),
+    groupId,
+    readPartitionOwners: () => logTopic.partitionOwners(groupId),
   });
-  const live = new SessionLiveView((_t, s) =>
-    reader.waitForPartition(kafkaProducerLane(s, config.partitions)),
+  const live = new SessionLiveView((_tenant, session) =>
+    reader.waitForPartition(kafkaProducerLane(session, config.partitions)),
   );
+  live.owner = async (_tenant, session) => {
+    const partition = kafkaProducerLane(session, config.partitions);
+    if (reader.ownsPartition(partition)) return;
+    const target = projectorAddress(await reader.ownerClientId(partition));
+    if (!target || target === advertised) throw Error("Session partition assignment is settling");
+    return target;
+  };
   rt.browser = {
     accept: (t, e, flow) => live.accept(t, e, flow),
     cover: (t, s, n, flow) => live.cover(t, s, n, flow),
@@ -164,6 +183,7 @@ export async function startIndependentProjector() {
     token,
   }).install(control.server);
   const writer = new KafkaWorkerProducer({
+    independentSessionLog: true,
     brokers: config.brokers,
     topic: config.topic,
     clientId: "pma-seal-" + instanceId,
@@ -211,7 +231,7 @@ export async function startIndependentProjector() {
       versioned: true,
     });
     await reader.start();
-    await reader.waitUntilInitialReplay(await reader.captureEndOffsets());
+    await reader.waitForAssignedReplay();
     scheduler = await rt.serveScheduler({
       connectionString: config.write,
       host: process.env.HOST ?? "127.0.0.1",

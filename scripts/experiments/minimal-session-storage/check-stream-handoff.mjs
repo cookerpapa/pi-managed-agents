@@ -107,11 +107,14 @@ export async function checkStreamHandoff({
       } = await pool.query(
         `select
         exists(select from pma_segments.messages m where m.run_id=t.id and m.entry_id is not null and m.content like '%PMA_DONE handoff_text%') as stable,
-        position('PMA_DONE handoff_text' in coalesce(t.native_work_handoff->>'nativeText',''))>0 as legacyLiveCopy
+        (select count(*)::int from pma_segments.messages frozen join pma_segments.messages seal
+        on seal.run_id=frozen.run_id and seal.sealed_writer_id is not null and seal.source_offset=frozen.source_offset
+        where frozen.run_id=t.id and frozen.role='pma.interrupted-text' and frozen.content::jsonb#>>'{blocks,0,text}' like '%PMA_DONE handoff_text%') as interrupted
         from pma_segments.turns t where t.id=$1`,
         [turn],
       );
       beforeTakeover = r;
+      assert.equal(r.interrupted, 1);
     }
     await startWorker(1);
     await until(

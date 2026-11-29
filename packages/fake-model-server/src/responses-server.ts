@@ -71,7 +71,7 @@ export function parseBenchmarkPlan(value: unknown): BenchmarkPlan {
     firstByteMs: 60000,
     chunkMs: 1000,
     chunkBytes: 65536,
-    outputBytes: 262144,
+    outputBytes: 4 * 1024 * 1024,
     rounds: 32,
     toolDelayMs: 10000,
     toolResultBytes: 32768,

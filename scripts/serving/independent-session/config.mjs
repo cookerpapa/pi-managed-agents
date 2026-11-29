@@ -2,6 +2,7 @@
 // and the segmented history use distinct search paths on that database.
 import { readFile } from "node:fs/promises";
 import pg from "pg";
+export const installationVersion = 14;
 export const schema = "pma_segments",
   readSchema = "pma_session_reads";
 export function required(name) {
@@ -42,7 +43,11 @@ export async function openStore(config) {
     const {
       rows: [v],
     } = await pool.query("select version,topic,partitions from pma_segments.installation");
-    if (v?.version !== 12 || v.topic !== config.topic || v.partitions !== config.partitions)
+    if (
+      v?.version !== installationVersion ||
+      v.topic !== config.topic ||
+      v.partitions !== config.partitions
+    )
       throw Error("Segmented installation does not match the transport");
     return pool;
   } catch (e) {

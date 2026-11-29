@@ -25,7 +25,9 @@ begin
       removed_through=greatest(removed_through,removed.last_offset)
       where tenant_id=removed.tenant_id and old_flow_id=removed.pi_session_id
         and (removed_topic is null or (removed_topic,removed_partition)=(removed.source_topic,removed.source_partition));
-    if not found then raise exception 'Cannot collect source outside its retired Flow'; end if;
+    -- A deletion with no prior retirement is not proof that a Flow was reclaimed.
+    if not found and exists(select from session_history_edits where tenant_id=removed.tenant_id and old_flow_id=removed.pi_session_id)
+      then raise exception 'Retired Flow changed Kafka partition'; end if;
   end loop;
   return null;
 end $$;

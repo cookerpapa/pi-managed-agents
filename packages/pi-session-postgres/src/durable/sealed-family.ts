@@ -295,6 +295,76 @@ function withCompactSources(
     }),
   };
 }
+type RetryFact = { attempt: number; until: number };
+function modelRetryFacts(
+  state: SealedNativeState,
+  restore?: ReadonlyMap<number, RetryFact>,
+): SealedNativeState {
+  return {
+    ...state,
+    records: state.records.map((row) => {
+      const w = row.write;
+      if (
+        w.type !== "task" ||
+        !["pi.generation", "pi.compaction"].includes(w.value.kind) ||
+        w.value.state.status !== "running"
+      )
+        return row;
+      const cp = w.value.state.checkpoint as Record<string, JsonValue>;
+      if (cp?.phase !== "retry") return row;
+      const { attempt, until, ...rest } = cp;
+      const selected = restore?.get(w.value.id);
+      if (restore && !selected) throw Error("Missing model retry decision before writer seal");
+      return {
+        ...row,
+        write: {
+          ...w,
+          value: {
+            ...w.value,
+            state: { ...w.value.state, checkpoint: selected ? { ...rest, ...selected } : rest },
+          },
+        },
+      };
+    }),
+  };
+}
+
+async function restoreModelRetries(db: Kysely<Database>, h: Handoff) {
+  if (!h.scope.leaseSessionId) return;
+  const ids = h.state.records.flatMap(({ write: w }) =>
+    w.type === "task" &&
+    ["pi.generation", "pi.compaction"].includes(w.value.kind) &&
+    w.value.state.status === "running" &&
+    (w.value.state.checkpoint as Record<string, JsonValue>)?.phase === "retry"
+      ? [w.value.id]
+      : [],
+  );
+  if (!ids.length) return;
+  const { rows } = await sql<{
+    task: string;
+    attempt: number;
+    deadline: string;
+  }>`select distinct on(m.retry_task_id)
+    m.retry_task_id::text as task,m.retry_attempt as attempt,m.content as deadline from messages m
+    where m.tenant_id=${h.scope.tenantId}::uuid and m.pi_session_id=${h.scope.piSessionId}::uuid and m.run_id=${h.scope.runId}::uuid
+      and m.retry_task_id=any(${ids}::bigint[]) and m.source_topic=${h.topic} and m.source_partition=${h.partition}
+      and m.source_offset<${h.offset}::bigint and m.commit_seq<=${h.state.seq}::bigint order by m.retry_task_id,m.retry_attempt desc`.execute(
+    db,
+  );
+  const found = new Map<number, RetryFact>();
+  for (const r of rows) {
+    const until = Number(r.deadline);
+    if (
+      !Number.isSafeInteger(until) ||
+      until < 0 ||
+      !Number.isSafeInteger(r.attempt) ||
+      r.attempt < 1
+    )
+      throw Error("Invalid stored model retry decision");
+    found.set(Number(r.task), { attempt: r.attempt, until });
+  }
+  h.state = modelRetryFacts(h.state, found);
+}
 async function restoreCompactSources(db: Kysely<Database>, h: Handoff) {
   if (!h.scope.leaseSessionId) return;
   const receipts = manualReceipts(h.state, h.scope.runId);
@@ -430,6 +500,7 @@ export async function resumeFamilyCheckpoint(
   if (h.partition !== position.partition || BigInt(h.offset) >= position.offset)
     throw Error("Invalid predecessor seal position");
   await restoreCompactSources(db, h);
+  await restoreModelRetries(db, h);
   return AcceptedFamilyCheckpoint.resume(
     scope.writerId,
     h.state,
@@ -456,7 +527,9 @@ export async function saveSealedFamily(
     offset: String(position.offset),
     sealId,
     nativeText: JSON.stringify(
-      scope.leaseSessionId ? withCompactSources(state, manualReceipts(state, scope.runId)) : state,
+      scope.leaseSessionId
+        ? modelRetryFacts(withCompactSources(state, manualReceipts(state, scope.runId)))
+        : state,
     ),
   };
   const result = await sql<{
@@ -667,6 +740,7 @@ export async function readSealedFamily(
       if (!row) throw Error("No matching sealed native handoff for the claimed Run");
       const h = decodePredecessor(row.handoff, scope, topic);
       await restoreCompactSources(tx, h);
+      await restoreModelRetries(tx, h);
       const { ranges, pinned, archives, deferred, lanes } = sealedHistorySelection(
         h.state,
         delegatedRuns,

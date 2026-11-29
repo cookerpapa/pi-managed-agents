@@ -16,6 +16,7 @@ import { httpMcpFixture } from "../packages/control-plane/test/mcp/http-fixture.
 import { McpConnectionService } from "../packages/control-plane/src/mcp/connection-service.ts";
 import { McpCredentialVault } from "../packages/control-plane/src/mcp/credential-vault.ts";
 import { ModelMeteringService } from "@pi-cloud/accounting";
+import { SESSION_LOG_KAFKA_BATCH_BYTES } from "@pi-cloud/protocol";
 import { createDatabase } from "@pi-cloud/database";
 import { createPrivateTenant } from "../packages/control-plane/src/tenant-administration.ts";
 import { PiCloudApi } from "../packages/web-ui/src/api.ts";
@@ -205,6 +206,10 @@ try {
       modelId: process.env.PI_CLOUD_CHECK_MODEL ?? "gpt-6.1-sol",
     },
   });
+  const operator = await createPrivateTenant(db, {
+    slug: "operator-" + suffix,
+    ownerDisplayName: "Staging operator",
+  });
   if (priorImage) {
     const { registerTestWorker } =
       await import("../packages/control-plane/test/fixtures/registered-worker.ts");
@@ -266,7 +271,7 @@ try {
         ).rows[0].retired,
         null,
       );
-      assert.equal((await c.query("select version from installation")).rows[0].version, 12);
+      assert.equal((await c.query("select version from installation")).rows[0].version, 14);
       assert.deepEqual(
         (
           await c.query(
@@ -310,6 +315,7 @@ try {
         replicationFactor: 3,
         configEntries: [
           { name: "min.insync.replicas", value: "2" },
+          { name: "max.message.bytes", value: String(SESSION_LOG_KAFKA_BATCH_BYTES) },
           { name: "retention.ms", value: "604800000" },
           { name: "message.timestamp.type", value: "LogAppendTime" },
           { name: "retention.bytes", value: "-1" },
@@ -436,6 +442,16 @@ try {
     {
       ...mgEnv,
       PORT: apiPort,
+      PI_CLOUD_PLATFORM_MODEL_SOURCE_TENANT_ID: identity.tenantId,
+      PI_CLOUD_PLATFORM_OPERATOR_TENANT_ID: operator.tenantId,
+      PI_CLOUD_CUBE_EGRESS_CONFIG_TOKEN_FILE: "/run/pma/management",
+      PI_CLOUD_WORKSPACE_SERVICE_TOKEN_FILE: "/run/pma/management",
+      PI_CLOUD_WORKSPACE_TERMINAL_TOKEN_FILE: "/run/pma/management",
+      PI_CLOUD_ALLOW_INSECURE_INTERNAL_HTTP: "true",
+      PI_CLOUD_IMAGE_REVISION: tag,
+      PI_CLOUD_PREVIEW_ORIGIN_BASE_URL: url(apiPort),
+      PI_CLOUD_PREVIEW_PORT: await port(),
+      PI_CLOUD_SANDBOX_CONTROL_URLS: runtimeUrl,
       PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
       PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
     },
@@ -835,6 +851,112 @@ try {
         await until("command executor restarted", () => health(executorPort), 30000);
       },
     });
+  } else if (load && process.argv.includes("--large-answer")) {
+    await startWorker(0);
+    const sizes = [1024 * 1024, 4 * 1024 * 1024 - 16 * 1024];
+    for (const size of sizes) {
+      const prompt = fake.prompt("large_" + size, {
+        outputBytes: size,
+        chunkBytes: 32768,
+        chunkMs: 2,
+      });
+      await api.acceptTurn(session, prompt, "turn:" + randomUUID());
+      const saved = await until(
+        "complete large assistant response and writer seal",
+        async () =>
+          (
+            await pool.query(
+              `select m.source_offset as answer, endrow.source_offset as seal,
+          octet_length(m.content::json#>>'{model,0,content,0,text}')::int as bytes,md5(m.content::json#>>'{model,0,content,0,text}') as body_hash from pma_segments.messages m
+          join pma_segments.messages endrow on endrow.run_id=m.run_id and endrow.sealed_writer_id is not null
+          join pma_segments.turns t on t.id=m.run_id and t.state='completed'
+          where t.session_id=$1 and m.role='assistant' and octet_length(m.content)>=$2
+          and octet_length(m.content::json#>>'{model,0,content,0,text}')=$2`,
+              [session, size],
+            )
+          ).rows[0],
+        90000,
+      );
+      const prefix = "PMA_DONE large_" + size + "\n";
+      assert.equal(
+        saved.body_hash,
+        createHash("md5")
+          .update(prefix + "x".repeat(size - prefix.length))
+          .digest("hex"),
+      );
+      assert(BigInt(saved.answer) < BigInt(saved.seal));
+      console.log(JSON.stringify({ event: "session.large_answer", ...saved }));
+    }
+  } else if (load && process.argv.includes("--stream-owners")) {
+    await startWorker(0);
+    const windows = new Map();
+    windows.set(kafkaProducerLane(session, partitions), session);
+    for (let i = 0; windows.size < partitions && i < 100; i++) {
+      const { sessionId: id } = await api.createSession(
+        project.projectId,
+        project.workspaceId,
+        "Assignment check",
+        "elastic",
+      );
+      windows.set(kafkaProducerLane(id, partitions), id);
+    }
+    assert.equal(windows.size, partitions);
+    for (const [p, id] of windows)
+      await api.acceptTurn(id, fake.prompt("owner_" + p), "turn:" + randomUUID());
+    await until(
+      "sealed history on each source partition",
+      async () =>
+        (
+          await pool.query(
+            "select count(distinct source_partition)::int as n from pma_segments.messages where sealed_writer_id is not null",
+          )
+        ).rows[0].n === partitions,
+    );
+    const http = await port();
+    launchProjector("projector-peer", http, await port());
+    await until("new Projector caught up its assigned partitions", () => health(http), 45000);
+    let redirected = 0;
+    for (const [p, id] of windows) {
+      const route = "/internal/v1/session-events/" + identity.tenantId + "/" + id;
+      const fetchOwner = async (origin) => {
+        const res = await fetch(origin + route, {
+          headers,
+          redirect: "manual",
+          signal: AbortSignal.timeout(10000),
+        });
+        const target = res.headers.get("location");
+        await res.body?.cancel();
+        return { status: res.status, target };
+      };
+      const [a, b] = await until(
+        "cooperative assignment advertised for partition " + p,
+        async () => {
+          const a = await fetchOwner(runtimeUrl),
+            b = await fetchOwner(url(http));
+          return a.status !== 503 && b.status !== 503 && [a, b];
+        },
+        25000,
+      );
+      assert.deepEqual([a.status, b.status].sort(), [200, 307]);
+      const peer = a.status === 307 ? url(http) : runtimeUrl;
+      assert.equal((a.status === 307 ? a : b).target, peer + route);
+      if (a.status === 307) redirected++;
+      const stop = AbortSignal.timeout(10000),
+        done = new AbortController();
+      await api.streamSession({
+        sessionId: id,
+        signal: AbortSignal.any([stop, done.signal]),
+        onStatus() {},
+        onEvent() {},
+        onSnapshot(snapshot) {
+          assert(JSON.stringify(snapshot).includes("PMA_DONE owner_" + p));
+          done.abort();
+        },
+      });
+      assert(done.signal.aborted);
+    }
+    assert(redirected > 0 && redirected < partitions);
+    console.log(JSON.stringify({ event: "session.stream.owners", partitions, redirected }));
   } else if (load && process.argv.includes("--stream-replay")) {
     assert(!mixed && !profileClaims);
     await checkStreamReplay({
@@ -1510,6 +1632,17 @@ try {
           `fetch('/v1/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(${JSON.stringify({ username, password: pass })})}).then(r=>r.status)`,
         );
         assert(logged < 300, "Browser login failed");
+        const bootstrapRequests = [];
+        page.onNetworkEvent((method, m) => {
+          if (method === "Network.responseReceived") {
+            const path = new URL(m.response.url).pathname;
+            if (path.startsWith("/v1/"))
+              bootstrapRequests.push([
+                path.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gi, ":id"),
+                m.response.status,
+              ]);
+          }
+        });
         const link = web + "/?session=" + session;
         await page.navigate(link);
         const heading =
@@ -1523,7 +1656,20 @@ try {
               JSON.stringify(title) +
               ")?.click()",
           );
-          await page.waitFor(heading, 15000);
+          try {
+            await page.waitFor(heading, 15000);
+          } catch (error) {
+            console.error(
+              JSON.stringify({
+                event: "browser.session_open_failed",
+                bootstrapRequests,
+                screen: await page.evaluate(
+                  "({path:location.pathname,headings:[...document.querySelectorAll('h1,h2')].map(e=>e.textContent?.slice(0,70)),alerts:[...document.querySelectorAll('[role=alert]')].map(e=>e.textContent?.slice(0,100))})",
+                ),
+              }),
+            );
+            throw error;
+          }
         }
         const posts = [];
         page.onNetworkEvent((method, m) => {

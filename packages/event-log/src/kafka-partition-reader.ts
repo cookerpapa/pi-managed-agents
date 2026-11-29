@@ -1,3 +1,4 @@
+import { SESSION_LOG_KAFKA_BATCH_BYTES } from "@pi-cloud/protocol";
 import kafkaNative from "@confluentinc/kafka-javascript";
 import { PartitionPrefetch, type PrefetchLimits } from "./partition-prefetch.ts";
 import type {
@@ -11,6 +12,7 @@ import type {
 type Assignment = { topic: string; partition: number; offset?: number };
 export type PartitionReaderOptions = {
   cooperative?: boolean;
+  independentSessionLog?: boolean;
   prefetch?: PrefetchLimits;
   batchRead?: boolean;
   readyPrefixes?: boolean;
@@ -109,7 +111,12 @@ export class KafkaPartitionReader {
       "queued.min.messages": 1,
       "fetch.queue.backoff.ms": 5,
       "fetch.wait.max.ms": 25,
-      "fetch.max.bytes": 1024 * 1024,
+      "fetch.max.bytes": options.independentSessionLog
+        ? SESSION_LOG_KAFKA_BATCH_BYTES + 4096
+        : 1024 * 1024,
+      ...(options.independentSessionLog
+        ? { "fetch.message.max.bytes": SESSION_LOG_KAFKA_BATCH_BYTES }
+        : {}),
       offset_commit_cb: true,
       rebalance_cb: (error: LibrdKafkaError, assignments: Assignment[]) => {
         const assigning =

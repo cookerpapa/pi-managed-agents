@@ -47,7 +47,7 @@ import { RunObservations } from "./run-observations.ts";
 
 type ProjectionDecision = { projected: ExecutionProjectionResult | undefined; applicable: boolean };
 
-const PREFIX = "pi-cloud-projector@";
+import { projectorClientId, projectorAddress } from "./projector-address.ts";
 export class SessionProjector {
   readonly eventStore: SessionLiveView;
   readonly eventHub;
@@ -200,8 +200,7 @@ export class SessionProjector {
       topic,
       groupId,
       readPartitionOwners: () => this.#topic.partitionOwners(groupId),
-      clientId:
-        PREFIX + Buffer.from(new URL(options.advertisedBaseUrl).toString()).toString("base64url"),
+      clientId: projectorClientId(options.advertisedBaseUrl),
       groupRecovery: true,
       orderedEffects: true,
       batchRead: true,
@@ -486,10 +485,8 @@ export class SessionProjector {
       throw new Error("Invalid Projector partition");
     if (this.#consumer.ownsPartition(p)) return undefined;
     const client = await this.#consumer.ownerClientId(p);
-    if (!client?.startsWith(PREFIX)) throw new Error("Session Projector owner unavailable");
-    const owner = new URL(
-      Buffer.from(client.slice(PREFIX.length), "base64url").toString(),
-    ).toString();
+    const owner = projectorAddress(client);
+    if (!owner) throw new Error("Session Projector owner unavailable");
     if (owner === new URL(this.options.advertisedBaseUrl).toString())
       throw new Error("Session Projector assignment is settling");
     return owner;
@@ -564,10 +561,8 @@ export class SessionProjector {
         const owners = await this.#consumer.partitionOwners();
         const reports = new Map<string, number[]>();
         for (const [p, client] of owners) {
-          if (!client.startsWith(PREFIX) || p < 0 || p >= this.#partitions) continue;
-          const owner = new URL(
-            Buffer.from(client.slice(PREFIX.length), "base64url").toString(),
-          ).toString();
+          const owner = projectorAddress(client);
+          if (!owner || p < 0 || p >= this.#partitions) continue;
           const partitions = reports.get(owner) ?? [];
           partitions.push(p);
           reports.set(owner, partitions);

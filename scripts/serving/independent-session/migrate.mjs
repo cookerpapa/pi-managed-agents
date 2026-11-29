@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 const executionScopes = () => readFile(new URL("./execution-scopes.sql", import.meta.url), "utf8");
 const turnReferences = () => readFile(new URL("./turn-references.sql", import.meta.url), "utf8");
 import { createDatabase, runMigrations } from "@pi-cloud/database";
-import { installation, schema, readSchema } from "./config.mjs";
+import { installation, installationVersion, schema, readSchema } from "./config.mjs";
 import { installSessionTables } from "../../experiments/minimal-session-storage/segment-schema.mjs";
 import {
   activePartitionIndex,
@@ -46,7 +46,9 @@ export async function migrate(config) {
         rows: [row],
       } = await c.query("select * from pma_segments.installation");
       if (
-        ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(row?.version) ||
+        !Number.isInteger(row?.version) ||
+        row.version < 1 ||
+        row.version > installationVersion ||
         row.topic !== config.topic ||
         row.partitions !== config.partitions
       )
@@ -240,7 +242,7 @@ export async function migrate(config) {
         await c.query("update installation set version=11");
         await c.query("commit");
       }
-      if (row.version < 12) {
+      if (row.version < installationVersion) {
         await c.query("begin");
         await c.query("set local synchronous_commit=on");
         await c.query(
@@ -255,8 +257,16 @@ export async function migrate(config) {
           throw Error("Drain writers before removing the serving projection cursor");
         await installCatalogHistory(c);
         await installForkMaintenance(c);
+        if (
+          (
+            await c.query(
+              "select 1 from turns where started_at is not null and state in ('queued','running','cancel_requested') limit 1",
+            )
+          ).rowCount
+        )
+          throw Error("Settle existing writers before switching the live text format");
         await installRetainedProjection(c);
-        await c.query("update installation set version=12");
+        await c.query("update installation set version=$1", [installationVersion]);
         await c.query("commit");
       }
       // Both role revisions can read with either index. Install the replacement
@@ -314,9 +324,10 @@ export async function migrate(config) {
       );
       await c.query(await turnReferences());
       await c.query(await executionScopes());
-      await c.query("insert into installation(version,topic,partitions) values(12,$1,$2)", [
+      await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,
+        installationVersion,
       ]);
     });
   } catch (e) {

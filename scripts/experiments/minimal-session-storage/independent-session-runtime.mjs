@@ -1,3 +1,4 @@
+import { WriterText, readWriterText } from "./writer-text.mjs";
 import { serveSegmentDelegations } from "./segment-delegation-service.mjs";
 // Compose the segmented candidate with the ordinary native projection and the
 // existing named return dispatcher. Kafka still orders every writer boundary.
@@ -112,7 +113,8 @@ export class IndependentSessionRuntime {
     }
     return starts;
   }
-  reader({ brokers, clientId, groupId, onError }) {
+  reader({ brokers, clientId, groupId, onError, readPartitionOwners }) {
+    this.brokers = brokers;
     const failed = (error, current) => {
       if (current() && recoveryConnectionError(error)) this.consumer.reloadRecoveryState();
       onError?.(error);
@@ -123,8 +125,10 @@ export class IndependentSessionRuntime {
       topic: this.topic,
       clientId,
       groupId,
+      readPartitionOwners,
       groupRecovery: true,
       cooperative: true,
+      independentSessionLog: true,
       orderedEffects: true,
       batchRead: true,
       effectPrefixLimit: this.projection.view.width,
@@ -345,6 +349,7 @@ export class IndependentSessionRuntime {
       writer: s.writerId,
       epoch: s.fencingToken,
       displayThrough: Number(r.sealed_display),
+      text: new WriterText(),
       run: s.runId,
     };
     this.#owners.set(key, owner);
@@ -434,6 +439,20 @@ export class IndependentSessionRuntime {
     }
     const local = historyScope(s, owner.flow_id);
     if (boundary) {
+      const fragments = await owner.text.freeze((first, last, accept) =>
+        readWriterText(
+          this.brokers,
+          topic,
+          partition,
+          s,
+          first,
+          last,
+          current,
+          decodeWorkspaceFact,
+          accept,
+        ),
+      );
+      if (!current()) return false;
       let terminalEvent;
       const changed = await this.leases.projectBoundary(
         record,
@@ -460,6 +479,22 @@ export class IndependentSessionRuntime {
               fact.nativeSequence,
             );
             await this.projection.nativeStore.settle(tx, { ...fact, scope: local }, record, state);
+          }
+          if (
+            fragments.length &&
+            (fact.kind === "execution_seal" || state === "cancelled" || state === "failed")
+          ) {
+            const interrupted = {
+              sealId: fact.factId,
+              writerId: s.writerId,
+              reason: fact.kind === "execution_seal" ? "worker_lost" : state,
+              blocks: fragments,
+            };
+            await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,display_through)
+              values(${s.tenantId}::uuid,${r.flow_id}::uuid,${s.runId}::uuid,'pma.interrupted-text',
+                ${JSON.stringify(interrupted)},${topic},${partition},${String(offset)}::bigint,${owner.displayThrough}::bigint)`.execute(
+              tx,
+            );
           }
           if (this.browser && fact.kind === "work_finished")
             terminalEvent = await this.browser.terminal(
@@ -515,6 +550,7 @@ export class IndependentSessionRuntime {
       ));
     if (!current()) return false;
     if (result.admitted || (!prepared && covered)) {
+      owner.text.accept(mapped, offset);
       owner.witness.observe(mapped, false);
       for (const d of mapped.display) {
         owner.displayThrough = Math.max(

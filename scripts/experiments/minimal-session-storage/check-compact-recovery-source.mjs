@@ -30,6 +30,8 @@ import { encodeWorkspaceFact, writerStarted } from "./workspace-operations.mjs";
 import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
 
+const duringBackoff = process.argv.includes("--during-backoff");
+let deadline;
 const beforeSelection = process.argv.includes("--before-selection");
 const releaseRead = Promise.withResolvers();
 const pgFixture = await testPostgres({});
@@ -132,7 +134,7 @@ try {
     models,
     remoteTools: [],
     settings: {
-      retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
+      retry: { enabled: true, maxRetries: 1, baseDelayMs: duringBackoff ? 6000 : 1 },
       compaction: { enabled: false, reserveTokens: 1024, keepRecentTokens: 64 },
     },
   };
@@ -145,7 +147,12 @@ try {
     instructions = "只保留验收标准 “quote”\nPreserve marker " + marker;
   let summarySawInstructions = false,
     originalSummaryPrompt;
-  mock.setResponses([fauxAssistantMessage(lateMarker + " new information".repeat(180))]);
+  mock.setResponses([
+    ...(duringBackoff
+      ? [fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" })]
+      : []),
+    fauxAssistantMessage(lateMarker + " new information".repeat(180)),
+  ]);
   const binding = {
     runId: job.id,
     conversationId: 1,
@@ -168,10 +175,11 @@ try {
         );
       if (nativeTask.purpose === "context_maintenance")
         originalSummaryPrompt = request.input.messages.map((m) => m.content);
-      await awaitWithContext(
-        nativeTask.purpose === "context_maintenance" ? waiting.promise : releaseAnswer.promise,
-        withAbortSignal(request.options.signal, ctx),
-      );
+      if (!duringBackoff || nativeTask.purpose !== "context_maintenance")
+        await awaitWithContext(
+          nativeTask.purpose === "context_maintenance" ? waiting.promise : releaseAnswer.promise,
+          withAbortSignal(request.options.signal, ctx),
+        );
       return { model, options: request.options, release() {} };
     },
   });
@@ -220,9 +228,19 @@ try {
     while (!entered.has("context_maintenance")) await delay(20, undefined, { signal: stop });
     assert(summarySawInstructions);
   }
-  const selectedTask = await harness.harness.getTask(receipt.taskId, ctx);
+  let selectedTask = await harness.harness.getTask(receipt.taskId, ctx);
+  if (duringBackoff) {
+    while (selectedTask.state.checkpoint.phase !== "retry") {
+      await delay(20, undefined, { signal: stop });
+      selectedTask = await harness.harness.getTask(receipt.taskId, ctx);
+    }
+    deadline = selectedTask.state.checkpoint.until;
+  }
   let { firstKept, tail } = selectedTask.state.checkpoint;
-  assert.equal(selectedTask.state.checkpoint.phase, beforeSelection ? "select" : "summarize");
+  assert.equal(
+    selectedTask.state.checkpoint.phase,
+    beforeSelection ? "select" : duringBackoff ? "retry" : "summarize",
+  );
   releaseAnswer.resolve();
   assert.equal((await chat.wait(withAbortSignal(stop, ctx))).status, "done");
   const late = (
@@ -291,7 +309,10 @@ try {
   const saved = JSON.parse(sealed.state).records.find(
     ({ write: w }) => w.type === "task" && w.value.id === receipt.taskId,
   ).write.value;
-  assert.equal(saved.state.checkpoint.phase, beforeSelection ? "select" : "summarize");
+  assert.equal(
+    saved.state.checkpoint.phase,
+    beforeSelection ? "select" : duringBackoff ? "retry" : "summarize",
+  );
   assert(
     !Object.hasOwn(saved.state.checkpoint, "tail") &&
       !Object.hasOwn(saved.state.checkpoint, "firstKept"),
@@ -333,12 +354,39 @@ try {
       fault.release(true);
     }
   }
+  if (duringBackoff) {
+    const {
+      rows: [r],
+    } = await pool.query(
+      "select content,retry_attempt from messages where run_id=$1 and retry_task_id=$2",
+      [job.id, receipt.taskId],
+    );
+    assert.equal(Number(r.content), deadline);
+    assert.equal(r.retry_attempt, 1);
+    const {
+      rows: [t],
+    } = await pool.query(
+      "select native_work_handoff->>'nativeText' as body from turns where id=$1",
+      [job.id],
+    );
+    const stored = JSON.parse(t.body).records.find(
+      (r) => r.write.type === "task" && r.write.value.id === receipt.taskId,
+    ).write.value.state.checkpoint;
+    assert(!Object.hasOwn(stored, "until") && !Object.hasOwn(stored, "attempt"));
+  }
   const restored = await startStorage(replacement);
   harness = await DurableAgentSession.open(restored.opened.storage, options);
   const generation = Promise.withResolvers();
   const resumedTasks = [];
   mock.setResponses([
-    fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" }),
+    ...(duringBackoff
+      ? []
+      : [
+          fauxAssistantMessage("", {
+            stopReason: "error",
+            errorMessage: "503 Service Unavailable",
+          }),
+        ]),
     fauxAssistantMessage("summary kept the acceptance criterion"),
     fauxAssistantMessage("continued chat"),
   ]);
@@ -355,6 +403,8 @@ try {
               originalSummaryPrompt,
             );
           assert(!JSON.stringify(request.input).includes(lateMarker));
+          if (duringBackoff)
+            assert(Date.now() >= deadline, "Replacement retried before the original deadline");
           resumedTasks.push(task.taskId);
         } else {
           assert(
@@ -381,7 +431,10 @@ try {
   await harness.harness.waitForTask(receipt.taskId, withAbortSignal(stop, ctx));
   generation.resolve();
   await resumed.waitForIdle(withAbortSignal(stop, ctx));
-  assert.deepEqual(resumedTasks, [receipt.taskId, receipt.taskId]);
+  assert.deepEqual(
+    resumedTasks,
+    duringBackoff ? [receipt.taskId] : [receipt.taskId, receipt.taskId],
+  );
   const final = await manualCompactionState(harness.harness, 1, requestId);
   assert.equal(final.state, "applied");
   const finalRange = (await selectionRows()).rows;
@@ -477,6 +530,7 @@ try {
       rangeRows: finalRange.length,
       selectedBy: beforeSelection ? "B" : "A",
       summaryAttemptsOnReplacement: resumedTasks.length,
+      originalBackoff: duringBackoff,
       firstKept,
       tail,
       lateEntry: late.id,

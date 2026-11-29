@@ -37,6 +37,7 @@ export type ControlPlaneApplicationOptions = Omit<
   ControlPlaneStoreOptions,
   "tenantId" | "defaultModelProfileId"
 > & {
+  messageHistoryMutations?: import("./conversation-tree-service.ts").MessageHistoryMutations;
   mountSessionInputs?: (app: import("fastify").FastifyInstance) => void;
   delegatedRunHistory?: boolean;
   mcp?: import("./mcp/connection-service.ts").McpConnectionService;

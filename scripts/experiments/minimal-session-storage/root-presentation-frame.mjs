@@ -24,6 +24,34 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
     submissions = {};
   let doc, latest;
   for (const [ordinal, w] of f.commit.writes.entries()) {
+    if (
+      commandHistory &&
+      w.type === "task" &&
+      ["pi.generation", "pi.compaction"].includes(w.value.kind) &&
+      w.value.state.status === "running" &&
+      w.value.state.checkpoint?.phase === "retry"
+    ) {
+      const { attempt, until } = w.value.state.checkpoint;
+      assert(
+        Number.isSafeInteger(attempt) && attempt > 0 && Number.isSafeInteger(until) && until >= 0,
+        "Invalid Pi model retry",
+      );
+      frame.ops.push({
+        kind: "model-retry",
+        args: [
+          f.scope.tenantId,
+          f.scope.piSessionId,
+          f.scope.runId,
+          w.value.conversationId,
+          f.commit.seq,
+          ordinal,
+          w.value.id,
+          attempt,
+          until,
+        ],
+        count: 1,
+      });
+    }
     if (w.type === "document.create" && w.record.kind === "pi-cloud.compact-request") {
       const receipt = w.content.value;
       assert(receipt.runId === f.scope.runId && receipt.requestId === w.record.key);
