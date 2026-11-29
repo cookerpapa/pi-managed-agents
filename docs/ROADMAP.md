@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-The next #52 change defines the version selected for each model request, including the platform-managed delegation and mail tools. Wire versioned command dispatch and cold reads from accepted history into the same candidate that retires bundled delegation definitions, ordinary-message Turn updates and the separate native_work_handoff path. Verify recovery and executor behavior before comparing partition guards or throughput. The [cutover plan](reports/independent-session-cutover-plan-20261128.zh.md) lists the serving entry points and acceptance order.
+The next #52 change defines the version selected for each model request, including the platform-managed delegation and mail tools. Wire versioned command dispatch and cold reads from accepted history into the same candidate that retires bundled delegation definitions, ordinary-message Turn updates and the separate native_work_handoff path. Remove the independent PG partition cursor and verify retained-source recovery before implementing in-memory stream reconstruction and seal-time interruption. Verify executor behavior and throughput on the same installation. The [cutover plan](reports/independent-session-cutover-plan-20261128.zh.md) lists the serving entry points and acceptance order.
 
 The [independent Session integration record](reports/independent-session-reconciliation-20261128.md) tracks the November storage decisions against the serving roles and fixed mixed trace.
 
