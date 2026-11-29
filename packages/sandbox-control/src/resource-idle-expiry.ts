@@ -1,6 +1,10 @@
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { Database } from "@pi-cloud/database";
-import { SESSION_ACTIVITY_FRESH_MS, type PhysicalResourceUse } from "@pi-cloud/protocol";
+import {
+  TOOL_RETENTION_REUSE_MAX_MS,
+  SESSION_ACTIVITY_FRESH_MS,
+  type PhysicalResourceUse,
+} from "@pi-cloud/protocol";
 
 /** Deadline is resource policy, not an observation of physical existence. */
 export async function recordResourceUse(
@@ -106,16 +110,18 @@ export async function confirmElasticToolUse(
           and r.idle_expires_at is not null and r.creation_spec->>'retentionWindowMs' is not null
         order by r.workspace_runtime_id for update of r
       ), observed as materialized (select clock_timestamp() as at from (select count(*) from locked) barrier),
-      deadlines as materialized (
-        select l.*,o.at,case when l.idle_expires_at>=o.at+l.retention then l.idle_expires_at
-          else date_trunc('minute',o.at)+interval '1 minute'+l.retention end as expires
-        from locked l cross join observed o
+      windows as materialized (
+        select l.*, least(l.retention / 3, ${TOOL_RETENTION_REUSE_MAX_MS} * interval '1 millisecond') as slack from locked l
+      ), deadlines as materialized (
+        select l.*,o.at,case when l.idle_expires_at>=o.at+l.retention-l.slack then l.idle_expires_at
+          else o.at+l.retention end as expires
+        from windows l cross join observed o
       ), renewed as (
         update workspace_runtimes r set idle_expires_at=d.expires from deadlines d where r.workspace_runtime_id=d.workspace_runtime_id
           and d.expires>d.idle_expires_at returning r.workspace_runtime_id
       )
       select tenant_id as "tenantId", workspace_runtime_id as id,
-        least(60000,greatest(0,floor(extract(epoch from (expires-retention-at))*1000)))::int as "reuseMs"
+        least(floor(extract(epoch from slack)*1000),greatest(0,floor(extract(epoch from (expires-retention+slack-at))*1000)))::int as "reuseMs"
       from deadlines where expires=idle_expires_at or workspace_runtime_id in(select workspace_runtime_id from renewed)`.execute(
       tx,
     );

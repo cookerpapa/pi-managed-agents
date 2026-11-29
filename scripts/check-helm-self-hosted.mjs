@@ -123,6 +123,22 @@ try {
   assert.equal(worker.spec.template.spec.hostNetwork, false);
   const gateway = find("StatefulSet", "cli-proxy-api").spec.template.spec.containers[0];
   const providerEnv = Object.fromEntries(gateway.env.map((e) => [e.name, e.value]));
+  assert.equal(
+    providerEnv.PI_CLOUD_MODEL_RECEIPT_DATABASE_URL_FILE,
+    "/run/pi-cloud-secrets/receipt-database-url",
+  );
+  assert(!("PI_CLOUD_METERING_URL" in providerEnv));
+  assert(
+    gateway.volumeMounts.some(
+      (m) =>
+        m.mountPath === providerEnv.PI_CLOUD_MODEL_RECEIPT_DATABASE_URL_FILE &&
+        m.subPath === "model-receipt-database-url" &&
+        m.readOnly,
+    ),
+  );
+  assert(!gateway.volumeMounts.some((m) => m.subPath === "database-url"));
+  const bootstrap = find("Job", "pi-cloud-database-bootstrap").spec.template.spec.containers[0];
+  assert(bootstrap.volumeMounts.some((m) => m.subPath === "model-receipt-password" && m.readOnly));
   assert.equal(providerEnv.PI_CLOUD_MODEL_REQUEST_MAX_BYTES, "268435456");
   assert.equal(providerEnv.PI_CLOUD_MODEL_UPLOAD_MAX_BYTES, "536870912");
   assert.equal(gateway.resources.limits, undefined);

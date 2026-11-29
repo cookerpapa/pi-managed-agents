@@ -61,11 +61,7 @@ func readEvents(t *testing.T, j *journal) []event {
 
 func TestDeliveryEvidenceIsAuthenticatedReadOnlyAndRetainsPendingWork(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "delivery.bolt")
-	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer receiver.Close()
-	s := New(Options{Path: path, Endpoint: receiver.URL, Token: "owned-delivery-key"})
+	s := New(Options{Path: path, DatabaseURL: "postgres://localhost:1/offline", Token: "owned-delivery-key"})
 	defer s.Close()
 	router := gin.New()
 	router.GET("/internal/picloud/metering/delivery", s.Delivery())
@@ -191,30 +187,18 @@ func TestMeteringLostAckReplaysOnlyReceipts(t *testing.T) {
 	}
 	calls := 0
 	var first string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer receipt-only-key" {
-			t.Error("missing receipt authorization")
-		}
-		var body struct {
-			Events []json.RawMessage `json:"events"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
+	s := New(Options{})
+	s.writeBatch = func(_ context.Context, batch []pendingEvent) error {
 		calls++
 		if calls == 1 {
-			first = string(body.Events[0])
-			w.WriteHeader(503)
-			return
+			first = string(batch[0].raw)
+			return context.DeadlineExceeded
 		}
-		if first != string(body.Events[0]) {
-			t.Error("receipt identity changed on retry")
+		if first != string(batch[0].raw) {
+			t.Fatal("receipt changed after lost commit reply")
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"accepted":1}`))
-	}))
-	defer server.Close()
-	s := New(Options{Endpoint: server.URL, Token: "receipt-only-key"})
+		return nil
+	}
 	if err = s.flush(context.Background(), j); err == nil {
 		t.Fatal("ack loss was accepted")
 	}
@@ -230,7 +214,7 @@ func TestMeteringLostAckReplaysOnlyReceipts(t *testing.T) {
 }
 func TestMeteringCapturesBeforeAsyncQueueAndCopiesRequestIdentity(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	s := New(Options{Path: filepath.Join(t.TempDir(), "receipts.bolt"), Endpoint: "http://127.0.0.1:1", Token: "private"})
+	s := New(Options{Path: filepath.Join(t.TempDir(), "receipts.bolt"), DatabaseURL: "postgres://localhost:1/offline", Token: "private"})
 	defer s.Close()
 	router := gin.New()
 	router.Use(s.Middleware())
@@ -380,7 +364,7 @@ func TestMeteringPublisherCrashKeepsExistingActiveJournal(t *testing.T) {
 	}
 }
 func TestMeteringUnavailableRejectsBeforeModelExecution(t *testing.T) {
-	s := New(Options{Path: filepath.Join(t.TempDir(), "receipts.bolt"), Endpoint: "bad", Token: "key"})
+	s := New(Options{Path: filepath.Join(t.TempDir(), "receipts.bolt"), DatabaseURL: "postgres://%", Token: "key"})
 	defer s.Close()
 	router := gin.New()
 	router.Use(s.Middleware())
@@ -461,5 +445,134 @@ func TestMeteringOptionalZeroDimensionsAreTextUsage(t *testing.T) {
 	detail.MediaCounts.CompletionMedia = &one
 	if !hasUnsupportedDimensions(detail) {
 		t.Fatal("generated media needs an explicit tariff")
+	}
+}
+
+// The integration driver supplies a receipt-only login on the migrated #52 database.
+// No Metering service runs. Retrying flushes must never invoke a provider.
+func TestGatewayReceiptsPostgres(t *testing.T) {
+	dsn := os.Getenv("PMA_TEST_RECEIPT_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	directory := t.TempDir()
+	for name, value := range map[string]string{"receipt-url": dsn, "delivery-key": "fixture"} {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PI_CLOUD_MODEL_RECEIPT_DATABASE_URL_FILE", filepath.Join(directory, "receipt-url"))
+	t.Setenv("PI_CLOUD_METERING_KEY_FILE", filepath.Join(directory, "delivery-key"))
+	t.Setenv("PI_CLOUD_METERING_PATH", filepath.Join(directory, "journal"))
+	s := NewFromEnvironment()
+	defer s.Close()
+	j, err := s.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// Drive the queue explicitly so a timer cannot race the simulated lost acknowledgement.
+	s.cancel()
+	<-s.done
+	a := testAttribution()
+	a.Execution = &executionIdentity{WriterID: uuid.NewString(), FencingToken: 2}
+	attempt := uuid.NewString()
+	if err = j.admit(a); err != nil {
+		t.Fatal(err)
+	}
+	r := requestCapture{journal: j, context: a}
+	r.AttemptStarted(attempt, time.Now())
+	r.Record(usage.Record{Provider: "test", Model: "m", RequestID: attempt, RequestedAt: time.Now(), Detail: usage.Detail{InputTokens: 7, OutputTokens: 3, TotalTokens: 10}})
+	r.finish(event{Kind: "finished", Context: a, OccurredAt: timestamp(time.Now()), StatusCode: 200, Cancelled: new(bool)})
+	batch, err := j.batch()
+	if err != nil || len(batch) != 4 {
+		t.Fatal("expected four source facts", err, len(batch))
+	}
+	if err = s.persistBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.flush(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if pending := readEvents(t, j); len(pending) != 0 {
+		t.Fatal("receipts not acknowledged")
+	}
+	if _, err = s.pool.Exec(ctx, "select id from public.model_invocations limit 1"); err == nil {
+		t.Fatal("source credential could read the ledger")
+	}
+	for _, item := range batch {
+		var e event
+		if err = json.Unmarshal(item.raw, &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Kind != "usage" {
+			continue
+		}
+		e.Usage.Model = "changed"
+		raw, _ := json.Marshal(e)
+		if err = s.persistBatch(ctx, []pendingEvent{{raw: raw}}); err == nil {
+			t.Fatal("conflicting replay succeeded")
+		}
+	}
+	// A late predecessor used the same logical Turn. Sending this receipt twice
+	// must preserve its own invocation and the original writer generation.
+	old := a
+	old.Execution = &executionIdentity{WriterID: uuid.NewString(), FencingToken: 1}
+	old.InvocationID = uuid.NewString()
+	if err = j.admit(old); err != nil {
+		t.Fatal(err)
+	}
+	oldCapture := requestCapture{journal: j, context: old}
+	oldAttempt := uuid.NewString()
+	oldCapture.AttemptStarted(oldAttempt, time.Now())
+	oldCapture.Record(usage.Record{Provider: "test", Model: "m", RequestID: oldAttempt, RequestedAt: time.Now(), Detail: usage.Detail{InputTokens: 5, OutputTokens: 2, TotalTokens: 7}})
+	cancelled := true
+	oldCapture.finish(event{Kind: "finished", Context: old, OccurredAt: timestamp(time.Now()), StatusCode: 200, Cancelled: &cancelled})
+	late, err := j.batch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.persistBatch(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.flush(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+
+}
+
+func TestGatewayReplaysOfflineJournal(t *testing.T) {
+	dsn := os.Getenv("PMA_TEST_RECEIPT_DSN")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	path := filepath.Join(t.TempDir(), "journal")
+	offline := New(Options{Path: path, DatabaseURL: "postgres://127.0.0.1:1/offline?sslmode=disable", Token: "fixture"})
+	if !offline.Ready() {
+		t.Fatal("unavailable PG prevented journal admission")
+	}
+	offline.cancel()
+	<-offline.done
+	a := testAttribution()
+	if err := offline.journal.admit(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := offline.flush(context.Background(), offline.journal); err == nil {
+		t.Fatal("offline database acknowledged receipt")
+	}
+	offline.Close()
+	online := New(Options{Path: path, DatabaseURL: dsn, Token: "fixture"})
+	defer online.Close()
+	if !online.Ready() {
+		t.Fatal("failed to reopen source journal")
+	}
+	online.cancel()
+	<-online.done
+	restored := readEvents(t, online.journal)
+	if len(restored) != 2 || restored[0].Context.InvocationID != a.InvocationID || restored[0].Kind != "interrupted" || restored[1].Kind != "started" || restored[1].Context.InvocationID != a.InvocationID {
+		t.Fatal("lost admission or invented a completion")
+	}
+	if err := online.flush(context.Background(), online.journal); err != nil {
+		t.Fatal(err)
 	}
 }

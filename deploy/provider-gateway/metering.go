@@ -8,9 +8,9 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
-	"io"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -121,28 +121,24 @@ func parseAttribution(raw string) (attribution, error) {
 }
 
 type Options struct {
-	Path, Endpoint, Token string
-	Capacity              int64
-	Client                *http.Client
+	Path, DatabaseURL, Token string
+	Capacity                 int64
 }
 type Service struct {
-	options Options
-	mu      sync.Mutex
-	journal *journal
-	closed  bool
-	cancel  context.CancelFunc
-	done    chan struct{}
-	bootID  string
+	options    Options
+	pool       *pgxpool.Pool
+	writeBatch func(context.Context, []pendingEvent) error
+	mu         sync.Mutex
+	journal    *journal
+	closed     bool
+	cancel     context.CancelFunc
+	done       chan struct{}
+	bootID     string
 }
 
 func New(options Options) *Service {
 	if options.Capacity <= 0 {
 		options.Capacity = 64 * 1024 * 1024
-	}
-	if options.Client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.Proxy = nil
-		options.Client = &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	return &Service{options: options, bootID: uuid.NewString()}
 }
@@ -152,7 +148,8 @@ func NewFromEnvironment() *Service {
 		return nil
 	}
 	key, _ := os.ReadFile(os.Getenv("PI_CLOUD_METERING_KEY_FILE"))
-	return New(Options{Path: path, Endpoint: os.Getenv("PI_CLOUD_METERING_URL"), Token: strings.TrimSpace(string(key))})
+	dsn, _ := os.ReadFile(os.Getenv("PI_CLOUD_MODEL_RECEIPT_DATABASE_URL_FILE"))
+	return New(Options{Path: path, DatabaseURL: strings.TrimSpace(string(dsn)), Token: strings.TrimSpace(string(key))})
 }
 func (s *Service) open() (*journal, error) {
 	s.mu.Lock()
@@ -163,14 +160,28 @@ func (s *Service) open() (*journal, error) {
 	if s.journal != nil {
 		return s.journal, nil
 	}
-	u, err := url.Parse(s.options.Endpoint)
-	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || s.options.Token == "" {
-		return nil, errors.New("invalid metering delivery configuration")
+	if s.options.DatabaseURL == "" || s.options.Token == "" {
+		return nil, errors.New("invalid metering configuration")
+	}
+	config, err := pgxpool.ParseConfig(s.options.DatabaseURL)
+	if err != nil {
+		return nil, errors.New("invalid model receipt database configuration")
+	}
+	config.MaxConns = 2
+	config.MinConns = 0
+	config.ConnConfig.ConnectTimeout = 5 * time.Second
+	config.ConnConfig.RuntimeParams["synchronous_commit"] = "on"
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		return nil, errors.New("model receipt database configuration unavailable")
 	}
 	j, err := openJournal(s.options.Path, s.options.Capacity)
 	if err != nil {
+		pool.Close()
 		return nil, err
 	}
+	s.pool = pool
+	s.writeBatch = s.persistBatch
 	s.journal = j
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
@@ -232,6 +243,7 @@ func (s *Service) Close() {
 	}
 	if j != nil {
 		_ = j.db.Close()
+		s.pool.Close()
 	}
 }
 func (s *Service) Middleware() gin.HandlerFunc {
@@ -409,39 +421,39 @@ func (s *Service) deliver(ctx context.Context, j *journal) {
 	}
 }
 func (s *Service) flush(ctx context.Context, j *journal) error {
-	batch, err := j.batch()
-	if err != nil || len(batch) == 0 {
-		return err
+	for ctx.Err() == nil {
+		batch, err := j.batch()
+		if err != nil || len(batch) == 0 {
+			return err
+		}
+		if err = s.writeBatch(ctx, batch); err != nil {
+			return err
+		}
+		if err = j.acknowledge(batch); err != nil {
+			return err
+		}
+		if len(batch) < receiptBatchSize {
+			return nil
+		}
 	}
+	return ctx.Err()
+}
+
+func (s *Service) persistBatch(ctx context.Context, batch []pendingEvent) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	var body bytes.Buffer
-	body.WriteString(`{"events":[`)
+	body.WriteByte('[')
 	for i, item := range batch {
 		if i > 0 {
 			body.WriteByte(',')
 		}
 		body.Write(item.raw)
 	}
-	body.WriteString(`]}`)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.options.Endpoint, &body)
-	if err != nil {
-		return err
+	body.WriteByte(']')
+	var accepted int
+	if err := s.pool.QueryRow(ctx, "select public.pi_record_model_usage($1::jsonb)", body.String()).Scan(&accepted); err != nil || accepted != len(batch) {
+		return errors.New("model receipt database did not confirm the batch")
 	}
-	req.Header.Set("Authorization", "Bearer "+s.options.Token)
-	req.Header.Set("Content-Type", "application/json")
-	res, err := s.options.Client.Do(req)
-	if err != nil {
-		return errors.New("metering receiver unreachable")
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 4097))
-	if err != nil {
-		return err
-	}
-	var ack struct {
-		Accepted int `json:"accepted"`
-	}
-	if res.StatusCode != 200 || len(raw) > 4096 || json.Unmarshal(raw, &ack) != nil || ack.Accepted != len(batch) {
-		return errors.New("metering batch not acknowledged")
-	}
-	return j.acknowledge(batch)
+	return nil
 }

@@ -15,7 +15,6 @@ import kafkaNative from "@confluentinc/kafka-javascript";
 import { httpMcpFixture } from "../packages/control-plane/test/mcp/http-fixture.ts";
 import { McpConnectionService } from "../packages/control-plane/src/mcp/connection-service.ts";
 import { McpCredentialVault } from "../packages/control-plane/src/mcp/credential-vault.ts";
-import { ModelMeteringService } from "@pi-cloud/accounting";
 import { SESSION_LOG_KAFKA_BATCH_BYTES } from "@pi-cloud/protocol";
 import { createDatabase } from "@pi-cloud/database";
 import { createPrivateTenant } from "../packages/control-plane/src/tenant-administration.ts";
@@ -470,94 +469,14 @@ try {
   assert.notEqual(kafkaProducerLane(session, partitions), 0);
   const denied = await fetch(apiUrl + "/v1/sessions/" + session + "/queued-inputs");
   assert.equal(denied.status, 401, "Queue reads require authentication");
-  const usage = await api.getConversationUsage(session);
-  assert.equal(usage.source, "provider_receipts");
-  assert.equal(usage.tokens.total, 0);
-  if (load) {
-    const meter = new ModelMeteringService(db);
-    const context = {
-      version: 1,
-      tenantId: identity.tenantId,
-      sessionId: session,
-      invocationId: randomUUID(),
-      runId: randomUUID(),
-      requestedAt: new Date().toISOString(),
-      purpose: "agent",
-      provider: "fixture",
-      model: "fixture",
-    };
-    const event = {
-      kind: "usage",
-      context,
-      occurredAt: context.requestedAt,
-      executionId: randomUUID(),
-      usage: {
-        provider: "fixture",
-        model: "fixture",
-        serviceTier: "default",
-        quality: "complete",
-        failed: false,
-        unsupportedDimensions: false,
-        tokens: {
-          input: 5,
-          cacheRead: 2,
-          cacheWrite: 0,
-          output: 2,
-          reasoning: 0,
-          unclassified: 0,
-          total: 9,
-        },
-      },
-    };
-    // A's provider receipt arrives after B already used the same Turn. Preserve
-    // actual usage from both generations and count a retried delivery only once.
-    const successor = {
-      ...context,
-      invocationId: randomUUID(),
-      execution: { writerId: randomUUID(), fencingToken: 2, taskId: 11 },
-    };
-    const predecessor = {
-      ...context,
-      execution: { writerId: randomUUID(), fencingToken: 1, taskId: 11 },
-    };
-    const late = { ...event, context: predecessor };
-    await meter.ingest({ events: [{ ...event, context: successor, executionId: randomUUID() }] });
-    assert.equal((await api.getConversationUsage(session)).tokens.total, 9);
-    await meter.ingest({ events: [late] });
-    await meter.ingest({ events: [late] });
-    const measured = await api.getConversationUsage(session);
-    assert.equal(measured.tokens.total, 18);
-    assert.equal(measured.includingChildren.total, 18);
-    assert.equal(measured.unconfirmedRequests, 0);
-    await meter.ingest({
-      events: [
-        {
-          kind: "started",
-          context: { ...successor, invocationId: randomUUID() },
-          occurredAt: context.requestedAt,
-        },
-      ],
-    });
-    const incomplete = await api.getConversationUsage(session);
-    assert.equal(incomplete.tokens.total, 18);
-    assert.equal(incomplete.unconfirmedRequests, 1);
-    const eligibility = await pool.query(
-      "select customer_eligibility from model_billing_events where invocation_id=any($1::uuid[]) and kind='usage'",
-      [[predecessor.invocationId, successor.invocationId]],
-    );
-    assert.deepEqual(
-      eligibility.rows.map((r) => r.customer_eligibility),
-      ["pending", "pending"],
-    );
-    console.info(
-      JSON.stringify({
-        event: "session.usage.receipts",
-        actualTokens: incomplete.tokens.total,
-        unconfirmedRequests: incomplete.unconfirmedRequests,
-        qualifiedCharges: 0,
-      }),
-    );
-  }
+  assert.equal(
+    (
+      await fetch(apiUrl + "/v1/conversations/" + session + "/usage", {
+        headers: { authorization: "Bearer " + identity.credential.token },
+      })
+    ).status,
+    404,
+  );
   const verifyUpgrade = process.argv.includes("--verify-claim-upgrade");
   if (verifyUpgrade) {
     assert(claimIndexInstalled, "Fresh migration missed the Turn claim index");
@@ -1490,16 +1409,12 @@ try {
         },
         45000,
       );
-      const family = await api.getConversationUsage(session);
-      assert.deepEqual(
-        family.children.map((c) => c.title),
-        ["child-0"],
+      const child = await pool.query(
+        "select id from pma_segments.sessions where tenant_id=$1 and parent_session_id=$2 and agent_name='child-0'",
+        [identity.tenantId, session],
       );
-      assert.equal(
-        (await api.getConversationUsage(family.children[0].sessionId)).children.length,
-        0,
-      );
-      const status = await api.getConversationStatus(family.children[0].sessionId);
+      assert.equal(child.rowCount, 1);
+      const status = await api.getConversationStatus(child.rows[0].id);
       assert(
         status.context.estimatedTokens > 0 && status.context.window > 0,
         "Status must read the child's own history",
@@ -1521,9 +1436,6 @@ try {
         forkStatus = await api.getConversationStatus(forked.session.sessionId);
       assert.equal(forkStatus.context.estimatedTokens, sourceStatus.context.estimatedTokens);
       assert(forkStatus.context.estimatedTokens > 0);
-      const forkUsage = await api.getConversationUsage(forked.session.sessionId);
-      assert.equal(forkUsage.tokens.total, 0);
-      assert.deepEqual(forkUsage.children, []);
       console.log(
         "Named child registered, independently claimed and completed through the serving roles.",
       );

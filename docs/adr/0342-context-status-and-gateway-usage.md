@@ -1,5 +1,7 @@
 # ADR-0342. Separate context status and provider usage
 
+The integrated #52 receipt, idle-window and chat reporting decisions are maintained in [ADR-0382](0382-source-model-receipts-and-elastic-idle-window.md).
+
 ADR-0355 supersedes the atomic accounting paragraphs below for the matched candidate.
 
 Accepted for the performance candidate, with publication under the existing #48 gate.

@@ -47,6 +47,9 @@ spec:
           args: [/app/packages/control-plane/src/bootstrap-main.ts]
           env:
             - { name: NODE_ENV, value: production }
+            {{- if .Values.bootstrap.provisionModelReceiptWriter }}
+            - { name: PI_CLOUD_MODEL_RECEIPT_PASSWORD_FILE, value: /run/pi-cloud-secrets/model-receipt-password }
+            {{- end }}
             - { name: DATABASE_URL_FILE, value: /run/pi-cloud-secrets/database-url }
             - { name: PI_CLOUD_API_TOKEN_FILE, value: /run/pi-cloud-secrets/api-token }
             - { name: PI_CLOUD_TENANT_ID, value: {{ .Values.bootstrap.tenantId | quote }} }
@@ -69,6 +72,9 @@ spec:
             # Migrations need a direct PostgreSQL session; do not run them
             # through a transaction-pooling PgBouncer endpoint.
             - { name: secrets, mountPath: /run/pi-cloud-secrets/database-url, subPath: {{ .Values.external.database.notificationSecretKey }}, readOnly: true }
+            {{- if .Values.bootstrap.provisionModelReceiptWriter }}
+            - { name: secrets, mountPath: /run/pi-cloud-secrets/model-receipt-password, subPath: model-receipt-password, readOnly: true }
+            {{- end }}
             - { name: secrets, mountPath: /run/pi-cloud-secrets/api-token, subPath: {{ .Values.external.database.apiTokenSecretKey }}, readOnly: true }
             - { name: tmp, mountPath: /tmp }
       volumes:

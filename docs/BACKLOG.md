@@ -2,10 +2,13 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Remove the Session usage command and wire the #52 gateway journal to PostgreSQL through a receipt-only login. Keep context status and source facts. Apply the approximate elastic idle window in the same candidate. [Decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).
+- [ ] After #52, optimize tenant-scoped personal statements and assess idempotent daily and cumulative administrator summaries over model receipts and sandbox service intervals. Benchmark batch minute settlement independently of report reads. [Scale evidence](reports/elastic-retention-and-usage-200k-20261129.md).
+
 - [x] Measure 200,000 elastic renewals, minute settlement and tenant statement reads on the integrated #52 schema. Compare [batch sizes, query plans and collector limits](reports/elastic-retention-and-usage-200k-20261129.md).
 
 - [ ] Deliver [Turn binding and tool-driven elastic retention](adr/0381-tool-driven-elastic-retention.md) through the #52 serving and resource roles. Verify renewal/expiry races, warm and cold cache behavior, physical target continuity and BYO.
-- [ ] Integrate [#49 direct source receipts](https://github.com/cookerpapa/pi-managed-agents/issues/49) with ADR-0355 on this candidate. Verify /usage, minute settlement, late writer attribution and Metering downtime on the matched deployment.
+- [ ] Integrate [#49 direct source receipts](https://github.com/cookerpapa/pi-managed-agents/issues/49) with ADR-0355 on this candidate. Verify source records, minute settlement, late writer attribution and Metering downtime on the matched deployment.
 
 - [x] Preserve selected native model retry deadlines across Worker takeover. Verify the remaining summary attempt uses the original selected history.
 - [x] Exercise the 4 MiB independent Session log transport through the shared Session API and the projection database. Verify warm and transferred SSE ownership using two Projectors.

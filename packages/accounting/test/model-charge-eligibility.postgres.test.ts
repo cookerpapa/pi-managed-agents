@@ -7,7 +7,7 @@ import {
   type ModelMeteringEvent,
   type ModelUsageFact,
 } from "@pi-cloud/protocol";
-import { ModelMeteringService } from "../src/model-metering-service.ts";
+import { ModelReceiptFixture } from "./fixtures/model-receipts.ts";
 import {
   ModelExecutionAccounting,
   type ModelExecutionEvidence,
@@ -42,7 +42,7 @@ async function fixture() {
     runId = randomUUID(),
     sessionId = randomUUID();
   const at = Date.now() + 60000;
-  const service = new ModelMeteringService(db),
+  const service = new ModelReceiptFixture(db),
     accounting = new ModelExecutionAccounting();
   await service.createRate(tenantId, {
     kind: "customer",

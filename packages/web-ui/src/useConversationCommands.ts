@@ -1,21 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  ConversationStatusResource,
-  ConversationUsageResource,
-  ConversationCompactResource,
-} from "@pi-cloud/protocol";
+import type { ConversationStatusResource, ConversationCompactResource } from "@pi-cloud/protocol";
 import type { PiCloudApi } from "./api.ts";
 import { compactionPending, type ReportCommand } from "./composer-commands.ts";
 
-/** Status follows stable context changes while open. Lifetime receipt sums are read on demand. */
+/** Status follows stable context changes while open. */
 export function useConversationCommands(api: PiCloudApi, sessionId: string | undefined) {
   const current = useRef(sessionId);
   current.current = sessionId;
   const [panel, setPanel] = useState<ReportCommand | null>(null);
   const opened = useRef<{ sessionId: string; kind: ReportCommand } | null>(null);
-  const [report, setReport] = useState<
-    ConversationStatusResource | ConversationUsageResource | null
-  >(null);
+  const [report, setReport] = useState<ConversationStatusResource | null>(null);
   const [error, setError] = useState(false),
     [loading, setLoading] = useState(false);
   const [compact, setCompact] = useState<ConversationCompactResource | null>(null),
@@ -35,10 +29,7 @@ export function useConversationCommands(api: PiCloudApi, sessionId: string | und
     setLoading(true);
     setError(false);
     try {
-      const value =
-        request.kind === "status"
-          ? await api.getConversationStatus(sessionId, abort.signal)
-          : await api.getConversationUsage(sessionId, abort.signal);
+      const value = await api.getConversationStatus(sessionId, abort.signal);
       if (abort.signal.aborted || current.current !== sessionId || opened.current !== request)
         return false;
       setReport(value);

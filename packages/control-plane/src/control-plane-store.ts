@@ -1220,18 +1220,6 @@ export class ControlPlaneStore {
     });
   }
 
-  getConversationUsage(sessionId: string) {
-    return readConversationUsage(
-      this.#independentSessions ? this.#conversationReadDatabase : this.#database,
-      this.#tenantId,
-      sessionId,
-      this.#independentSessions
-        ? "independent"
-        : this.#delegatedRunHistory
-          ? "delegated"
-          : "native",
-    );
-  }
   searchConversation(sessionId: string, text: string, before?: string) {
     return searchConversationPage(this.#conversations, sessionId, text, before);
   }
@@ -2118,4 +2106,3 @@ export class ControlPlaneStore {
 }
 import { TOOL_CANCELLATION_TIMEOUT_MS } from "@pi-cloud/protocol";
 import { readConversationStatus } from "./conversation-status.ts";
-import { readConversationUsage } from "./conversation-usage.ts";

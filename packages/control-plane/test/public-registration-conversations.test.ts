@@ -272,18 +272,18 @@ describe.sequential("opt-in registration and tenant conversation discovery", () 
     expect(alphaListResponse.body).not.toContain(bravoSession.sessionId);
     expect(bravoListResponse.body).not.toContain(alphaSession.sessionId);
 
-    for (const command of ["status", "usage"] as const) {
-      const url = `/v1/conversations/${alphaSession.sessionId}/${command}`;
+    {
+      const url = `/v1/conversations/${alphaSession.sessionId}/status`;
       const own = await http.inject({ method: "GET", url, headers: authorization(alpha.apiToken) });
       expect(own.statusCode).toBe(200);
       const body = own.json();
-      if (command === "status") {
-        expect(body.context).toMatchObject({ window: null, estimatedTokens: 0 }); // Uncatalogued bootstrap model.
-        expect(body).not.toHaveProperty("tokens");
-      } else {
-        expect(body).toMatchObject({ tokens: { total: 0 }, source: "provider_receipts" });
-        expect(body).not.toHaveProperty("context");
-      }
+      expect(body.context).toMatchObject({ window: null, estimatedTokens: 0 });
+      const removed = await http.inject({
+        method: "GET",
+        url: `/v1/conversations/${alphaSession.sessionId}/usage`,
+        headers: authorization(alpha.apiToken),
+      });
+      expect(removed.statusCode).toBe(404);
       const foreign = await http.inject({
         method: "GET",
         url,

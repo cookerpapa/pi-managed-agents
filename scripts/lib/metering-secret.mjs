@@ -6,7 +6,11 @@ import { readPrivateRuntimeFile } from "./runtime-file-policy.mjs";
 
 /** A dedicated receipt credential; never rotate existing provider credentials. */
 export async function ensureMeteringSecret(runtimeDirectory) {
-  const path = resolve(runtimeDirectory, "secrets/metering-ingest-token");
+  for (const name of ["metering-ingest-token", "model-receipt-password"])
+    await ensurePrivateCredential(runtimeDirectory, name);
+}
+async function ensurePrivateCredential(runtimeDirectory, name) {
+  const path = resolve(runtimeDirectory, "secrets", name);
   try {
     const value = (await readPrivateRuntimeFile(path, 256, "Metering credential")).trim();
     if (!/^[A-Za-z0-9_-]{64}$/.test(value)) throw new Error("Invalid metering credential");

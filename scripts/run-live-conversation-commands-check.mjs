@@ -202,9 +202,8 @@ try {
   );
   sessions.push(session);
   await seed(session);
-  phase("cold usage and manual compaction without Cube");
+  phase("cold status and manual compaction without Cube");
   const before = await api.getConversationStatus(session.sessionId);
-  const initialUsage = await api.getConversationUsage(session.sessionId);
   assert.deepEqual(
     (await api.getConversation(session.sessionId)).turns,
     [],
@@ -262,10 +261,8 @@ try {
       try {
         await enter("/status");
         await page.waitFor("document.querySelector('.product-usage-context progress')");
-        await enter("/usage");
-        await page.waitFor("document.querySelector('.product-usage-panel .product-usage-grid')");
         assert.equal((await runs(session.sessionId)).length, 0);
-        await page.screenshot(resolve(directory, "usage.png"));
+        await page.screenshot(resolve(directory, "status.png"));
         await enter("/compact Keep project codename and architecture decisions.");
         await page.waitFor("window.commandAccepted");
         cold = await page.evaluate("window.commandAccepted");
@@ -273,7 +270,7 @@ try {
         assert.equal((await compactSettled(session, cold.commandId)).state, "applied");
         await page.waitFor("document.querySelector('.product-compact-status.applied')", 30000);
         await page.screenshot(resolve(directory, "compact-applied.png"));
-        report.checks.browser = { liveUsage: true, inputCompact: true, appliedVisible: true };
+        report.checks.browser = { liveStatus: true, inputCompact: true, appliedVisible: true };
       } catch (error) {
         await page.screenshot(resolve(directory, "browser-failure.png"));
         throw error;
@@ -295,10 +292,7 @@ try {
   assert.equal((await settled(cold.runId)).state, "completed");
   assert.equal((await runs(session.sessionId)).length, 1);
   const after = await api.getConversationStatus(session.sessionId);
-  const measured = await until(async () => {
-    const u = await api.getConversationUsage(session.sessionId);
-    return u.tokens.total > initialUsage.tokens.total && u;
-  }, "Summary provider receipt");
+
   assert(
     after.context.estimatedTokens < before.context.estimatedTokens,
     "Summary must reduce active context",
@@ -316,7 +310,6 @@ try {
   report.checks.cold = {
     before: before.context.estimatedTokens,
     after: after.context.estimatedTokens,
-    tokens: measured.tokens,
     conversationId: (await scopeOf(session)).conversationId,
   };
   await save();

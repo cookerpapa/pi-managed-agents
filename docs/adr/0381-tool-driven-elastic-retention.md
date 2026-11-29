@@ -1,5 +1,7 @@
 # ADR-0381. Bind the execution target to the Turn and retain elastic compute on tool admission
 
+The integrated #52 receipt, idle-window and chat reporting decisions are maintained in [ADR-0382](0382-source-model-receipts-and-elastic-idle-window.md).
+
 Accepted for the integrated #52 candidate. The current deployment still follows ADR-0314 and ADR-0307. The resource manager remains the sole owner of physical lifecycle and PG expiry. The following changes the source of elastic activity for the independent Session path.
 
 ## Binding and expiry

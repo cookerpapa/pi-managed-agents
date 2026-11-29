@@ -72,6 +72,7 @@ images:
 
 bootstrap:
   enabled: true
+  provisionModelReceiptWriter: false
   tenantId: "00000000-0000-4000-8000-000000000001"
   tenantSlug: pi-cloud
   userId: "00000000-0000-4000-8000-000000000001"

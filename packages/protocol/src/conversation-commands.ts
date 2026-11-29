@@ -33,10 +33,6 @@ export function addUsageTokens(target: UsageTokens, value: UsageTokens): void {
       throw new Error("Token total is invalid");
   }
 }
-const ModelUsageSchema = Type.Object(
-  { provider: Type.String(), modelId: Type.String(), tokens: UsageTokensSchema },
-  object,
-);
 export const ConversationStatusResourceSchema = Type.Object(
   {
     sessionId: UuidSchema,
@@ -64,36 +60,6 @@ export function parseConversationStatusResource(value: unknown): ConversationSta
     throw new TypeError("Invalid conversation status");
   return value;
 }
-export const ConversationUsageResourceSchema = Type.Object(
-  {
-    sessionId: UuidSchema,
-    observedAt: UtcTimestampSchema,
-    source: Type.Literal("provider_receipts"),
-    tokens: UsageTokensSchema,
-    unconfirmedRequests: Count,
-    models: Type.Array(ModelUsageSchema),
-    children: Type.Array(
-      Type.Object(
-        {
-          sessionId: UuidSchema,
-          title: Type.String(),
-          tokens: UsageTokensSchema,
-          unconfirmedRequests: Count,
-        },
-        object,
-      ),
-    ),
-    includingChildren: UsageTokensSchema,
-  },
-  object,
-);
-export type ConversationUsageResource = Static<typeof ConversationUsageResourceSchema>;
-export function parseConversationUsageResource(value: unknown): ConversationUsageResource {
-  if (!Value.Check(ConversationUsageResourceSchema, value))
-    throw new TypeError("Invalid conversation usage");
-  return value;
-}
-
 export const CompactRequestSchema = Type.Object(
   {
     instructions: Type.Optional(Type.String({ maxLength: MAX_AGENT_INPUT_CHARACTERS })),

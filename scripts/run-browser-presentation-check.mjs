@@ -320,7 +320,7 @@ window.renderChat = (sessionState='idle', history=false, childViews=false, peerF
   const fixtureTurnId='50000000-0000-4000-8000-000000000011';
   window.fixtureQueue={sessionId:sid,revision:0,activeTurnId:sessionState==='running'?fixtureTurnId:null,items:[]};
   window.steerRequests=[];window.steerReceipts=new Map();
-  window.statusReads=0;window.usageReads=0;window.compactRequests=[];window.compactReceipts=new Map();window.compactValue=null;window.loseCompactReply=false;window.deferCompactReply=false;
+  window.statusReads=0;window.compactRequests=[];window.compactReceipts=new Map();window.compactValue=null;window.loseCompactReply=false;window.deferCompactReply=false;
   window.turnReceipts=new Map();
   window.turnStates=new Map();window.returnedInputs=null;window.returnInputsReady=true;
   const delegates=['branch','fresh'].map((contextMode,index)=>({sessionId:'10000000-0000-4000-8000-00000000000'+(index+2),
@@ -455,11 +455,6 @@ window.renderChat = (sessionState='idle', history=false, childViews=false, peerF
   });
   const nativeFetch=window.fetch;
   window.fetch=async (url,init={})=>{
-    if(String(url).endsWith('/usage')){
-      window.usageReads++;
-      const tokens={input:7000,output:1000,cacheRead:6000,cacheWrite:0,total:8000};
-      return Response.json({sessionId:String(url).split('/').at(-2),observedAt:new Date().toISOString(),source:'provider_receipts',unconfirmedRequests:0,tokens,models:[],children:[],includingChildren:tokens});
-    }
     if(String(url).endsWith('/status')){
       window.statusReads++;
       return Response.json({sessionId:String(url).split('/').at(-2),observedAt:new Date().toISOString(),model:{provider:'openai-codex',modelId:'gpt-6.1-sol'},context:{estimatedTokens:9000,window:1000000,compactThreshold:900000,method:'latest_usage'}});
@@ -2922,10 +2917,9 @@ try {
       page.evaluate(
         `document.querySelector('.product-composer textarea').dispatchEvent(new KeyboardEvent('keydown',${JSON.stringify({ key, bubbles: true, cancelable: true, ...extra })}))`,
       );
-    assert.equal(await page.evaluate("usageReads"), 0, "hidden usage must not load");
     await fill("/");
     await page.waitFor(
-      "document.querySelectorAll('.product-command-menu [role=option]').length===3",
+      "document.querySelectorAll('.product-command-menu [role=option]').length===2",
     );
     await key("Escape");
     await page.waitFor("!document.querySelector('.product-command-menu')");
@@ -2934,30 +2928,11 @@ try {
       false,
       "menu Escape must not stop",
     );
-    await fill("/usage");
-    await key("Enter", { isComposing: true });
-    assert.equal(await page.evaluate("usageReads"), 0);
-    await key("Enter");
-    await page.waitFor(
-      "document.querySelector('.product-usage-panel')?.textContent.includes('7,000')",
-    );
-    assert.deepEqual(
-      await page.evaluate("[turnRequests.length,steerRequests.length,compactRequests.length]"),
-      [0, 0, 0],
-    );
-    assert.equal(
-      await page.evaluate("document.querySelector('.product-composer textarea').value"),
-      "",
-    );
-    await page.screenshot("/tmp/pi-cloud-usage-panel.png");
-    assert.equal(await page.evaluate("statusReads"), 0);
     await fill("/status");
     await key("Enter");
     await page.waitFor(
       "document.querySelector('.product-usage-context')?.textContent.includes('1,000,000')",
     );
-    assert.equal(await page.evaluate("usageReads"), 1);
-    assert.equal(await page.evaluate("!!document.querySelector('.product-usage-grid')"), false);
 
     await key("Escape");
     await page.waitFor("!document.querySelector('.product-usage-panel')");
@@ -3017,7 +2992,7 @@ try {
       deviceScaleFactor: 1,
       mobile: true,
     });
-    await fill("/usage");
+    await fill("/status");
     await key("Enter");
     await page.waitFor("document.querySelector('.product-usage-panel')");
     assert(await page.evaluate("document.documentElement.scrollWidth<=innerWidth"));
@@ -3027,7 +3002,7 @@ try {
     await page.waitFor(
       "document.querySelector('.product-usage-panel').getBoundingClientRect().left >= 0 && document.querySelector('.product-usage-panel').getBoundingClientRect().right <= innerWidth",
     );
-    await page.screenshot("/tmp/pi-cloud-usage-mobile.png");
+    await page.screenshot("/tmp/pi-cloud-status-mobile.png");
   });
   console.log(
     JSON.stringify(
@@ -3101,14 +3076,14 @@ try {
                     ? {
                         accepted: true,
                         scope: "commands",
-                        slashStatusUsageAndCompact: true,
+                        slashStatusAndCompact: true,
                         compactLostReplyAndDraftRetention: true,
                         compactWaitsForPlacement: true,
                       }
                     : {
                         accepted: true,
                         scope: "all",
-                        slashStatusUsageAndCompact: true,
+                        slashStatusAndCompact: true,
                         compactLostReplyAndDraftRetention: true,
                         compactWaitsForPlacement: true,
                         retainedSessionImageLoads: true,

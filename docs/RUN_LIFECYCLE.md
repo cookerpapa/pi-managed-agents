@@ -20,11 +20,7 @@ context estimate, model window and compaction threshold. A model change or
 compaction head invalidates older response usage as a baseline. In-flight output
 may still be awaiting projection. Unknown limits are null.
 
-`GET /v1/conversations/:sessionId/usage` returns confirmed CLIProxyAPI token
-receipts over the lifetime of this public Session, per-model breakdown, optional
-descendant totals and the number of known requests awaiting complete usage.
-Cache reads and writes are included in input, and reasoning is included in output.
-Both are authenticated reads and allocate no Run, model request or Workspace.
+This authenticated context read is independent of the account’s provider receipts.
 
 `POST /v1/conversations/:sessionId/compact` accepts `{instructions?: string}`
 with the usual idempotency key. During active work it routes through the

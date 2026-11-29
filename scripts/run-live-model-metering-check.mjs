@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 // Owned financial fixture: a real Luna receipt survives receiver downtime and
 // provider replacement. No user conversation, Workspace or model tariff changes.
 import assert from "node:assert/strict";
@@ -36,9 +37,7 @@ const endpoint = new URL(
 endpoint.hostname = serviceAddress("postgres");
 const db = createDatabase({ connectionString: endpoint.toString(), maxConnections: 2 });
 const key = (await readFile(`${runtimeDirectory}/secrets/cli-proxy-api-key`, "utf8")).trim();
-const meteringKey = (
-  await readFile(`${runtimeDirectory}/secrets/metering-ingest-token`, "utf8")
-).trim();
+
 const origin = `http://127.0.0.1:${runtimeEnvironment().PI_CLOUD_HTTP_PORT}`;
 const report = { at: new Date().toISOString(), accepted: false, cleanupConfirmed: false };
 let tenant,
@@ -189,12 +188,18 @@ try {
   context.requestedAt = new Date().toISOString();
   report.invocationId = context.invocationId;
   await request();
-  const before = await db
-    .selectFrom("model_invocations")
-    .select("id")
-    .where("id", "=", context.invocationId)
-    .execute();
-  assert.equal(before.length, 0, "Receiver was not offline");
+  await until(
+    async () =>
+      Boolean(
+        await db
+          .selectFrom("model_metering_events")
+          .select("id")
+          .where("invocation_id", "=", context.invocationId)
+          .where("kind", "=", "usage")
+          .executeTakeFirst(),
+      ),
+    "Raw model receipt in PG while Metering is stopped",
+  );
   const providerPod = JSON.parse(
     kubectl(["get", "pods", "-l", "app.kubernetes.io/component=cli-proxy-api", "-o", "json"]),
   ).items;
@@ -215,7 +220,12 @@ try {
       to: new Date().toISOString(),
       limit: 50,
     });
-    return p.items[0]?.state === "confirmed" && p;
+    return (
+      p.items[0]?.state === "confirmed" &&
+      p.items[0].usage.length &&
+      p.items[0].usage.every((e) => e.valuation.upstream_estimate.reason !== "valuation_pending") &&
+      p
+    );
   }, "Durable receipt delivery");
   const receipts = await db
     .selectFrom("model_metering_events")
@@ -244,17 +254,11 @@ try {
     ),
   );
   for (let repeat = 0; repeat < 2; repeat++) {
-    const ack = await fetch(
-      `http://${serviceAddress("metering")}:3000/internal/v1/model-metering`,
-      {
-        method: "POST",
-        headers: { authorization: `Bearer ${meteringKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ events: receipts.map((r) => r.payload) }),
-        signal: AbortSignal.timeout(15000),
-      },
-    );
-    assert.equal(ack.status, 200);
-    assert.equal((await ack.json()).accepted, receipts.length);
+    const confirm =
+      await sql`select public.pi_record_model_usage(${JSON.stringify(receipts.map((r) => r.payload))}::jsonb) as accepted`.execute(
+        db,
+      );
+    assert.equal(confirm.rows[0].accepted, receipts.length);
   }
   assert.equal(
     (

@@ -82,7 +82,7 @@ targets does not synchronize their files. See the [client](docs/SESSION_CLIENT.m
   pending-input list.
 - **Long histories:** bounded pagination and virtual scrolling, history navigation,
   search and streamed Markdown export. `/status` shows estimated context use and the model window;
-  `/usage` totals confirmed CLIProxyAPI token receipts for this Session; `/compact [instructions]` requests native compaction.
+  `/compact [instructions]` requests native compaction.
 - **Independent branches:** Fork only the selected Agent's history while later
   work continues. Forks are peers in the conversation list and retain a source
   link; deleting the source preserves independent Forks. Old subagents and pending
@@ -149,7 +149,8 @@ Control Tool completion -> Kafka replies -> authorized Pi Worker
 
 Workspace files -> independent Workspace storage (local XFS)
 Retained attachment originals -> private S3 objects; Kafka/PG carry references
-Model / storage receipts -> independent Metering service -> PG ledger
+CLIProxyAPI -> PostgreSQL model receipts -> independent Metering
+Workspace capacity receipts -> independent Metering -> PG ledger
 Resource manager -> PG service periods -> independent Metering -> minute receipts
 ```
 

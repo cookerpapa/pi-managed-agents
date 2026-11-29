@@ -299,6 +299,7 @@ function installSecrets() {
     "api-token",
     "cli-proxy-api-key",
     "metering-ingest-token",
+    "model-receipt-password",
     "supervisor-enrollment-token",
     "supervisor-management-token",
     "sandbox-control-token",
@@ -320,6 +321,12 @@ function installSecrets() {
   for (const name of names)
     data[name] = readFileSync(resolve(runtimeDirectory, "secrets", name)).toString("base64");
   data["database-notification-url"] = data["database-url"];
+  const receiptUrl = new URL(Buffer.from(data["database-url"], "base64").toString("utf8").trim());
+  receiptUrl.username = "pma_model_receipts";
+  receiptUrl.password = Buffer.from(data["model-receipt-password"], "base64")
+    .toString("utf8")
+    .trim();
+  data["model-receipt-database-url"] = Buffer.from(receiptUrl.href).toString("base64");
   kubectl(["apply", "-f", "-"], {
     input: JSON.stringify({
       apiVersion: "v1",

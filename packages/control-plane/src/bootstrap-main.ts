@@ -1,3 +1,4 @@
+import { configureReceiptWriter } from "./model-receipt-writer.ts";
 import { upgradeForkProvenance } from "./upgrade-fork-provenance.ts";
 import { upgradeSharedHistory } from "./upgrade-shared-history.ts";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
@@ -21,6 +22,7 @@ export async function runProductionBootstrap(): Promise<void> {
   });
   try {
     const migration = await runMigrations(database, "up");
+    await configureReceiptWriter(database);
     await upgradeSharedHistory(database);
     const forkProvenance = await upgradeForkProvenance(database);
     const result = await bootstrapProductionDatabase(database, bootstrapConfig, apiToken);

@@ -1,3 +1,4 @@
+import * as gatewayReceipts from "./234_gateway_receipts.ts";
 import * as scopedDirectories from "./233_scoped_directories.ts";
 import * as sessionCommandCatalog from "./232_session_command_catalog.ts";
 import * as scheduleMailboxDelivery from "./231_schedule_mailbox_delivery.ts";
@@ -433,6 +434,7 @@ export const migrationProvider: MigrationProvider = {
       "231_schedule_mailbox_delivery": scheduleMailboxDelivery,
       "232_session_command_catalog": sessionCommandCatalog,
       "233_scoped_directories": scopedDirectories,
+      "234_gateway_receipts": gatewayReceipts,
     };
   },
 };

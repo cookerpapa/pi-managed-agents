@@ -8,10 +8,8 @@ import {
   type ModelRateInput,
   type ModelUsageFact,
 } from "@pi-cloud/protocol";
-import Fastify from "fastify";
 import { expect, it } from "vitest";
-import { ModelMeteringService } from "../src/model-metering-service.ts";
-import { installMeteringIngress } from "../src/http.ts";
+import { ModelReceiptFixture } from "./fixtures/model-receipts.ts";
 import { priceModelUsage, formatModelAmount } from "../src/model-pricing.ts";
 
 const usage: ModelUsageFact = {
@@ -45,11 +43,9 @@ it("deduplicates reordered/lost-ack deliveries, survives chat deletion, and fixe
     connectionString: process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL!,
     maxConnections: 6,
   });
-  const server = Fastify();
   try {
     await runMigrations(db, "up");
-    const service = new ModelMeteringService(db);
-    installMeteringIngress(server, service, "owned-fixture-key", "model");
+    const service = new ModelReceiptFixture(db);
     const base = Date.now() + 60_000,
       time = (offset: number) => new Date(base + offset).toISOString();
     const context: ModelMeteringContext = {
@@ -120,16 +116,9 @@ it("deduplicates reordered/lost-ack deliveries, survives chat deletion, and fixe
       },
       { context, kind: "finished", occurredAt: time(4000), statusCode: 200, cancelled: false },
     ];
-    const send = (body: unknown, token = "owned-fixture-key") =>
-      server.inject({
-        method: "POST",
-        url: "/internal/v1/model-metering",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        payload: JSON.stringify(body),
-      });
-    expect((await send({ events }, "wrong")).statusCode).toBe(401);
+    const send = (body: unknown) => service.ingest(body);
     // Completion and usage can arrive before start; response loss retries the same IDs.
-    expect((await send({ events: [...events].reverse() })).json()).toEqual({ accepted: 6 });
+    expect(await send({ events: [...events].reverse() })).toEqual({ accepted: 6 });
     await Promise.all([send({ events }), send({ events })]);
     expect(
       (
@@ -160,9 +149,9 @@ it("deduplicates reordered/lost-ack deliveries, survives chat deletion, and fixe
       ...events[2]!,
       usage: { ...usage, tokens: { ...usage.tokens, input: 61, total: 131 } },
     };
-    expect((await send({ events: [changed] })).statusCode).toBe(409);
+    await expect(send({ events: [changed] })).rejects.toThrow();
     const unrelated = { ...events[0]!, context: { ...context, invocationId: randomUUID() } };
-    expect((await send({ events: [unrelated, changed] })).statusCode).toBe(409);
+    await expect(send({ events: [unrelated, changed] })).rejects.toThrow();
     expect(
       await db
         .selectFrom("model_invocations")
@@ -170,12 +159,11 @@ it("deduplicates reordered/lost-ack deliveries, survives chat deletion, and fixe
         .where("id", "=", unrelated.context.invocationId)
         .executeTakeFirst(),
     ).toBeUndefined();
-    expect(
-      (await send({ events: [{ ...events[0]!, context: { ...context, tenantId: randomUUID() } }] }))
-        .statusCode,
-    ).toBe(409);
+    await expect(
+      send({ events: [{ ...events[0]!, context: { ...context, tenantId: randomUUID() } }] }),
+    ).rejects.toThrow();
     const broken = { ...events[2]!, usage: { ...usage, tokens: { ...usage.tokens, total: 999 } } };
-    expect((await send({ events: [broken] })).statusCode).toBe(400);
+    await expect(send({ events: [broken] })).rejects.toThrow();
     await expect(
       service.createRate(context.tenantId, {
         ...definition,
@@ -205,7 +193,6 @@ it("deduplicates reordered/lost-ack deliveries, survives chat deletion, and fixe
       amountPico: "305000000",
     });
   } finally {
-    await server.close();
     await db.destroy();
   }
 });
@@ -217,7 +204,7 @@ it("keeps interrupted/missing usage explicit, separates image tariffs, and pagin
   });
   try {
     await runMigrations(db, "up");
-    const service = new ModelMeteringService(db),
+    const service = new ModelReceiptFixture(db),
       tenantId = randomUUID();
     const at = new Date().toISOString();
     const context: ModelMeteringContext = {

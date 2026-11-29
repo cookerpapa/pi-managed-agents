@@ -1,7 +1,7 @@
 import type { Transaction } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import { type ModelMeteringContext } from "@pi-cloud/protocol";
-import { ensureModelInvocation } from "../../src/model-invocations.ts";
+import { ensureModelInvocation } from "./model-invocations.ts";
 import { receiptHash, MeteringConflict } from "../../src/receipt-identity.ts";
 
 export type ModelExecutionEvidence = {

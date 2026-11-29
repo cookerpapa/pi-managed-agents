@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0382](0382-source-model-receipts-and-elastic-idle-window.md) moves gateway receipts to PostgreSQL, retires the chat usage report and defines approximate elastic idle retention.
+
 [ADR-0381](0381-tool-driven-elastic-retention.md) specifies the #52 sandbox binding, tool admission window and accounting integration.
 
 

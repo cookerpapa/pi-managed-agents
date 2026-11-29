@@ -1,5 +1,7 @@
 # Resource usage and statements
 
+The #52 candidate allows a default idle range of approximately 20–30 minutes after ordinary elastic tool activity. A reservation sets the earliest permitted reclamation under that policy. Billing reads confirmed elapsed service periods. A future deadline creates no advance charge. [Retention and accounting decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).
+
 [ADR-0323](adr/0323-platform-service-minutes.md) defines platform-provided service
 minutes independently of physical-uptime observations. Issue #39 is published with
 [real Cube, BoxLite and managed Android acceptance](reports/client-service-delivery-20261114.md). Statements

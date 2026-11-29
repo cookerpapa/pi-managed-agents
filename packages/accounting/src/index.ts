@@ -1,4 +1,3 @@
-export { readSessionModelUsage } from "./session-model-usage.ts";
 export { ModelMeteringService } from "./model-metering-service.ts";
 export { priceModelUsage, formatModelAmount } from "./model-pricing.ts";
 

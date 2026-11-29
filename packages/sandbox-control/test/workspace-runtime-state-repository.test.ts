@@ -240,7 +240,7 @@ describe("PostgreSQL Sandbox control ownership", () => {
     return { ...f, spec, row, use };
   }
 
-  it("admits a due open allocation, reuses an already covered minute without rewriting it, and refuses a closed allocation", async () => {
+  it("admits a due open allocation, reuses the confirmed idle window without rewriting it, and refuses a closed allocation", async () => {
     const f = await idleFixture(),
       t = { tenantId: f.tenant.tenantId, id: f.spec.activationId },
       domains = ["sandbox-domain-0001"];
@@ -253,10 +253,7 @@ describe("PostgreSQL Sandbox control ownership", () => {
     ]);
     expect(receipt).toHaveLength(1);
     expect(receipt[0]).toMatchObject(t);
-    expect(receipt[0]!.reuseMs).toBeGreaterThanOrEqual(0);
-    expect(receipt[0]!.reuseMs).toBeLessThanOrEqual(60000);
-    const first = await f.row();
-    expect(first.idle_expires_at!.getTime() % 60000).toBe(0);
+    expect(receipt[0]!.reuseMs).toBe(20000);
     const version = async () =>
       (
         await sql<{
@@ -271,7 +268,7 @@ describe("PostgreSQL Sandbox control ownership", () => {
     );
     const v = await version();
     expect(await confirmElasticToolUse(f.database, domains, [t])).toEqual([
-      { ...t, reuseMs: 60000 },
+      { ...t, reuseMs: 20000 },
     ]);
     expect(await version()).toBe(v);
     expect(await confirmElasticToolUse(f.database, ["unrelated-domain"], [t])).toEqual([]);

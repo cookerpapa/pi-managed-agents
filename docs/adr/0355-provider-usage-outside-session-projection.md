@@ -1,5 +1,7 @@
 # ADR-0355. Measure model usage at the gateway
 
+The integrated #52 receipt, idle-window and chat reporting decisions are maintained in [ADR-0382](0382-source-model-receipts-and-elastic-idle-window.md).
+
 Accepted for the matched #48 candidate on 2026-11-23. Supersedes the online execution-proof and financial writer-closure requirements of ADR-0330 and ADR-0342.
 
 The gateway's per-HTTP invocation UUID, execution attempt IDs and provider receipts identify actual model consumption. The Worker supplies attribution at its Models HTTP port. Session publication, projection, replay and writer closure perform no accounting work. Ordinary Session fencing still controls accepted history and tool dispatch. When replaying a pre-cutover native commit, the historical fingerprint includes the original opaque metadata. Verifying those bytes creates no accounting event.

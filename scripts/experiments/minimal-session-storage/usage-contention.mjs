@@ -10,8 +10,10 @@ import { Kysely, PostgresDialect, CompiledQuery } from "kysely";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { applyMovingSql } from "./ready-projection-sql.mjs";
 import { ModelExecutionAccounting } from "../../../packages/accounting/test/fixtures/historical-model-execution.ts";
-import { readSessionModelUsage } from "../../../packages/accounting/src/session-model-usage.ts";
-import { ModelMeteringService } from "../../../packages/accounting/src/model-metering-service.ts";
+import {
+  HistoricalModelReceiver,
+  readSessionModelUsage,
+} from "./historical-session-model-usage.ts";
 import * as model from "../../../packages/database/src/migrations/210_model_metering.ts";
 import * as resource from "../../../packages/database/src/migrations/211_resource_metering.ts";
 import * as evidence from "../../../packages/database/src/migrations/226_model_charge_evidence.ts";
@@ -45,7 +47,7 @@ try {
     u.pathname = "/" + name;
     const pool = new pg.Pool({ connectionString: u.href, max: 1 });
     const db = new Kysely({ dialect: new PostgresDialect({ pool }) });
-    const receiver = new ModelMeteringService(db);
+    const receiver = new HistoricalModelReceiver(db);
     meters.push({ db, pool, receiver });
     await model.up(db);
     await resource.up(db);

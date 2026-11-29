@@ -66,6 +66,7 @@ export function selfHostedValues({ environment: e, runtime, cluster, template, i
         sshGateway: image("sshGateway"),
       },
       bootstrap: {
+        provisionModelReceiptWriter: true,
         tenantId: e.PI_CLOUD_TENANT_ID,
         tenantSlug: e.PI_CLOUD_TENANT_SLUG,
         userId: e.PI_CLOUD_USER_ID,

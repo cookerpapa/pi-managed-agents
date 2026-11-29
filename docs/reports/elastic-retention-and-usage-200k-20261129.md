@@ -20,6 +20,10 @@
 
 另两轮不限制到达速度、32 台/批的对照分别用时 11.92 和 12.14 秒，PG CPU 为 14.73 和 14.97 秒。逐台提交的 8,192 行抽样也做了两轮，墙钟 11.67 和 11.65 秒，PG CPU 5.55 和 5.55 秒。没有同时压测模型回执、用户翻页、结算器或生命周期回收，也未测故障重试及生产存储的刷盘延迟。上述数字不能直接作为整套平台的容量承诺。
 
+## 近似空闲窗口的对照
+
+[ADR-0382](../adr/0382-source-model-receipts-and-elastic-idle-window.md) 将默认窗口放宽至约 20～30 分钟。用同一个隔离 PG、20 万个分配和四条并发调用链预热 64 份实际 ToolRetentionCache，每份上限 4096。按分配固定路由，已确认期限均匀错开到十个分钟组。随后在 60 秒内为每台提交一次活动。驱动按每组 32 个工具调用到达，缓存只把未覆盖的分配交给 PG。实际改写 20,035 行，6,250 笔事务，6.75 个 PG CPU 秒，159.3 MiB WAL。旧实验同样每组 32 个、20 万台全部续期，使用 15.76 个 CPU 秒和 176.4 MiB WAL。缓存试验在热缓存和错开的到期时间下测量。初次上线、缓存容量不足和 Tool host 切换会增加查库。WAL 降幅小于行数降幅，不能把行数降幅外推为磁盘吞吐降幅。
+
 ## 沙箱账单的读取与后台结算
 
 用户打开沙箱账单时，ResourceMeteringService.statement 按租户、时间范围和当前页的分配读取已结算的用量及估价明细。默认时间范围为本月。明细以确认的服务区间为单位；一个区间可以包括多个完整服务分钟。本实验选取每分钟一条明细的场景。构造一个租户的一台 VM 持续 30 天、另一租户的 10 台各运行 1 天，以及 100 个其他租户各一台运行 1 天，共 201,600 条历史明细。查询实际 statement 函数，每次核对资源数、已确认时长和金额，按不同规模轮换顺序，预热两轮后测量 11 次。计时为单客户端调用的墙钟，不含 HTTP 或浏览器渲染。
@@ -39,11 +43,11 @@
 
 每个结算器连续三个工作窗口处理的资源数分别为 399 / 429 / 453、409 / 425 / 453、409 / 430 / 447。三个窗口之后，各实验都还有超过 198,700 台的第一个服务分钟待结算。当前实现最多一次取 64 个候选，随后按分配串行开启事务。它能够把一个分配积累的多分钟一起结算，但在 20 万个分配同时需要首次结算时，单实例每分钟 4 秒的预算远远不够。若按此规模交付，应另外验证批量结算的吞吐、对同一分配重复取件的幂等性和生命周期操作的锁等待。预先汇总管理员报表只能降低查询成本。
 
-## 模型用量与历史分叉
+## 已退役的会话模型用量查询
 
-`/usage` 按实际发起模型请求的 Session ID 读网关回执，合计可以加上从当前 Session 可达的子 Agent。手动 Fork 创建新的 Session ID，继承内容只进入模型上下文。原会话的请求仍归原会话。裁剪本会话的后继不改既有请求，若连带删除子 Agent，页面的子树合计范围会改变。删除会话后该入口消失，账户层仍保留已发生的模型用量。Agent 循环、上下文压缩、Fork 和 `/status` 均可独立运行。移除聊天入口需要同步考虑 Web、公开 Session 客户端和 HTTP 接口，网关采集可以继续使用。
+原基线中，`/usage` 按实际发起模型请求的 Session ID 读网关回执，合计可以加上从当前 Session 可达的子 Agent。手动 Fork 创建新的 Session ID，继承内容只进入模型上下文。原会话的请求仍归原会话。裁剪本会话的后继不改既有请求，若连带删除子 Agent，页面的子树合计范围会改变。删除会话后该入口消失，账户层仍保留已发生的模型用量。Agent 循环、上下文压缩、Fork 和 `/status` 均可独立运行。当前 #52 候选已一并移除 Web 聊天入口、公开 Session 客户端方法和该 HTTP 路由。
 
-模型回执记录调用与尝试编号、模型和归属，以及服务商实际返回的用量或缺失状态。回执用于去重、解释重试和对账。供应商实际用量和客户应付用量分别计算。当前候选通过 Metering 的 HTTP 接口接收回执，#49 规划网关直接落 PG。[模型用量分工](../adr/0355-provider-usage-outside-session-projection.md) · [#52 的资源与计量验收计划](independent-session-cutover-plan-20261128.zh.md)
+模型回执记录调用与尝试编号、模型和归属，以及服务商实际返回的用量或缺失状态。回执用于去重、解释重试和对账。供应商实际用量和客户应付用量分别计算。测基线时回执经由 Metering HTTP 接口。后续同分支已接入网关直写 PG；见 [ADR-0382](../adr/0382-source-model-receipts-and-elastic-idle-window.md)。[模型用量分工](../adr/0355-provider-usage-outside-session-projection.md) · [#52 的资源与计量验收计划](independent-session-cutover-plan-20261128.zh.md)
 
 ## 管理员报表的增量统计方案
 
@@ -58,6 +62,7 @@
 ```sh
 export TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json
 node --import tsx scripts/experiments/minimal-session-storage/elastic-retention-load.mjs
+node --import tsx scripts/experiments/minimal-session-storage/elastic-retention-load.mjs --steady-window
 node --import tsx scripts/experiments/minimal-session-storage/elastic-retention-load.mjs --small-batches
 node --import tsx scripts/experiments/minimal-session-storage/elastic-retention-load.mjs --accounting --compare-tenant-filter
 ```

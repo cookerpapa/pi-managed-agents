@@ -1,19 +1,19 @@
+import { up as installSource } from "../../../packages/database/src/migrations/234_gateway_receipts.ts";
 // Real Worker receipt preparation and accounting tables with a deterministic provider receipt.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createDatabase } from "@pi-cloud/database";
-import { ModelMeteringService } from "@pi-cloud/accounting";
+import { ModelReceiptFixture } from "../../../packages/accounting/test/fixtures/model-receipts.ts";
 import { createExecutionReference, MODEL_METERING_HEADER } from "@pi-cloud/protocol";
 import { attributedModelFetch } from "../../../packages/sandbox-supervisor/src/durable/model-accounting.ts";
 import { up as installReceipts } from "../../../packages/database/src/migrations/210_model_metering.ts";
 import { up as installEligibility } from "../../../packages/database/src/migrations/226_model_charge_evidence.ts";
-import { readConversationUsage } from "../../../packages/control-plane/src/conversation-usage.ts";
 import { createControlPlaneApplication } from "../../../packages/control-plane/src/application.ts";
 import { emptyEventRuntime } from "../../../packages/control-plane/test/fixtures/event-runtime.ts";
 
 export function namedModelFixture(url, scope) {
   const database = createDatabase({ connectionString: url, maxConnections: 2 });
-  const metering = new ModelMeteringService(database);
+  const metering = new ModelReceiptFixture(database);
   const measured = new Map();
   async function provider(_url, init) {
     const c = JSON.parse(
@@ -53,6 +53,7 @@ export function namedModelFixture(url, scope) {
     async install() {
       await installReceipts(database);
       await installEligibility(database);
+      await installSource(database);
     },
     bind(conversationId, sessionId) {
       const command = {
@@ -95,34 +96,14 @@ export function namedModelFixture(url, scope) {
       try {
         await app.listen(0, "127.0.0.1");
         const origin = await app.getUrl();
-        async function usage(id) {
-          const response = await fetch(origin + "/v1/conversations/" + id + "/usage");
-          assert.equal(response.status, 200);
-          return response.json();
-        }
         for (const id of [scope.sessionId, childId]) {
-          const u = await usage(id);
           const status = await fetch(origin + "/v1/conversations/" + id + "/status");
           assert.equal(status.status, 200);
           const resource = await status.json();
           assert.equal(resource.sessionId, id);
           assert(resource.context.estimatedTokens > 0);
           assert(measured.get(id) > 0);
-          assert.equal(u.tokens.total, measured.get(id));
-          assert.equal(u.unconfirmedRequests, 0);
-          assert.equal(
-            u.includingChildren.total,
-            id === childId ? measured.get(id) : [...measured.values()].reduce((a, b) => a + b, 0),
-          );
         }
-        await assert.rejects(
-          readConversationUsage(database, randomUUID(), childId, "delegated"),
-          /Conversation was not found/,
-        );
-        await assert.rejects(
-          readConversationUsage(database, scope.tenantId, randomUUID(), "delegated"),
-          /Conversation was not found/,
-        );
         const result = await database
           .selectFrom("model_billing_events")
           .select(["customer_eligibility"])

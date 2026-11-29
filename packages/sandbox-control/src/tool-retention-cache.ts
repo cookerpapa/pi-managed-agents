@@ -13,7 +13,7 @@ type Pending = {
 };
 const key = (t: ToolRetentionTarget) => t.tenantId + "/" + t.id;
 
-// Cache only the headroom above a full retention window. Measuring from before
+// Cache only the headroom above the minimum idle window. Measuring from before
 // the RPC makes transit time conservative even when the two hosts' clocks differ.
 export class ToolRetentionCache {
   readonly #covered = new Map<string, number>();

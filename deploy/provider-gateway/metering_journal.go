@@ -156,11 +156,13 @@ func (j *journal) append(e event) error {
 
 type pendingEvent struct{ key, raw []byte }
 
+const receiptBatchSize = 128
+
 func (j *journal) batch() ([]pendingEvent, error) {
 	var batch []pendingEvent
 	err := j.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(pendingBucket).Cursor()
-		for k, v := c.First(); k != nil && len(batch) < 128; k, v = c.Next() {
+		for k, v := c.First(); k != nil && len(batch) < receiptBatchSize; k, v = c.Next() {
 			batch = append(batch, pendingEvent{bytes.Clone(k), bytes.Clone(v)})
 		}
 		return nil

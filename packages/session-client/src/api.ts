@@ -9,9 +9,7 @@ import {
 import {
   parseConversationStatusResource,
   type ConversationStatusResource,
-  parseConversationUsageResource,
   parseConversationCompactResource,
-  type ConversationUsageResource,
   type ConversationCompactResource,
 } from "@pi-cloud/protocol";
 
@@ -175,19 +173,6 @@ export class SessionApi {
     );
   }
 
-  async getConversationUsage(
-    sessionId: string,
-    signal?: AbortSignal,
-  ): Promise<ConversationUsageResource> {
-    return parseConversationUsageResource(
-      await request(
-        this.#fetch,
-        `/v1/conversations/${encodeURIComponent(sessionId)}/usage`,
-        { method: "GET", ...(signal ? { signal } : {}) },
-        this.#authorizationToken,
-      ),
-    );
-  }
   async compactConversation(
     sessionId: string,
     instructions: string,

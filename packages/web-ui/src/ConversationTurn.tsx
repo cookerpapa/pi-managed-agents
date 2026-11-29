@@ -1,7 +1,7 @@
 import { useInputQueue } from "./PendingInputQueue.tsx";
 import { InitialInputMessage } from "./InitialInputMessage.tsx";
 import { HistoryDisclosureContext } from "./history-disclosure.tsx";
-import { CompactStatus } from "./ConversationUsage.tsx";
+import { CompactStatus } from "./ConversationStatus.tsx";
 import type { ConversationCompactResource } from "@pi-cloud/protocol";
 import { UploadCards } from "./UploadCards.tsx";
 import type { PiCloudApi } from "./api.ts";

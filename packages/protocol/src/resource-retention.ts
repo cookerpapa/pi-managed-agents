@@ -3,6 +3,7 @@ import { Value } from "typebox/value";
 import { UuidSchema } from "./protocol-primitives.ts";
 
 export const RESOURCE_RETENTION_PATH = "/internal/v1/resource-retention";
+export const TOOL_RETENTION_REUSE_MAX_MS = 10 * 60_000;
 export const RESOURCE_RETENTION_BATCH_SIZE = 256;
 export const PhysicalResourceUseSchema = Type.Object(
   {
@@ -38,7 +39,10 @@ export function parseToolRetentionTargets(value: unknown): ToolRetentionTarget[]
 }
 const coverage = Type.Array(
   Type.Object(
-    { ...target.properties, reuseMs: Type.Integer({ minimum: 0, maximum: 60000 }) },
+    {
+      ...target.properties,
+      reuseMs: Type.Integer({ minimum: 0, maximum: TOOL_RETENTION_REUSE_MAX_MS }),
+    },
     { additionalProperties: false },
   ),
   { maxItems: RESOURCE_RETENTION_BATCH_SIZE },

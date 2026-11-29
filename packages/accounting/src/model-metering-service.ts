@@ -1,11 +1,9 @@
-import { ensureModelInvocation } from "./model-invocations.ts";
 import { priceModelUsage } from "./model-pricing.ts";
 import { parseModelRateInput, type ModelRate, type ModelValuation } from "@pi-cloud/protocol";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import {
-  modelMeteringEventId,
   parseModelMeteringBatch,
   type ModelMeteringEvent,
   type ModelMeteringContext,
@@ -13,81 +11,64 @@ import {
 
 import { receiptHash as hash, MeteringConflict } from "./receipt-identity.ts";
 
+export async function valueModelReceipt(
+  tx: Kysely<Database>,
+  event: Extract<ModelMeteringEvent, { kind: "usage" }>,
+): Promise<ModelValuation> {
+  const candidates = await tx
+    .selectFrom("model_rate_versions")
+    .select(["id", "kind", "definition"])
+    .distinctOn("kind")
+    .where("tenant_id", "=", event.context.tenantId)
+    .where("provider", "=", event.context.provider)
+    .where("model", "=", event.usage.model)
+    .where("service_tier", "=", event.usage.serviceTier)
+    .where("effective_at", "<=", new Date(event.occurredAt))
+    .orderBy("kind")
+    .orderBy("effective_at", "desc")
+    .execute();
+  const price = (kind: "customer" | "upstream_estimate") => {
+    const row = candidates.find((r) => r.kind === kind);
+    return priceModelUsage(
+      event.usage,
+      event.context.purpose,
+      row ? ({ ...row.definition, id: row.id } as ModelRate) : undefined,
+    );
+  };
+  return {
+    customer: price("customer"),
+    upstream_estimate: price("upstream_estimate"),
+  };
+}
+
 export class ModelMeteringService {
   constructor(readonly database: Kysely<Database>) {}
 
-  async ingest(value: unknown): Promise<{ accepted: number }> {
-    const { events } = parseModelMeteringBatch(value);
-    await this.database.transaction().execute(async (tx) => {
-      const identities = new Map<string, string>();
-      // Stable lock order also handles concurrent duplicate batches.
-      for (const event of [...events].sort((a, b) =>
-        modelMeteringEventId(a).localeCompare(modelMeteringEventId(b)),
-      )) {
-        const c = event.context;
-        const contextHash = hash(c);
-        if (identities.has(c.invocationId) && identities.get(c.invocationId) !== contextHash)
-          throw new MeteringConflict("Model invocation identity changed");
-        if (!identities.has(c.invocationId)) {
-          await ensureModelInvocation(tx, c);
-          identities.set(c.invocationId, contextHash);
-        }
-        let valuation: ModelValuation | null = null;
-        if (event.kind === "usage") {
-          const candidates = await tx
-            .selectFrom("model_rate_versions")
-            .select(["id", "kind", "definition"])
-            .distinctOn("kind")
-            .where("tenant_id", "=", c.tenantId)
-            .where("provider", "=", c.provider)
-            .where("model", "=", event.usage.model)
-            .where("service_tier", "=", event.usage.serviceTier)
-            .where("effective_at", "<=", new Date(event.occurredAt))
-            .orderBy("kind")
-            .orderBy("effective_at", "desc")
-            .execute();
-          const price = (kind: "customer" | "upstream_estimate") => {
-            const row = candidates.find((r) => r.kind === kind);
-            return priceModelUsage(
-              event.usage,
-              c.purpose,
-              row ? ({ ...row.definition, id: row.id } as ModelRate) : undefined,
-            );
-          };
-          valuation = {
-            customer: price("customer"),
-            upstream_estimate: price("upstream_estimate"),
-          };
-        }
-        const id = modelMeteringEventId(event),
-          payloadHash = hash(event);
-        const inserted = await tx
-          .insertInto("model_metering_events")
-          .values({
-            id,
-            invocation_id: c.invocationId,
-            kind: event.kind,
-            execution_id: "executionId" in event ? event.executionId : null,
-            occurred_at: event.occurredAt,
-            payload: event,
-            payload_hash: payloadHash,
-            valuation,
-          })
-          .onConflict((oc) => oc.column("id").doNothing())
-          .returning("id")
-          .executeTakeFirst();
-        if (!inserted) {
-          const previous = await tx
-            .selectFrom("model_metering_events")
-            .select("payload_hash")
-            .where("id", "=", id)
-            .executeTakeFirstOrThrow();
-          if (previous.payload_hash !== payloadHash)
-            throw new MeteringConflict("Model receipt identity changed");
-        }
+  async valuePending() {
+    return this.database.transaction().execute(async (tx) => {
+      const receipts = await tx
+        .selectFrom("model_metering_events")
+        .select(["id", "payload"])
+        .where("kind", "=", "usage")
+        .where("valuation", "is", null)
+        .orderBy("received_at")
+        .orderBy("id")
+        .limit(64)
+        .forUpdate()
+        .skipLocked()
+        .execute();
+      for (const row of receipts) {
+        const [event] = parseModelMeteringBatch({ events: [row.payload] }).events;
+        if (event?.kind !== "usage") throw Error("Invalid stored usage receipt");
+        const valuation = await valueModelReceipt(tx, event);
+        await tx
+          .updateTable("model_metering_events")
+          .set({ valuation })
+          .where("id", "=", row.id)
+          .execute();
       }
+      return receipts.length;
     });
-    return { accepted: events.length };
   }
 
   async createRate(tenantId: string, value: unknown) {
@@ -168,7 +149,8 @@ export class ModelMeteringService {
         count(*)::text as count,
         sum(case when p.key='customer' and e.customer_eligibility='platform' then 0::numeric else (p.value->>'amountPico')::numeric end)::text as "amountPico"
       from model_invocations i join model_billing_events e on e.invocation_id=i.id
-      cross join lateral jsonb_each(e.billing_valuation) p
+      cross join lateral jsonb_each(coalesce(e.billing_valuation,
+        '{"customer":{"state":"unconfirmed","reason":"valuation_pending"},"upstream_estimate":{"state":"unconfirmed","reason":"valuation_pending"}}'::jsonb)) p
       where e.kind='usage' and i.tenant_id=${tenantId}::uuid and i.requested_at>=${options.from}::timestamptz and i.requested_at<${options.to}::timestamptz
         ${options.sessionId ? sql`and i.session_id=${options.sessionId}::uuid` : sql``}
         ${options.model ? sql`and i.model=${options.model}` : sql``}
@@ -217,6 +199,7 @@ export class ModelMeteringService {
       ? await this.database
           .selectFrom("model_billing_events")
           .select([
+            "kind",
             "invocation_id",
             "payload",
             "billing_valuation",
@@ -243,7 +226,14 @@ export class ModelMeteringService {
       const group = groups.get(fact.invocation_id) ?? [];
       group.push({
         ...(fact.payload as ModelMeteringEvent),
-        ...(fact.billing_valuation ? { valuation: fact.billing_valuation as ModelValuation } : {}),
+        ...(fact.kind === "usage"
+          ? {
+              valuation: (fact.billing_valuation as ModelValuation | null) ?? {
+                customer: { state: "unconfirmed" as const, reason: "valuation_pending" },
+                upstream_estimate: { state: "unconfirmed" as const, reason: "valuation_pending" },
+              },
+            }
+          : {}),
         eligibility: { state: fact.customer_eligibility, reason: fact.eligibility_reason },
       });
       groups.set(fact.invocation_id, group);

@@ -3,7 +3,7 @@ import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { expect, it } from "vitest";
 import { createMeteringApplication } from "../src/http.ts";
 
-it("starts without management, preserves acknowledged receipts across restart, and refuses unavailable PG", async () => {
+it("serves health across receiver replacement and leaves model ingestion to the gateway", async () => {
   const open = () =>
     createDatabase({
       connectionString: process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL!,
@@ -46,19 +46,13 @@ it("starts without management, preserves acknowledged receipts across restart, a
       await bootstrap.destroy();
     }
     expect((await first.inject({ url: "/health/ready" })).statusCode).toBe(200);
-    expect((await first.inject(request)).statusCode).toBe(200);
+    expect((await first.inject(request)).statusCode).toBe(404);
     await first.close();
     await database.destroy();
-    // Lost HTTP acknowledgement and receiver replacement both retry the same ID.
-    expect((await replacement.inject(request)).statusCode).toBe(200);
-    const rows = await replacementDatabase
-      .selectFrom("model_metering_events")
-      .select("id")
-      .where("invocation_id", "=", context.invocationId)
-      .execute();
-    expect(rows).toHaveLength(1);
+    expect((await replacement.inject(request)).statusCode).toBe(404);
+    expect((await replacement.inject({ url: "/health/ready" })).statusCode).toBe(200);
     await replacementDatabase.destroy();
-    expect((await replacement.inject(request)).statusCode).toBe(503);
+    expect((await replacement.inject(request)).statusCode).toBe(404);
     expect((await replacement.inject({ url: "/health/ready" })).statusCode).toBe(503);
     expect((await replacement.inject({ url: "/health/live" })).statusCode).toBe(200);
   } finally {

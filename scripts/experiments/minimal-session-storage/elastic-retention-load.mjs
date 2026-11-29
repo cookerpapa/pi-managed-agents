@@ -7,6 +7,7 @@ import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
 import { confirmElasticToolUse } from "../../../packages/sandbox-control/src/resource-idle-expiry.ts";
+import { ToolRetentionCache } from "../../../packages/sandbox-control/src/tool-retention-cache.ts";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 
 const count = 200_000;
@@ -134,10 +135,99 @@ async function trial(targets, { batch, seconds, round }) {
     await admin.query("drop database renewal_trial");
   }
 }
+// One steady-state minute of activity. Prime the actual Tool host caches with
+// PG-confirmed deadlines staggered across ten one-minute cohorts. Revisit each
+// allocation once on the same host, including cohorts that need fresh proof.
+async function steadyWindow(targets) {
+  const url = databaseUrl("renewal_seed"),
+    client = new pg.Client({ connectionString: url });
+  const db = createDatabase({ connectionString: url, maxConnections: 4 });
+  let transactions = 0,
+    confirmations = 0;
+  const caches = Array.from(
+    { length: 64 },
+    () =>
+      new ToolRetentionCache(async (batch) => {
+        transactions++;
+        confirmations += batch.length;
+        return confirmElasticToolUse(db, [domain], batch);
+      }),
+  );
+  const group = 32,
+    groups = Math.ceil(targets.length / group);
+  try {
+    await client.connect();
+    const t0 = Date.now();
+    // Set the earliest cohort far enough ahead that all caches can be primed.
+    const cutoff = t0 + 45000;
+    await client.query(
+      `with cohorts as materialized (
+       select workspace_runtime_id, mod(row_number() over(order by md5(workspace_runtime_id::text))-1,10) as cohort from workspace_runtimes
+     ) update workspace_runtimes r set idle_expires_at=to_timestamp($1::double precision/1000)+interval '20 minutes'+cohort*interval '1 minute'
+       from cohorts c where c.workspace_runtime_id=r.workspace_runtime_id`,
+      [cutoff],
+    );
+    async function visit(paced) {
+      let index = 0;
+      const started = performance.now();
+      async function lane() {
+        while (index < groups) {
+          const n = index++;
+          if (paced) {
+            const wait = started + (60000 * n) / groups - performance.now();
+            if (wait >= 1) await delay(wait);
+          }
+          const cache = caches[n % caches.length];
+          const values = await Promise.all(
+            targets.slice(n * group, (n + 1) * group).map((t) => cache.admit(t)),
+          );
+          assert(values.every(Boolean));
+        }
+      }
+      await Promise.all(Array.from({ length: 4 }, lane));
+    }
+    await visit(false);
+    assert.equal(confirmations, targets.length);
+    assert(Date.now() < cutoff, "prime took longer than the first cohort window");
+    await delay(cutoff - Date.now() + 100);
+    transactions = 0;
+    confirmations = 0;
+    const marker = (await client.query("select pg_current_xact_id()::text as id")).rows[0].id;
+    const before = await counters(client),
+      start = performance.now();
+    await visit(true);
+    const wallSec = (performance.now() - start) / 1000,
+      after = await counters(client);
+    const updated = (
+      await client.query(
+        "select count(*)::int n from workspace_runtimes where xmin::text::bigint>=$1::bigint",
+        [marker],
+      )
+    ).rows[0].n;
+    assert(updated >= 19000 && updated <= 22000);
+    console.log(
+      JSON.stringify({
+        tools: targets.length,
+        hosts: caches.length,
+        transactions,
+        confirmations,
+        updated,
+        wallSec,
+        cpuSec: (after.cpu - before.cpu) / 1e6,
+        walBytes: after.wal - before.wal,
+      }),
+    );
+  } finally {
+    await db.destroy();
+    await client.end();
+  }
+}
 try {
   await admin.connect();
   const targets = await seed();
-  if (process.argv.includes("--accounting")) {
+  if (process.argv.includes("--steady-window")) {
+    await steadyWindow(targets);
+  } else if (process.argv.includes("--accounting")) {
     const { checkSandboxAccounting } = await import("./sandbox-accounting-read-load.mjs");
     await checkSandboxAccounting(databaseUrl("renewal_seed"));
   } else if (process.argv.includes("--small-batches")) {

@@ -1,7 +1,7 @@
 import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { readSessionModelUsage, ModelMeteringService } from "@pi-cloud/accounting";
+import { ModelReceiptFixture } from "../../accounting/test/fixtures/model-receipts.ts";
 import type { ModelMeteringContext, ModelMeteringEvent, ModelUsageFact } from "@pi-cloud/protocol";
 import { nativeSubagentFixture } from "./native-subagent-fixture.ts";
 import { ExecutionStreamProjector } from "../../runtime-core/src/execution-stream-projection.ts";
@@ -17,7 +17,7 @@ import type {
 it("keeps provider usage stable across projection, writer closure, stale output and duplicate delivery", async () => {
   const f = await nativeSubagentFixture();
   const projector = new ExecutionStreamProjector(f.database);
-  const metering = new ModelMeteringService(f.database);
+  const metering = new ModelReceiptFixture(f.database);
   const head = await f.projection.head();
   const context = (taskId: number): ModelMeteringContext => ({
     version: 1,
@@ -109,9 +109,13 @@ it("keeps provider usage stable across projection, writer closure, stale output 
     const events = [...receipts(late), ...receipts(valid)];
     await metering.ingest({ events });
     const usage = async () =>
-      (await readSessionModelUsage(f.database, f.scope.tenantId, [f.scope.sessionId])).get(
-        f.scope.sessionId,
-      )!.tokens.total;
+      (
+        await sql<{
+          tokens: number;
+        }>`select sum((payload->'usage'->'tokens'->>'total')::int)::int as tokens from model_metering_events where kind='usage' and invocation_id=any(${[late.invocationId, valid.invocationId]}::uuid[])`.execute(
+          f.database,
+        )
+      ).rows[0]!.tokens;
     expect(await usage()).toBe(240);
     const accepted = fact(valid, head.seq + 1);
     const retained = {

@@ -1,3 +1,4 @@
+import { configureReceiptWriter } from "../../../packages/control-plane/src/model-receipt-writer.ts";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { legacyInventory, retireLegacyAndInstall } from "./legacy-retirement.mjs";
@@ -33,6 +34,16 @@ import {
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installWorkspaceRoutes } from "../../experiments/minimal-session-storage/workspace-route-spans.mjs";
 import { pathToFileURL } from "node:url";
+async function migratePublicStore(config) {
+  const database = createDatabase({ connectionString: config.url });
+  try {
+    await runMigrations(database, "up");
+    await configureReceiptWriter(database, config.receiptPasswordFile);
+  } finally {
+    await database.destroy();
+  }
+}
+
 export async function migrate(config) {
   const c = new pg.Client({ connectionString: config.url });
   await c.connect();
@@ -307,6 +318,7 @@ export async function migrate(config) {
         await c.query(activePartitionIndex("turns", true));
       }
       await c.query("drop index concurrently if exists pma_segments.active_projection_start");
+      await migratePublicStore(config);
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -316,12 +328,7 @@ export async function migrate(config) {
       if ((old.sessions.length || approved) && !isDeepStrictEqual(old, approved))
         throw Error("Legacy Session inventory differs from the approved cutover plan");
     }
-    const publicDb = createDatabase({ connectionString: config.url });
-    try {
-      await runMigrations(publicDb, "up");
-    } finally {
-      await publicDb.destroy();
-    }
+    await migratePublicStore(config);
     await retireLegacyAndInstall(c, approved, async () => {
       await c.query(
         "create schema " +

@@ -820,17 +820,6 @@ export class ControlPlaneController {
     );
   }
 
-  @Get("conversations/:sessionId/usage")
-  async getConversationUsage(
-    @Req() request: FastifyRequest,
-    @Param("sessionId") value: unknown,
-  ): Promise<ConversationUsageResource> {
-    const identity = this.tenantRequestContext.resolve(request);
-    return this.controlPlaneStores
-      .forIdentity(identity)
-      .getConversationUsage(parseUuidPathParameter(value, "sessionId"));
-  }
-
   @Get("conversations/:sessionId/tree/children")
   async navigationChildren(
     @Req() request: FastifyRequest,
@@ -1315,7 +1304,7 @@ export class ControlPlaneController {
     }
   }
 }
-import type { ConversationStatusResource, ConversationUsageResource } from "@pi-cloud/protocol";
+import type { ConversationStatusResource } from "@pi-cloud/protocol";
 
 function parseNativeEntryPosition(value: unknown): string {
   if (

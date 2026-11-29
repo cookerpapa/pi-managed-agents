@@ -141,7 +141,7 @@ and a fallback scan wake the existing admission logic; there is no second workfl
 scheduler. Manual plan deletion changes PG; a plan changed by a Tool also retains
 that Tool's normal native history. See [SCHEDULES](SCHEDULES.md).
 
-`/status` reads the active context estimate and model window. `/usage` sums confirmed provider receipts for the selected Session on demand. Both are read-only. `/compact` creates Pi's exported CompactionTask with an idempotent receipt.
+`/status` reads the active context estimate and model window. This read also works during execution. `/compact` creates Pi's exported CompactionTask with an idempotent receipt.
 It uses the current Run when active and a maintenance Run through existing admission
 when cold. It does not fabricate a chat message or start a sandbox.
 See [ADR-0243](adr/0243-native-input-current-state.md) and
@@ -240,7 +240,7 @@ ADR-0357 also tests a frozen `base_run_id` on the Session. The current flow's la
 
 In #52, the context-status reader uses the existing native estimator over the visible projected Entry ranges and the selected model in a repeatable-read snapshot. Shared Fork ranges retain their source commit cutoffs. The former directory layout exposed an admission conflict after pruning. [Read and admission evidence](reports/candidate-context-and-prune-20261123.md).
 
-In the #52 candidate the Session API resolves named children from their founding Runs and sums provider receipts when the user opens `/usage`. [ADR-0355](adr/0355-provider-usage-outside-session-projection.md).
+In #52, model receipt aggregation is independent of conversation history and Fork. [ADR-0355](adr/0355-provider-usage-outside-session-projection.md).
 
 The root-only Session experiment represents a delegated invocation in the existing Run table and pins each explicit continuation to the previous child transcript. It is isolated from serving storage. [ADR-0349](adr/0349-delegated-runs-prototype.md). A cold Worker first loads the root transcript. An explicit child continuation reads its frozen source and the visible portion of its ancestors. [ADR-0350](adr/0350-lazy-delegated-history.md). The earlier #52 storage prototype retains confirmed child state, commit sequence and the original answer Entry on the child relationship. [ADR-0348](adr/0348-candidate-child-outcomes.md). It separately validates execution-owned original operation routing. Its Worker-facing protocol and experiment boundaries are described in [ADR-0344](adr/0344-execution-owned-operation-routing-study.md). In the candidate continuation path, human Run admission can extend an existing elastic allocation and freeze the outcome for the first model request. [ADR-0346](adr/0346-elastic-retention-at-run-admission.md).
 
@@ -809,8 +809,7 @@ native creation completion; missing/unfinished creation does not authorize delet
 
 ## Independent usage accounting
 
-Provider model receipts and enforced Workspace capacity intervals reach the
-independent receiver directly. Under ADR-0323 resource management records
+The #52 gateway journals provider receipts and commits batches directly to PostgreSQL with a restricted login. Metering values these facts asynchronously. Workspace capacity intervals retain their receiver. [ADR-0382](adr/0382-source-model-receipts-and-elastic-idle-window.md). Under ADR-0323 resource management records
 platform-provided service availability and cutoff facts in PG; independent
 metering settles complete service minutes with immutable receipts and prices.
 Cube, BoxLite and explicitly enrolled managed Android share that contract.

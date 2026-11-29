@@ -195,6 +195,7 @@
         "modelProfileName"
       ],
       "properties": {
+        "provisionModelReceiptWriter": { "type": "boolean" },
         "enabled": {
           "type": "boolean"
         },

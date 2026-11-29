@@ -7,20 +7,17 @@ import {
   sessionViewReducer,
   type TurnView,
 } from "@pi-cloud/session-client";
-import { ConversationUsage } from "../src/ConversationUsage.tsx";
+import { ConversationStatus } from "../src/ConversationStatus.tsx";
 
 it("intercepts only complete command tokens and preserves instructions", () => {
-  expect(parseComposerCommand("/usage")).toEqual({ kind: "usage" });
+  expect(parseComposerCommand("/usage")).toBeUndefined();
   expect(parseComposerCommand("/status")).toEqual({ kind: "status" });
   expect(parseComposerCommand("/status extra")).toEqual({ kind: "invalid", command: "status" });
   expect(parseComposerCommand(" /compact 保留 API\n和待办 ")).toEqual({
     kind: "compact",
     instructions: "保留 API\n和待办",
   });
-  expect(parseComposerCommand("/usage extra")).toEqual({
-    kind: "invalid",
-    command: "usage",
-  });
+  expect(parseComposerCommand("/usage extra")).toBeUndefined();
   for (const text of [
     "/home/user/project",
     "/compact/file",
@@ -29,7 +26,7 @@ it("intercepts only complete command tokens and preserves instructions", () => {
     "/compactly",
   ])
     expect(parseComposerCommand(text)).toBeUndefined();
-  expect(composerCommandSuggestions("/")).toEqual(["status", "usage", "compact"]);
+  expect(composerCommandSuggestions("/")).toEqual(["status", "compact"]);
   expect(composerCommandSuggestions("/com")).toEqual(["compact"]);
   expect(composerCommandSuggestions("/compact keep this")).toEqual([]);
 });
@@ -73,36 +70,9 @@ it("does not create another displayed Run for an active compact receipt", () => 
     }),
   ).toBe(state);
 });
-it("separates cached input from total input and leaves the context window per conversation", () => {
-  const tokens = { input: 100, output: 20, cacheRead: 70, cacheWrite: 0, total: 120 };
-  const markup = renderToStaticMarkup(
-    <ConversationUsage
-      kind="usage"
-      loading={false}
-      error={false}
-      onRefresh={() => {}}
-      onClose={() => {}}
-      value={{
-        sessionId: "session",
-        source: "provider_receipts",
-        unconfirmedRequests: 1,
-        observedAt: new Date().toISOString(),
-
-        tokens,
-        models: [],
-        children: [],
-        includingChildren: tokens,
-      }}
-    />,
-  );
-  expect(markup).toContain("100");
-  expect(markup).toContain("70");
-  expect(markup).toContain("120");
-  expect(markup).toContain("CLIProxyAPI");
-  expect(markup).not.toContain("1,000");
+it("shows the context estimate and window for the selected conversation", () => {
   const status = renderToStaticMarkup(
-    <ConversationUsage
-      kind="status"
+    <ConversationStatus
       loading={false}
       error={false}
       onRefresh={() => {}}

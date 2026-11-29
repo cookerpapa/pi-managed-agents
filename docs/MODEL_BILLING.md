@@ -3,7 +3,7 @@
 [ADR-0297](adr/0297-model-metering-receipts-and-statements.md) adds an accounting
 port beside native execution. The account menu's **Usage and costs** page shows model
 usage and simulated amounts in its Models tab. Compute and Storage use separate
-[resource statements](RESOURCE_BILLING.md); no tab collects payment. `/usage` shows complete provider-reported consumption on demand. Customer charges additionally require the existing eligibility and pricing evidence. `/status` shows native context usage and the model window.
+[resource statements](RESOURCE_BILLING.md); no tab collects payment. Customer charges additionally require the existing eligibility and pricing evidence. `/status` shows native context usage and the model window.
 
 ## Flow and authority
 
@@ -22,13 +22,7 @@ usage synchronously, before CPA's asynchronous plugin queue. Only identities,
 timing, model/tier, quality and quantities are retained; never model payloads,
 credentials, upstream URLs, error bodies or image bytes.
 
-Under [ADR-0298](adr/0298-independent-metering-receiver.md), the provider sends
-batches of at most 128 receipts directly to the independent `metering` service at
-`POST /internal/v1/model-metering`, authenticated with the dedicated `metering-ingest-token`
-key. Acknowledgement follows the PG transaction. Lost acknowledgements resend the
-same identities; management availability is not required. Duplicate contents do not add consumption. A changed identity
-or payload conflicts and leaves the source receipts pending for investigation.
-Neither receiver downtime nor accounting recovery retries a model or Tool.
+The #52 gateway opens a bounded PG pool with a dedicated login and submits at most 128 receipts per synchronous transaction. It removes journal entries after PostgreSQL confirms the batch. A lost response retries the same IDs. Changed payloads under existing IDs roll back the batch. When PG is unavailable the source journal retains pending work. Metering can be offline while receipts reach PG. It applies rate versions asynchronously and exposes pending valuation while catching up. [ADR-0382](adr/0382-source-model-receipts-and-elastic-idle-window.md)
 
 PG owns `model_invocations`, immutable `model_metering_events`, and
 `model_rate_versions`. These have no cascading relationship to chat/native history.
@@ -46,7 +40,7 @@ The model statement shows actual tokens and upstream estimates. Customer amounts
   unconfirmed. It is not silently free or charged from an estimate.
 - Known receipts remain useful even when another attempt is unconfirmed; a partial
   statement must not be mistaken for a complete provider invoice.
-- Receiver downtime uses the local buffer. The default 64 MiB admission watermark
+- PostgreSQL downtime uses the local buffer. The default 64 MiB admission watermark
   reserves space for in-flight completions; admitted receipts are not dropped to
   regain capacity. New model work receives a pre-dispatch 503 when it cannot be
   recorded. ACK cleanup restores capacity. In-flight completion writes may exceed
@@ -125,8 +119,7 @@ wallets and BYOK collection require separate business decisions before collectio
 
 ## Publication
 
-The independent receiver and resource-accounting topology are deployed on schema
-212; see the [matched delivery](reports/runtime-accounting-20261107.md).
+The previous matched deployment used a model receipt receiver on schema 212. [Previous matched delivery](reports/runtime-accounting-20261107.md).
 Protocol, storage and ownership changes use the maintained full matched procedure,
 including fourteen custom artifacts, separately pinned native dependencies,
 writer closure and confirmed compute retirement with Workspace preservation.
@@ -134,11 +127,11 @@ The historical schema-209→210 retained-runtime exception has been removed.
 Supported provider/catalog/Web/ordinary-tool changes use their documented scoped
 release paths; see [publication procedures](COMPONENT_RELEASE.md).
 
-The provider needs `PI_CLOUD_METERING_PATH`, `PI_CLOUD_METERING_URL` and
+The provider needs `PI_CLOUD_METERING_PATH`, `PI_CLOUD_MODEL_RECEIPT_DATABASE_URL_FILE` and
 `PI_CLOUD_METERING_KEY_FILE`; the receiver uses `DATABASE_URL_FILE` and
 `PI_CLOUD_METERING_TOKEN_FILE`. It shares the host image but has a separate
 entry point, health probes and Deployment. The management API has no receipt route.
-Maintained Helm templates supply these from the dedicated receipt credential.
+Self-hosted bootstrap provisions the login and grants execute on the source-receipt function. For an external gateway, the operator can provision its own receipt-only login, or set `bootstrap.provisionModelReceiptWriter` and supply the `model-receipt-password` Secret key to the platform chart. The delivery-status endpoint keeps its existing authentication token.
 Delivery bypasses the public egress proxy. A missing/failed source journal refuses
 attributed model work before dispatch. Ordinary non-PiCloud CPA callers have no
 cloud attribution and do not enter the tenant statement.
@@ -183,3 +176,10 @@ accounts are purged only after physical cleanup and verified source delivery;
 ordinary account/history operations do not delete financial records. Compute
 collection and Workspace closure have their own delivery evidence. These checks
 never authorize VM destruction or replace a Session execution lease.
+
+
+To verify the #52 source adapter, run the following with a local checkout containing the CLIProxyAPI revision pinned by the provider Dockerfile. The driver creates its own PG, applies the #52 installer twice, runs the pinned gateway capture and journal tests with a restricted PG login, and then starts downstream valuation.
+
+```sh
+TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/gateway-receipts.mjs /path/to/CLIProxyAPI
+```

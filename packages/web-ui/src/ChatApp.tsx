@@ -9,7 +9,7 @@ import {
   composerCommandSuggestions,
   compactionPending,
 } from "./composer-commands.ts";
-import { ConversationUsage, CompactStatus } from "./ConversationUsage.tsx";
+import { ConversationStatus, CompactStatus } from "./ConversationStatus.tsx";
 import { inputReturnRecovery, type InputReturnRecovery } from "./returned-inputs.ts";
 import { InheritedContext } from "./InheritedContext.tsx";
 import { useComposerUploads, type ComposerUpload } from "./useComposerUploads.ts";
@@ -1723,9 +1723,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     if (command.kind === "invalid") {
       update({
         type: "api.error",
-        message: t(
-          command.command === "usage" ? "commands.usageArguments" : "commands.statusArguments",
-        ),
+        message: t("commands.statusArguments"),
       });
       return;
     }
@@ -1736,7 +1734,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     setCommandMenuDismissed(true);
     update({ type: "api.error.cleared" });
     try {
-      if (command.kind === "usage" || command.kind === "status") {
+      if (command.kind === "status") {
         if (!(await commands.openPanel(command.kind))) return;
       } else {
         setOperation("submitting");
@@ -2884,8 +2882,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
 
             <footer className="product-composer-area">
               {commands.panel ? (
-                <ConversationUsage
-                  kind={commands.panel}
+                <ConversationStatus
                   key={commands.panel}
                   value={commands.report}
                   loading={commands.loading}
@@ -2993,13 +2990,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                         >
                           <code>/{command}</code>
                           <span>
-                            {t(
-                              command === "usage"
-                                ? "usage.title"
-                                : command === "status"
-                                  ? "status.title"
-                                  : "commands.compact",
-                            )}
+                            {t(command === "status" ? "status.title" : "commands.compact")}
                           </span>
                         </button>
                       ))}

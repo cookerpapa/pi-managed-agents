@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { createDatabase } from "@pi-cloud/database";
 import { createMeteringApplication } from "./http.ts";
+import { ModelMeteringService } from "./model-metering-service.ts";
 import { ServiceMinuteCollector } from "./service-minute-collector.ts";
 
 async function secretFile(name: string): Promise<string> {
@@ -22,9 +23,26 @@ export async function startMetering() {
   });
   const application = createMeteringApplication(database, token);
   const collector = new ServiceMinuteCollector(database);
+  const models = new ModelMeteringService(database);
+  let pricing: Promise<void> | undefined;
+  function valueReceipts() {
+    pricing ??= models
+      .valuePending()
+      .then(() => {})
+      .catch(() => {
+        process.stderr.write("model_valuation_deferred\n");
+      })
+      .finally(() => {
+        pricing = undefined;
+      });
+  }
+  const timer = setInterval(valueReceipts, 1000);
+  timer.unref();
   let closing: Promise<void> | undefined;
   const close = () =>
     (closing ??= (async () => {
+      clearInterval(timer);
+      await pricing;
       await collector?.close();
       await application.close();
       await database.destroy();

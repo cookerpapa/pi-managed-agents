@@ -1,7 +1,7 @@
 import type { Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import type { ModelMeteringContext } from "@pi-cloud/protocol";
-import { receiptHash, MeteringConflict } from "./receipt-identity.ts";
+import { receiptHash, MeteringConflict } from "../../src/receipt-identity.ts";
 
 export async function ensureModelInvocation(
   database: Kysely<Database>,
