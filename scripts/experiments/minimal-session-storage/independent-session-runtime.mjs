@@ -76,23 +76,41 @@ export class IndependentSessionRuntime {
         "insert into accepted_fact_projection_offsets(topic,partition,next_offset) select $1,p,0 from unnest($2::int[]) p on conflict do nothing",
         [this.topic, fresh],
       );
-    const starts = await this.projection.view.recover(bounds);
+    const view = this.projection.view;
+    const assignment = view.generation;
     const { rows } = await this.store.pool.query(
-      `select m.source_partition as p,min(m.source_offset) as first from turns r
-      join messages m on m.run_id=r.id and m.opening_writer_id=r.lease_id
-      where r.state in ('running','cancel_requested') and m.source_topic=$1 and m.source_partition=any($2::int[])
-      group by m.source_partition`,
+      `select h.partition,h.next_offset,min(m.source_offset) as opening
+       from accepted_fact_projection_offsets h left join (
+         select m.source_topic,m.source_partition,m.source_offset from messages m
+         join turns r on r.id=m.run_id and r.lease_id=m.opening_writer_id
+         where r.state in ('running','cancel_requested') and m.opening_writer_id is not null
+           and m.source_topic=$1 and m.source_partition=any($2::int[])
+       ) m on m.source_topic=h.topic and m.source_partition=h.partition
+       where h.topic=$1 and h.partition=any($2::int[]) group by h.partition,h.next_offset`,
       [this.topic, bounds.map((b) => b.partition)],
     );
-    const floors = new Map(rows.map((r) => [r.p, BigInt(r.first)]));
+    assert.equal(view.generation, assignment, "Assignment changed during bootstrap");
+    const heads = new Map(rows.map((r) => [r.partition, r]));
+    const starts = new Map();
     for (const bound of bounds) {
-      const floor = floors.get(bound.partition),
-        regular = starts.get(bound.partition);
-      if (floor !== undefined && typeof regular === "bigint" && floor < regular)
+      const row = heads.get(bound.partition);
+      const next = row && BigInt(row.next_offset);
+      const first = row?.opening != null ? BigInt(row.opening) : next;
+      if (
+        !row ||
+        next > bound.high ||
+        next < bound.low ||
+        first < bound.low ||
+        (first >= next && row.opening !== null)
+      ) {
         starts.set(
           bound.partition,
-          floor < bound.low ? new Error("Active native handoff prefix expired") : floor,
+          new Error("Required writer history is outside retained partition bounds"),
         );
+      } else {
+        view.next.set(bound.partition, next);
+        starts.set(bound.partition, first);
+      }
     }
     return starts;
   }
@@ -362,6 +380,7 @@ export class IndependentSessionRuntime {
       this.projection.nativeStore.controlProjected(record);
       if (start === null) return false;
       owner.start_offset = start;
+      owner.sawStart = true;
       return true;
     }
     const local = historyScope(s, owner.flow_id);
@@ -369,8 +388,10 @@ export class IndependentSessionRuntime {
       let terminalEvent;
       const changed = await this.leases.projectBoundary(record, async (tx, r, terminal, state) => {
         if (fact.kind === "execution_seal") {
+          if (owner.start_offset !== null && !owner.sawStart)
+            throw Error("Writer start did not replay before its seal");
           let state = owner.witness?.snapshot();
-          if (!state && r.native_work_handoff && r.projection_first === null) {
+          if (!state && r.native_work_handoff) {
             // The successor died before its first native commit. saveSealedFamily
             // requires the previous seal and identical contents in this transaction.
             state = (await resumeFamilyCheckpoint(tx, local, record, true)).snapshot();
@@ -379,8 +400,7 @@ export class IndependentSessionRuntime {
             await saveSealedFamily(tx, local, record, fact.factId, state, {
               bashIntentLog: !!this.bashLog,
             });
-          } else if (r.projection_first !== null)
-            throw Error("Replay the native prefix before sealing");
+          }
         } else {
           await this.projection.nativeStore.projection.checkpointLiveIn(
             tx,
@@ -419,7 +439,7 @@ export class IndependentSessionRuntime {
     const covered = offset < (this.projection.view.next.get(partition) ?? 0n);
     if (owner.start_offset === null) throw Error("Native output has no ordered writer start");
     if (offset <= BigInt(owner.start_offset)) return false;
-    const opening = !owner.witness;
+    if (!owner.sawStart) throw Error("Writer start did not replay before native output");
     owner.witness ??= await this.#base(owner, local, record);
     const prepared = this.#prepared.get(record);
     this.#prepared.delete(record);
@@ -430,7 +450,6 @@ export class IndependentSessionRuntime {
         record,
         current,
         s.sessionId,
-        opening,
         ops,
       ));
     if (result.admitted || (!prepared && covered)) owner.witness.observe(mapped);

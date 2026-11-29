@@ -318,6 +318,8 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       await setForkLayout(pool, true, false);
       await installWorkspaceRoutes(pool);
       await installIndependentSessionLeases(pool);
+      await pool.query(`alter table turns add constraint test_no_projection_checkpoint
+        check (num_nonnulls(projection_first,projection_partition,projection_state,projection_pin)=0)`);
       await admin.connect();
       await admin.createTopics({
         topics: [

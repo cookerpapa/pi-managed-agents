@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Stop writing the per-Turn Projector checkpoint and replay pins in the independent Session consumer. Verify cold reassignment and Worker handoff with PG rejecting any nonempty checkpoint.
+
 - [x] Record the first ordered publication per writer in message history and remove the three mutable Turn start-position columns on the #52 serving path. [Integrated cutover](reports/independent-session-cutover-plan-20261128.zh.md).
 
 - [x] Record segmented history edits, delay physical collection for seven days, and verify final-reference collection through the serving maintenance role. [Recovery comparison](reports/retained-source-cursor-20261128.md).

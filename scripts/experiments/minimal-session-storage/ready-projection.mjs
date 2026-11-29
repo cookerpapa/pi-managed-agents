@@ -283,7 +283,7 @@ export class ReadyProjection {
       await process(r, draft);
       const view = draft.views.get(f.scope.runId);
       const opened = !previous && view;
-      if (opened && !covered) {
+      if (!this.independentSessions && opened && !covered) {
         // Remember even a memory-only first fact before another Run can advance
         // this partition's checkpoint beyond it.
         const args = [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, f.scope.writerId];
@@ -376,32 +376,28 @@ export class ReadyProjection {
             r.nativeDispatches?.some(
               (t) => t.target === "control" && !t.implementation && !t.sourceDocumentId,
             );
-          if ((draft.frame.ops.length || namedOffer) && !hasEffect && !covered) {
+          if (
+            !this.independentSessions &&
+            (draft.frame.ops.length || namedOffer) &&
+            !hasEffect &&
+            !covered
+          ) {
             const state = checkpoint(view, r, this.namedExecutor);
             if (state) {
               draft.frame.snapshot = { run: f.scope.runId, writer: f.scope.writerId, state };
               delete view.pinOffset;
             }
           }
-          if (!covered && !draft.frame.snapshot && previous?.pinOffset === undefined) {
+          if (
+            !this.independentSessions &&
+            !covered &&
+            !draft.frame.snapshot &&
+            previous?.pinOffset === undefined
+          ) {
             const args = [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, f.scope.writerId];
             view.pinOffset = r.offset;
-            // On the serving consumer the preceding checkpoint already bounds
-            // recovery. A memory-only suffix does not need another PG write.
-            const needsPin =
-              !this.independentSessions ||
-              opened ||
-              r.openingIndependentWriter ||
-              draft.frame.ops.length > 0 ||
-              f.display.some(
-                (d) =>
-                  d.coveredThrough !== undefined ||
-                  d.events.some(({ event }) => event.type !== "assistant.text.delta"),
-              );
-            if (needsPin) {
-              draft.frame.pin = args;
-              if (!draft.frame.ops.length) draft.frame.ops.push({ kind: "pin", args, count: 1 });
-            }
+            draft.frame.pin = args;
+            if (!draft.frame.ops.length) draft.frame.ops.push({ kind: "pin", args, count: 1 });
           }
           draft.views.set(f.scope.runId, view);
           draft.frame.history =
@@ -653,6 +649,16 @@ export class ReadyProjection {
   }
   async activeRuns(partition, records) {
     const ids = [...new Set(records.map((r) => r.fact.scope.runId))];
+    if (this.independentSessions) {
+      const { rows } = await this.db.query(
+        `select r.id,r.tenant_id,r.session_id,r.lease_id,r.state,m.source_offset as projection_first
+         from turns r join messages m on m.run_id=r.id and m.opening_writer_id=r.lease_id
+         where r.id=any($1::uuid[]) and r.state in ('running','cancel_requested')
+           and m.source_topic=$2 and m.source_partition=$3`,
+        [ids, this.topic, partition],
+      );
+      return new Map(rows.map((row) => [row.id, row]));
+    }
     const { rows } = await this.db.query(
       `select id,tenant_id,session_id,lease_id,state,projection_first,projection_pin from runs
       where state in ('running','cancel_requested') and projection_partition=$1 and projection_first is not null and id=any($2::uuid[])`,

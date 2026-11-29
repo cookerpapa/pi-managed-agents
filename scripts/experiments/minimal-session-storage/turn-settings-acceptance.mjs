@@ -165,7 +165,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     await until(
       async () =>
         (
-          await pool.query("select 1 from turns where id=$1 and projection_first is not null", [
+          await pool.query("select 1 from messages where run_id=$1 and role='pma.writer-start'", [
             t17,
           ])
         ).rowCount,

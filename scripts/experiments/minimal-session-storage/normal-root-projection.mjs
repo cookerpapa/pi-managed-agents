@@ -130,14 +130,7 @@ export function normalRootProjection(
       async replay() {
         /* Rejected writer; no candidate state or physical effect. */
       },
-      async project(
-        fact,
-        position,
-        current,
-        physicalOwner,
-        openingIndependentWriter = false,
-        decodedOperations,
-      ) {
+      async project(fact, position, current, physicalOwner, decodedOperations) {
         assert.equal(fact.scope.sessionId, fact.scope.piSessionId);
         assert(
           (fact.inputQueueSessions ?? []).every((id) => id === fact.scope.sessionId),
@@ -188,7 +181,6 @@ export function normalRootProjection(
             fact,
             openingRow,
             decodedOperations,
-            openingIndependentWriter,
             partitionKey: physicalOwner,
           },
           plan = await router.projectOperation(r, current);
