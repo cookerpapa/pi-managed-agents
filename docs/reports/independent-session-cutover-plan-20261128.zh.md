@@ -104,6 +104,14 @@
 
 有效 Stop 或故障封口到达时，将该 writer 尚未被正式回答覆盖的可见文字与封口同事务追加，分别标明中断正文和边界。正常完成已写入正式回答时只记录封口。同一代竞争以 Kafka 顺序裁决，迟到封口保留其原始位置和未生效原因供追踪，不能再次改变 Turn 或重复冻结。换主本身只重建内存。
 
+### 两台 Projector 交接的实测边界
+
+在 d0b27ad5 的实际消费入口启动 A，给四个源分区各投一条真实 writer 开始标记和一笔 Pi 原生提交，然后在同一消费组启动空机器条件的 B。A 保留 0、1，B 取得 2、3。A 的撤销回调清掉四份内存视图，对 0、1 再次调用恢复，原生提交在 A 上各读两次。B 对 2、3 各读一次，PG 最终仍只有四条开始记录。此实验测重读范围，尚未测网页停顿或草稿写放大。[复现实验](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs)。
+
+当前消费者使用 range 分配和进程级 epoch，撤销同时退休所有派发许可。若扩容要求 A 保留的分区继续服务，需要按分区撤销和恢复，覆盖预取回调、在途 PG 事务、工具派发和 SSE 订阅，再验证双所有者竞态。Kafka 的协作式分配提供增量交接，应用需要相应实现增量 assign/unassign。[Kafka KIP-429](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/103090108/KIP-429+Kafka+Consumer+Incremental+Rebalance+Protocol)。
+
+另用 d0b27ad5 的独立服务镜像，在网页已收到片段后先杀 Projector、再杀 Worker，随后重启 Projector 并让替代 Worker 接手，真实 HTTP/SSE 观察到同一 Turn 的两任 writer、一次最终回答、依次为 worker_lost 和 completed 的两条封口。该验收仍依赖 Worker 交接包。后续的全量草稿恢复和半截文字入模需另测。
+
 ## 4. 恢复、回放和真实工具
 
 | 场景 | 谁负责、从哪里恢复 | 必测结果 |

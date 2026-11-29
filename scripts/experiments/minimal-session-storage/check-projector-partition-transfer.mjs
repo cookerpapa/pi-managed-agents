@@ -1,0 +1,190 @@
+// Exercise the serving consumer's assignment and recovery callbacks without any tool effects.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import pg from "pg";
+import native from "@confluentinc/kafka-javascript";
+import { KafkaWorkerProducer } from "@pi-cloud/event-log";
+import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
+import { createDatabase } from "@pi-cloud/database";
+import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
+import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
+import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { paths } from "../../serving/independent-session/config.mjs";
+import { testPostgres } from "../../lib/test-postgres.mjs";
+import { testKafka } from "../../lib/test-kafka.mjs";
+import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { captureNativeUsage } from "./native-usage-fixture.mjs";
+import { writerStarted, encodeWorkspaceFact } from "./workspace-operations.mjs";
+
+const dbFixture = await testPostgres({});
+let cluster, db, registration, producer, admin;
+const members = [];
+const topic = "pma.segment.transfer-" + randomUUID();
+const partitions = [0, 1, 2, 3];
+async function until(check) {
+  const timeout = AbortSignal.timeout(45000);
+  while (!check()) await delay(45, undefined, { signal: timeout });
+}
+try {
+  cluster = await testKafka({});
+  await migrate({ url: dbFixture.url, topic, partitions: partitions.length });
+  db = createDatabase({ connectionString: dbFixture.url });
+  admin = new native.KafkaJS.Kafka({
+    kafkaJS: { brokers: cluster.brokers, logLevel: native.KafkaJS.logLevel.NOTHING },
+  }).admin();
+  await admin.connect();
+  await admin.createTopics({
+    topics: [{ topic, numPartitions: partitions.length, replicationFactor: 3 }],
+  });
+  async function member(id) {
+    const pool = new pg.Pool({ connectionString: paths(dbFixture.url).write });
+    const rt = new IndependentSessionRuntime({ pool, topic, partitions: partitions.length });
+    const resets = [],
+      recoveries = [],
+      counts = new Map();
+    const reset = rt.reset.bind(rt),
+      recover = rt.replayOffsets.bind(rt),
+      consume = rt.consume.bind(rt);
+    rt.reset = () => {
+      resets.push([...rt.projection.view.sessions.keys()]);
+      reset();
+    };
+    rt.replayOffsets = async (bounds) => {
+      recoveries.push(bounds.map((b) => b.partition));
+      return recover(bounds);
+    };
+    rt.consume = async (r, ...args) => {
+      const result = await consume(r, ...args);
+      const key = r.partition + "/" + r.offset;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return result;
+    };
+    const reader = rt.reader({
+      brokers: cluster.brokers,
+      clientId: id,
+      groupId: topic + "-projector",
+    });
+    const m = {
+      rt,
+      reader,
+      counts,
+      recoveries,
+      resets,
+      owned: () => partitions.filter((p) => reader.ownsPartition(p)),
+    };
+    members.push(m);
+    await reader.start();
+    return m;
+  }
+  const a = await member("projector-a");
+  await until(() => a.owned().length === 4);
+  const { tenantId, ownerUserId } = await createPrivateTenant(db, {
+    slug: "transfer-test",
+    ownerDisplayName: "Fixture",
+  });
+  const sessions = new Map();
+  while (sessions.size < 4) {
+    const id = randomUUID();
+    sessions.set(kafkaProducerLane(id, 4), id);
+  }
+  await a.rt.store.register(tenantId, [...sessions.values()]);
+  for (const session of sessions.values())
+    await a.rt.inputs.admit({
+      tenant: tenantId,
+      session,
+      sender: ownerUserId,
+      id: randomUUID(),
+      source: "user",
+      mode: "input",
+      text: "transfer",
+    });
+  const workerId = randomUUID(),
+    bootId = randomUUID();
+  await db
+    .insertInto("workers")
+    .values({
+      id: workerId,
+      supervisor_id: workerId,
+      boot_id: bootId,
+      state: "ready",
+      max_concurrent_sessions: 4,
+    })
+    .execute();
+  await registerTestWorker(db, workerId);
+  registration = a.rt.worker({ workerId, bootId, capacity: 4, leaseDurationMs: 120000 });
+  const jobs = await registration.claimBatch(4);
+  assert.equal(jobs.length, 4);
+  const { commits } = await captureNativeUsage(randomUUID(), 1);
+  producer = new KafkaWorkerProducer({
+    brokers: cluster.brokers,
+    topic,
+    clientId: "transfer-fixture",
+  });
+  await producer.start();
+  for (const { scope } of jobs) {
+    const p = kafkaProducerLane(scope.sessionId, 4);
+    for (const fact of [
+      writerStarted(scope),
+      {
+        kind: "durable_commit",
+        scope,
+        commit: commits[0],
+        factId: randomUUID(),
+        occurredAt: new Date().toISOString(),
+        tools: [],
+        origins: [],
+        display: [],
+        cancellations: [],
+      },
+    ])
+      await producer.append(p, {
+        factId: fact.factId,
+        sessionId: scope.sessionId,
+        value: encodeWorkspaceFact(fact),
+      });
+  }
+  await until(
+    () =>
+      a.rt.projection.view.sessions.size === 4 &&
+      partitions.every((p) => a.counts.get(p + "/1") === 1),
+  );
+  const before = a.resets.length,
+    bootstrap = a.recoveries.length;
+  const b = await member("projector-b");
+  const turnByPartition = new Map(
+    jobs.map(({ scope }) => [kafkaProducerLane(scope.sessionId, 4), scope.runId]),
+  );
+  const restored = (member) =>
+    member.owned().length === 2 &&
+    member.owned().every((p) => member.rt.projection.view.sessions.has(turnByPartition.get(p)));
+  await until(() => restored(a) && restored(b));
+  const retained = a.owned(),
+    moved = b.owned();
+  assert.equal(new Set([...retained, ...moved]).size, 4);
+  console.log(
+    JSON.stringify({
+      partitions: 4,
+      retained,
+      moved,
+      oldOwnerClearedViews: a.resets.slice(before).map((ids) => ids.length),
+      oldOwnerRecovered: a.recoveries.slice(bootstrap),
+      oldOwnerNativeReads: retained.map((p) => a.counts.get(p + "/1")),
+      newOwnerNativeReads: moved.map((p) => b.counts.get(p + "/1")),
+      startRows: (
+        await a.rt.store.pool.query(
+          "select count(*)::int as n from messages where opening_writer_id is not null",
+        )
+      ).rows[0].n,
+    }),
+  );
+} finally {
+  await Promise.allSettled(members.map((m) => m.reader.close()));
+  await registration?.close();
+  await producer?.close();
+  await admin?.disconnect();
+  for (const m of members) await m.rt.store.db.destroy();
+  await db?.destroy();
+  await cluster?.close();
+  await dbFixture.close();
+}
