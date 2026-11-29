@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Record the first ordered publication per writer in message history and remove the three mutable Turn start-position columns on the #52 serving path. [Integrated cutover](reports/independent-session-cutover-plan-20261128.zh.md).
+
 - [x] Record segmented history edits, delay physical collection for seven days, and verify final-reference collection through the serving maintenance role. [Recovery comparison](reports/retained-source-cursor-20261128.md).
 
 - [x] Package the candidate serving entrypoints in the matched Dockerfiles and rehearse inventory-bound legacy retirement with transactional rollback and reference-checked attachment cleanup. Production traffic still uses its prior deployment. [Cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).

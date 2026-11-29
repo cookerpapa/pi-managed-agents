@@ -78,9 +78,10 @@ export class IndependentSessionRuntime {
       );
     const starts = await this.projection.view.recover(bounds);
     const { rows } = await this.store.pool.query(
-      `select output_first_partition as p,min(output_first_offset) as first from turns
-      where state in ('running','cancel_requested') and output_first_topic=$1 and output_first_partition=any($2::int[])
-      group by output_first_partition`,
+      `select m.source_partition as p,min(m.source_offset) as first from turns r
+      join messages m on m.run_id=r.id and m.opening_writer_id=r.lease_id
+      where r.state in ('running','cancel_requested') and m.source_topic=$1 and m.source_partition=any($2::int[])
+      group by m.source_partition`,
       [this.topic, bounds.map((b) => b.partition)],
     );
     const floors = new Map(rows.map((r) => [r.p, BigInt(r.first)]));
@@ -288,7 +289,8 @@ export class IndependentSessionRuntime {
     const {
       rows: [r],
     } =
-      await sql`select s.flow_id,r.native_work_handoff is not null as recovering,r.workspace_grant,r.output_first_offset from sessions s
+      await sql`select s.flow_id,r.native_work_handoff is not null as recovering,r.workspace_grant,
+        (select m.source_offset from messages m where m.run_id=r.id and m.opening_writer_id=r.lease_id) as start_offset from sessions s
       join turns r on r.tenant_id=s.tenant_id and r.session_id=s.flow_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
       where s.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
       and r.fencing_token=${s.fencingToken} and l.fencing_token=r.fencing_token and l.released_at is null and r.state in ('running','cancel_requested')`.execute(
@@ -334,18 +336,41 @@ export class IndependentSessionRuntime {
       await this.#skip(record);
       return false;
     }
+    if (fact.kind === "writer_started") {
+      const start = await this.store.db.transaction().execute(async (tx) => {
+        await this.#advance(tx, record);
+        const {
+          rows: [row],
+        } = await sql`with admitted as materialized (
+          select r.tenant_id,r.session_id,r.id,r.lease_id from turns r
+          where r.id=${s.runId}::uuid and r.tenant_id=${s.tenantId}::uuid and r.lease_id=${s.writerId}::uuid
+            and r.fencing_token=${s.fencingToken} and r.state in ('running','cancel_requested') for share
+        ), inserted as (
+          insert into messages(tenant_id,pi_session_id,run_id,opening_writer_id,role,content,source_topic,source_partition,source_offset)
+          select a.tenant_id,a.session_id,a.id,a.lease_id,'pma.writer-start',
+            jsonb_build_object('sessionId',${s.sessionId}::text,'fencingToken',${s.fencingToken}::bigint,
+              'occurredAt',${fact.occurredAt}::text,'takeover',exists(select from messages old where old.run_id=a.id
+              and old.sealed_writer_id is not null))::text,${topic},${partition},${String(offset)}::bigint from admitted a
+          on conflict(run_id,opening_writer_id) where opening_writer_id is not null do nothing
+          returning source_offset
+        ) select coalesce((select source_offset from inserted),(select m.source_offset from messages m
+          join admitted a on a.id=m.run_id and a.lease_id=m.opening_writer_id)) as source`.execute(
+          tx,
+        );
+        return row.source;
+      });
+      this.projection.nativeStore.controlProjected(record);
+      if (start === null) return false;
+      owner.start_offset = start;
+      return true;
+    }
     const local = historyScope(s, owner.flow_id);
     if (boundary) {
       let terminalEvent;
       const changed = await this.leases.projectBoundary(record, async (tx, r, terminal, state) => {
         if (fact.kind === "execution_seal") {
           let state = owner.witness?.snapshot();
-          if (
-            !state &&
-            r.native_work_handoff &&
-            r.output_first_offset === null &&
-            r.projection_first === null
-          ) {
+          if (!state && r.native_work_handoff && r.projection_first === null) {
             // The successor died before its first native commit. saveSealedFamily
             // requires the previous seal and identical contents in this transaction.
             state = (await resumeFamilyCheckpoint(tx, local, record, true)).snapshot();
@@ -354,7 +379,7 @@ export class IndependentSessionRuntime {
             await saveSealedFamily(tx, local, record, fact.factId, state, {
               bashIntentLog: !!this.bashLog,
             });
-          } else if (r.output_first_offset !== null || r.projection_first !== null)
+          } else if (r.projection_first !== null)
             throw Error("Replay the native prefix before sealing");
         } else {
           await this.projection.nativeStore.projection.checkpointLiveIn(
@@ -392,8 +417,8 @@ export class IndependentSessionRuntime {
     const mapped = this.#mapFact(fact, owner);
     // Embedded tool and origin scopes stay on the original trusted Session.
     const covered = offset < (this.projection.view.next.get(partition) ?? 0n);
-    if (covered && owner.output_first_offset !== null && offset < BigInt(owner.output_first_offset))
-      return false;
+    if (owner.start_offset === null) throw Error("Native output has no ordered writer start");
+    if (offset <= BigInt(owner.start_offset)) return false;
     const opening = !owner.witness;
     owner.witness ??= await this.#base(owner, local, record);
     const prepared = this.#prepared.get(record);

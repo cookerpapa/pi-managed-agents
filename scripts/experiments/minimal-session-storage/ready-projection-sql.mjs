@@ -35,10 +35,14 @@ async function installProjectionFunctions(
   const waitAssignment = `projection_tools=case when op->>'kind'='tool'
                 then jsonb_set(projection_tools,array[a->>4],a->5) else projection_tools-(a->>4) end,
                 cancel_positions=case when op->>'kind'='tool-settled' and a->6 is null then cancel_positions-(a#>>'{5,operationId}') else cancel_positions end`;
-  const displayAssignment = `output_first_topic=coalesce(output_first_topic,p_topic),
-    output_first_partition=coalesce(output_first_partition,p_partition),output_first_offset=coalesce(output_first_offset,(frame->>'offset')::bigint),
-    output_display_seq=greatest(output_display_seq,(d->>'through')::bigint),output_display_native_seq=greatest(output_display_native_seq,(d->>'seq')::bigint)`;
   const independent = relation === "turns";
+  const displayAssignment = `${
+    independent
+      ? ""
+      : `output_first_topic=coalesce(output_first_topic,p_topic),
+    output_first_partition=coalesce(output_first_partition,p_partition),output_first_offset=coalesce(output_first_offset,(frame->>'offset')::bigint),`
+  }
+    output_display_seq=greatest(output_display_seq,(d->>'through')::bigint),output_display_native_seq=greatest(output_display_native_seq,(d->>'seq')::bigint)`;
   if (independent)
     await db.query(`create or replace function append_source_messages(uuid,uuid,uuid,bigint,text,text,int,bigint)
       returns setof bigint language sql volatile as $fn$ ${insertSourceMessages} $fn$`);
@@ -46,8 +50,12 @@ async function installProjectionFunctions(
       language sql volatile as $fn$ ${message} $fn$;
     create or replace function prefix_presented_message(uuid,uuid,uuid,bigint,text,uuid,text,int,bigint,bigint) returns table(accepted boolean,writes int)
       language plpgsql volatile as $fn$ begin return query ${presentedMessage}; end $fn$;
-    create or replace function prefix_inbox(uuid,uuid,bigint,bigint,bigint,int,text,uuid,uuid) returns table(accepted boolean,writes int)
-      language sql volatile as $fn$ ${inbox} $fn$;
+    ${
+      independent
+        ? ""
+        : `create or replace function prefix_inbox(uuid,uuid,bigint,bigint,bigint,int,text,uuid,uuid) returns table(accepted boolean,writes int)
+      language sql volatile as $fn$ ${inbox} $fn$;`
+    }
     create or replace function prefix_finish(uuid,uuid,uuid,uuid,text) returns setof uuid language sql volatile as $fn$ ${finishAndRelease} $fn$;
     create or replace function project_ready(p_topic text,p_partition int,p_expected bigint,p_next bigint,p_frames jsonb,p_relaxed boolean default false,p_allow_finish boolean default false,p_bulk_usage boolean default false)
     returns text language plpgsql as $body$
@@ -272,13 +280,6 @@ async function installProjectionFunctions(
           update ${relation} set ${displayAssignment}
             where id=(d->>'run')::uuid and tenant_id=(d->>'tenant')::uuid and session_id=(d->>'session')::uuid and lease_id=(d->>'writer')::uuid and state in ('running','cancel_requested');
           if not found then raise exception 'Root display owner changed' using errcode='40001'; end if;
-        end if;
-        if frame?'writerStart' then
-          a:=frame->'writerStart';
-          update ${relation} set output_first_topic=coalesce(output_first_topic,p_topic),output_first_partition=coalesce(output_first_partition,p_partition),
-            output_first_offset=coalesce(output_first_offset,(frame->>'offset')::bigint)
-            where tenant_id=(a->>0)::uuid and session_id=(a->>1)::uuid and id=(a->>2)::uuid and lease_id=(a->>3)::uuid;
-          if not found then raise exception 'Independent writer changed' using errcode='40001'; end if;
         end if;
         if frame?'snapshot' then
           snap:=frame->'snapshot';

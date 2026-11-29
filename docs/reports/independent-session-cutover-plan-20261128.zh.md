@@ -4,6 +4,10 @@
 
 ## 下一项工作与验收顺序
 
+11 月 28–29 日会话复核后的依赖顺序。入信与领取、个人目录和目录选版已进入候选。先打通每任 writer 的不可变开始／接手与封口，逐一替换读取旧 Turn 字段的恢复入口，再删除旧交接快照、展示进度与逐批分区游标。无独立游标的投影通过换主、PG 丢失异步提交和删除回收验证后，接入分块草稿、封口保存半截与订阅先行的网页重接。最后才做发布镜像混合压测和生产切换。
+
+候选 schema v9 已连接 Worker 的显式开始标记、Projector 的代际校验、历史 INSERT、冷启动定位和历史回收。真实 v8 镜像迁入 v9 并重跑安装器后，物理 turns 及其读取视图均无 output_first_* 三列。旧版本缺少真实开始标记的已结束历史保留原状。独立分区游标和故障交接包在本步骤仍有实际调用者。
+
 **交付目标与发布入口（11 月 29 日复核）。** #52 以生产公共地址的配套切换和真实验收完成为准。所有后续提交沿用 `integrate/independent-session-runtime` 的同一条 Git 历史。先把已有的邮箱、封口、目录选版和定向领取工作固化在这条分支，再以同一源码修复和验收。将通过验收的整段历史合入 main；合入后如源码树改变，从最终树重新构建和复验受影响角色。
 
 当前隔离镜像的 [构建入口](../../scripts/build-independent-session-images.mjs) 会启动独立 Session 角色。生产 [Session API Chart](../../deploy/helm/pi-cloud-platform/templates/session-api.yaml)、[Session Runtime Chart](../../deploy/helm/pi-cloud-platform/templates/session-runtime.yaml) 和 [发布装配](../../scripts/lib/release-plan.mjs) 仍引用已有生产入口。优先将迁移、API、Worker、Projector、命令执行器、Tool host 的启动文件和所需 SQL 资产对照到生产装配，在隔离安装中用拟发布制品验证它们。特别核对真实认证和配额、附件与资源接口、Guest 准备和回包、手动压缩，以及已有数据的排空与迁移。先接发布路径，实际流量切换置于最后。以下实施和压测均以这些入口为准。

@@ -27,6 +27,7 @@ export async function installIndependentSessionLeases(db) {
     "subagent-deliveries.sql",
     "independent-session-leases.sql",
     "turn-snapshots.sql",
+    "turn-history-layout.sql",
   ])
     await db.query(await readFile(new URL(file, import.meta.url), "utf8"));
   await installWriterHistory(db);
@@ -502,7 +503,7 @@ export class SegmentLeaseProjection {
         rows: [r],
       } =
         await sql`with target as materialized (select * from sessions where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid for no key update)
-        select r.state,r.stop_on_resume,r.stop_request,r.output_seal_id,r.native_work_handoff,r.projection_first,r.output_first_offset,r.session_id as flow_id,l.writer_failed_at
+        select r.state,r.stop_on_resume,r.stop_request,r.output_seal_id,r.native_work_handoff,r.projection_first,r.session_id as flow_id,l.writer_failed_at
         from turns r join target s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
         where r.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
           and r.fencing_token=${s.fencingToken} and l.fencing_token=r.fencing_token and l.released_at is null and r.state in ('running','cancel_requested')
@@ -514,11 +515,7 @@ export class SegmentLeaseProjection {
       let outcome = "worker_lost";
       if (recover) {
         await settleNative(tx, r);
-        if (
-          r.projection_first !== null ||
-          r.output_first_offset !== null ||
-          r.native_work_handoff !== null
-        ) {
+        if (r.projection_first !== null || r.native_work_handoff !== null) {
           const { rows } =
             await sql`select from turns where id=${s.runId}::uuid and native_work_handoff->>'sealId'=${fact.factId}
             and native_work_handoff->>'offset'=${String(offset)} and native_work_handoff->>'topic'=${topic}
@@ -539,7 +536,7 @@ export class SegmentLeaseProjection {
         await sql`update user_or_agent_messages set steer_seen_epoch=null where turn_id=${s.runId}::uuid and
           mode='steer' and state='pending' and steer_seen_epoch=${s.fencingToken}`.execute(tx);
         await sql`update turns set stop_on_resume=(stop_on_resume or state='cancel_requested'),state='queued',lease_id=null,fencing_token=null,recovery_requested_at=null,seal_offer_after=null,output_seal_id=null,
-          output_sealed_at=null,output_seal_offset=null,output_first_offset=null,output_first_partition=null,output_first_topic=null,
+          output_sealed_at=null,output_seal_offset=null,
           projection_first=null,projection_partition=null,projection_pin=null,projection_state=null where id=${s.runId}::uuid`.execute(
           tx,
         );

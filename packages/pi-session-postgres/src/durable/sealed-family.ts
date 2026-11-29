@@ -280,7 +280,9 @@ export async function resumeFamilyCheckpoint(
       (select jsonb_agg(jsonb_build_object('id',i.doc_id::text,'created',i.created_seq::text))
        from inboxes i where i.tenant_id=r.tenant_id and i.pi_session_id=${scope.piSessionId}) as inboxes
     ${predecessor(scope)} and r.state in ('running','cancel_requested')
-    and (not ${atEmptySeal}::boolean or r.output_first_offset is null)`.execute(db);
+    and (not ${atEmptySeal}::boolean or ${scope.leaseSessionId ? sql`r.projection_first is null` : sql`r.output_first_offset is null`})`.execute(
+    db,
+  );
   if (!row) throw Error("No matched predecessor for the admitted family prefix");
   const h = decodePredecessor(row.handoff, scope, position.topic);
   if (h.partition !== position.partition || BigInt(h.offset) >= position.offset)
@@ -324,8 +326,14 @@ export async function saveSealedFamily(
           and prior.mailbox_position=target.mailbox_position-1 and prior.state in ('completed','cancelled')
           and (prior.history_head->>'seq')::bigint between 1 and ${state.seq - 1}
           and (prior.history_head->>'nextId')::bigint between 2 and ${state.nextId}))
-      and ((output_first_topic=${position.topic} and output_first_partition=${position.partition} and output_first_offset<=${String(position.offset)}::bigint)
-        or (output_first_offset is null and output_first_topic is null and output_first_partition is null
+      and (${
+        scope.leaseSessionId
+          ? sql`exists (select from messages start_row where start_row.run_id=target.id
+            and start_row.opening_writer_id=target.lease_id and start_row.source_topic=${position.topic}
+            and start_row.source_partition=${position.partition} and start_row.source_offset<${String(position.offset)}::bigint)`
+          : sql`(output_first_topic=${position.topic} and output_first_partition=${position.partition} and output_first_offset<=${String(position.offset)}::bigint)`
+      }
+        or (${scope.leaseSessionId ? sql`target.projection_first is null` : sql`output_first_offset is null and output_first_topic is null and output_first_partition is null`}
           and exists (select 1 ${predecessor(scope)}
             and r.native_work_handoff->>'topic'=${position.topic}
             and (r.native_work_handoff->>'partition')::int=${position.partition}

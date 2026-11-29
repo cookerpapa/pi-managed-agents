@@ -14,6 +14,7 @@ const sqlAssets = [
   "subagent-deliveries",
   "independent-session-leases",
   "turn-snapshots",
+  "turn-history-layout",
   "session-inputs",
   "turn-ready",
   "mailbox-claims",

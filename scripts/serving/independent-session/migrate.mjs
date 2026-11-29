@@ -43,7 +43,7 @@ export async function migrate(config) {
         rows: [row],
       } = await c.query("select * from pma_segments.installation");
       if (
-        ![1, 2, 3, 4, 5, 6, 7, 8].includes(row?.version) ||
+        ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(row?.version) ||
         row.topic !== config.topic ||
         row.partitions !== config.partitions
       )
@@ -202,6 +202,36 @@ export async function migrate(config) {
         await c.query("update installation set version=8");
         await c.query("commit");
       }
+      if (row.version < 9) {
+        await c.query("begin");
+        await c.query(
+          "lock table public.supervisor_connections,public.session_leases,turns in share row exclusive mode",
+        );
+        if (
+          (
+            await c.query(`select from public.session_leases where released_at is null union all
+          select from public.supervisor_connections where state='active' and expires_at>clock_timestamp() union all
+          select from turns where started_at is not null and state in ('queued','running','cancel_requested') limit 1`)
+          ).rowCount
+        )
+          throw Error(
+            "Drain existing writers and settle interrupted Turns before enabling writer start markers",
+          );
+        await installCatalogHistory(c);
+        await installForkMaintenance(c);
+        await c.query("drop view pma_segments.runs");
+        await c.query(
+          await readFile(
+            new URL(
+              "../../experiments/minimal-session-storage/turn-history-layout.sql",
+              import.meta.url,
+            ),
+            "utf8",
+          ),
+        );
+        await c.query("update installation set version=9");
+        await c.query("commit");
+      }
       // Both role revisions can read with either index. Install the replacement
       // first so a cancelled concurrent build never removes the working path.
       const replacement = (
@@ -257,7 +287,7 @@ export async function migrate(config) {
       );
       await c.query(await turnReferences());
       await c.query(await executionScopes());
-      await c.query("insert into installation(version,topic,partitions) values(8,$1,$2)", [
+      await c.query("insert into installation(version,topic,partitions) values(9,$1,$2)", [
         config.topic,
         config.partitions,
       ]);

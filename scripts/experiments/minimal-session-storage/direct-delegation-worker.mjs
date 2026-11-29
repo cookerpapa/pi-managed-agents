@@ -28,6 +28,7 @@ import { delegationPorts } from "./delegation-ports.mjs";
 import { WorkerToolRuntime } from "../../../packages/supervisor-host/src/tools/worker-tool-runtime.ts";
 import { ControlToolRegistry } from "../../../packages/control-plane/src/control-tool-registry.ts";
 import { delegatedControl } from "./delegated-runs.mjs";
+import { readDelegationIntent, historyScope } from "./open-segment-native.mjs";
 import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
 
 export async function workerDelegationTool(
@@ -108,7 +109,7 @@ export async function bootMailbox() {
   return { replyTopic, mailbox, publish: (topic, r) => publisher.publish(topic, r), close };
 }
 
-export async function waitingDelegation(scope, mode, name) {
+export async function waitingDelegation(scope, mode, name, requestId = scope.runId) {
   const facts = [],
     handles = [];
   const boot = await bootMailbox(),
@@ -250,10 +251,7 @@ export async function waitingDelegation(scope, mode, name) {
         ctx,
       );
     }
-    const submission = await root.submit(
-      { type: "input", requestId: scope.runId, content: "Delegate" },
-      ctx,
-    );
+    const submission = await root.submit({ type: "input", requestId, content: "Delegate" }, ctx);
     await Promise.race([
       arrived.promise,
       submission.wait(ctx).then((result) => {
@@ -359,6 +357,7 @@ export async function resumeParent(
   childId,
   interruptAtWait = false,
   independentPublish,
+  initialRequestId = scope.runId,
 ) {
   let runtime, dispatcher;
   const provider = fauxProvider({
@@ -477,12 +476,19 @@ export async function resumeParent(
       publish: () =>
         assert.fail("The candidate Store publishes through its matched test transport"),
     });
-    const tool = await workerDelegationTool(
-      scope,
-      mailbox,
-      sessionHost,
-      Boolean(independentPublish),
-    );
+    const original = independentPublish
+      ? {
+          originalControlIntent: (_ref, lane, task) =>
+            readDelegationIntent(
+              pool,
+              historyScope(scope, family.handoff.scope.piSessionId),
+              topic,
+              lane,
+              task,
+            ),
+        }
+      : sessionHost;
+    const tool = await workerDelegationTool(scope, mailbox, original, Boolean(independentPublish));
     runtime = await handle.runtime(() =>
       DurableAgentSession.open(handle.storage, {
         models,
@@ -497,6 +503,7 @@ export async function resumeParent(
     const root = await runtime.bind(
       {
         runId: scope.runId,
+        initialRequestId,
         conversationId: 1,
         model: provider.getModel(),
         agent: {},

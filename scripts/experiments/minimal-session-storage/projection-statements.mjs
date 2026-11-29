@@ -48,8 +48,12 @@ export function projectionTemplatesFor(physicalTurns) {
   // This frame already needs to advance its Run's display coverage. The admitted
   // UPDATE locks the writer and supplies the input row for the immutable INSERT.
   const presentedMessage = guardedMutation(
-    `update ${relation} set output_first_topic=coalesce(output_first_topic,$7),
-  output_first_partition=coalesce(output_first_partition,$8),output_first_offset=coalesce(output_first_offset,$9),
+    `update ${relation} set ${
+      physicalTurns
+        ? ""
+        : `output_first_topic=coalesce(output_first_topic,$7),
+  output_first_partition=coalesce(output_first_partition,$8),output_first_offset=coalesce(output_first_offset,$9),`
+    }
   output_display_seq=greatest(output_display_seq,$10),output_display_native_seq=greatest(output_display_native_seq,$4)
   ${ownerWhere("$3", "$6")} returning id`,
     messageSql(true),
