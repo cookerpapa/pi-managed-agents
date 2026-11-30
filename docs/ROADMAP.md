@@ -2,7 +2,7 @@
 
 [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) sets the #52 target for first-real-output fencing and multiplexed Session API subscriptions. [Implementation status and retirement order](reports/independent-session-cutover-plan-20261128.zh.md).
 
-Integrate [ADR-0383](adr/0383-observe-ordered-session-seals.md) on the same #52 Projector, control and Worker paths. Prove recovery and cold writer fencing before switching seal responsibilities and the matched release.
+Integrate [ADR-0383](adr/0383-observe-ordered-session-seals.md) on the same #52 Projector, control and Worker paths. The serving candidate now certifies ready-owner seal positions across PG restart and cooperative handover. Resolve the expired duplicate suffix, retire mutable Worker handoff and switch seal settlement with its readers and GC before the matched release.
 
 #52 adopts native librdkafka partition queues in the independent Session Projector. Qualify the matched release image, cooperative handoff and terminal latency on the same serving path. [Cutover sequence](reports/independent-session-cutover-plan-20261128.zh.md).
 

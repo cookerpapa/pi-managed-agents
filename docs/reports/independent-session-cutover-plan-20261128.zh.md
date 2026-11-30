@@ -39,6 +39,10 @@ Projector 在现有私有管理端口提供 `GET /internal/session/seal-bounds`�
 
 [处理和恢复入口](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs) · [PG 故障和换主验收](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs) · [角色联调](../../scripts/run-independent-session-serving-check.mjs)
 
+### 压测启动时的目录冲突
+
+两次隔离角色启动在投放前遇到 `tool_catalog_activation_unconfirmed`。复现时确认错误来自目录发布确认。Tool host 已选定目录，恢复循环又用保存在 JSONB 中的子 Agent 命令声明计算该目录。JSONB 读回的对象键顺序可以变化；旧实现对序列化文本取哈希，为同一份声明选了下一代，原发布因代际改变而收到 409。回归测试在原代码上稳定得到同一错误。现在比较保留命令的实际定义并沿用已选发布；真正变更命令版本依然产生新代际，旧确认依然会被拒绝。[目录实现](../../packages/control-plane/src/tool-catalog-authority.ts) · [发布与恢复交错的回归测试](../../packages/control-plane/test/tool-catalog-authority.postgres.test.ts)
+
 ### 留存边界的复现
 
 同一个 Turn 在 Kafka 的 14 是最终回答，15 是已生效的封口，16 是完全相同的封口再次投递。旧、新 Projector 都已经处理完；PG 只有一份回答、一个有效封口，工具只执行了一次。在隔离 Kafka 中将这个分区的可读下界推进到 17，模拟时间轮转的结果，然后从空内存再启动一个 Projector。此时 PG 可推导的下一位置是 16，Kafka 最早可读位置是 17，服务拒绝放行该分区。这个现场没有丢失正文，也无需假设 PG 积压了一周。实验通过 Kafka 的删除记录接口推进下界，未等待真实的七天。

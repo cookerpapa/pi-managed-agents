@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { ToolCatalogAuthority } from "../src/tool-catalog-authority.ts";
 import { controlToolCatalog } from "../src/control-tool-registry.ts";
+import { sessionCommandManifest } from "../src/session-command-publication.ts";
 import { nativeSubagentFixture } from "./native-subagent-fixture.ts";
 
 it("selects a deployment with CAS and rejects obsolete or conflicting catalog ownership", async () => {
@@ -99,6 +100,51 @@ it("retains exact release endpoints and fences delayed policy changes across re-
     expect(await authority.admitOrdinary(enabled.generation, enabled.releaseId, "other")).toBe(
       "expired",
     );
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("can restore a selected command catalog before its original publication is confirmed", async () => {
+  const fixture = await nativeSubagentFixture();
+  try {
+    const authority = new ToolCatalogAuthority(fixture.database);
+    const base = {
+      releaseId: "tool-host-one",
+      catalog: controlToolCatalog([]),
+      replayable: [],
+      versioned: { endpoint: "http://tool-host-one:4310", graceMs: 60000 },
+    };
+    const first = await authority.select({ ...base, expectedGeneration: 0 });
+    await authority.confirmPublished(first);
+    const commands = {
+      endpoint: "http://commands-one:4311",
+      ...sessionCommandManifest("commands-one"),
+    };
+    const selected = await authority.select({
+      ...base,
+      expectedGeneration: first.generation,
+      versioned: { ...base.versioned, commands },
+    });
+    // The repair loop has the selected ordinary release. Its command schemas
+    // are read from JSONB, which can reorder nested object keys.
+    const restored = await authority.select({ ...base, expectedGeneration: selected.generation });
+    await authority.confirmPublished(selected);
+    expect(restored).toEqual(selected);
+    const changed = await authority.select({
+      ...base,
+      expectedGeneration: selected.generation,
+      versioned: {
+        ...base.versioned,
+        commands: {
+          ...commands,
+          endpoint: "http://commands-two:4311",
+          ...sessionCommandManifest("commands-two"),
+        },
+      },
+    });
+    expect(changed.generation).toBe(selected.generation + 1);
+    await expect(authority.confirmPublished(selected)).rejects.toThrow("changed");
   } finally {
     await fixture.close();
   }

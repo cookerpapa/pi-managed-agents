@@ -6,6 +6,7 @@
 
 - [x] Recover ordinary Session writer admission from effective history boundaries, including an open control lease behind an already closed epoch. Verify cold replay and subsequent in-memory fencing with restricted PG permissions.
 - [x] Expose the ready owner’s inclusive seal position on the private management port. Exercise blocked lower SQL, late and duplicate seals, cold reassignment, idle PG restart and LISTEN disconnect. [Serving evidence](reports/independent-session-cutover-plan-20261128.zh.md#控制侧读取已处理的封口位置).
+- [x] Preserve the original command catalog publication when its retained definitions round-trip through PostgreSQL JSONB during activation. Verify a genuine command revision still rejects stale confirmation.
 - [ ] Resolve cold readiness after retention removes an already-processed duplicate beyond the last PG fact. Validate the durable evidence for the expired suffix before enabling cold recovery past it. [Reproduction](reports/independent-session-cutover-plan-20261128.zh.md#留存边界的复现).
 - [ ] Deliver [ADR-0383](adr/0383-observe-ordered-session-seals.md) at the matched serving boundary: consume certified seal ranges, coalesce hints and independently poll, settle by range in control PG, gate recovery/GC, and switch the SSE cursor and async projection policy. [Unified cutover](reports/independent-session-cutover-plan-20261128.zh.md).
 

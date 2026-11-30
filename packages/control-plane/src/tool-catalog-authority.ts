@@ -220,15 +220,20 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
           replayable: input.replayable.filter((n) => !excluded.has(n)),
         };
       }
+      const publishedCatalog = old && (JSON.parse(old.catalog) as ControlToolCatalog);
+      // A retained command schema passes through JSONB on restart. Reuse the
+      // original publication (including its revision) when only key order changed.
+      const sameCatalog =
+        publishedCatalog?.revision === input.catalog.revision ||
+        (commands !== null && isDeepStrictEqual(publishedCatalog?.tools, input.catalog.tools));
       if (
         old?.release_id === input.releaseId &&
         !commandReleaseChanged &&
         ((scope === "platform" && !route) ||
-          (isDeepStrictEqual(old.mcp ?? undefined, input.mcp) &&
-            (JSON.parse(old.catalog) as ControlToolCatalog).revision === input.catalog.revision))
+          (isDeepStrictEqual(old.mcp ?? undefined, input.mcp) && sameCatalog))
       ) {
         if (
-          (JSON.parse(old.catalog) as ControlToolCatalog).revision !== input.catalog.revision ||
+          !sameCatalog ||
           JSON.stringify([...old.replayable].sort()) !==
             JSON.stringify([...input.replayable].sort())
         )

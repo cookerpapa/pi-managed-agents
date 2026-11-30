@@ -2,7 +2,7 @@
 
 [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) sets the #52 target for first-real-output fencing and multiplexed Session API subscriptions. [Implementation status and retirement order](reports/independent-session-cutover-plan-20261128.zh.md).
 
-[ADR-0383](adr/0383-observe-ordered-session-seals.md) defines the #52 target for asynchronous Kafka projection and independent, synchronous control settlement. The current serving candidate still settles leases directly at a boundary.
+[ADR-0383](adr/0383-observe-ordered-session-seals.md) defines the #52 target for asynchronous Kafka projection and independent, synchronous control settlement. The v17 Projector exposes each ready partition’s inclusive seal bound on its authenticated management port. A PG restart or change of partition owner requires fresh source replay. Lease settlement still runs in the boundary transaction. [Serving evidence and retention limit](reports/independent-session-cutover-plan-20261128.zh.md#控制侧读取已处理的封口位置).
 
 The independent Session cutover follows [ADR-0381](adr/0381-tool-driven-elastic-retention.md) for Turn binding, tool-driven elastic retention and usage ownership. Its release checks distinguish retained capacity from observed service minutes and actual model usage from customer eligibility.
 
