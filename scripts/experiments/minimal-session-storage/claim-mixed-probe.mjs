@@ -75,6 +75,14 @@ SegmentWorker.prototype.serve = function (options) {
         baseSequence: presentation.sequences.get(scope.sessionId),
         terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
       });
+      if (process.env.PMA_FIXTURE_TERMINAL_TIMING === "1")
+        console.log(
+          JSON.stringify({
+            event: "fixture.terminal_ack",
+            turn: scope.turnId,
+            ack: performance.timeOrigin + performance.now(),
+          }),
+        );
       if (++terminalAcks === expectedAcks)
         console.log(
           JSON.stringify({

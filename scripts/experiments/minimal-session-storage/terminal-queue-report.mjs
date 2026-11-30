@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+export async function reportTerminalQueue(pool, ids, logs, workerLogs) {
+  const samples = new Map();
+  for (const line of logs.split("\n")) {
+    if (!line.startsWith('{"event":"fixture.terminal_stage",')) continue;
+    const sample = JSON.parse(line);
+    assert(!samples.has(sample.turn), "Duplicate terminal timing");
+    samples.set(sample.turn, sample);
+  }
+  const acks = new Map();
+  for (const line of workerLogs.split("\n")) {
+    if (!line.startsWith('{"event":"fixture.terminal_ack",')) continue;
+    const { turn, ack } = JSON.parse(line);
+    assert(!acks.has(turn), "Duplicate terminal producer ack");
+    acks.set(turn, ack);
+  }
+  // Use the exact SQL timestamps of the standard terminal_projection_p99_ms.
+  // The handler can continue after settled_at is set, including transaction commit.
+  const { rows } = await pool.query(
+    `select t.id,
+    (extract(epoch from e.occurred_at)*1000)::float8 as emitted,
+    (extract(epoch from t.settled_at)*1000)::float8 as settled
+    from pma_segments.turns t join pma_segments.session_terminal_events e on e.run_id=t.id
+    where t.id=any($1::uuid[])`,
+    [ids],
+  );
+  assert.equal(rows.length, ids.length);
+  const stages = rows
+    .map(({ id, emitted, settled }) => {
+      const s = samples.get(id);
+      assert(s, "Missing admitted terminal timing");
+      assert(s.queued <= s.batch && s.batch <= s.handler && s.handler <= s.end);
+      const ack = acks.get(id);
+      assert(Number.isFinite(ack) && Number.isFinite(s.earlierSqlBeforeQueue));
+      return {
+        emitToAck: ack - emitted,
+        ackToLocalQueue: s.queued - ack,
+        earlierSqlBeforeQueue: s.earlierSqlBeforeQueue,
+        total: settled - emitted,
+        beforeLocalQueue: s.queued - emitted,
+        inLocalQueue: s.batch - s.queued,
+        withinBatch: s.handler - s.batch,
+        handlerToSettlement: settled - s.handler,
+        afterSettlement: s.end - settled,
+      };
+    })
+    .sort((a, b) => b.total - a.total);
+  // Rank by end-to-end latency first, then average each stage for the SAME Turns.
+  const worst = stages.slice(0, Math.ceil(stages.length / 100));
+  const means = Object.fromEntries(
+    Object.keys(stages[0]).map((k) => [
+      k,
+      Number((worst.reduce((n, s) => n + s[k], 0) / worst.length).toFixed(2)),
+    ]),
+  );
+  console.log(
+    JSON.stringify({
+      event: "fixture.terminal_queue_summary",
+      matched: stages.length,
+      slowestCount: worst.length,
+      slowestMeanMs: means,
+      max: stages[0],
+    }),
+  );
+}

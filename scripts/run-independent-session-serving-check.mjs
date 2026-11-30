@@ -89,6 +89,8 @@ const docker = (args, options = {}) =>
   execFileSync("docker", args, { encoding: "utf8", ...options });
 try {
   const profileSql = mixed && process.argv.includes("--profile-projection-sql");
+  const profileQueue = process.argv.includes("--profile-terminal-queue");
+  assert(!profileQueue || (mixed && !profileSql), "Profile the mixed queue separately from SQL");
   const pgFix = await testPostgres({}, { statementStats: profileSql });
   clean.push(() => pgFix.close());
   if (load && process.env.PI_CLOUD_CHECK_PG_CPUS)
@@ -454,7 +456,9 @@ try {
     return { generation: selected.generation, releaseId: manifest.releaseId };
   }
   const initialCommands = await selectCommands(executorPort);
-  const readerProbe = "scripts/experiments/minimal-session-storage/projector-window-probe.mjs";
+  const readerProbe =
+    "scripts/experiments/minimal-session-storage/" +
+    (profileQueue ? "terminal-queue-probe.mjs" : "projector-window-probe.mjs");
   const launchProjector = (name, httpPort, schedulerPort) =>
     role(
       name,
@@ -479,7 +483,7 @@ try {
       [
         ...mount(management, "management"),
         ...mount(enroll, "enroll"),
-        ...(profileSql
+        ...(profileSql || profileQueue
           ? [
               "--mount",
               "type=bind,src=" +
@@ -490,7 +494,7 @@ try {
             ]
           : []),
       ],
-      profileSql ? ["/app/" + readerProbe] : [],
+      profileSql || profileQueue ? ["/app/" + readerProbe] : [],
     );
   const projectorRole = launchProjector("projector", projectorPort, wakePort);
   await until("Projector ready", () => health(projectorPort), 45000);
@@ -654,6 +658,7 @@ try {
         ...(process.argv.includes("--terminal-order") ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" } : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
+        ...(profileQueue ? { PMA_FIXTURE_TERMINAL_TIMING: "1" } : {}),
         ...(mixed ? { PMA_FIXTURE_TERMINALS: process.env.PI_CLOUD_CHECK_TURNS ?? "192" } : {}),
         ...(profileClaims && process.argv.includes("--selector-cpu")
           ? { PI_CLOUD_TEST_SELECTOR_CPU: "1" }
@@ -1400,6 +1405,16 @@ try {
     // A repeated seal need not move the retained PG anchor. Prove every
     // readable trailing record is accounted for before accepting the run.
     const finalLag = committedDistances.reduce((sum, n) => sum + n, 0);
+    if (profileQueue) {
+      const { reportTerminalQueue } =
+        await import("./experiments/minimal-session-storage/terminal-queue-report.mjs");
+      const timingLogs = (name) =>
+        docker(["logs", name], {
+          maxBuffer: 16 * 1024 * 1024,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      await reportTerminalQueue(pool, ids, timingLogs(projectorRole), timingLogs(workerName));
+    }
     if (profileSql) {
       for (const line of docker(["logs", projectorRole], {
         maxBuffer: 16 * 1024 * 1024,

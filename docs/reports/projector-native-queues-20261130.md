@@ -6,6 +6,8 @@
 
 Rust 的 rust-rdkafka 已公开同类队列 API。Pi Managed Agents 的 Projector 现有事务会把原生 group member 传给生产者，单独加一个消费进程会改变这条授权链。实验选择在既有 Node 客户端暴露队列，并同时验证只靠这个 member 能完成接管和事务发布。后续若上游 Node 客户端提供同等接口，可替换实验绑定。[rust-rdkafka 分区队列接口](https://docs.rs/rdkafka/latest/rdkafka/consumer/struct.StreamConsumer.html#method.split_partition_queue)
 
+#52 已选择原生队列作为发布目标。直接检查相同版本的两个 Projector 镜像，原匹配镜像声明 13 项 Kafka 特性，明文实验镜像声明 6 项。差异包含 SSL、gzip、zstd、SCRAM、OAuth、HTTP 和 OIDC。正式镜像需要同时具备分区队列接口和部署使用的认证／压缩能力。发布顺序已纳入[主实施方案](independent-session-cutover-plan-20261128.zh.md)。
+
 ## 分区交接
 
 使用真实 #52 IndependentSessionRuntime、PG 和三个 Kafka broker。A 先独占四个分区，B 加入后各自持有两个，B 退出后四个都归 A。A 的保留分区继续使用原视图，重新领回的分区重新打开原生队列，并走已有的恢复路径。交接任期由原有的本地 assignment/epoch 标识。普通积压不会触发新的分区分配。
@@ -37,6 +39,33 @@ A 接回分区后又向四个分区各投了一条新提交，四条各处理一
 
 在真实 Worker 到 PG 的服务入口还分别写入了 1,048,576 字节和 4,177,920 字节的最终回答。两条正文都通过长度和哈希校验，封口的位置均在对应正文之后。
 
+## 本地队列到封口结算
+
+JS 队列的进入点是 `PartitionPrefetch.push`。每个分区同一时刻运行一个处理批次。批内解码、有序准入和当前所有者检查之后，按事件内容处理。
+
+- 纯文字片段更新草稿和网页实时视图。已形成的完整条目持久化到 PG，相邻且符合条件的提交可以共享事务。消息内的网页变化可与正文或意图一同出现。
+- 有外部工具意图时，先投影，再用同一个 Kafka group member 确认派发边界。子 Agent 的 HTTP offer 和已接通的普通 Tool host／MCP 调用由后台处理，分区不等远端执行结果。工作区的直接沙箱路由还有 `await endpoint.submit`，其等待取决于适配器实现，生产 Guest 仍在单独验收。
+- writer 开始、接手和封口另有处理。有效 Stop 或故障封口会冻结未完成的可见文字；正常结束会结算 Turn。成功处理一条普通消息后可以继续处理下一条，常规消费进度另行确认。
+
+[分区读取器](../../packages/event-log/src/kafka-partition-reader.ts) · [准入与派发许可](../../packages/event-log/src/kafka-log-consumer.ts) · [运行时分流](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs) · [直接沙箱提交](../../scripts/experiments/minimal-session-storage/workspace-operation-router.mjs)
+
+固定 trace 中每个 Turn 有 186 个 Pi 提交，另有 writer 开始和正常封口。Worker 在发布工具结果前等待 50 毫秒，提交中的派发列表为空。因此可见调用和结果都走过实际投影，控制器 HTTP 接单延迟不在这项压测内。封口 p99 的起点是 Worker 构造结束事件的时间，终点是 PG 写入 `turns.settled_at` 的时间，后者位于事务内部。
+
+第一次逐 Turn 对齐 960 条封口，得到 393.8 条可见消息/秒，最终积压为零，封口 p99 为 2.71 秒。按照这个端到端指标选出最慢的十条，平均总时长 2,795.9 毫秒。Worker 生成封口到进入 JS 分区队列占 2,531.9 毫秒，已入队到批次开始占 228.5 毫秒，批内轮到封口占 23.7 毫秒，进入封口处理到 PG 记下结算时间占 11.8 毫秒。PG 记下时间后到 handler 返回另有 21.4 毫秒。这些分项来自同一组 Turn。[负载生成](../../scripts/experiments/minimal-session-storage/claim-mixed-probe.mjs) · [计时点](../../scripts/experiments/minimal-session-storage/terminal-queue-probe.mjs)
+
+第二轮给 Worker 的每条封口加上同一台主机上观察到的 Kafka 写入确认时间，另记录同分区批次内 PG 查询从发起到 Promise 完成的时间段。重叠的查询取并集。分别按 Turn ID 与 PG 的收尾记录连接，960 条全部匹配。对这一轮最慢的 10 条求均值如下。
+
+| 封口所处阶段 | 毫秒 |
+| --- | ---: |
+| Worker 生成结束事件至收到 Kafka 写入确认 | 43.35 |
+| 收到写入确认至进入 JS 本地队列 | 2,253.79 |
+| 已入本地队列至该批开始 | 453.31 |
+| 批次开始至轮到这条封口 | 44.00 |
+| 开始处理封口至 PG 记下结算时间 | 21.49 |
+| 合计 | 2,815.94 |
+
+从生成封口到它进入本地队列的 2,297.14 毫秒内，平均有 **2,105.65 毫秒（92%）** 与该分区前序工作的 PG 请求在途时间重叠。该数包含应用等待数据库返回的墙钟时间，不等于 SQL 的 CPU 时间。它与表格前两项重叠。这一结果把调查范围缩到前序投影占用分区处理时间，暂未区分具体 SQL、数据库服务时间或返回调度延迟。单条封口开始处理后的开销小得多。写入结算时间到 handler 返回另有 32.46 毫秒，属于指标终点之后的工作。该诊断轮得到 p99 2.58 秒、336.1 条可见消息/秒、最终积压零；时间拆分使用插桩结果，容量对照使用上面的无插桩轮次。[逐 Turn 统计](../../scripts/experiments/minimal-session-storage/terminal-queue-report.mjs)
+
 ## 复现
 
 在仓库根目录按当前提交构建 #52 基础角色镜像。以下构建只替换隔离环境里的 Projector。传入的编译镜像需要 Debian Bookworm、g++、make 和 Python 3，Node 24 的头文件和 npm 随本地 Node 安装提供。试验使用本机三副本明文 PLAINTEXT Kafka。生产 TLS、认证、压缩能力及多平台打包须单独验证。
@@ -58,6 +87,7 @@ export PI_CLOUD_CHECK_PROJECTOR_IMAGE="$image" PI_CLOUD_CHECK_TURNS=960
 export PI_CLOUD_CHECK_PG_CPUS=2 PI_CLOUD_CHECK_WORKER_SLOTS=64 PI_CLOUD_CHECK_ARRIVALS_PER_SECOND=10
 # Set PI_CLOUD_CHECK_MIXED_TAPE to the same captured Pi trace for both runs.
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --mixed --native-partition-queues
+node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --mixed --native-partition-queues --profile-terminal-queue
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --mixed
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --large-answer --native-partition-queues
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --stream-owners --native-partition-queues

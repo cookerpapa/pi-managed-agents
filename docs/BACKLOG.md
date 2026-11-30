@@ -5,7 +5,7 @@
 - [x] Verify the provider Dockerfile and the #52 Session Worker together with a local Responses upstream and no Metering receiver. Preserve source, attempt and writer attribution.
 - [x] Reuse the source-message INSERT plan on fresh and existing #52 installations. Verify repeated and conflicting rows and compare the same mixed trace. [Measurements](reports/session-projection-handoff-20261130.md).
 - [x] Exercise native librdkafka partition queues in the #52 Projector, including cooperative reassignment and old-owner SQL. [Trial and measurements](reports/projector-native-queues-20261130.md).
-- [ ] Qualify the production Node binding and mixed-load tail before enabling native partition queues by default.
+- [ ] Ship the selected native partition queues in the matched #52 Projector image, preserve its Kafka authentication and compression capabilities, and repeat cooperative handoff, actual controller dispatch and terminal-latency acceptance. [Cutover sequence](reports/independent-session-cutover-plan-20261128.zh.md).
 
 - [x] Restore takeover after a failed predecessor Turn and expose projected manual compaction status to the Session API. [Serving checks](reports/independent-session-cutover-plan-20261128.zh.md#前一轮失败后的交接与压缩状态读取).
 

@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+#52 adopts native librdkafka partition queues in the independent Session Projector. Qualify the matched release image, cooperative handoff and terminal latency on the same serving path. [Cutover sequence](reports/independent-session-cutover-plan-20261128.zh.md).
+
 The integrated #52 candidate captures model receipts directly in PG and applies a bounded idle range for elastic tool activity. Personal statement optimization and administrator aggregates are deferred. [Source and lifecycle decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).
 
 The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. Validate all remaining cold-open inputs, beyond the verified manual compaction command and selected range, before retiring the native handoff payload and the stored partition cursor. Then implement draft changelog recovery and measure the matched serving roles. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
