@@ -58,7 +58,7 @@ function steerReceipts(pool) {
 
 export async function serveSegmentScheduler(
   pool,
-  { connectionString, token, host = "127.0.0.1", port = 0, tickMs = 1000 },
+  { connectionString, token, host = "127.0.0.1", port = 0, tickMs = 1000, onDatabaseLost },
 ) {
   checkToken(token);
   if (!Number.isSafeInteger(tickMs) || tickMs < 1) throw Error("Invalid reconciliation interval");
@@ -104,7 +104,11 @@ export async function serveSegmentScheduler(
       router.notifySteer(id, writer, revision);
       return true;
     },
-    { channel: "pi_cloud_scoped_directories", reconnected: () => router.repairDirectories() },
+    {
+      channel: "pi_cloud_scoped_directories",
+      reconnected: () => router.repairDirectories(),
+      disconnected: onDatabaseLost,
+    },
   );
   router.configure({ ...stage, tickMs });
   const listen = (async () => {

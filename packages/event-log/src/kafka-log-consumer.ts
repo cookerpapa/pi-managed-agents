@@ -743,24 +743,21 @@ export class KafkaLogConsumer<T> {
     throw new Error("Assigned Session partitions did not reach their startup boundaries");
   }
 
-  initialReplayComplete(partition: number): boolean {
+  initialReplayComplete(partition: number, through?: bigint): boolean {
     const target = this.#initialTargets.get(partition);
     return (
       this.ownsPartition(partition) &&
       !this.#blocked.has(partition) &&
       target !== undefined &&
-      (this.#processedOffsets.get(partition) ?? 0n) >= target
+      (this.#processedOffsets.get(partition) ?? 0n) >= target &&
+      (through === undefined || (this.#processedOffsets.get(partition) ?? 0n) > through)
     );
   }
   async waitForPartition(partition: number, timeoutMs = 120_000, through?: bigint): Promise<void> {
     const end = Date.now() + timeoutMs;
     while (!this.#closing && Date.now() < end) {
       if (this.#blocked.has(partition)) throw this.#blocked.get(partition)!;
-      if (
-        this.initialReplayComplete(partition) &&
-        (through === undefined || (this.#processedOffsets.get(partition) ?? 0n) > through)
-      )
-        return;
+      if (this.initialReplayComplete(partition, through)) return;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     throw new Error("Session partition replay is unavailable");

@@ -1034,6 +1034,39 @@ try {
     const http = await port();
     launchProjector("projector-peer", http, await port());
     await until("new Projector caught up its assigned partitions", () => health(http), 45000);
+    const proofPath = "/internal/session/seal-bounds";
+    assert.equal((await fetch(runtimeUrl + proofPath)).status, 401);
+    const certified = await until(
+      "four seals from two ready owners",
+      async () => {
+        const views = await Promise.all(
+          [runtimeUrl, url(http)].map(async (base) => {
+            const response = await fetch(base + proofPath, { headers });
+            assert(response.ok);
+            assert.equal(response.headers.get("cache-control"), "no-store");
+            return response.json();
+          }),
+        );
+        const parts = views.flatMap((v) => v.partitions);
+        if (
+          views.some((v) => !v.partitions.length) ||
+          parts.length !== partitions ||
+          new Set(parts.map((p) => p.partition)).size !== partitions ||
+          parts.some((p) => p.throughSealOffset === null)
+        )
+          return false;
+        assert.equal(views[0].databaseStart, views[1].databaseStart);
+        return parts;
+      },
+      30000,
+    );
+    const { rows: sealed } = await pool.query(
+      "select source_partition,source_offset from pma_segments.messages where sealed_writer_id is not null",
+    );
+    assert.deepEqual(
+      certified.map((p) => [p.partition, p.throughSealOffset]).sort(),
+      sealed.map((r) => [r.source_partition, String(r.source_offset)]).sort(),
+    );
     let redirected = 0;
     for (const [p, id] of windows) {
       const fetchOwner = (origin) =>
@@ -1292,10 +1325,31 @@ try {
         ),
       );
     };
+    const checkSealBounds = mixed && process.argv.includes("--pull-seal-bounds");
+    const pullTimes = [],
+      lastSeal = new Map();
+    let nextPull = begin;
     const timer = setInterval(async () => {
       if (sampling) return;
       sampling = true;
       try {
+        if (checkSealBounds && performance.now() >= nextPull) {
+          const at = performance.now();
+          nextPull = at + 1500;
+          const response = await fetch(runtimeUrl + "/internal/session/seal-bounds", {
+            headers,
+            signal: AbortSignal.timeout(10000),
+          });
+          assert(response.ok);
+          const view = await response.json();
+          assert.equal(view.partitions.length, partitions);
+          for (const { assignment, throughSealOffset } of view.partitions) {
+            const high = throughSealOffset === null ? -1n : BigInt(throughSealOffset);
+            assert(high >= (lastSeal.get(assignment) ?? -1n));
+            lastSeal.set(assignment, high);
+          }
+          pullTimes.push(performance.now() - at);
+        }
         const partitionLag = await retainedDistancesNow();
         const lag = partitionLag.reduce((sum, n) => sum + n, 0);
         await sqlProfile?.sample(lag, partitionLag);
@@ -1387,6 +1441,7 @@ try {
       initialCpu.lsn,
     ]);
     if (sampleError) throw sampleError;
+    if (checkSealBounds) assert(pullTimes.length > 0 && lastSeal.size >= partitions);
     const {
       rows: [timing],
     } = await pool.query(
@@ -1597,6 +1652,9 @@ try {
     console.log(
       JSON.stringify({
         mode: mixed ? "mixed-claim-replay" : "text-load",
+        ...(checkSealBounds
+          ? { sealPulls: pullTimes.length, sealPullMs: distribution(pullTimes) }
+          : {}),
         ...(mixed
           ? {
               tapeHash,

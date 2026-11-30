@@ -39,6 +39,8 @@ import { normalRootProjection } from "./normal-root-projection.mjs";
 import { settledFamilyBase } from "./settled-family-base.mjs";
 
 import { historyScope } from "./open-segment-native.mjs";
+// Compare on the same primary/WAL history; keep microseconds out of JS Number.
+const postmasterStart = "(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint::text";
 const matches = (s, r) =>
   r.writer === s.writerId &&
   r.epoch === s.fencingToken &&
@@ -51,6 +53,7 @@ export class IndependentSessionRuntime {
   #closedFences = new Map();
   #assignments = new Map();
   #prepared = new WeakMap();
+  #pullingSealBounds;
   constructor({ pool, topic, partitions = 1, selectSandbox, resolveSandbox, bashLog = false }) {
     this.store = new ForkStorage(pool);
     this.inputs = this.store.inputs = new SegmentInputs(this.store.db);
@@ -83,13 +86,18 @@ export class IndependentSessionRuntime {
   }
   async replayOffsets(bounds) {
     const view = this.projection.view;
-    const terms = bounds.map(({ partition }) => {
-      const term = new AbortController();
+    const terms = bounds.map(({ partition, low }) => {
+      const term = {
+        controller: new AbortController(),
+        assignment: randomUUID(),
+        replayFrom: low,
+        throughSealOffset: null,
+      };
       this.#assignments.set(partition, term);
       return term;
     });
     const { rows } = await this.store.pool.query(
-      `select p as partition,retained_projection_next($1,p) as next_offset,
+      `select p as partition,${postmasterStart} as database_start,retained_projection_next($1,p) as next_offset,
          (select min(m.source_first_offset) from messages m
           where m.source_topic=$1 and m.source_partition=p and m.source_writer_id is not null
             and m.source_first_offset < bounds.lo
@@ -98,7 +106,7 @@ export class IndependentSessionRuntime {
       [this.topic, bounds.map((b) => b.partition), bounds.map((b) => String(b.low))],
     );
     assert(
-      terms.every((term) => !term.signal.aborted),
+      terms.every((term) => !term.controller.signal.aborted),
       "Assignment changed during bootstrap",
     );
     const heads = new Map(rows.map((r) => [r.partition, r]));
@@ -115,14 +123,54 @@ export class IndependentSessionRuntime {
           new Error("Required writer history is outside retained partition bounds"),
         );
       } else {
+        this.#assignments.get(bound.partition).databaseStart = row.database_start;
         view.next.set(bound.partition, next);
         starts.set(bound.partition, first);
       }
     }
     return starts;
   }
+  // One primary read per concurrent management sweep, independent of record rate.
+  sealBounds() {
+    return (this.#pullingSealBounds ??= this.#readSealBounds().finally(() => {
+      this.#pullingSealBounds = undefined;
+    }));
+  }
+  async #readSealBounds() {
+    const terms = [...this.#assignments];
+    let databaseStart;
+    try {
+      const {
+        rows: [row],
+      } = await this.store.pool.query("select " + postmasterStart + " as started");
+      databaseStart = row.started;
+    } catch (error) {
+      this.consumer?.reloadRecoveryState();
+      throw error;
+    }
+    const partitions = [];
+    for (const [partition, term] of terms) {
+      if (
+        this.#assignments.get(partition) !== term ||
+        !this.consumer?.initialReplayComplete(partition, term.throughSealOffset ?? undefined)
+      )
+        continue;
+      if (databaseStart !== term.databaseStart) {
+        this.consumer.reloadRecoveryState();
+        return { topic: this.topic, databaseStart, partitions: [] };
+      }
+      partitions.push({
+        partition,
+        assignment: term.assignment,
+        replayFrom: String(term.replayFrom),
+        throughSealOffset: term.throughSealOffset?.toString() ?? null,
+      });
+    }
+    return { topic: this.topic, databaseStart, partitions };
+  }
   reader({ brokers, clientId, groupId, onError, readPartitionOwners }) {
     this.brokers = brokers;
+    this.store.pool.on("error", () => this.consumer?.reloadRecoveryState());
     const failed = (error, current) => {
       if (current() && recoveryConnectionError(error)) this.consumer.reloadRecoveryState();
       onError?.(error);
@@ -225,7 +273,10 @@ export class IndependentSessionRuntime {
     installSegmentInputApi(app, this.inputs, authorize);
   }
   serveScheduler(options) {
-    return serveSegmentScheduler(this.store.pool, options);
+    return serveSegmentScheduler(this.store.pool, {
+      ...options,
+      onDatabaseLost: () => this.consumer?.reloadRecoveryState(),
+    });
   }
   worker(registration) {
     return new SegmentWorker({ database: this.store.db, ...registration });
@@ -311,7 +362,7 @@ export class IndependentSessionRuntime {
   reset(partitions) {
     const moved = new Set(partitions ?? this.#assignments.keys());
     for (const p of moved) {
-      this.#assignments.get(p)?.abort();
+      this.#assignments.get(p)?.controller.abort();
       this.#assignments.delete(p);
     }
     if (partitions) {
@@ -415,6 +466,15 @@ export class IndependentSessionRuntime {
     this.#owners.set(key, owner);
     return owner;
   }
+  #noteEffectiveSeal(term, partition, offset, current) {
+    if (
+      term &&
+      current() &&
+      this.#assignments.get(partition) === term &&
+      (term.throughSealOffset === null || offset > term.throughSealOffset)
+    )
+      term.throughSealOffset = offset;
+  }
   async #observeClosedWriter({ fact, topic, partition, offset }) {
     const s = fact.scope;
     const observed = {
@@ -427,15 +487,21 @@ export class IndependentSessionRuntime {
       reason: "writer_already_sealed",
       ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
     };
-    await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset)
+    const { rows } = await sql`with effective as materialized (
+      select tenant_id,pi_session_id,run_id,source_offset,content::jsonb->>'sealId' as seal_id
+      from messages where run_id=${s.runId}::uuid and sealed_writer_id=${s.writerId}::uuid and tenant_id=${s.tenantId}::uuid
+        and source_topic=${topic} and source_partition=${partition}
+        and content::jsonb->>'sessionId'=${s.sessionId} and content::jsonb->>'fencingToken'=${String(s.fencingToken)}
+    ), late as (insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset)
       select b.tenant_id,b.pi_session_id,b.run_id,'pma.late-seal',
-        (cast(${JSON.stringify(observed)} as jsonb) || jsonb_build_object('effectiveSealId', b.content::jsonb->>'sealId'))::text,
+        (cast(${JSON.stringify(observed)} as jsonb) || jsonb_build_object('effectiveSealId', b.seal_id))::text,
         ${topic},${partition},${String(offset)}::bigint
-      from messages b where b.run_id=${s.runId}::uuid and b.sealed_writer_id=${s.writerId}::uuid and b.tenant_id=${s.tenantId}::uuid
-        and b.source_topic=${topic} and b.source_partition=${partition} and b.source_offset<${String(offset)}::bigint
-        and b.content::jsonb->>'sessionId'=${s.sessionId} and b.content::jsonb->>'fencingToken'=${String(s.fencingToken)}
-        and b.content::jsonb->>'sealId'<>${fact.factId}
-      on conflict do nothing`.execute(this.store.db);
+      from effective b where b.source_offset<${String(offset)}::bigint and b.seal_id<>${fact.factId}
+      on conflict do nothing)
+      select from effective where source_offset=${String(offset)}::bigint and seal_id=${fact.factId}`.execute(
+      this.store.db,
+    );
+    return rows.length === 1;
   }
   async #base(owner, local, record) {
     if (Number(owner.predecessor_cutoff) > 0)
@@ -460,10 +526,12 @@ export class IndependentSessionRuntime {
     )
       throw Error("Invalid independent Session record");
     const boundary = fact.kind === "execution_seal" || fact.kind === "work_finished";
+    const term = boundary && this.#assignments.get(partition);
     const owner = await this.#admitted(s, partition, offset, current);
     if (!current()) throw Error("Session partition revoked");
     if (!owner) {
-      if (boundary) await this.#observeClosedWriter(record);
+      if (boundary && (await this.#observeClosedWriter(record)))
+        this.#noteEffectiveSeal(term, partition, offset, current);
       if (!current()) return false;
       this.projection.nativeStore.controlProjected(record);
       return false;
@@ -559,7 +627,8 @@ export class IndependentSessionRuntime {
       );
       if (!current()) return false;
       if (!changed) {
-        await this.#observeClosedWriter(record);
+        if (await this.#observeClosedWriter(record))
+          this.#noteEffectiveSeal(term, partition, offset, current);
         if (!current()) return false;
         this.projection.nativeStore.controlProjected(record);
         return false;
@@ -572,6 +641,8 @@ export class IndependentSessionRuntime {
           ordinal: 0,
         });
       await this.hostTools?.consume(record, current);
+      if (!current()) return false;
+      this.#noteEffectiveSeal(term, partition, offset, current);
       const key = s.tenantId + "/" + s.sessionId;
       this.#closedFence(key, s.fencingToken, partition);
       this.#owners.delete(key);
@@ -650,7 +721,13 @@ export class IndependentSessionRuntime {
         origin = { assistantEntry, requestEntry: point.requestEntry };
       }
       if (current() && (await admit()) && current())
-        this.subagents.offer(fact, ref, through, origin, this.#assignments.get(partition)?.signal);
+        this.subagents.offer(
+          fact,
+          ref,
+          through,
+          origin,
+          this.#assignments.get(partition)?.controller.signal,
+        );
     }
     return true;
   }

@@ -40,7 +40,7 @@ export class PostgresQueueWake {
 export class PostgresNotificationWake extends PostgresQueueWake {
   readonly #connectionString: string;
   readonly #channel: string;
-  readonly #other: { channel: string; reconnected(): void } | undefined;
+  readonly #other: { channel: string; reconnected(): void; disconnected?(): void } | undefined;
   #client: Client | undefined;
   #opening: Promise<void> | undefined;
   #closed = false;
@@ -53,7 +53,7 @@ export class PostgresNotificationWake extends PostgresQueueWake {
     connectionString: string,
     channel: string,
     handlePayload?: (payload: string) => boolean,
-    other?: { channel: string; reconnected(): void },
+    other?: { channel: string; reconnected(): void; disconnected?(): void },
   ) {
     super();
     this.#handlePayload = handlePayload;
@@ -81,9 +81,11 @@ export class PostgresNotificationWake extends PostgresQueueWake {
       keepAlive: true,
     });
     this.#client = client;
+    let listening = false;
     const disconnected = (): void => {
       if (this.#client !== client) return;
       this.#client = undefined;
+      if (listening) this.#other?.disconnected?.();
       this.#retryAt = performance.now() + 1_000;
       this.notify();
       console.warn(
@@ -113,6 +115,8 @@ export class PostgresNotificationWake extends PostgresQueueWake {
       await client.query(`listen "${this.#channel}"`);
       if (this.#other) {
         await client.query(`listen "${this.#other.channel}"`);
+        if (this.#closed || this.#client !== client) return;
+        listening = true;
         this.#other.reconnected();
       }
       // LISTEN takes effect before this wake. Scan again for anything committed

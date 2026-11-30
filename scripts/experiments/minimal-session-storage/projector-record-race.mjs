@@ -257,6 +257,7 @@ export async function openRecordRace(url, order) {
     if (order === "before-read") await unlock("b");
     else {
       await blocked("projector-b", "b");
+      assert(!(await b.rt.sealBounds()).partitions.some((p) => p.partition === partition));
       const first = order === "after-read" ? "a" : "b",
         second = first === "a" ? "b" : "a";
       await unlock(first);
@@ -329,6 +330,9 @@ export async function openRecordRace(url, order) {
     assert.deepEqual(seal, { state: "completed", seals: 1 });
     assert.equal(b.reader.ownsPartition(partition), true);
     assert.equal(a.reader.ownsPartition(partition), false);
+    const proof = (await b.rt.sealBounds()).partitions.find((p) => p.partition === partition);
+    assert.equal(proof.throughSealOffset, String(offset + 1));
+    assert(!(await a.rt.sealBounds()).partitions.some((p) => p.partition === partition));
     const calls = (await c.query("select actor,outcome from race_calls order by actor")).rows;
     const changes = (
       await c.query("select actor,phase,operation from race_changes order by actor,phase,operation")

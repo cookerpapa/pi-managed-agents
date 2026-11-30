@@ -3,7 +3,7 @@ import {
   projectorClientId,
 } from "../../../packages/runtime-core/src/projector-address.ts";
 import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import { sql } from "kysely";
 import { createDatabase } from "@pi-cloud/database";
 import { KafkaWorkerProducer } from "@pi-cloud/event-log";
@@ -263,6 +263,18 @@ export async function startIndependentProjector() {
         }),
     });
     reconcile.catch(() => stop.abort());
+    const managementHash = (value) => createHash("sha256").update(value).digest();
+    const expected = managementHash("Bearer " + token);
+    control.server.get("/internal/session/seal-bounds", async (req, res) => {
+      res.header("cache-control", "no-store");
+      if (!timingSafeEqual(expected, managementHash(req.headers.authorization ?? "")))
+        return res.code(401).send();
+      try {
+        return await rt.sealBounds();
+      } catch {
+        return res.code(503).send();
+      }
+    });
     control.server.get("/health/ready", async (_req, res) => {
       try {
         reader.checkHealth();

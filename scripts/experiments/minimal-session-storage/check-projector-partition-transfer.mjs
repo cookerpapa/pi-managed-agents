@@ -32,7 +32,8 @@ assert(
   "Unknown handoff trial",
 );
 assert(process.argv.length <= (order ? 3 : 2));
-const dbFixture = await testPostgres({});
+const dbFixture = await testPostgres({}, { crashable: order === "observed-seal-window" });
+let holdBeforeProjection;
 let race;
 let cluster, db, registration, producer, admin;
 const members = [];
@@ -40,7 +41,7 @@ const topic = "pma.segment.transfer-" + randomUUID();
 const partitions = [0, 1, 2, 3];
 async function until(check) {
   const timeout = AbortSignal.timeout(45000);
-  while (!check()) await delay(45, undefined, { signal: timeout });
+  while (!(await check())) await delay(45, undefined, { signal: timeout });
 }
 try {
   cluster = await testKafka({});
@@ -89,6 +90,7 @@ try {
       return recover(bounds);
     };
     rt.consume = async (r, ...args) => {
+      await holdBeforeProjection?.(id, pool, r);
       const result = await consume(r, ...args);
       const key = r.partition + "/" + r.offset;
       counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -304,8 +306,75 @@ try {
       };
       await publish(scope, lateSeal);
       await publish(scope, seal);
-      const b = await member("projector-b");
+      // PG already exposes position 1. Hold the *preceding* source handler in SQL
+      // while the replacement cold-replays. An index MAX would certify 1 too soon.
+      const lock = await pool.connect();
+      const key = 515203;
+      let reached = false,
+        b;
+      try {
+        await lock.query("select pg_advisory_lock($1)", [key]);
+        holdBeforeProjection = async (id, pool, r) => {
+          if (id === "projector-b" && r.partition === partition && r.offset === 0n) {
+            reached = true;
+            await pool.query("select pg_advisory_xact_lock($1)", [key]);
+          }
+        };
+        b = await member("projector-b");
+        await until(() => reached);
+        assert(!(await b.rt.sealBounds()).partitions.some((p) => p.partition === partition));
+      } finally {
+        holdBeforeProjection = undefined;
+        await lock.query("select pg_advisory_unlock($1)", [key]);
+        lock.release();
+      }
       await b.reader.waitForAssignedReplay();
+      const boundOf = (s) => s.partitions.find((p) => p.partition === partition);
+      const first = await b.rt.sealBounds();
+      assert.equal(boundOf(first).throughSealOffset, String(sealOffset));
+      assert.equal(boundOf(first).replayFrom, "0");
+      assert.equal((await a.rt.sealBounds()).partitions.length, 0);
+      // No new Kafka input. The old proof must disappear while the primary is
+      // down, then the *same* effective source must be rediscovered after redo.
+      await dbFixture.crash();
+      await assert.rejects(b.rt.sealBounds());
+      assert(!b.reader.ownsPartition(partition));
+      await dbFixture.restart();
+      let restored;
+      await until(async () => {
+        restored = await b.rt.sealBounds();
+        return boundOf(restored)?.throughSealOffset === String(sealOffset);
+      });
+      assert.notEqual(first.databaseStart, restored.databaseStart);
+      assert.notEqual(boundOf(first).assignment, boundOf(restored).assignment);
+      // Disconnect only the scheduler LISTEN socket. PG, the idle pool and Kafka stay up.
+      const scheduler = await b.rt.serveScheduler({
+        connectionString: paths(dbFixture.url).write,
+        token: randomUUID(),
+      });
+      try {
+        let listener;
+        await until(async () => {
+          listener = (
+            await pool.query(
+              "select pid from pg_stat_activity where application_name like 'pma_segment_ready_%' and state='idle' and query like 'listen %pi_cloud_scoped_directories%'",
+            )
+          ).rows[0];
+          return listener;
+        });
+        await pool.query("select pg_terminate_backend($1)", [listener.pid]);
+        await until(async () => {
+          const snapshot = await b.rt.sealBounds();
+          const current = boundOf(snapshot);
+          return (
+            snapshot.databaseStart === restored.databaseStart &&
+            current?.throughSealOffset === String(sealOffset) &&
+            current.assignment !== boundOf(restored).assignment
+          );
+        });
+      } finally {
+        await scheduler.close();
+      }
       await until(() => b.counts.has(partition + "/4"));
       assert(
         !b.rt.projection.view.sessions.has(scope.runId),
@@ -346,12 +415,26 @@ try {
       } finally {
         await audit.store.db.destroy();
       }
-      console.log(JSON.stringify({ scenario: order, ...evidence }));
+      console.log(
+        JSON.stringify({
+          scenario: order,
+          ...evidence,
+          heldPrefixWithheld: true,
+          recoveredThrough: boundOf(restored).throughSealOffset,
+          latestSource: 4,
+          idlePostgresRestart: true,
+          idleListenerReconnect: true,
+        }),
+      );
     } else if (race) {
       await race.run({ a, member, producer, jobs, admin, topic });
     } else {
       const before = a.resets.length,
         bootstrap = a.recoveries.length;
+      const terms = async (m) =>
+        new Map((await m.rt.sealBounds()).partitions.map((p) => [p.partition, p.assignment]));
+      const initialTerms = await terms(a);
+      assert.equal(initialTerms.size, 4);
       const b = await member("projector-b");
       const turnByPartition = new Map(
         jobs.map(({ scope }) => [kafkaProducerLane(scope.sessionId, 4), scope.runId]),
@@ -363,6 +446,14 @@ try {
       const retained = a.owned(),
         moved = b.owned();
       assert.equal(new Set([...retained, ...moved]).size, 4);
+      const aTerms = await terms(a),
+        bTerms = await terms(b);
+      for (const p of retained) assert.equal(aTerms.get(p), initialTerms.get(p));
+      for (const p of moved) {
+        assert(!aTerms.has(p));
+        assert(bTerms.has(p));
+        assert.notEqual(bTerms.get(p), initialTerms.get(p));
+      }
       const oldReads = retained.map((p) => a.counts.get(p + "/0"));
       assert.deepEqual(oldReads, [1, 1], "Retained partitions must keep their live views");
       await b.reader.close();
@@ -371,6 +462,12 @@ try {
         retained.map((p) => a.counts.get(p + "/0")),
         [1, 1],
       );
+      await a.reader.waitForAssignedReplay();
+      const returnedTerms = await terms(a);
+      assert.equal(returnedTerms.size, 4);
+      for (const p of retained) assert.equal(returnedTerms.get(p), initialTerms.get(p));
+      for (const p of moved)
+        assert(![initialTerms.get(p), bTerms.get(p)].includes(returnedTerms.get(p)));
       for (const { scope } of jobs) await publish(scope, nativeCommit(scope, commits[1]));
       await until(() => partitions.every((p) => a.counts.get(p + "/1") === 1));
       const writersWithHistory = (

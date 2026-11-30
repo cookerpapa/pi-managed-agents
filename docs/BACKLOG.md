@@ -5,7 +5,8 @@
 - [x] Replace the synthetic start and per-viewer internal SSE on the v17 serving paths under [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md). Verify draft-first, terminal-only handoff, shared subscriptions and independent resume cursors. [v17 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v17-集成状态).
 
 - [x] Recover ordinary Session writer admission from effective history boundaries, including an open control lease behind an already closed epoch. Verify cold replay and subsequent in-memory fencing with restricted PG permissions.
-- [ ] Deliver [ADR-0383](adr/0383-observe-ordered-session-seals.md) at the matched serving boundary: certify ordered seal ranges, coalesce hints and independently poll, settle by range in control PG, gate recovery/GC, and switch the SSE cursor and async projection policy. [Unified cutover](reports/independent-session-cutover-plan-20261128.zh.md).
+- [x] Expose the ready owner’s inclusive seal position on the private management port. Exercise blocked lower SQL, late and duplicate seals, cold reassignment, idle PG restart and LISTEN disconnect. [Serving evidence](reports/independent-session-cutover-plan-20261128.zh.md#控制侧读取已处理的封口位置).
+- [ ] Deliver [ADR-0383](adr/0383-observe-ordered-session-seals.md) at the matched serving boundary: consume certified seal ranges, coalesce hints and independently poll, settle by range in control PG, gate recovery/GC, and switch the SSE cursor and async projection policy. [Unified cutover](reports/independent-session-cutover-plan-20261128.zh.md).
 
 - [x] Verify the provider Dockerfile and the #52 Session Worker together with a local Responses upstream and no Metering receiver. Preserve source, attempt and writer attribution.
 - [x] Reuse the source-message INSERT plan on fresh and existing #52 installations. Verify repeated and conflicting rows and compare the same mixed trace. [Measurements](reports/session-projection-handoff-20261130.md).
