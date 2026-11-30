@@ -113,6 +113,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/segment-disk-history.mjs \
   scripts/experiments/minimal-session-storage/segment-history-reader.mjs \
   scripts/experiments/minimal-session-storage/segment-history-sqlite.mjs \
+  scripts/experiments/minimal-session-storage/segment-compact-worker.mjs \
   scripts/experiments/minimal-session-storage/segment-input-worker.mjs \
   scripts/experiments/minimal-session-storage/segment-mail-reader.mjs \
   scripts/experiments/minimal-session-storage/segment-wake.mjs \

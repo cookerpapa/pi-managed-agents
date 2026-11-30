@@ -1,3 +1,5 @@
+import { CompactRequestDocument } from "../../../packages/sandbox-supervisor/src/durable/manual-compaction.ts";
+import { connectSessionCompaction } from "../../experiments/minimal-session-storage/segment-compact-worker.mjs";
 import { preserveInterruptedText } from "../../../packages/sandbox-supervisor/src/durable/interrupted-text.ts";
 import { SessionDirectories } from "./directories.mjs";
 import { randomUUID, randomBytes, createHash } from "node:crypto";
@@ -164,6 +166,7 @@ export async function startIndependentWorker() {
       tools,
       scoped,
       pump,
+      compacts,
       lease,
       sequence = 0;
     active.set(executionReference, job);
@@ -233,9 +236,14 @@ export async function startIndependentWorker() {
           retry: { maxRetries: MODEL_RETRY_COUNT },
         },
       });
-      const initial = job.first_message ?? job.id;
+      const initial =
+        job.operation_kind === "compact" ? job.idempotency_key : (job.first_message ?? job.id);
       const attached =
         opened.resumed && (await opened.storage.submissionByRequest(1, initial, ctx));
+      const previousCommand =
+        job.operation_kind === "compact" &&
+        opened.resumed &&
+        (await runtime.harness.snapshot(CompactRequestDocument, 1, initial, ctx));
       const root = await runtime.bind(
         {
           ...binding,
@@ -345,7 +353,7 @@ export async function startIndependentWorker() {
             };
           },
         },
-        attached ? "reattach" : "initialize",
+        attached ? "reattach" : previousCommand ? "reattach-compact" : "initialize",
       );
       pump = connectSessionInputs({
         job,
@@ -356,7 +364,9 @@ export async function startIndependentWorker() {
       });
       if (!attached && job.has_inputs) await pump.start();
       if (opened.resumed) runtime.harness.resume();
+      compacts = connectSessionCompaction(job, inputs, runtime, root, opened.storage);
       const receipt = await pump.finish();
+      const compactState = await compacts.finish();
       if (job.stopSignal.aborted) {
         await preserveInterruptedText({
           conversation: root,
@@ -364,11 +374,19 @@ export async function startIndependentWorker() {
           assertCurrent: () => job.authority.assertCurrent(),
         });
       }
-      const ok = receipt?.status === "done";
+      const ok =
+        job.operation_kind === "compact"
+          ? ["applied", "no_op", "stale"].includes(compactState)
+          : receipt?.status === "done";
       const terminal = job.stopSignal.aborted
         ? { type: "turn.cancelled", payload: { reason: "user_request", forced: false } }
         : ok
-          ? { type: "turn.completed", payload: { stopReason: "stop" } }
+          ? {
+              type: "turn.completed",
+              payload: {
+                stopReason: job.operation_kind === "compact" ? "compact_" + compactState : "stop",
+              },
+            }
           : {
               type: "turn.failed",
               payload: {
@@ -393,6 +411,7 @@ export async function startIndependentWorker() {
       job.stopSignal.removeEventListener("abort", cancel);
       pump?.close();
       lease?.release();
+      await compacts?.close();
       active.delete(executionReference);
       try {
         await runtime?.close();

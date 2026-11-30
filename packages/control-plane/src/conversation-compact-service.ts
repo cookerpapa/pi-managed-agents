@@ -43,10 +43,23 @@ const unavailable = () =>
     "The Agent cannot confirm compaction yet; keep the command and retry",
   );
 
+export type SessionCompactAdmission = (
+  tenant: string,
+  session: string,
+  sender: string,
+  commandId: string,
+  key: string,
+  instructions: string,
+) => Promise<ConversationCompactResource>;
+export type SessionCompactCommands = {
+  accept: SessionCompactAdmission;
+  withdraw(tenant: string, session: string, command: string): Promise<ConversationCompactResource>;
+};
 export class ConversationCompactService {
   constructor(
     readonly options: {
       rootMessageHistory?: boolean;
+      sessionCommands?: SessionCompactCommands;
       independentReadDatabase?: Kysely<Database>;
       database: Kysely<Database>;
       backendFactory?: NativeInputBackendFactory;
@@ -135,16 +148,33 @@ export class ConversationCompactService {
         };
       });
   }
+  async withdraw(tenant: string, session: string, id: string) {
+    if (!this.options.sessionCommands)
+      throw new ControlPlaneStoreError("conflict", "This command already has an execution Turn");
+    return this.options.sessionCommands.withdraw(tenant, session, id);
+  }
   async accept(
     store: ControlPlaneStore,
     tenantId: string,
     sessionId: string,
     key: string,
     request: CompactRequest,
+    sender?: string,
   ): Promise<ConversationCompactResource> {
     const commandId = compactCommandId(tenantId, sessionId, key),
       instructions = request.instructions ?? "",
       fingerprint = compactFingerprint(instructions);
+    if (this.options.sessionCommands) {
+      if (!sender) throw new ControlPlaneStoreError("invalid_request", "Missing command sender");
+      return this.options.sessionCommands.accept(
+        tenantId,
+        sessionId,
+        sender,
+        commandId,
+        key,
+        instructions,
+      );
+    }
     const decision = await store.withWorkAdmission(
       sessionId,
       key,

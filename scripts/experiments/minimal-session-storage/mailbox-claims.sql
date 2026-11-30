@@ -38,20 +38,3 @@ create trigger wake_new_mail after insert on user_or_agent_messages for each row
 create trigger wake_released_mail after update of turn_id,state on user_or_agent_messages for each row
   when(new.turn_id is null and new.state='pending' and (old.turn_id is not null or old.state<>'pending'))
   execute function signal_mail_head();
-
-create or replace function finish_session_mail() returns trigger language plpgsql set search_path from current as $$
-begin
-  perform id from sessions where tenant_id=new.tenant_id and flow_id=new.session_id for no key update;
-  if new.state='cancelled' or old.state='cancel_requested' then
-    update user_or_agent_messages set state='withdrawn',withdrawing=false,return_requested=(source='user')
-      where turn_id=new.id and source in ('user','schedule') and state in ('pending','sending');
-    update user_or_agent_messages set turn_id=null,state='held',starts_turn=false,
-      boundary_task=null,steer_notice=null,steer_seen_epoch=null
-      where turn_id=new.id and source='agent' and state in ('pending','sending');
-  else
-    update user_or_agent_messages set state='withdrawn',withdrawing=false where turn_id=new.id and withdrawing and state in ('pending','sending');
-    update user_or_agent_messages set turn_id=null,state='pending',starts_turn=false,boundary_task=null,
-      steer_notice=null,steer_seen_epoch=null where turn_id=new.id and state in ('pending','sending');
-  end if;
-  return null;
-end $$;

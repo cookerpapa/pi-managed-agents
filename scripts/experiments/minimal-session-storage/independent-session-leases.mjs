@@ -38,6 +38,7 @@ export async function installIndependentSessionLeases(db, topic) {
   await createUnsettledTurnIndex(db);
   await installTurnQueue(db);
   await installMailboxClaims(db);
+  await installCompactMail(db);
   await installRetainedProjection(db, topic);
 }
 
@@ -84,6 +85,9 @@ export async function installCatalogHistory(db) {
   await installPhysicalTurnProjection(db);
 }
 
+export async function installCompactMail(db) {
+  await db.query(await readFile(new URL("compact-mail.sql", import.meta.url), "utf8"));
+}
 export async function installMailboxClaims(db) {
   await db.query(await readFile(new URL("mailbox-claims.sql", import.meta.url), "utf8"));
 }
@@ -147,9 +151,9 @@ export class SegmentWorker {
           return sql`select r.id,r.tenant_id,r.session_id as flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
           coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.pi_session_id=r.session_id
-            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,r.workspace_grant,r.environment_snapshot,
-          (select prev.workspace_grant from turns prev where prev.tenant_id=r.tenant_id and prev.session_id=r.session_id and prev.mailbox_position=r.mailbox_position-1) previous_workspace,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
-          coalesce((select true from user_or_agent_messages m where m.turn_id=r.id limit 1),false) as has_inputs
+            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,r.workspace_grant,r.environment_snapshot,
+          (select prev.workspace_grant from turns prev where prev.tenant_id=r.tenant_id and prev.session_id=r.session_id and prev.mailbox_position=r.mailbox_position-1) previous_workspace,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
+          coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs
           from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id
           where ${eligible} ${ids ? sql`and r.id=any(${ids}::uuid[])` : sql``} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.lease_id is null and r.output_seal_id is null
             and not exists(select from session_leases l where l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.released_at is null)
@@ -251,7 +255,14 @@ export class SegmentWorker {
         const steerHint = new SteerHint();
         const stop = new AbortController();
         if (job.stop_on_resume) stop.abort();
-        const active = { identity, guard, steerHint, stop };
+        const active = {
+          identity,
+          guard,
+          steerHint,
+          stop,
+          compactPending: false,
+          compactListener: undefined,
+        };
         this.#active.set(identity.leaseId, active);
         return {
           ...job,
@@ -259,6 +270,16 @@ export class SegmentWorker {
           authority: guard,
           warmHistory: this.warmHistory,
           steerHint,
+          watchCompact(listener) {
+            active.compactListener = listener;
+            if (active.compactPending) {
+              active.compactPending = false;
+              listener();
+            }
+            return () => {
+              active.compactListener = undefined;
+            };
+          },
           stopSignal: stop.signal,
           release,
         };
@@ -285,6 +306,12 @@ export class SegmentWorker {
       this.#pending -= reserved;
     }
   }
+  #compact(writer) {
+    const active = this.#active.get(writer);
+    if (!active || this.#closed) return;
+    if (active.compactListener) active.compactListener();
+    else active.compactPending = true;
+  }
   #notice(writer, revision) {
     const active = this.#active.get(writer);
     if (!active || this.#closed) return;
@@ -298,15 +325,23 @@ export class SegmentWorker {
     const tickets = new Map(active.map((a) => [a.identity.leaseId, a.steerHint.ticket]));
     const outstanding = full ? sql`` : sql`and m.steer_seen_epoch is null`;
     const owners = [...tickets.keys()];
-    const { rows } = await sql`(select distinct on(r.lease_id) r.lease_id,m.steer_notice
+    const { rows } =
+      await sql`(select distinct on(r.lease_id) r.lease_id,m.steer_notice,'steer' as kind
       from turns r join user_or_agent_messages m on m.turn_id=r.id and m.tenant_id=r.tenant_id
       where r.lease_id=any(${owners}::uuid[]) and r.state='running' and r.output_seal_id is null
         and m.state='pending' and m.mode='steer' and m.steer_notice is not null ${outstanding}
-      order by r.lease_id,m.steer_notice desc) union all select lease_id,null::bigint from turns
+      order by r.lease_id,m.steer_notice desc) union all select r.lease_id,null::bigint,'compact' from turns r
+      where r.lease_id=any(${owners}::uuid[]) and r.state='running' and r.output_seal_id is null
+        and exists(select from user_or_agent_messages m where m.turn_id=r.id and m.mode='compact' and m.state='pending')
+      union all select lease_id,null::bigint,'stop' from turns
       where lease_id=any(${owners}::uuid[]) and state='cancel_requested' and output_seal_id is null`.execute(
-      this.db,
-    );
-    for (const { lease_id, steer_notice } of rows) {
+        this.db,
+      );
+    for (const { lease_id, steer_notice, kind } of rows) {
+      if (kind === "compact") {
+        this.#compact(lease_id);
+        continue;
+      }
       tickets.delete(lease_id);
       if (steer_notice === null) this.#active.get(lease_id)?.stop.abort();
       else this.#notice(lease_id, steer_notice);
@@ -370,6 +405,7 @@ export class SegmentWorker {
       id: this.workerId + "/" + this.bootId,
       slots: this.capacity,
       onSteer: (writer, revision) => this.#notice(writer, revision),
+      onCompact: (writer) => this.#compact(writer),
       onStop: (writer) => this.#active.get(writer)?.stop.abort(),
       onDirectory: (frame) => {
         if (frame === "reset") {
@@ -544,7 +580,7 @@ export class SegmentLeaseProjection {
         rows: [r],
       } =
         await sql`with target as materialized (select * from sessions where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid for no key update)
-        select r.state,r.stop_on_resume,r.stop_request,r.output_seal_id,r.session_id as flow_id,l.writer_failed_at,
+        select r.state,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.stop_request,r.output_seal_id,r.session_id as flow_id,l.writer_failed_at,
           r.projection_tools='{}'::jsonb as tools_settled
         from turns r join target s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
         where r.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
@@ -616,7 +652,7 @@ export class SegmentLeaseProjection {
           tx,
         );
       } else {
-        await sql`update turns set state=${outcome},settled_at=clock_timestamp(),output_seal_id=${fact.factId}::uuid,
+        await sql`update turns set state=${outcome},stop_reason=case when operation_kind='compact' then ${terminal?.payload.stopReason ?? null} else stop_reason end,settled_at=clock_timestamp(),output_seal_id=${fact.factId}::uuid,
           output_sealed_at=clock_timestamp(),output_seal_offset=${String(offset)}::bigint,recovery_requested_at=null,seal_offer_after=null,
           history_head=${head ? JSON.stringify(head) : null}::jsonb,projection_first=null,projection_partition=null,projection_pin=null,
           projection_state=null,native_work_handoff=null,cancel_positions='{}'::jsonb where id=${s.runId}::uuid`.execute(

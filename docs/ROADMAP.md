@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Candidate v19 connects the accepted compact command to mailbox claim, native maintenance, recovery and Web status. The next storage review covers the terminal history head used by continuation and Fork. [Current candidate](reports/independent-session-cutover-plan-20261128.zh.md#v19-空闲会话的压缩回执).
+
 Continue the #52 cutover on the integrated candidate. Sender admission and the schedule executor share the v18 cutover. Retire the remaining native handoff state and switch control settlement with its readers and collection. Performance tuning follows functional integration. [ADR-0385](adr/0385-sender-tool-admission-and-schedule-execution.md).
 
 [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) sets the #52 target for first-real-output fencing and multiplexed Session API subscriptions. [Implementation status and retirement order](reports/independent-session-cutover-plan-20261128.zh.md).

@@ -778,6 +778,20 @@ export class ControlPlaneController {
       parseUuidPathParameter(value, "sessionId"),
       parseIdempotencyKey(request.headers["idempotency-key"]),
       input,
+      identity.userId,
+    );
+  }
+  @Post("conversations/:sessionId/compact/:commandId/withdrawal")
+  async withdrawUnclaimedCompact(
+    @Req() request: FastifyRequest,
+    @Param("sessionId") session: string,
+    @Param("commandId") command: string,
+  ) {
+    const identity = this.tenantRequestContext.requireMutation(request);
+    return this.compactions.withdraw(
+      identity.tenantId,
+      parseUuidPathParameter(session, "sessionId"),
+      parseUuidPathParameter(command, "commandId"),
     );
   }
   @Get("conversations/:sessionId/compact")

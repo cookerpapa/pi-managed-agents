@@ -373,6 +373,11 @@ export async function openWakeRouter(host, path, fail, port = 0, token, onSteerA
       for (const socket of connections.values())
         if (socket.readyState === WebSocket.OPEN) socket.send("dir:reset");
     },
+    notifyCompact(id, writer) {
+      const socket = connections.get(id);
+      if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 65536)
+        socket.send("compact:" + writer);
+    },
     notifyStop(id, writer) {
       const socket = connections.get(id);
       if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < 65536)
@@ -422,6 +427,7 @@ export function connectClaimWorker({
   onDirectory,
   onSteer,
   onStop,
+  onCompact,
   token,
 }) {
   const address = new URL(url);
@@ -552,6 +558,10 @@ export function connectClaimWorker({
       const frame = raw.toString();
       if (frame.startsWith("dir:")) {
         onDirectory?.(frame.slice(4));
+        return;
+      }
+      if (onCompact && frame.startsWith("compact:")) {
+        onCompact(frame.slice(8));
         return;
       }
       if (onStop && frame.startsWith("stop:")) {

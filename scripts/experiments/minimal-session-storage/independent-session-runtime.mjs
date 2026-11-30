@@ -1,3 +1,4 @@
+import { readSessionCompaction } from "../../../packages/control-plane/src/session-compaction-read.ts";
 import { isSessionCommandTool } from "@pi-cloud/protocol";
 import { reopenRootProjection } from "./root-projection-handoff.mjs";
 import { WriterText, readWriterText } from "./writer-text.mjs";
@@ -597,7 +598,26 @@ export class IndependentSessionRuntime {
               current,
               fact.nativeSequence,
             );
-            head = await this.projection.nativeStore.terminalHistory(tx, { ...fact, scope: local });
+            const maintenance = r.operation_kind === "compact";
+            if (maintenance && state === "completed") {
+              const receipt = await readSessionCompaction(
+                tx,
+                s.tenantId,
+                s.sessionId,
+                r.idempotency_key,
+              );
+              if (
+                receipt?.turnId !== s.turnId ||
+                !["applied", "no_op", "stale"].includes(receipt.state) ||
+                fact.terminal.payload.stopReason !== "compact_" + receipt.state
+              )
+                throw Error("Maintenance Turn lacks its settled compact command");
+            }
+            head = await this.projection.nativeStore.terminalHistory(
+              tx,
+              { ...fact, scope: local },
+              maintenance,
+            );
             if (this.bashLog) {
               const pending =
                 await sql`select from pending_bash_intents where run_id=${s.runId}::uuid limit 1`.execute(

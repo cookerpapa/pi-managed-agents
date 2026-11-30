@@ -66,6 +66,7 @@ export type ControlPlaneModuleOptions = Omit<
   ControlPlaneStoreOptions,
   "tenantId" | "defaultModelProfileId"
 > & {
+  sessionCompactCommands?: import("./conversation-compact-service.ts").SessionCompactCommands;
   mountSessionInputs?: (app: import("fastify").FastifyInstance) => void;
   messageHistoryMutations?: MessageHistoryMutations;
   delegatedRunHistory?: boolean;
@@ -310,6 +311,9 @@ export class ControlPlaneModule {
         {
           provide: ConversationCompactService,
           useValue: new ConversationCompactService({
+            ...(options.sessionCompactCommands
+              ? { sessionCommands: options.sessionCompactCommands }
+              : {}),
             ...(options.messageHistoryMutations?.placedInputNavigation
               ? { independentReadDatabase: options.conversationReadDatabase ?? options.database }
               : {}),

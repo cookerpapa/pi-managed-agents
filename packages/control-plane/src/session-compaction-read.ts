@@ -21,13 +21,30 @@ export async function readSessionCompaction(
   const {
     rows: [row],
   } = await sql<{
+    mail: {
+      id: string;
+      turn: string | null;
+      state: string;
+      opened: boolean;
+      at: string;
+      turnState: string | null;
+    } | null;
     run: string | null;
     receipt: NativeCompactReceipt | null;
     task: Task | null;
     submission: Submission | null;
     sequence: string | null;
-  }>`select c.run,c.receipt,c.task,c.submission,c.sequence from flow_session_tips s
+  }>`select c.run,c.receipt,c.task,c.submission,c.sequence,q.mail from flow_session_tips s
     join public.sessions p on p.tenant_id=s.tenant_id and p.id=s.id and p.pruned_at is null
+    left join lateral (
+      select jsonb_build_object('id',m.id,'turn',m.turn_id,'state',m.state,'opened',m.starts_turn or (m.turn_id is null and not exists(
+        select from user_or_agent_messages prior where prior.tenant_id=m.tenant_id and prior.session_id=m.session_id and prior.turn_id is null and prior.state='pending' and prior.position<m.position)),
+        'at',m.accepted_at,'turnState',t.state) as mail
+      from user_or_agent_messages m left join turns t on t.id=m.turn_id and t.tenant_id=m.tenant_id
+      where m.tenant_id=s.tenant_id and m.session_id=s.id and m.mode='compact' and (m.turn_id is null or t.session_id=s.flow_id)
+        ${command ? sql`and m.id=${command}::uuid` : sql``}
+      order by m.position desc limit 1
+    ) q on true
     left join lateral (
       select t.id as run,m.content::jsonb as receipt,j.task,
         t.root_compacts->'submissions'->(j.task#>>'{state,outcome,result,submissionId}') as submission,
@@ -39,6 +56,28 @@ export async function readSessionCompaction(
       order by t.mailbox_position desc,m.commit_seq desc,m.ordinal desc limit 1
     ) c on true where s.tenant_id=${tenant}::uuid and s.id=${session}::uuid`.execute(db);
   if (!row) throw new ControlPlaneStoreError("not_found", "Conversation was not found");
+  const mail = row.mail;
+  if (
+    mail &&
+    (!row.receipt ||
+      (mail.id !== row.receipt.requestId &&
+        (mail.state === "pending" ||
+          mail.state === "sending" ||
+          Date.parse(mail.at) >= Date.parse(row.receipt.requestedAt))))
+  ) {
+    if (mail.state === "placed") throw Error("Adopted compact command has no native receipt");
+    return {
+      sessionId: session,
+      commandId: mail.id,
+      initialOperation: mail.opened,
+      runId: mail.turn,
+      turnId: mail.turn,
+      acceptedAt: new Date(mail.at).toISOString(),
+      state: mail.state === "withdrawn" || mail.turnState === "cancelled" ? "cancelled" : "queued",
+      nativeSequence: 0,
+      replayed: false,
+    };
+  }
   if (!row.receipt) return null;
   if (!row.task || row.run !== row.receipt.runId || !row.sequence)
     throw Error("Incomplete projected compaction");
@@ -47,7 +86,7 @@ export async function readSessionCompaction(
     runId: row.run,
     turnId: row.run,
     commandId: row.receipt.requestId,
-    initialOperation: false,
+    initialOperation: mail?.id === row.receipt.requestId && mail.opened,
     acceptedAt: row.receipt.requestedAt,
     state: nativeCompactionState(row.task, row.submission ?? undefined),
     nativeSequence: Number(row.sequence),

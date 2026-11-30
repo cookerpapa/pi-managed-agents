@@ -513,6 +513,19 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
       setStreamSessionId(action.conversation.session.sessionId);
     setState((current) => sessionViewReducer(current, action));
   }, []);
+  const watchedCompact = useRef<string | null>(null);
+  useEffect(() => {
+    const compact = commands.compact;
+    if (!compact || compact.sessionId !== state.session?.sessionId) {
+      watchedCompact.current = null;
+      return;
+    }
+    if (!compact.initialOperation) return;
+    if (compactionPending(compact.state)) watchedCompact.current = compact.commandId;
+    if (watchedCompact.current !== compact.commandId) return;
+    if (compact.turnId) update({ type: "compact.accepted", compact });
+    if (!compactionPending(compact.state)) watchedCompact.current = null;
+  }, [commands.compact, state.session?.sessionId, update]);
 
   const focusComposer = useCallback((): void => {
     requestAnimationFrame(() => {
@@ -1683,12 +1696,23 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
       operation !== null
     )
       return;
-    const targetTurnId = activeCompact?.initialOperation
-      ? activeCompact.turnId
-      : currentTurn?.turnId;
-    if (!targetTurnId) return;
+    let targetTurnId = activeCompact?.initialOperation ? activeCompact.turnId : currentTurn?.turnId;
     setOperation("cancelling");
     try {
+      if (activeCompact && !activeCompact.turnId) {
+        const command = await api.withdrawUnclaimedCompact(
+          state.session.sessionId,
+          activeCompact.commandId,
+        );
+        commands.acceptedCompact(command);
+        update({ type: "compact.accepted", compact: command });
+        // A concurrent claim may have won the Session lock. Stop only the
+        // maintenance Turn owned by this command, never an unrelated chat Turn.
+        if (!command.initialOperation || !command.turnId || !compactionPending(command.state))
+          return;
+        targetTurnId = command.turnId;
+      }
+      if (!targetTurnId) return;
       await api.cancelTurn(state.session.sessionId, targetTurnId, newIdempotencyKey("cancel"));
       update({ type: "turn.cancellation.requested", turnId: targetTurnId });
       if (coldCompactActive) {
@@ -1696,7 +1720,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
         const sessionId = state.session.sessionId;
         const [conversation, compact] = await Promise.all([
           api.getConversation(sessionId),
-          api.getCompaction(sessionId, targetTurnId),
+          api.getCompaction(sessionId, activeCompact?.commandId),
         ]);
         if (renderedState.current.session?.sessionId === sessionId) {
           if (compact) commands.acceptedCompact(compact);
@@ -2891,12 +2915,15 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                   onClose={() => commands.closePanel()}
                 />
               ) : null}
-              {activeCompact &&
-              !state.turns.some(
-                (turn) =>
-                  turn.runId === activeCompact.runId &&
-                  (turn.status !== "queued" || turn.operation?.kind === "compact"),
-              ) ? (
+              {commands.compact?.turnId === null && commands.compact.state === "cancelled" ? (
+                <CompactStatus state="cancelled" />
+              ) : activeCompact &&
+                (!activeCompact.turnId ||
+                  !state.turns.some(
+                    (turn) =>
+                      turn.runId === activeCompact.runId &&
+                      (turn.status !== "queued" || turn.operation?.kind === "compact"),
+                  )) ? (
                 <CompactStatus state={activeCompact.state} />
               ) : null}
               <div className="product-composer-shell">

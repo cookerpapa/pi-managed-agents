@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Accept a public independent Session compact command before idle Turn allocation. Connect claim, active Worker wake and repair, Pi placement, Stop, command-ID lookup and the Web pending status; exercise a maintenance-only takeover. [v19 contract](adr/0386-queued-session-compaction.md).
+
 - [x] Replace the synthetic start and per-viewer internal SSE on the v17 serving paths under [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md). Verify draft-first, terminal-only handoff, shared subscriptions and independent resume cursors. [v17 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v17-集成状态).
 
 - [x] Recover ordinary Session writer admission from effective history boundaries, including an open control lease behind an already closed epoch. Verify cold replay and subsequent in-memory fencing with restricted PG permissions.

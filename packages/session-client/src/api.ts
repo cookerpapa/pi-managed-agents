@@ -187,6 +187,19 @@ export class SessionApi {
       ),
     );
   }
+  async withdrawUnclaimedCompact(
+    sessionId: string,
+    commandId: string,
+  ): Promise<ConversationCompactResource> {
+    return parseConversationCompactResource(
+      await request(
+        this.#fetch,
+        `/v1/conversations/${encodeURIComponent(sessionId)}/compact/${encodeURIComponent(commandId)}/withdrawal`,
+        { method: "POST" },
+        this.#authorizationToken,
+      ),
+    );
+  }
   async getCompaction(
     sessionId: string,
     commandId?: string,

@@ -1,0 +1,283 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+export async function checkCompactMail({ api, pool, session, fake, startWorker, until, docker }) {
+  const key = "compact:" + randomUUID(),
+    instructions = "Keep the validation criteria.";
+  const send = () => api.compactConversation(session, instructions, key);
+  const contended = await Promise.allSettled(
+    ["one", "two"].map((n) => api.compactConversation(session, n, "compact:" + randomUUID())),
+  );
+  const winner = contended.find((v) => v.status === "fulfilled").value;
+  assert.equal(
+    contended.filter((v) => v.status === "rejected" && v.reason.status === 409).length,
+    1,
+  );
+  const cancelled = await api.withdrawUnclaimedCompact(session, winner.commandId);
+  assert.equal(cancelled.state, "cancelled");
+  assert.equal(cancelled.turnId, null);
+  assert.deepEqual(await api.withdrawUnclaimedCompact(session, winner.commandId), cancelled);
+  const [first, duplicate] = await Promise.all([send(), send()]);
+  assert.equal(first.commandId, duplicate.commandId);
+  assert.notEqual(first.replayed, duplicate.replayed);
+  assert.equal(first.turnId, null);
+  assert.equal(first.runId, null);
+  assert.equal(first.state, "queued");
+  assert.equal(first.initialOperation, true);
+  const before = await api.getCompaction(session, first.commandId);
+  assert.deepEqual(before, { ...first, replayed: false });
+  assert.equal(
+    (await pool.query("select from pma_segments.turns where session_id=$1", [session])).rowCount,
+    0,
+  );
+  await assert.rejects(api.compactConversation(session, "Different instructions", key));
+  const requests = fake.metrics().completed;
+  const oldWorker = await startWorker(0);
+  const handoff = process.argv.includes("--compact-mail-handoff");
+  if (handoff) {
+    const terminal = await until("old Worker has completed the maintenance task", () => {
+      const body = docker([
+        "exec",
+        oldWorker,
+        "sh",
+        "-c",
+        "if test -s /tmp/held-terminal.json; then cat /tmp/held-terminal.json; fi",
+      ]);
+      return body && JSON.parse(body);
+    });
+    assert.equal(terminal.terminal, "turn.completed");
+    docker(["kill", oldWorker]);
+    await pool.query(
+      "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
+      [terminal.writer],
+    );
+    await until(
+      "fault seal for maintenance Turn",
+      async () =>
+        (
+          await pool.query(
+            "select from pma_segments.messages where run_id=$1 and sealed_writer_id=$2",
+            [terminal.turn, terminal.writer],
+          )
+        ).rowCount,
+    );
+    await startWorker(1);
+  }
+  const settled = await until(
+    "claimed maintenance Turn completed",
+    async () => {
+      const receipt = await api.getCompaction(session, first.commandId);
+      if (receipt?.state !== "no_op" || !receipt.turnId) return;
+      const row = (
+        await pool.query(
+          "select state,operation_kind,stop_reason from pma_segments.turns where id=$1",
+          [receipt.turnId],
+        )
+      ).rows[0];
+      if (row?.state === "completed") {
+        assert.equal(row.operation_kind, "compact");
+        assert.equal(row.stop_reason, "compact_no_op");
+        return receipt;
+      }
+    },
+    45000,
+  );
+  const {
+    rows: [head],
+  } = await pool.query(
+    `select (t.history_head->>'nextId')::int as next_id,(t.history_head->>'seq')::int as native_seq,
+    (select max(m.entry_id)::int from pma_segments.messages m where m.run_id=t.id) as last_entry,
+    (select max(m.document_id)::int from pma_segments.messages m where m.run_id=t.id) as last_document,
+    (select (m.content::jsonb->>'taskId')::int from pma_segments.messages m where m.compact_request_id=$2 and m.run_id=t.id) as summary_task,
+    (select f.native_inbox_id::int from pma_segments.flows f where f.tenant_id=t.tenant_id and f.flow_id=t.session_id) as inbox_id
+    from pma_segments.turns t where t.id=$1`,
+    [settled.turnId, first.commandId],
+  );
+  assert(head.next_id > head.summary_task);
+  assert(settled.initialOperation && settled.turnId === settled.runId);
+  assert.equal(
+    fake.metrics().completed,
+    requests,
+    "A maintenance Turn on empty history requested a chat answer",
+  );
+  assert.equal(
+    (
+      await pool.query(
+        "select from pma_segments.messages where run_id=$1 and role in ('user','assistant')",
+        [settled.turnId],
+      )
+    ).rowCount,
+    0,
+  );
+  assert.equal(
+    (
+      await pool.query(
+        "select from pma_segments.user_or_agent_messages where id=$1 and state='placed' and body='' and mode='compact'",
+        [first.commandId],
+      )
+    ).rowCount,
+    1,
+  );
+  assert.equal((await send()).turnId, settled.turnId);
+
+  const prompt = fake.prompt("compact_during_chat", { firstByteMs: 20000 });
+  await api.acceptTurn(session, prompt, "chat:" + randomUUID());
+  const running = await until(
+    "subsequent chat samples a model",
+    async () =>
+      fake.metrics().inflight &&
+      (
+        await pool.query(
+          "select id from pma_segments.turns where session_id=$1 and state='running' and operation_kind='chat'",
+          [session],
+        )
+      ).rows[0],
+  );
+  const dropWake = process.argv.includes("--drop-compact-hint");
+  if (dropWake)
+    await pool.query(
+      "alter table pma_segments.user_or_agent_messages disable trigger active_compact_mail",
+    );
+  let inTurn;
+  try {
+    inTurn = await api.compactConversation(session, "Keep tests.", "busy:" + randomUUID());
+  } finally {
+    if (dropWake)
+      await pool.query(
+        "alter table pma_segments.user_or_agent_messages enable trigger active_compact_mail",
+      );
+  }
+  assert.equal(inTurn.turnId, running.id);
+  assert.equal(inTurn.initialOperation, false);
+  assert.equal((await api.withdrawUnclaimedCompact(session, inTurn.commandId)).turnId, running.id);
+  await until(
+    "native command adopted by the current chat Turn",
+    async () => {
+      const c = await api.getCompaction(session, inTurn.commandId);
+      return c?.turnId === running.id && c.nativeSequence > 0;
+    },
+    30000,
+  );
+  assert(
+    fake.metrics().inflight > 0,
+    "The running Session waited until the model finished to adopt the command",
+  );
+  await until(
+    "chat and compact settled",
+    async () =>
+      (
+        await pool.query("select from pma_segments.turns where id=$1 and state='completed'", [
+          running.id,
+        ])
+      ).rowCount,
+    45000,
+  );
+  assert.equal(
+    (await pool.query("select from pma_segments.turns where session_id=$1", [session])).rowCount,
+    2,
+  );
+  if (process.argv.includes("--with-summary")) {
+    await api.acceptTurn(
+      session,
+      fake.prompt("retained_for_compact", { outputBytes: 100000, chunkBytes: 16384 }),
+      "history:" + randomUUID(),
+    );
+    await until(
+      "complete history to summarize",
+      async () =>
+        (
+          await pool.query(
+            "select from pma_segments.turns where session_id=$1 and state='completed'",
+            [session],
+          )
+        ).rowCount === 3,
+      45000,
+    );
+    const requestsBeforeSummary = fake.metrics().completed;
+    const instructions = "Retain the validation criteria.";
+    const ack = await api.compactConversation(session, instructions, "summarize:" + randomUUID());
+    const result = await until(
+      "actual native summary and terminal maintenance history",
+      async () => {
+        const c = await api.getCompaction(session, ack.commandId);
+        assert(
+          !["failed", "cancelled", "no_op"].includes(c?.state),
+          "Expected a real native summary: " + c?.state,
+        );
+        if (c?.state !== "applied") return;
+        return (
+          (
+            await pool.query(
+              "select from pma_segments.turns where id=$1 and operation_kind='compact' and state='completed'",
+              [c.turnId],
+            )
+          ).rowCount && c
+        );
+      },
+      60000,
+    );
+    assert.equal(fake.metrics().completed, requestsBeforeSummary + 1);
+    assert.equal(
+      (
+        await pool.query(
+          "select from pma_segments.messages where run_id=$1 and compact_range_task_id is not null",
+          [result.turnId],
+        )
+      ).rowCount,
+      1,
+    );
+    assert.equal(
+      (
+        await pool.query(
+          "select from pma_segments.messages where run_id=$1 and entry_id is not null and (content::jsonb->>'head') is not null",
+          [result.turnId],
+        )
+      ).rowCount,
+      1,
+    );
+    assert.equal(
+      (
+        await pool.query("select from pma_segments.messages where run_id=$1 and role='assistant'", [
+          result.turnId,
+        ])
+      ).rowCount,
+      0,
+    );
+    await api.acceptTurn(
+      session,
+      fake.prompt("chat_after_summary"),
+      "after-summary:" + randomUUID(),
+    );
+    await until(
+      "subsequent chat opened on compacted history",
+      async () =>
+        (
+          await pool.query(
+            "select from pma_segments.turns where session_id=$1 and state='completed'",
+            [session],
+          )
+        ).rowCount === 5,
+      45000,
+    );
+    console.log(
+      JSON.stringify({
+        event: "session.public_summary",
+        summaryRequests: 1,
+        compactionEntries: 1,
+        followup: true,
+      }),
+    );
+  }
+  console.log(
+    JSON.stringify({
+      event: "session.compact_mail",
+      idleBeforeWorker: first.state,
+      allocatedOnClaim: !!settled.turnId,
+      maintenance: settled.state,
+      maintenanceHead: head,
+      activeSameTurn: true,
+      droppedHint: dropWake,
+      handoff,
+      turns: 2,
+    }),
+  );
+}

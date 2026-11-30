@@ -7,7 +7,8 @@ import {
   sessionViewReducer,
   type TurnView,
 } from "@pi-cloud/session-client";
-import { ConversationStatus } from "../src/ConversationStatus.tsx";
+import { parseConversationCompactResource } from "@pi-cloud/protocol";
+import { CompactStatus, ConversationStatus } from "../src/ConversationStatus.tsx";
 
 it("intercepts only complete command tokens and preserves instructions", () => {
   expect(parseComposerCommand("/usage")).toBeUndefined();
@@ -93,4 +94,42 @@ it("shows the context estimate and window for the selected conversation", () => 
   expect(status).toContain("1,000");
   expect(status).toContain("200");
   expect(status).not.toContain("CLIProxyAPI");
+});
+
+it("shows a pending command before the claim and only creates a maintenance Turn once it has an identity", () => {
+  const id = "10000000-0000-4000-8000-000000000001",
+    sessionId = "10000000-0000-4000-8000-000000000002",
+    turnId = "10000000-0000-4000-8000-000000000003";
+  const command = parseConversationCompactResource({
+    commandId: id,
+    sessionId,
+    initialOperation: true,
+    turnId: null,
+    runId: null,
+    state: "queued",
+    acceptedAt: "2026-11-30T12:00:00.000Z",
+    nativeSequence: 0,
+    replayed: false,
+  });
+  const state = {
+    ...createInitialSessionView(),
+    session: { sessionId } as NonNullable<ReturnType<typeof createInitialSessionView>["session"]>,
+  };
+  expect(
+    sessionViewReducer(state, { type: "compact.accepted", compact: command }).turns,
+  ).toHaveLength(0);
+  expect(renderToStaticMarkup(<CompactStatus state={command.state} />)).toContain("/compact");
+  expect(() => parseConversationCompactResource({ ...command, turnId })).toThrow();
+  expect(() => parseConversationCompactResource({ ...command, state: "applied" })).toThrow();
+  const applied = sessionViewReducer(state, {
+    type: "compact.accepted",
+    compact: { ...command, turnId, runId: turnId, state: "no_op" },
+  });
+  expect(applied.turns).toHaveLength(1);
+  expect(applied.turns[0]).toMatchObject({
+    turnId,
+    runId: turnId,
+    prompt: "",
+    operation: { kind: "compact", state: "no_op" },
+  });
 });

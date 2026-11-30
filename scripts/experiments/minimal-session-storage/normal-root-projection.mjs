@@ -101,7 +101,7 @@ export function normalRootProjection(
   const router = new WorkspaceOperationRouter({ pool, view, env, select, resolve });
   const deliveries = new WeakMap(),
     childDisplays = new Map();
-  async function terminalHistory(tx, f) {
+  async function terminalHistory(tx, f, maintenance = false) {
     assert(
       f.kind === "work_finished" &&
         (["turn.completed", "turn.cancelled"].includes(f.terminal.type) ||
@@ -110,7 +110,7 @@ export function normalRootProjection(
     );
     const s = view.sessions.get(f.scope.runId);
     assert(s && s.seq === f.nativeSequence && s.writer === f.scope.writerId);
-    if (f.terminal.type === "turn.completed" && s.lastAnswerCommit === undefined) {
+    if (!maintenance && f.terminal.type === "turn.completed" && s.lastAnswerCommit === undefined) {
       // A can finish the chat while a manual summary is still running. B may
       // then produce only the summary Entry before closing this same Turn.
       assert(

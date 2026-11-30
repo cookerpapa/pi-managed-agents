@@ -1,5 +1,12 @@
 # Session clients
 
+## Compaction receipts in the independent Session candidate
+
+Submit a manual compact command at `POST /v1/conversations/{session}/compact` with an idempotency key. An idle Session immediately returns a durable `commandId`, `state: "queued"`, `nativeSequence: 0`, and null `turnId` and `runId`. Fetch `GET /v1/conversations/{session}/compact/{commandId}` to resolve that same command after a Worker claims it. A running chat receives a native compaction in its current Turn. A standalone maintenance Turn can finish with `no_op` on short history or `applied` after its summary enters the context.
+
+A client can withdraw a pending command with `POST /v1/conversations/{session}/compact/{commandId}/withdrawal`. This returns the current command resource. If claim won the race, only stop its returned Turn as a dedicated command when `initialOperation` is true. Retries of a submission use the same idempotency key and instructions. [ADR-0386](adr/0386-queued-session-compaction.md).
+
+
 The #52 candidate returns adopted inputs as the conversation tree's navigation entries. Each entry identifies its sender class, Turn and exact native Entry. The optional branch `answerAnchors` contains the sealed answer IDs used by Fork and prune actions. Before placement a human input appears in the editable queue. Stop returns unplaced human input to the composer and holds unread Agent mail until a human starts another Turn. [Candidate contract](adr/0369-placed-input-navigation.md).
 
 `@pi-cloud/session-client` owns the existing public Session HTTP methods,

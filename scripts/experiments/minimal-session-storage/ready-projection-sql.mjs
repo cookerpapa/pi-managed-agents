@@ -134,6 +134,12 @@ async function installProjectionFunctions(
               and m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid and m.conversation_id=(a->>3)::bigint
               and m.commit_seq=(a->>4)::bigint and m.ordinal=(a->>5)::int and m.content=a->>7 and m.source_topic=p_topic and m.source_partition=p_partition)
               then raise exception 'Conflicting manual compaction receipt' using errcode='PZ002'; end if;
+            update user_or_agent_messages set state='placed',body='',native_id=((a->>7)::jsonb->>'taskId')::bigint
+              where tenant_id=(a->>0)::uuid and turn_id=(a->>2)::uuid and id=(a->>6)::uuid and mode='compact' and state='sending' and fingerprint=(a->>7)::jsonb->>'fingerprint';
+            if not found and exists(select from user_or_agent_messages m where m.tenant_id=(a->>0)::uuid and m.turn_id=(a->>2)::uuid
+              and m.id=(a->>6)::uuid and m.mode='compact' and (m.state<>'placed' or m.fingerprint is distinct from ((a->>7)::jsonb->>'fingerprint')
+              or m.native_id is distinct from ((a->>7)::jsonb->>'taskId')::bigint))
+              then raise exception 'Conflicting compact mailbox adoption' using errcode='PZ002'; end if;
             ok:=true; n:=1;
           when 'delegation-intent','tool-admission' then
             insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id,display_through,${stampColumns})

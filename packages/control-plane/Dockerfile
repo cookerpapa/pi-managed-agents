@@ -98,6 +98,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/independent-session-runtime.mjs \
   scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \
   scripts/experiments/minimal-session-storage/mailbox-claims.mjs \
+  scripts/experiments/minimal-session-storage/compact-mail.sql \
   scripts/experiments/minimal-session-storage/mailbox-claims.sql \
   scripts/experiments/minimal-session-storage/moving-checkpoint.mjs \
   scripts/experiments/minimal-session-storage/normal-root-projection.mjs \
@@ -142,6 +143,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
 COPY scripts/serving/independent-session/execution-scopes.sql \
   scripts/serving/independent-session/physical-turn-binding.sql \
   scripts/serving/independent-session/legacy-retirement.mjs \
+  scripts/serving/independent-session/compact-admission.mjs \
   scripts/serving/independent-session/api.mjs \
   scripts/serving/independent-session/config.mjs \
   scripts/serving/independent-session/history-collection.mjs \

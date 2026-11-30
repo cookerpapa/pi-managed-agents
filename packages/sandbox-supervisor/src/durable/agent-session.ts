@@ -1,3 +1,4 @@
+import { CompactRequestDocument } from "./manual-compaction.ts";
 import { directoryFailure } from "./workspace-directory-failure.ts";
 import { durableToolState } from "@pi-cloud/protocol";
 import { skillCatalogSection } from "./skill-context.ts";
@@ -518,7 +519,7 @@ export class DurableAgentSession {
   }
   async bind(
     run: DurableRunConfiguration,
-    mode: "initialize" | "reattach" = "initialize",
+    mode: "initialize" | "reattach" | "reattach-compact" = "initialize",
     writeInitialWorld?: (tx: Tx) => Promise<void>,
   ): Promise<Conversation> {
     await run.assertCurrent();
@@ -539,13 +540,22 @@ export class DurableAgentSession {
       conversation.id,
       BACKGROUND_CONTEXT,
     );
-    if (mode === "reattach") {
+    if (mode !== "initialize") {
       const agent = await this.#harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT);
-      const receipt = await this.storage.submissionByRequest(
-        conversation.id,
-        run.initialRequestId ?? run.runId,
-        BACKGROUND_CONTEXT,
-      );
+      const requestId = run.initialRequestId ?? run.runId;
+      const maintenance =
+        mode === "reattach-compact"
+          ? await this.#harness.snapshot(
+              CompactRequestDocument,
+              conversation.id,
+              requestId,
+              BACKGROUND_CONTEXT,
+            )
+          : undefined;
+      const receipt =
+        mode === "reattach-compact"
+          ? maintenance?.runId === run.runId && maintenance.requestId === requestId
+          : await this.storage.submissionByRequest(conversation.id, requestId, BACKGROUND_CONTEXT);
       if (
         !receipt ||
         previous?.runId !== run.runId ||

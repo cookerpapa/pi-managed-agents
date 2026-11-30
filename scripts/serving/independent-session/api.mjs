@@ -1,3 +1,4 @@
+import { acceptSessionCompact, withdrawUnclaimedCompact } from "./compact-admission.mjs";
 import { openSessionApi } from "../../../packages/control-plane/src/session-api-main.ts";
 import { createDatabase } from "@pi-cloud/database";
 import { sql } from "kysely";
@@ -36,6 +37,8 @@ const supportedWrites = new Set([
   "/v1/sessions/:id/model",
   "/v1/conversations/:id/workspace",
   "/v1/conversations/:id/schedules/:id",
+  "/v1/conversations/:id/compact",
+  "/v1/conversations/:id/compact/:id/withdrawal",
   "/v1/conversations/:id/forks",
   "/v1/conversations/:id/prunes",
   "/v1/conversations/:id",
@@ -53,6 +56,10 @@ export function startIndependentSessionApi() {
           await Promise.all([reads.destroy(), store.db.destroy()]);
         },
         layout: {
+          sessionCompactCommands: {
+            accept: (...args) => acceptSessionCompact(store.db, ...args),
+            withdraw: (...args) => withdrawUnclaimedCompact(store.db, ...args),
+          },
           schedules: segmentSchedules(reads, inputs),
           conversationReadDatabase: reads,
           rootMessageHistory: true,

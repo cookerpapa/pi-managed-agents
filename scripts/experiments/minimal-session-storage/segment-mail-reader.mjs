@@ -7,7 +7,7 @@ export class SegmentMailReader {
     const {
       rows: [row],
     } =
-      await sql`select native_id from user_or_agent_messages where tenant_id=${s.tenantId}::uuid and session_id=${s.sessionId}::uuid and turn_id=${s.runId}::uuid and state='placed' order by native_id desc limit 1`.execute(
+      await sql`select native_id from user_or_agent_messages where tenant_id=${s.tenantId}::uuid and session_id=${s.sessionId}::uuid and turn_id=${s.runId}::uuid and state='placed' and mode<>'compact' order by native_id desc limit 1`.execute(
         this.db,
       );
     return row ? Number(row.native_id) : undefined;
@@ -26,11 +26,16 @@ export class SegmentMailReader {
   }
   async selectAt(s, at, taskId = null, onEmpty) {
     if (
-      !["start", "idle", "postTools"].includes(at) ||
+      !["start", "idle", "postTools", "compact"].includes(at) ||
       (at === "postTools") !== Number.isSafeInteger(taskId)
     )
       throw Error("Invalid Session input boundary");
-    const mode = at === "postTools" ? sql`and m.mode='steer'` : sql``;
+    const mode =
+      at === "postTools"
+        ? sql`and m.mode='steer'`
+        : at === "compact"
+          ? sql`and m.mode='compact'`
+          : sql`and m.mode<>'compact'`;
     const maybe = await sql`select 1 from user_or_agent_messages m where m.turn_id=${s.runId}::uuid
       and m.state='pending' ${mode} limit 1`.execute(this.db);
     if (!maybe.rows.length) {

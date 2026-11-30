@@ -48,7 +48,12 @@ export function useConversationCommands(api: PiCloudApi, sessionId: string | und
     compactRequest.current = abort;
     const version = revision.current;
     try {
-      const value = await api.getCompaction(sessionId, undefined, abort.signal);
+      const tracking = compactRef.current;
+      const command =
+        tracking?.sessionId === sessionId && compactionPending(tracking.state)
+          ? tracking.commandId
+          : undefined;
+      const value = await api.getCompaction(sessionId, command, abort.signal);
       if (abort.signal.aborted || current.current !== sessionId || version !== revision.current)
         return;
       setCompact((old) => {

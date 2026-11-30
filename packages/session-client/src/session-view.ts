@@ -985,12 +985,19 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
   }
   if (action.type === "compact.accepted") {
     const value = action.compact;
-    if (!value.initialOperation || state.session?.sessionId !== value.sessionId) return state;
+    const { runId, turnId } = value;
+    if (
+      !value.initialOperation ||
+      !runId ||
+      !turnId ||
+      state.session?.sessionId !== value.sessionId
+    )
+      return state;
     return {
       ...state,
-      turns: updateTurn(state.turns, value.turnId, (turn) => ({
+      turns: updateTurn(state.turns, turnId, (turn) => ({
         ...turn,
-        runId: value.runId,
+        runId,
         prompt: "",
         acceptedAt: value.acceptedAt,
         operation: { kind: "compact", state: value.state },

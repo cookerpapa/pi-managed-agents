@@ -26,6 +26,7 @@ import {
   createUnsettledTurnIndex,
   installIndependentSessionLeases,
   installMailboxClaims,
+  installCompactMail,
   installWriterHistory,
   installCatalogHistory,
   installSessionFenceIndex,
@@ -58,7 +59,7 @@ async function lockDrainedWriters(c) {
           union all select from public.supervisor_connections where state='active' and expires_at>clock_timestamp() limit 1`)
     ).rowCount
   )
-    throw Error("Drain old writers before retiring the old Session topic");
+    throw Error("Drain old writers before changing the independent Session installation");
 }
 
 export async function migrate(config) {
@@ -79,7 +80,7 @@ export async function migrate(config) {
         !Number.isInteger(row?.version) ||
         row.version < 1 ||
         row.version > installationVersion ||
-        (row.version === installationVersion && row.topic !== config.topic) ||
+        (row.version >= 18 && row.topic !== config.topic) ||
         row.partitions !== config.partitions
       )
         throw Error("Mismatched installation");
@@ -394,6 +395,14 @@ export async function migrate(config) {
           [config.topic],
         );
         await c.query("update installation set version=18,topic=$1", [config.topic]);
+        await c.query("commit");
+      }
+      if (row.version < 19) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installCompactMail(c);
+        await installRetainedProjection(c, config.topic);
+        await c.query("update installation set version=19,topic=$1", [config.topic]);
         await c.query("commit");
       }
       const {

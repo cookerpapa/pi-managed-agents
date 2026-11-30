@@ -94,6 +94,11 @@ export async function serveSegmentScheduler(
         router.notifySegment(hint);
         return true;
       }
+      if (payload.startsWith("compact:")) {
+        const [, id, writer] = payload.split(":");
+        router.notifyCompact(id, writer);
+        return true;
+      }
       if (payload.startsWith("stop:")) {
         const [, id, writer] = payload.split(":");
         router.notifyStop(id, writer);
@@ -144,6 +149,7 @@ export function connectSegmentWorker({
   execute,
   fail,
   onSteer,
+  onCompact,
   onStop,
   onRegistered,
   onDirectory,
@@ -159,6 +165,7 @@ export function connectSegmentWorker({
     execute,
     fail,
     onSteer,
+    onCompact,
     onStop,
     onRegistered,
     onDirectory,

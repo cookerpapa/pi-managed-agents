@@ -82,14 +82,18 @@ export class SegmentInputs extends SegmentMailReader {
     // already exist but cannot receive input on that writer's tool boundary.
     const {
       rows: [current],
-    } = await sql`select id,state from turns
+    } = await sql`select id,state,operation_kind from turns
       where tenant_id=${tenant}::uuid and session_id=${s.flow_id}::uuid
         and state not in ('completed','failed','timed_out','cancelled')
       order by (state='cancel_requested'),mailbox_position limit 1`.execute(tx);
     const busy = current !== undefined;
     // A new message after an explicit Stop waits behind that closing Turn.
     const held = source === "agent" && s.agent_mail_paused;
-    const open = busy && current.state !== "cancel_requested" && !s.agent_mail_paused;
+    const open =
+      busy &&
+      current.operation_kind !== "compact" &&
+      current.state !== "cancel_requested" &&
+      !s.agent_mail_paused;
     const waiting =
       strict &&
       (

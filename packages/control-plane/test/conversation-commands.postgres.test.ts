@@ -91,6 +91,7 @@ it("compact history stays scoped while including queued and pre-start-cancelled 
   expect(
     (await own.store.getConversation(own.session.sessionId)).turns.map((t) => t.runId),
   ).toEqual([command.runId]);
+  if (!command.turnId) throw Error("Legacy compact did not allocate a Turn");
   const stopKey = randomUUID();
   const stopped = await own.store.acceptTurnCancellation(
     own.session.sessionId,
@@ -250,6 +251,7 @@ it("cold compact is typed root work, is idempotent, and does not require Workspa
     }),
   ).rejects.toThrow("draft");
   const worker = await createTestWorker(db);
+  if (!accepted.runId) throw Error("Legacy compact did not allocate a Run");
   await worker
     .executor({
       execute: async (request) => {

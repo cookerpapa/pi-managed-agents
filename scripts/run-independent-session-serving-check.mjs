@@ -196,7 +196,9 @@ try {
   const migration = role(
     "migration",
     "migrate",
-    priorImage ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" } : {},
+    priorImage && !process.argv.includes("--mailbox-upgrade")
+      ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" }
+      : {},
     [],
     [],
     priorImage ?? tag,
@@ -296,7 +298,54 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if ([15, 16, 17].includes(before)) {
+      if (before === 18 && process.argv.includes("--mailbox-upgrade")) {
+        await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+          identity.tenantId,
+          logical,
+        ]);
+        await c.query(
+          "insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model) values($1,$2,$2,$2,'root','{}')",
+          [identity.tenantId, logical],
+        );
+        await c.query(
+          "insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,fingerprint,request_key) values($1,$2,$3,$4,'user','input','keep this test input','fixture','fixture')",
+          [identity.tenantId, logical, first, identity.ownerUserId],
+        );
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(docker(["wait", role("active-mail-guard", "migrate", {}, [])]).trim(), "0");
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1",
+          [owner],
+        );
+        assert.equal(docker(["wait", role("mail-upgrade", "migrate", {}, [])]).trim(), "0");
+        assert.deepEqual((await c.query("select version,topic from installation")).rows, [
+          { version: installationVersion, topic },
+        ]);
+        assert.deepEqual(
+          (
+            await c.query("select body,turn_id,state from user_or_agent_messages where id=$1", [
+              first,
+            ])
+          ).rows,
+          [{ body: "keep this test input", turn_id: null, state: "pending" }],
+        );
+        await c.query("delete from sessions where tenant_id=$1 and id=$2", [
+          identity.tenantId,
+          logical,
+        ]);
+        console.log(
+          JSON.stringify({
+            event: "session.compact_mail_upgrade",
+            from: before,
+            to: installationVersion,
+            sameTopic: true,
+            retainedPendingMail: 1,
+          }),
+        );
+      } else if ([15, 16, 17].includes(before)) {
         const { verifyFirstOutputUpgrade } =
           await import("./experiments/minimal-session-storage/first-output-upgrade.mjs");
         await verifyFirstOutputUpgrade({
@@ -686,7 +735,8 @@ try {
   const finishTakeover = load && process.argv.includes("--finish-takeover");
   const startWorker = async (i) => {
     const finishProbe = "scripts/experiments/minimal-session-storage/hold-finished-worker.mjs";
-    const holdFinish = finishTakeover && i === 0;
+    const holdFinish =
+      (finishTakeover || process.argv.includes("--compact-mail-handoff")) && i === 0;
     const label = role(
       "worker-" + i,
       "worker",
@@ -793,6 +843,10 @@ try {
       fake,
       pool,
     });
+  } else if (load && process.argv.includes("--compact-mail")) {
+    const { checkCompactMail } =
+      await import("./experiments/minimal-session-storage/check-compact-mail.mjs");
+    await checkCompactMail({ api, pool, session, fake, startWorker, until, docker });
   } else if (finishTakeover) {
     const { checkFinishedTakeover } =
       await import("./experiments/minimal-session-storage/check-finished-takeover.mjs");

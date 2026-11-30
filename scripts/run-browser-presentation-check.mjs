@@ -459,13 +459,18 @@ window.renderChat = (sessionState='idle', history=false, childViews=false, peerF
       window.statusReads++;
       return Response.json({sessionId:String(url).split('/').at(-2),observedAt:new Date().toISOString(),model:{provider:'openai-codex',modelId:'gpt-6.1-sol'},context:{estimatedTokens:9000,window:1000000,compactThreshold:900000,method:'latest_usage'}});
     }
+    if(String(url).includes('/compact/') && String(url).endsWith('/withdrawal') && init.method==='POST'){
+      if(window.compactValue?.turnId===null) window.compactValue={...window.compactValue,state:'cancelled'};
+      return Response.json(window.compactValue);
+    }
+    if(String(url).includes('/compact/') && (init.method??'GET')==='GET')return Response.json(String(url).endsWith('/'+window.compactValue?.commandId)?window.compactValue:null);
     if(String(url).endsWith('/compact')){
       if((init.method??'GET')==='GET')return Response.json(window.compactValue);
       const key=new Headers(init.headers).get('idempotency-key'),body=JSON.parse(init.body);
       window.compactRequests.push({key,body});
       let value=window.compactReceipts.get(key);
-      if(!value){const id=crypto.randomUUID(),initialOperation=sessionState!=='running';value={commandId:id,sessionId:sid,runId:initialOperation?crypto.randomUUID():'60000000-0000-4000-8000-000000000011',
-        turnId:initialOperation?id:fixtureTurnId,initialOperation,state:'summarizing',acceptedAt:new Date().toISOString(),nativeSequence:7,replayed:false};window.compactReceipts.set(key,value);}
+      if(!value){const id=crypto.randomUUID(),initialOperation=sessionState!=='running';value={commandId:id,sessionId:sid,runId:initialOperation?null:'60000000-0000-4000-8000-000000000011',
+        turnId:initialOperation?null:fixtureTurnId,initialOperation,state:initialOperation?'queued':'summarizing',acceptedAt:new Date().toISOString(),nativeSequence:initialOperation?0:7,replayed:false};window.compactReceipts.set(key,value);}
       window.compactValue=value;
       if(window.loseCompactReply){window.loseCompactReply=false;throw new Error('Fixture lost compact reply');}
       if(window.deferCompactReply)return new Promise(resolve=>{window.releaseCompactReply=()=>resolve(Response.json(value));});
@@ -2895,6 +2900,48 @@ try {
       }
     }
     await page.screenshot("/tmp/pi-cloud-show-image-presentation.png");
+  });
+  await withChromePage({ width: 1280, height: 900, commands: true }, async (page) => {
+    await page.navigate(`http://127.0.0.1:${port}/review.html`);
+    await page.waitFor("window.fixtureReady");
+    await page.evaluate(
+      "window.fixtureUserId='compact-pending-owner';renderChat('idle',true,true)",
+    );
+    const selector = ".product-conversation-row:not(.product-delegated-session) > button";
+    await page.waitFor("document.querySelector(" + JSON.stringify(selector) + ")");
+    await page.evaluate("document.querySelector(" + JSON.stringify(selector) + ").click()");
+    await page.waitFor("document.querySelector('.product-composer textarea')");
+    await page.evaluate("document.querySelector('.product-composer textarea').focus()");
+    await page.send("Input.insertText", { text: "/compact keep the conclusion" });
+    await page.evaluate(
+      "document.querySelector('.product-composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))",
+    );
+    await page.waitFor(
+      "compactValue?.turnId===null && document.querySelector('.product-compact-status.queued')",
+    );
+    assert.equal(
+      await page.evaluate("!!document.querySelector('[data-conversation-turn-id=null]')"),
+      false,
+    );
+    await page.evaluate("document.querySelector('.product-stop-button').click()");
+    await page.waitFor(
+      "compactValue.state==='cancelled' && document.querySelector('.product-compact-status.cancelled')",
+    );
+    await page.evaluate("document.querySelector('.product-composer textarea').focus()");
+    await page.send("Input.insertText", { text: "/compact keep tickets" });
+    await page.evaluate(
+      "document.querySelector('.product-composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))",
+    );
+    await page.waitFor(
+      "compactValue?.turnId===null && document.querySelector('.product-compact-status.queued')",
+    );
+    await page.evaluate(
+      "window.newMaintenanceTurn=crypto.randomUUID();window.compactValue={...compactValue,turnId:newMaintenanceTurn,runId:newMaintenanceTurn,state:'no_op',nativeSequence:3}",
+    );
+    await page.waitFor(
+      "document.querySelector('[data-conversation-turn-id=\"'+newMaintenanceTurn+'\"] .product-compact-status.no_op')",
+      18000,
+    );
   });
   // Input commands use the real composer and HTTP client, not model prompts.
   await withChromePage({ width: 1280, height: 900, commands: true }, async (page) => {

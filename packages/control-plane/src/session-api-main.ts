@@ -44,6 +44,7 @@ type HistoryLayout = Pick<
   ControlPlaneApplicationOptions,
   | "conversationReadDatabase"
   | "mountSessionInputs"
+  | "sessionCompactCommands"
   | "registerSessionHistory"
   | "messageHistoryMutations"
   | "rootMessageHistory"

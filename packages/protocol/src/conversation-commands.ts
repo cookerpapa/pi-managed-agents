@@ -87,8 +87,8 @@ export const ConversationCompactResourceSchema = Type.Object(
     commandId: UuidSchema,
     initialOperation: Type.Boolean(),
     sessionId: UuidSchema,
-    runId: UuidSchema,
-    turnId: UuidSchema,
+    runId: Type.Union([UuidSchema, Type.Null()]),
+    turnId: Type.Union([UuidSchema, Type.Null()]),
     state: CompactStateSchema,
     acceptedAt: UtcTimestampSchema,
     nativeSequence: Count,
@@ -99,7 +99,12 @@ export const ConversationCompactResourceSchema = Type.Object(
 );
 export type ConversationCompactResource = Static<typeof ConversationCompactResourceSchema>;
 export const parseConversationCompactResource = (value: unknown): ConversationCompactResource => {
-  if (!Value.Check(ConversationCompactResourceSchema, value))
+  if (
+    !Value.Check(ConversationCompactResourceSchema, value) ||
+    (value.runId === null) !== (value.turnId === null) ||
+    (value.turnId === null &&
+      (!["queued", "cancelled"].includes(value.state) || value.nativeSequence !== 0))
+  )
     throw new TypeError("Invalid compaction resource");
   return value;
 };
