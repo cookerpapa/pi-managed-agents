@@ -1,3 +1,4 @@
+import { scheduleDefinition } from "../src/session-schedule-tool.ts";
 import { expect, it } from "vitest";
 import { ToolCatalogAuthority } from "../src/tool-catalog-authority.ts";
 import { controlToolCatalog } from "../src/control-tool-registry.ts";
@@ -147,5 +148,39 @@ it("can restore a selected command catalog before its original publication is co
     await expect(authority.confirmPublished(selected)).rejects.toThrow("changed");
   } finally {
     await fixture.close();
+  }
+});
+
+it("resolves schedule against the implementation that published that generation", async () => {
+  const f = await nativeSubagentFixture();
+  try {
+    const a = new ToolCatalogAuthority(f.database);
+    const old = await a.select({
+      releaseId: "old-host",
+      expectedGeneration: 0,
+      catalog: controlToolCatalog([scheduleDefinition(false)]),
+      replayable: [],
+      versioned: { endpoint: "http://old-host:4310", graceMs: 60000 },
+    });
+    const commands = { ...sessionCommandManifest("command-18"), endpoint: "http://commands:4320" };
+    const upgrade = {
+      releaseId: "new-host",
+      catalog: controlToolCatalog([]),
+      replayable: [],
+      versioned: { endpoint: "http://new-host:4310", graceMs: 60000, commands },
+    };
+    const next = await a.select({ ...upgrade, expectedGeneration: old.generation });
+    expect(await a.admitOrdinary(old.generation, old.releaseId, "schedule")).toBe("accepted");
+    expect(await a.admitOrdinary(next.generation, commands.releaseId, "schedule")).toBe("accepted");
+    expect(await a.admitOrdinary(next.generation, next.releaseId, "schedule")).toBe("expired");
+    await a.select({
+      ...upgrade,
+      expectedGeneration: next.generation,
+      versioned: { ...upgrade.versioned, availability: { name: "schedule", disabled: true } },
+    });
+    expect(await a.admitOrdinary(old.generation, old.releaseId, "schedule")).toBe("disabled");
+    expect(await a.admitOrdinary(next.generation, commands.releaseId, "schedule")).toBe("disabled");
+  } finally {
+    await f.close();
   }
 });

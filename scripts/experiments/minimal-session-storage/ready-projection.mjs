@@ -1,4 +1,5 @@
-import { durableControlIntent } from "@pi-cloud/protocol";
+import { isSessionCommandTool, durableControlIntent } from "@pi-cloud/protocol";
+import { isOrdinaryHostReference } from "./workspace-operations.mjs";
 import { bashLogFrames, foldBashProposals } from "./bash-intent-log.mjs";
 import { projectWorld } from "./conversation-world.mjs";
 import { projectChildOutcomes } from "./child-outcomes.mjs";
@@ -493,7 +494,14 @@ export class ReadyProjection {
       ) {
         for (const ref of r.nativeDispatches ?? []) {
           const point = ref.delegationPoint;
-          if (!point) continue;
+          if (
+            ref.recovery ||
+            (!isSessionCommandTool(ref.toolName) && !isOrdinaryHostReference(ref))
+          )
+            continue;
+          // Guest and MCP have pending references in the preceding fold.
+          if (ref.toolName === "subagent" && !point)
+            throw Error("Missing delegation admission point");
           const native = durableControlIntent(f.commit, ref);
           const ordinal = f.commit.writes.findIndex(
             (w) => w.type === "task" && w.value.id === ref.taskId,
@@ -501,24 +509,27 @@ export class ReadyProjection {
           const assistant = f.commit.writes[ordinal]?.value.input?.assistant;
           assert(
             Number.isSafeInteger(assistant) &&
-              point.through <= f.commit.seq &&
-              ref.toolName === "subagent",
+              (!point || (point.through <= f.commit.seq && ref.toolName === "subagent")),
           );
           const intent = {
             toolName: ref.toolName,
             nativeCallId: native.callId,
-            arguments: native.arguments,
             operationId: ref.operationId,
             sequence: f.commit.seq,
             conversationId: ref.conversationId,
             taskId: ref.taskId,
             assistantEntry: assistant,
-            requestEntry: point.requestEntry,
-            contextAnchor: ref.contextAnchor,
-            contextThrough: point.through,
+            ...(point
+              ? {
+                  arguments: native.arguments,
+                  requestEntry: point.requestEntry,
+                  contextAnchor: ref.contextAnchor,
+                  contextThrough: point.through,
+                }
+              : {}),
           };
           draft.frame.ops.push({
-            kind: "delegation-intent",
+            kind: point ? "delegation-intent" : "tool-admission",
             args: [
               f.scope.tenantId,
               f.scope.piSessionId,
@@ -529,7 +540,17 @@ export class ReadyProjection {
             ],
             count: 1,
           });
-          draft.frame.strict = true;
+          if (
+            !point &&
+            !draft.barrier &&
+            this.policy === "recorded-history" &&
+            draft.frame.ops.every((op) => op.kind === "tool-admission")
+          ) {
+            draft.frame.strict = false;
+            draft.frame.history = true;
+          } else {
+            draft.frame.strict = true;
+          }
         }
       }
       if (r.stagePresentation && !draft.frame.rejected)
@@ -561,6 +582,7 @@ export class ReadyProjection {
             "compact-range",
             "catalog-selection",
             "delegation-intent",
+            "tool-admission",
             "model-retry",
           ].includes(op.kind),
         );

@@ -46,6 +46,21 @@ async function migratePublicStore(config) {
   }
 }
 
+async function lockDrainedWriters(c) {
+  await c.query(
+    "lock table turns, sessions, public.supervisor_connections, public.session_leases in share row exclusive mode",
+  );
+  if (
+    (
+      await c.query(`select from turns where (state not in ('completed','cancelled','failed','timed_out') and (state<>'queued' or started_at is not null))
+          or (output_seal_id is not null and output_sealed_at is null)
+          union all select from public.session_leases where released_at is null
+          union all select from public.supervisor_connections where state='active' and expires_at>clock_timestamp() limit 1`)
+    ).rowCount
+  )
+    throw Error("Drain old writers before retiring the old Session topic");
+}
+
 export async function migrate(config) {
   const c = new pg.Client({ connectionString: config.url });
   await c.connect();
@@ -71,10 +86,10 @@ export async function migrate(config) {
       // The advisory lock serializes installers. Both Worker revisions can use
       // the same data while PG builds this additive index outside a transaction.
       await c.query("set search_path=pma_segments,public");
-      if (row.version < 17) {
+      if (row.version < 18) {
         if (row.topic === config.topic)
           throw Error(
-            "First-output cutover requires a fresh Session topic after draining the old installation",
+            "Matched cutover requires a fresh Session topic after draining the old installation",
           );
         if (
           (
@@ -335,18 +350,7 @@ export async function migrate(config) {
       }
       if (row.version < 17) {
         await c.query("begin");
-        await c.query(
-          "lock table turns, sessions, public.supervisor_connections, public.session_leases in share row exclusive mode",
-        );
-        if (
-          (
-            await c.query(`select from turns where (state not in ('completed','cancelled','failed','timed_out') and (state<>'queued' or started_at is not null))
-          or (output_seal_id is not null and output_sealed_at is null)
-          union all select from public.session_leases where released_at is null
-          union all select from public.supervisor_connections where state='active' and expires_at>clock_timestamp() limit 1`)
-          ).rowCount
-        )
-          throw Error("Drain old writers before retiring the old Session topic");
+        await lockDrainedWriters(c);
         if (legacyOpenings)
           await c.query(`lock table messages in share row exclusive mode;
           alter table messages add column if not exists source_session_id uuid, add column if not exists source_generation bigint,
@@ -378,6 +382,18 @@ export async function migrate(config) {
           [config.topic],
         );
         await c.query("update installation set version=17,topic=$1", [config.topic]);
+        await c.query("commit");
+      }
+      if (row.version < 18) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installCatalogHistory(c);
+        await installRetainedProjection(c, config.topic);
+        await c.query(
+          "update session_history_edits set removed_topic=null,removed_partition=null,removed_through=null where removed_topic<>$1",
+          [config.topic],
+        );
+        await c.query("update installation set version=18,topic=$1", [config.topic]);
         await c.query("commit");
       }
       const {

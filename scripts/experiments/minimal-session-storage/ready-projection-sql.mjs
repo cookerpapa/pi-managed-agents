@@ -100,7 +100,7 @@ async function installProjectionFunctions(
         }
         for op in select value from jsonb_array_elements(frame->'ops') loop
           a:=op->'args';
-          if p_relaxed and ((op->>'kind' not in ('message','tool','logged-entry','bash-intent','inbox','pin','world') and not (op->>'kind' in ('finish','log-finish') and p_allow_finish)) or
+          if p_relaxed and ((op->>'kind' not in ('message','tool','logged-entry','bash-intent','inbox','pin','world'${independent ? ",'tool-admission'" : ""}) and not (op->>'kind' in ('finish','log-finish') and p_allow_finish)) or
             (op->>'kind'='inbox' and (a->>6)::jsonb <> '[]'::jsonb)) then raise exception 'Control operation in asynchronous transaction'; end if;
           case op->>'kind'
           ${
@@ -135,11 +135,15 @@ async function installProjectionFunctions(
               and m.commit_seq=(a->>4)::bigint and m.ordinal=(a->>5)::int and m.content=a->>7 and m.source_topic=p_topic and m.source_partition=p_partition)
               then raise exception 'Conflicting manual compaction receipt' using errcode='PZ002'; end if;
             ok:=true; n:=1;
-          when 'delegation-intent' then
+          when 'delegation-intent','tool-admission' then
             insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id,display_through,${stampColumns})
-            values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,'pma.delegation',(a->4)::text,p_topic,p_partition,(frame->>'offset')::bigint,
+            values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,case when op->>'kind'='delegation-intent' then 'pma.delegation' else 'pma.tool-intent' end,(a->4)::text,p_topic,p_partition,(frame->>'offset')::bigint,
               (a#>>'{4,sequence}')::bigint,(a->>3)::int,(a#>>'{4,conversationId}')::bigint,(a#>>'{4,taskId}')::bigint,(a#>>'{4,assistantEntry}')::bigint,(a->>5)::bigint,${stampValues})
             on conflict(tenant_id,pi_session_id,commit_seq,ordinal) do nothing;
+            if not found and not exists(select from messages m where m.run_id=(a->>2)::uuid and m.tool_task_id=(a#>>'{4,taskId}')::bigint
+              and m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid and m.content=(a->4)::text
+              and m.commit_seq=(a#>>'{4,sequence}')::bigint and m.ordinal=(a->>3)::int and m.role=(case when op->>'kind'='delegation-intent' then 'pma.delegation' else 'pma.tool-intent' end)
+              and m.source_topic=p_topic and m.source_partition=p_partition) then raise exception 'Conflicting admitted tool' using errcode='PZ002'; end if;
             ok:=true; n:=1;
           when 'catalog-selection' then
             insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,${stampColumns})

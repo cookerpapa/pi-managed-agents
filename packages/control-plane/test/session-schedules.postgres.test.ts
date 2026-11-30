@@ -1,6 +1,6 @@
 import { createControlPlaneApplication } from "../src/application.ts";
 import { emptyEventRuntime } from "./fixtures/event-runtime.ts";
-import { createScheduleTool } from "../src/ordinary-tools/schedule-tool.ts";
+import { createScheduleTool } from "../src/session-schedule-tool.ts";
 import { ControlToolRegistry } from "../src/control-tool-registry.ts";
 import type { AcceptedControlToolCommand } from "@pi-cloud/runtime-core/accepted-fact";
 import { randomUUID } from "node:crypto";

@@ -89,6 +89,22 @@ export class SessionScheduleService {
       clock?: () => Date;
     },
   ) {}
+  async #mutate<T>(work: (tx: Transaction<Database>) => Promise<T>): Promise<T> {
+    const db = this.options.database;
+    if (!db.isTransaction) return db.transaction().execute(work);
+    const tx = db as Transaction<Database>;
+    // An enclosing command transaction can acknowledge a domain error. Roll back
+    // this mutation first, so its receipt cannot preserve a partial plan change.
+    await sql`savepoint schedule_mutation`.execute(tx);
+    try {
+      const result = await work(tx);
+      await sql`release savepoint schedule_mutation`.execute(tx);
+      return result;
+    } catch (error) {
+      await sql`rollback to savepoint schedule_mutation`.execute(tx);
+      throw error;
+    }
+  }
   async #now(db: DB): Promise<Date> {
     return (
       this.options.clock?.() ??
@@ -239,11 +255,11 @@ export class SessionScheduleService {
       ...(parsed.behavior === "steer" ? { behavior: parsed.behavior } : {}),
     };
   }
-  /** The ordinary Tool's ordered, non-replayable dispatch supplies the stable id. */
+  /** The schedule command's ordered, non-replayable dispatch supplies the stable id. */
   async create(scope: Scope, id: string, input: CreateSchedule): Promise<SessionSchedule> {
     const config = this.#configuration(input),
       hash = fingerprint(config);
-    return this.options.database.transaction().execute(async (tx) => {
+    return this.#mutate(async (tx) => {
       await this.#root(tx, scope);
       const old = await tx
         .selectFrom("session_schedules")
@@ -285,7 +301,7 @@ export class SessionScheduleService {
   }
   async change(scope: Scope, id: string, raw: ScheduleChange): Promise<SessionSchedule> {
     const input = parseScheduleChange(raw);
-    return this.options.database.transaction().execute(async (tx) => {
+    return this.#mutate(async (tx) => {
       await this.#root(tx, scope);
       const row = await tx
         .selectFrom("session_schedules")
@@ -339,7 +355,7 @@ export class SessionScheduleService {
     });
   }
   async delete(scope: Scope, id: string, revision: string): Promise<ScheduleDeletion> {
-    return this.options.database.transaction().execute(async (tx) => {
+    return this.#mutate(async (tx) => {
       await this.#root(tx, scope);
       const row = await tx
         .selectFrom("session_schedules as p")

@@ -24,19 +24,3 @@ begin
 end $$;
 create trigger independent_turn_owner before insert or update of state,lease_id,fencing_token on runs
   for each row execute function guard_segment_owner();
-
--- Closing the caller retires undeliverable acknowledgements. Child completion has no callback.
-create function wake_segment_returns() returns trigger language plpgsql set search_path from current as $$
-begin
-  delete from subagent_deliveries where root_id=new.id;
-  return null;
-end $$;
-create trigger independent_turn_return after update of state on runs for each row
-  when(old.state is distinct from new.state and new.state in ('completed','cancelled','failed','timed_out'))
-  execute function wake_segment_returns();
-
--- Creation acknowledgements contain the stable Session identity and never read child history.
-create or replace function flow_delivery_allows_gc(t uuid,physical uuid) returns boolean
-language sql stable set search_path from current as $$
-  select true
-$$;

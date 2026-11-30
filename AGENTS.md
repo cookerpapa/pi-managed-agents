@@ -14,7 +14,7 @@ infrastructure, not merely a chat UI or a collection of framework integrations.
 ## Independent Session cutover (#52)
 
 For #52, use the current decision index and the integrated cutover plan on
-`integrate/independent-session-runtime`. ADR-0379/0380/0383/0384 supersede
+`integrate/independent-session-runtime`. ADR-0379/0380/0383/0384/0385 supersede
 earlier experiments on independent Session ownership, retained history,
 observed seals, first real output and multiplexed Session streams. When
 replacing a protocol, retire its producers, readers, schema dependencies and

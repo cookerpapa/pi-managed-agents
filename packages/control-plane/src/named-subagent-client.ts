@@ -55,7 +55,8 @@ export function parseSubagentOffer(value: unknown): SubagentOffer {
   if (
     !Value.Check(offerSchema, value) ||
     !TOOL_REPLY_TOPIC_PATTERN.test(value.destination) ||
-    !isControlToolName(value.tool) ||
+    (!isControlToolName(value.tool) &&
+      !(value.implementation && isSessionCommandTool(value.tool))) ||
     (value.implementation !== undefined && !isSessionCommandTool(value.tool)) ||
     ("recover" in value.input && value.tool !== "subagent")
   )

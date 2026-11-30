@@ -10,6 +10,8 @@ export type BenchmarkPlan = {
   id: string;
   kind: "text" | "mcp" | "guest" | "children" | "mail" | "probe" | "schedule";
   behavior?: "steer" | "non_overlapping";
+  pauseScheduleId?: string;
+  pauseScheduleRevision?: string;
   firstByteMs?: number;
   chunkMs?: number;
   chunkBytes?: number;
@@ -83,6 +85,13 @@ export function parseBenchmarkPlan(value: unknown): BenchmarkPlan {
   }
   if (p.chunkBytes === 0 || p.children === 0)
     throw new Error("Invalid benchmark chunk/child count");
+  if (
+    (p.pauseScheduleId !== undefined || p.pauseScheduleRevision !== undefined) &&
+    (p.kind !== "schedule" ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.pauseScheduleId ?? "") ||
+      !/^[1-9][0-9]{0,18}$/.test(p.pauseScheduleRevision ?? ""))
+  )
+    throw Error("Invalid benchmark schedule pause");
   if (p.toolName !== undefined && !/^[a-z][a-z0-9_]{0,63}$/.test(p.toolName))
     throw new Error("Invalid benchmark tool");
   if (p.fault !== undefined && !["rate_limit_once", "disconnect_once", "hold"].includes(p.fault))
@@ -627,13 +636,19 @@ export class FakeResponsesServer {
           else if (plan.kind === "schedule")
             await tool(
               "schedule",
-              {
-                action: "create",
-                name: plan.id,
-                prompt: "Report status",
-                timing: { kind: "after", seconds: 3600 },
-                behavior: plan.behavior ?? "non_overlapping",
-              },
+              plan.pauseScheduleId
+                ? {
+                    action: "pause",
+                    id: plan.pauseScheduleId,
+                    revision: plan.pauseScheduleRevision,
+                  }
+                : {
+                    action: "create",
+                    name: plan.id,
+                    prompt: "Report status",
+                    timing: { kind: "after", seconds: 3600 },
+                    behavior: plan.behavior ?? "non_overlapping",
+                  },
               n,
             );
           else if (plan.kind === "probe") await tool("catalog_probe", {}, n);

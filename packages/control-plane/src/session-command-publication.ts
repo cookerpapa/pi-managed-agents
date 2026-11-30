@@ -9,6 +9,8 @@ import {
 } from "@pi-cloud/protocol";
 import { controlToolCatalog } from "./control-tool-registry.ts";
 
+import { scheduleDefinition } from "./session-schedule-tool.ts";
+
 export const commandManifestPath = "/internal/v1/subagents/manifest";
 export type SessionCommandRoute = {
   releaseId: string;
@@ -27,14 +29,15 @@ export function sessionCommandManifest(executable: string) {
       environment: { kind: "none" as const },
       ...(name === "subagent" ? { availability: "root" as const } : {}),
     }));
+  const commands = [...tools, scheduleDefinition(true)];
   const releaseId = createHash("sha256")
     .update(executable)
     .update("\0")
-    .update(JSON.stringify(tools))
+    .update(JSON.stringify(commands))
     .digest("hex");
   return {
     releaseId,
-    catalog: controlToolCatalog(tools.map((t) => ({ ...t, commandRelease: releaseId }))),
+    catalog: controlToolCatalog(commands.map((t) => ({ ...t, commandRelease: releaseId }))),
   };
 }
 

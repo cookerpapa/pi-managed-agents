@@ -48,7 +48,15 @@ async function actor(db, url, capacity = 1, transport = {}) {
   );
   const ended = once(child, "exit");
   async function receive(stage = "next worker event") {
-    const timeout = AbortSignal.timeout(12000);
+    // Cold Node/tsx startup precedes the first IPC request. Keep the runtime
+    // operation deadline independent of loading the test Worker executable.
+    const timeout = AbortSignal.timeout(
+      stage === "worker startup"
+        ? 60000
+        : stage === "send_message and PG input placement"
+          ? 45000
+          : 12000,
+    );
     const incoming = once(child, "message", { signal: timeout });
     const [r] = await Promise.race([incoming, ended]).catch((error) => {
       if (timeout.aborted) throw new Error("Worker IPC deadline during " + stage, { cause: error });
@@ -58,20 +66,25 @@ async function actor(db, url, capacity = 1, transport = {}) {
     return r;
   }
   function ask(m) {
-    const result = receive(m.op ?? "worker startup");
+    // This milestone includes an actual Tool round trip and placement on the
+    // recovered Worker. Other IPC operations have their own shorter deadline.
+    const result = receive(
+      m.holdAfterPlacement ? "send_message and PG input placement" : (m.op ?? "worker startup"),
+    );
     child.send(m);
     return result;
   }
-  await ask({ url, workerId, bootId, capacity, leaseDurationMs: 2400, ...transport });
-  return {
-    workerId,
-    ask,
-    receive,
-    async kill() {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      await ended;
-    },
-  };
+  async function kill() {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await ended;
+  }
+  try {
+    await ask({ url, workerId, bootId, capacity, leaseDurationMs: 2400, ...transport });
+    return { workerId, ask, receive, kill };
+  } catch (error) {
+    await kill();
+    throw error;
+  }
 }
 
 it.skipIf(!endpoint)(

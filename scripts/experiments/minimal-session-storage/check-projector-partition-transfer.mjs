@@ -293,6 +293,48 @@ try {
         ],
       );
       assert.equal(inserted.rowCount, 1);
+      // Exercise the real daily collector while PG history has the seal but
+      // control has not settled it. Roll back only this injected control step.
+      const g = await pool.connect();
+      try {
+        await g.query("begin");
+        const {
+          rows: [{ flow }],
+        } = await g.query("select session_id as flow from turns where tenant_id=$1 and id=$2", [
+          scope.tenantId,
+          scope.runId,
+        ]);
+        await g.query("insert into fork_gc(tenant_id,flow_id,not_before) values($1,$2,now())", [
+          scope.tenantId,
+          flow,
+        ]);
+        const collect = async () =>
+          (await g.query("select collect_flow_batch($1) as processed", [scope.tenantId])).rows[0]
+            .processed;
+        assert.equal(await collect(), false);
+        assert.equal(
+          (
+            await g.query("select from fork_gc where tenant_id=$1 and flow_id=$2", [
+              scope.tenantId,
+              flow,
+            ])
+          ).rowCount,
+          1,
+        );
+        await g.query(
+          "update session_leases set writer_seal_offset=$2,writer_sealed_at=now(),released_at=now() where lease_id=$1",
+          [scope.writerId, sealOffset],
+        );
+        await g.query(
+          "update turns set state='queued',lease_id=null,fencing_token=null where id=$1",
+          [scope.runId],
+        );
+        assert.equal(await collect(), true);
+      } finally {
+        await g.query("rollback");
+        g.release();
+      }
+
       await publish(scope, nativeCommit(scope, commits[1]));
       const lateSeal = {
         kind: "work_finished",

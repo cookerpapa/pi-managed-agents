@@ -54,6 +54,7 @@ it.skipIf(!brokers)(
       );
       const positions = new Map<number, bigint>();
       const errors: unknown[] = [];
+      const assigned = new Set<number>();
       reader = new KafkaPartitionReader({
         brokers: brokers!,
         clientId: topic,
@@ -65,6 +66,7 @@ it.skipIf(!brokers)(
         } as unknown as native.KafkaJS.Logger,
         rebalance: async (error, assignments, functions) => {
           if (error.code !== native.CODES.ERRORS.ERR__ASSIGN_PARTITIONS) {
+            for (const a of assignments) assigned.delete(a.partition);
             functions.unassign(assignments);
             return;
           }
@@ -73,6 +75,7 @@ it.skipIf(!brokers)(
           functions.assign(
             assignments.map((a) => ({ ...a, offset: Number(ends.get(a.partition)! - 1n) })),
           );
+          for (const a of assignments) assigned.add(a.partition);
         },
         onPosition: (partition, offset) => positions.set(partition, offset),
       });
@@ -83,8 +86,18 @@ it.skipIf(!brokers)(
           throw new Error("Only transaction markers remain");
         },
       });
+      // Group formation has a separate deadline. Check marker-only progress
+      // from the point where the delayed assignment has actually completed.
       await vi.waitFor(
         () => {
+          expect(errors).toEqual([]);
+          expect(assigned.size).toBe(4);
+        },
+        { timeout: 30000 },
+      );
+      await vi.waitFor(
+        () => {
+          expect(errors).toEqual([]);
           for (const [partition, end] of ends) expect(positions.get(partition)).toBe(end);
         },
         { timeout: 10000 },

@@ -17,7 +17,20 @@ export async function checkScheduleBehavior({
   startWorker,
   until,
   tool,
+  executor,
+  host,
+  headers,
+  version,
 }) {
+  const toolManifest = await (
+    await fetch(host + "/internal/v1/tools/manifest", { headers })
+  ).json();
+  const commandManifest = await (await fetch(executor + "/internal/v1/subagents/manifest")).json();
+  assert(!toolManifest.catalog.tools.some((t) => t.name === "schedule"));
+  const definitions = commandManifest.catalog.tools.filter((t) => t.name === "schedule");
+  assert.equal(definitions.length, 1);
+  assert.equal(definitions[0].commandRelease, version.releaseId);
+  assert.equal(definitions[0].availability, "root");
   let now = new Date("2099-01-01T00:00:00Z");
   const configured = segmentSchedules(db, new SegmentInputs(db));
   const timers = new SessionScheduleService({ ...configured.options, clock: () => now });
@@ -167,8 +180,146 @@ export async function checkScheduleBehavior({
       },
       30000,
     );
+    const {
+      rows: [created],
+    } = await pool.query(
+      "select id,revision from public.session_schedules where tenant_id=$1 and session_id=$2 and name=$3",
+      [identity.tenantId, sessionId, key],
+    );
+    const pause = { id: created.id, revision: created.revision };
+    await api.acceptTurn(
+      sessionId,
+      fake.prompt("pause_" + behavior, {
+        kind: "schedule",
+        pauseScheduleId: pause.id,
+        pauseScheduleRevision: pause.revision,
+        rounds: 1,
+      }),
+      "turn:" + randomUUID(),
+    );
+    const saved = await until(
+      "pause command receipt and canonical result",
+      async () => {
+        const {
+          rows: [r],
+        } = await pool.query(
+          `select t.id root,d.writer,d.destination,d.caller_lane lane,d.caller_task task,d.call_id call,d.operation_id operation,
+        m.commit_seq seq,d.value,(b.content::jsonb->>'fencingToken')::int epoch from pma_segments.subagent_deliveries d
+        join pma_segments.messages m on m.run_id=d.root_id and m.role='pma.tool-intent' and (m.content::jsonb->>'operationId')::uuid=d.operation_id
+        join pma_segments.turns t on t.id=d.root_id join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id=d.writer
+        where d.tool='schedule' and d.sent and t.state='completed' and m.tenant_id=$1
+          and (d.value->>'text')::jsonb->>'id'=$2 and (d.value->>'text')::jsonb->>'state'='paused'
+          and exists(select from pma_segments.messages result where result.run_id=t.id and result.role='toolResult'
+            and result.content::jsonb#>>'{model,0,toolCallId}'=d.call_id and result.content::jsonb#>>'{model,0,isError}'='false')`,
+          [identity.tenantId, created.id],
+        );
+        return r;
+      },
+      30000,
+    );
+    const offer = {
+      tenant: identity.tenantId,
+      session: sessionId,
+      root: saved.root,
+      writer: saved.writer,
+      epoch: saved.epoch,
+      implementation: version,
+      operation: saved.operation,
+      lane: Number(saved.lane),
+      task: Number(saved.task),
+      destination: saved.destination,
+      tool: "schedule",
+      anchor: null,
+      input: { args: { action: "pause", ...pause }, call: saved.call, seq: Number(saved.seq) },
+    };
+    const post = (o) =>
+      fetch(executor + "/internal/v1/subagents/accept", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(o),
+      });
+    assert.deepEqual(
+      await Promise.all([post(offer), post(offer)].map(async (r) => (await r).status)),
+      [202, 202],
+    );
+    assert.equal(
+      (
+        await post({
+          ...offer,
+          input: { ...offer.input, args: { ...offer.input.args, action: "resume" } },
+        })
+      ).status,
+      409,
+    );
+    assert.equal((await post({ ...offer, operation: randomUUID() })).status, 409);
+    const {
+      rows: [after],
+    } = await pool.query("select revision,enabled from public.session_schedules where id=$1", [
+      created.id,
+    ]);
+    assert.deepEqual(after, { revision: String(BigInt(created.revision) + 1n), enabled: false });
+    assert.deepEqual(
+      (
+        await pool.query(
+          "select value from pma_segments.subagent_deliveries where operation_id=$1",
+          [saved.operation],
+        )
+      ).rows,
+      [{ value: saved.value }],
+    );
+    if (behavior === "steer") {
+      // In this disposable fixture recreate the pre-pause state for the exact
+      // HTTP offer, then fail its receipt insert after the mutation ran.
+      const c = await pool.connect();
+      try {
+        await c.query("begin");
+        await c.query("delete from pma_segments.subagent_deliveries where operation_id=$1", [
+          offer.operation,
+        ]);
+        await c.query(
+          "update public.session_schedules set enabled=true,revision=$2,available_at=next_fire_at where id=$1",
+          [created.id, created.revision],
+        );
+        await c.query(
+          "alter table pma_segments.subagent_deliveries add constraint fixture_hold_schedule_receipt check(tool <> 'schedule') not valid",
+        );
+        await c.query("commit");
+        assert.equal((await post(offer)).status, 503);
+        assert.deepEqual(
+          (
+            await c.query("select enabled,revision from public.session_schedules where id=$1", [
+              created.id,
+            ])
+          ).rows,
+          [{ enabled: true, revision: created.revision }],
+        );
+        assert.equal(
+          (
+            await c.query("select from pma_segments.subagent_deliveries where operation_id=$1", [
+              offer.operation,
+            ])
+          ).rowCount,
+          0,
+        );
+      } finally {
+        await c.query("rollback");
+        await c.query(
+          "alter table pma_segments.subagent_deliveries drop constraint if exists fixture_hold_schedule_receipt",
+        );
+        c.release();
+      }
+      assert.equal((await post(offer)).status, 202);
+      assert.deepEqual(
+        (
+          await pool.query("select enabled,revision from public.session_schedules where id=$1", [
+            created.id,
+          ])
+        ).rows,
+        [after],
+      );
+    }
   }
   console.log(
-    "Both recurring schedule behaviors verified at pending, native placement and Turn settlement; idle admission created no Turn.",
+    "Schedule execution, canonical replies, idempotent pause, receipt rollback, and both timed mailbox behaviors verified.",
   );
 }

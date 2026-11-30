@@ -479,6 +479,74 @@ export function readSealedDelegationIntent(
     });
 }
 
+// An admitted, non-replayable Tool uses its original validated arguments, but
+// its right to execute is determined by the sender's ordered history. Guest,
+// MCP and direct delegation have their own recovery evidence.
+async function hostAdmissionPhases(
+  db: Kysely<Database>,
+  scope: FamilyScope,
+  topic: string,
+  partition: number,
+  before: string,
+  state: SealedNativeState,
+  restoring: boolean,
+): Promise<SealedNativeState> {
+  if (!scope.leaseSessionId) return state;
+  const tasks = state.records.flatMap(({ write }) =>
+    write.type === "task" &&
+    write.value.kind === "pi.tool" &&
+    write.value.state.status === "running"
+      ? [write.value.id]
+      : [],
+  );
+  if (!tasks.length) return state;
+  const { rows } = await sql<{ task: string; lane: string; assistant: string; call: string }>`
+    select tool_task_id::text as task,conversation_id::text as lane,assistant_entry_id::text as assistant,content::jsonb->>'nativeCallId' as call
+    from messages where tenant_id=${scope.tenantId}::uuid and pi_session_id=${scope.piSessionId}::uuid and run_id=${scope.runId}::uuid
+      and role='pma.tool-intent' and tool_task_id=any(${tasks}::bigint[])
+      and source_topic=${topic} and source_partition=${partition} and source_offset<${before}::bigint and commit_seq<=${state.seq}`.execute(
+    db,
+  );
+  const admitted = new Map(rows.map((r) => [Number(r.task), r]));
+  return {
+    ...state,
+    records: state.records.map((row) => {
+      const w = row.write;
+      if (w.type !== "task" || w.value.kind !== "pi.tool" || w.value.state.status !== "running")
+        return row;
+      const cp = w.value.state.checkpoint as Record<string, JsonValue>;
+      const fact = admitted.get(w.value.id);
+      if (!fact) {
+        if (restoring && cp.phase === "call" && cp.replay === "unsafe")
+          throw Error("Missing original tool admission before seal");
+        return row;
+      }
+      const input = w.value.input as Record<string, JsonValue>;
+      if (
+        input.callId !== fact.call ||
+        input.assistant !== Number(fact.assistant) ||
+        w.value.conversationId !== Number(fact.lane) ||
+        cp.replay !== "unsafe" ||
+        cp.phase !== (restoring ? "call" : "execute")
+      )
+        throw Error("Conflicting original tool admission before seal");
+      return {
+        ...row,
+        write: {
+          ...w,
+          value: {
+            ...w.value,
+            state: {
+              ...w.value.state,
+              checkpoint: { ...cp, phase: restoring ? "execute" : "call" },
+            },
+          },
+        },
+      };
+    }),
+  };
+}
+
 export async function resumeFamilyCheckpoint(
   db: Kysely<Database>,
   scope: FamilyScope,
@@ -499,6 +567,7 @@ export async function resumeFamilyCheckpoint(
   const h = decodePredecessor(row.handoff, scope, position.topic);
   if (h.partition !== position.partition || BigInt(h.offset) >= position.offset)
     throw Error("Invalid predecessor seal position");
+  h.state = await hostAdmissionPhases(db, h.scope, h.topic, h.partition, h.offset, h.state, true);
   await restoreCompactSources(db, h);
   await restoreModelRetries(db, h);
   return AcceptedFamilyCheckpoint.resume(
@@ -531,7 +600,20 @@ export async function saveSealedFamily(
     sealId,
     nativeText: JSON.stringify(
       scope.leaseSessionId
-        ? modelRetryFacts(withCompactSources(state, manualReceipts(state, scope.runId)))
+        ? modelRetryFacts(
+            withCompactSources(
+              await hostAdmissionPhases(
+                tx,
+                scope,
+                position.topic,
+                position.partition,
+                String(position.offset),
+                state,
+                false,
+              ),
+              manualReceipts(state, scope.runId),
+            ),
+          )
         : state,
     ),
   };
@@ -740,6 +822,15 @@ export async function readSealedFamily(
         and active.writer_failed_at is null and active.writer_sealed_at is null`.execute(tx);
       if (!row) throw Error("No matching sealed native handoff for the claimed Run");
       const h = decodePredecessor(row.handoff, scope, topic);
+      h.state = await hostAdmissionPhases(
+        tx,
+        h.scope,
+        h.topic,
+        h.partition,
+        h.offset,
+        h.state,
+        true,
+      );
       await restoreCompactSources(tx, h);
       await restoreModelRetries(tx, h);
       const { ranges, pinned, archives, deferred, lanes } = sealedHistorySelection(

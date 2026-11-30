@@ -1,3 +1,4 @@
+import { isSessionCommandTool } from "@pi-cloud/protocol";
 import { reopenRootProjection } from "./root-projection-handoff.mjs";
 import { WriterText, readWriterText } from "./writer-text.mjs";
 import { serveSegmentDelegations } from "./segment-delegation-service.mjs";
@@ -718,7 +719,7 @@ export class IndependentSessionRuntime {
     if (hosted.length || this.hostTools?.hasPending)
       await this.hostTools.consume({ ...record, fact: { ...fact, tools: hosted } }, current, admit);
     for (const ref of fact.tools) {
-      if (ref.toolName !== "subagent" && ref.toolName !== "send_message") continue;
+      if (!isSessionCommandTool(ref.toolName)) continue;
       if (!this.subagents) throw Error("Independent subagent admission endpoint is unavailable");
       let through, origin;
       if (!ref.recovery && ref.toolName === "subagent") {

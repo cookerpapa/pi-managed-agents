@@ -51,6 +51,7 @@ export function isOrdinaryHostReference(t) {
     !t.implementation.catalogScope &&
     !t.toolName.startsWith("mcp_") &&
     !isControlToolName(t.toolName) &&
+    !isSessionCommandTool(t.toolName) &&
     !t.environment &&
     !t.bindingId &&
     t.contextAnchor === null &&
@@ -63,7 +64,7 @@ function logicalControlReference(t) {
   if (isOrdinaryHostReference(t) || isMcpReference(t)) return true;
   return (
     t?.target === "control" &&
-    isControlToolName(t.toolName) &&
+    (isControlToolName(t.toolName) || (isSessionCommandTool(t.toolName) && !!t.implementation)) &&
     t.bindingId === undefined &&
     t.environment === undefined &&
     (t.implementation === undefined ||

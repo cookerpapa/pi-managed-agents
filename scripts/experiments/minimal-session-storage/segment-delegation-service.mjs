@@ -1,3 +1,4 @@
+import { acceptSchedule } from "../../serving/independent-session/schedules.mjs";
 import {
   commandManifestPath,
   sessionCommandManifest,
@@ -50,6 +51,13 @@ export async function serveSegmentDelegations(
     token,
     () => true,
     async (o) => {
+      if (o.tool === "schedule") {
+        if (!manifest || !o.implementation)
+          throw new SubagentAdmissionRefused("Missing schedule implementation");
+        await acceptSchedule(store.db, inputs, o, manifest.releaseId);
+        dispatcher.wake();
+        return;
+      }
       if (manifest) {
         const pin = o.implementation;
         if (!pin) throw new SubagentAdmissionRefused("Missing command implementation");

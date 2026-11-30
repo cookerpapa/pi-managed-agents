@@ -41,10 +41,12 @@ export function parseControlToolCatalog(value: unknown): ControlToolCatalog {
     if (
       names.has(tool.name) ||
       (isControlToolName(tool.name) && !isSessionCommandTool(tool.name)) ||
-      isSessionCommandTool(tool.name) !== (tool.commandRelease !== undefined) ||
+      (isControlToolName(tool.name) && tool.commandRelease === undefined) ||
+      (tool.commandRelease !== undefined && !isSessionCommandTool(tool.name)) ||
       (tool.commandRelease !== undefined &&
         (tool.environment.kind !== "none" ||
-          (tool.name === "subagent" && tool.availability !== "root"))) ||
+          ((tool.name === "subagent" || tool.name === "schedule") &&
+            tool.availability !== "root"))) ||
       ["read", "write", "edit", "bash", "workflow"].includes(tool.name) ||
       tool.parameters.type !== "object"
     )

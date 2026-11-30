@@ -41,7 +41,6 @@ export async function startToolHost(
     sessionCommandCatalog?: boolean;
     scopedDirectoryNotices?: boolean;
     turnReadUrl?(url: string): string;
-    scheduleService?(db: ReturnType<typeof createDatabase>): SessionScheduleService;
     ordinaryTools?: ControlToolRegistry;
     versionRoute?: (serverAddress: string) => string;
     graceMs?: number;
@@ -119,13 +118,19 @@ export async function startToolHost(
       createOrdinaryToolRegistry({
         database,
         skills,
-        schedules:
-          options.scheduleService?.(turnReads ?? database) ??
-          new SessionScheduleService({
-            database: turnReads ?? database,
-            environmentImageRevision: config.environmentImageRevision,
-          }),
-        ...(config.enabledControlTools ? { enabled: config.enabledControlTools } : {}),
+        schedules: options.sessionCommandCatalog
+          ? false
+          : new SessionScheduleService({
+              database: turnReads ?? database,
+              environmentImageRevision: config.environmentImageRevision,
+            }),
+        ...(config.enabledControlTools
+          ? {
+              enabled: options.sessionCommandCatalog
+                ? config.enabledControlTools.filter((t) => t !== "schedule")
+                : config.enabledControlTools,
+            }
+          : {}),
         ...(images ? { images } : {}),
         ...(generation ? { imageGeneration: generation } : {}),
         imageIo: (call, action, signal) => data.imageIo(call, action, signal),

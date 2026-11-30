@@ -1,5 +1,7 @@
 # Architecture
 
+The #52 Session command executor owns schedule commands and due mailbox delivery. Candidate v18 projects the original call and operation before dispatch, using the existing pending reference or delegation fact where available. [Sender admission and command ownership](adr/0385-sender-tool-admission-and-schedule-execution.md).
+
 [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) sets the #52 target for first-real-output fencing and multiplexed Session API subscriptions. [Implementation status and retirement order](reports/independent-session-cutover-plan-20261128.zh.md).
 
 [ADR-0383](adr/0383-observe-ordered-session-seals.md) defines the #52 target for asynchronous Kafka projection and independent, synchronous control settlement. The v17 Projector exposes each ready partition’s inclusive seal bound on its authenticated management port. A PG restart or change of partition owner requires fresh source replay. Lease settlement still runs in the boundary transaction. [Serving evidence and retention limit](reports/independent-session-cutover-plan-20261128.zh.md#控制侧读取已处理的封口位置).

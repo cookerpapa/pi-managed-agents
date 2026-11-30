@@ -84,6 +84,20 @@ PG 语句统计单独一轮为 401.0 条/秒、收尾 p99 671 ms、最终 lag �
 
 复现命令为 `TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs`。[对照与冷接手断言](../../scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs)
 
+### v18 工具获准记录和定时命令
+
+上述 v17 的并行发信对照已经定案。v18 在发送方保存获准时已有的调用 ID、操作 ID、原生任务和 Kafka 位置。普通宿主工具、发信和定时命令使用内部 `pma.tool-intent`；子 Agent 创建保留已有的 `pma.delegation` 和继承截止点。MCP 与 Guest 复用已投影的操作和回包引用，启用 Bash 追加布局时沿用原意图行。候选按以上来源分流，一次获准只写一份。目标执行器的接单和工具结果有各自的语义。
+
+对普通宿主工具和会话命令中不可自动重发的调用，冷接手从封口前的发送方记录恢复 Pi 的执行阶段。红蓝两种顺序各只有一条新增获准记录；故意拿掉该记录会阻止接手。其他 Pi 任务及文档仍有依赖旧交接包的部分。
+
+会话命令执行器发布根会话的 `schedule` 定义，直接执行计划的读写、回包和原有到期投信。计划变更与原回包同事务提交，以原操作 ID 处理重复投递。已结束的 Turn 保留定时操作的回执至历史物理回收。Tool host 发布目录时合入命令执行器的版本，匹配发布须同时激活新目录；已存在的计划保留原 ID、修订和行为。升级前排空旧 writer 并切换 Session 源 topic。
+
+同步回执验收覆盖根会话创建两种计划、暂停后并发重投、不一致参数和未获准的操作 ID。在隔离数据库使回执 INSERT 失败，已执行的暂停跟随事务回滚；重投原请求才让修订号增加一次。工具目录按当代声明的发布者验证实现，旧版本的普通计划工具和新版命令可分别定位，显式禁用作用于被撤销的代际。v17 到 v18 使用新源 topic，保留旧回答和封口。
+
+历史清理器也检查当前 writer 的生效封口是否已由控制侧结算。PG 故障与分区移交测试中，封口在历史里但原租约仍开放，已到期的清理工作保持挂起；结算后同一工作可继续。控制侧独立按范围结算仍是后续切换项。
+
+[设计决定](../adr/0385-sender-tool-admission-and-schedule-execution.md) · [冷接手对照](../../scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs) · [定时命令与投信验收](../../scripts/experiments/minimal-session-storage/check-schedule-behavior.mjs)
+
 ## #52 已选定的 Projector 取数方式
 
 采用同一 librdkafka 消费者的原生分区队列。每个 Kafka 分区仍由消费组的一个成员负责，处理和派发按分区顺序进行。JS 预算用完时停止读取对应队列。协作式移交保留未移交分区的队列，撤销旧分区的异步工作，重新领取时按已验证的起点恢复。资格确认、事务发布与分区读取共用原 group member。[集成实验](projector-native-queues-20261130.md)

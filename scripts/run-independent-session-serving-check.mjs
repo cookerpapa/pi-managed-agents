@@ -1,3 +1,4 @@
+import { installationVersion } from "./serving/independent-session/config.mjs";
 import WebSocket from "ws";
 import { independentSessionImages } from "./lib/independent-session-images.mjs";
 // Isolated database and RF3 brokers; the only external dependency is the
@@ -295,7 +296,7 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 15 || before === 16) {
+      if ([15, 16, 17].includes(before)) {
         const { verifyFirstOutputUpgrade } =
           await import("./experiments/minimal-session-storage/first-output-upgrade.mjs");
         await verifyFirstOutputUpgrade({
@@ -307,6 +308,7 @@ try {
           first,
           tenant: identity.tenantId,
           oldTopic: topic + "-prior",
+          hadStartRows: before < 17,
         });
       } else {
         assert([1, 2].includes(before));
@@ -346,7 +348,10 @@ try {
           ).rows[0].retired,
           null,
         );
-        assert.equal((await c.query("select version from installation")).rows[0].version, 15);
+        assert.equal(
+          (await c.query("select version from installation")).rows[0].version,
+          installationVersion,
+        );
         assert.deepEqual(
           (
             await c.query(
@@ -925,6 +930,10 @@ try {
     clean.push(() => scheduleReads.destroy());
     await checkScheduleBehavior({
       api,
+      executor: url(executorPort),
+      host: url(toolPort),
+      headers,
+      version: initialCommands,
       db: scheduleReads,
       pool,
       project,

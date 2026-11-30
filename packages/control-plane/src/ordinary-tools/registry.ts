@@ -1,6 +1,6 @@
 import { createSkillTools } from "./skill-tools.ts";
 import type { SkillMarketService } from "../skill-market-service.ts";
-import { createScheduleTool } from "./schedule-tool.ts";
+import { createScheduleTool } from "../session-schedule-tool.ts";
 import { SessionScheduleService } from "../session-schedule-service.ts";
 import type { Database } from "@pi-cloud/database";
 import type { Kysely } from "kysely";
@@ -14,7 +14,7 @@ import type { ImageGenerationClient } from "./image-generation-client.ts";
 /** Execution-owned definitions and handlers; adding an ordinary Tool needs no Worker edit. */
 export function createOrdinaryToolRegistry(options: {
   database: Kysely<Database>;
-  schedules?: SessionScheduleService;
+  schedules?: SessionScheduleService | false;
   skills?: SkillMarketService;
   prepareSkill?: Parameters<typeof createSkillTools>[1];
   exportSkill?: Parameters<typeof createSkillTools>[2];
@@ -25,9 +25,13 @@ export function createOrdinaryToolRegistry(options: {
   refreshServices(command: AcceptedControlToolCommand): Promise<void>;
 }): ControlToolRegistry {
   const definitions: RegisteredControlTool[] = [
-    createScheduleTool(
-      options.schedules ?? new SessionScheduleService({ database: options.database }),
-    ),
+    ...(options.schedules === false
+      ? []
+      : [
+          createScheduleTool(
+            options.schedules ?? new SessionScheduleService({ database: options.database }),
+          ),
+        ]),
     {
       definition: previewToolDefinition,
       execute: (call, current) =>

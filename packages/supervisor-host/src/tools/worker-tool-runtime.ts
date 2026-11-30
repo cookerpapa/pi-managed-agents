@@ -305,7 +305,7 @@ export class WorkerToolRuntime {
           throw new Error("tool_unavailable: This conversation has no matching execution target");
         const anchor = original
           ? original.contextAnchor
-          : ordinary && !namedCommand
+          : ordinary && (!namedCommand || definition.name === "schedule")
             ? null
             : await this.options.nativeConversations.childAnchor(
                 scope.executionReference,
@@ -316,7 +316,8 @@ export class WorkerToolRuntime {
                 nativeCallId,
               );
         const waiting = new AbortController();
-        const namedWait = this.options.namedSubagents && isControlToolName(definition.name);
+        const namedWait =
+          this.options.namedSubagents && (isControlToolName(definition.name) || namedCommand);
         const deadline =
           environment.kind === "target"
             ? AbortSignal.timeout(executorToolBudget(definition.name, args).replyMs)

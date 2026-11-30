@@ -8,6 +8,7 @@ export async function verifyFirstOutputUpgrade({
   first,
   tenant,
   oldTopic,
+  hadStartRows,
 }) {
   await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [tenant, logical]);
   await c.query(
@@ -18,23 +19,29 @@ export async function verifyFirstOutputUpgrade({
     "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,1,$1,'upgrade','completed')",
     [first, tenant, logical],
   );
-  await c.query(
-    `insert into messages(tenant_id,pi_session_id,run_id,role,content,opening_writer_id,source_topic,source_partition,source_offset)
+  if (hadStartRows)
+    await c.query(
+      `insert into messages(tenant_id,pi_session_id,run_id,role,content,opening_writer_id,source_topic,source_partition,source_offset)
     values($1,$2,$3,'pma.writer-start',$4,$5,$6,0,10)`,
-    [
-      tenant,
-      logical,
-      first,
-      JSON.stringify({ sessionId: logical, fencingToken: 1 }),
-      owner,
-      oldTopic,
-    ],
-  );
+      [
+        tenant,
+        logical,
+        first,
+        JSON.stringify({ sessionId: logical, fencingToken: 1 }),
+        owner,
+        oldTopic,
+      ],
+    );
   await c.query(
     `insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,entry_id,role,content,source_topic,source_partition,source_offset)
     values($1,$2,$3,1,1,0,1,'assistant','{"sample":"original"}',$4,0,11)`,
     [tenant, logical, first, oldTopic],
   );
+  if (!hadStartRows)
+    await c.query(
+      "update messages set source_session_id=$1,source_generation=1,source_writer_id=$2,source_first_offset=11 where run_id=$3",
+      [logical, owner, first],
+    );
   await c.query(
     `insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,source_topic,source_partition,source_offset)
     values($1,$2,$3,'pma.writer-seal',$4,$5,$6,0,12)`,
@@ -49,6 +56,12 @@ export async function verifyFirstOutputUpgrade({
   );
   const deny = role("old-source-guard", "migrate", { PI_CLOUD_SEGMENT_TOPIC: oldTopic }, []);
   assert.notEqual(docker(["wait", deny]).trim(), "0");
+  await c.query(
+    "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+    [owner],
+  );
+  const active = role("active-source-guard", "migrate", {}, []);
+  assert.notEqual(docker(["wait", active]).trim(), "0");
   await c.query(
     "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1",
     [owner],

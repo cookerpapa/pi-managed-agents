@@ -326,9 +326,9 @@ export class ToolCatalogAuthority extends ToolCatalogReader {
       rows: [r],
     } = await sql<{ disabled: boolean; available: boolean }>`select
       exists(select from tool_host_revocations where tool_name=${name} and (disabled or revoked_through>=${generation})) as disabled,
-      exists(select from tool_host_versions where generation=${generation} and
-        (case when ${name} in ('subagent','send_message') then session_commands->>'releaseId' else release_id end)=${releaseId}
-        and (expires_at is null or expires_at>clock_timestamp()) and publication->'catalog'->'tools' @> ${JSON.stringify([{ name }])}::jsonb) as available`.execute(
+      exists(select from tool_host_versions v cross join lateral jsonb_array_elements(v.publication->'catalog'->'tools') t
+        where v.generation=${generation} and (v.expires_at is null or v.expires_at>clock_timestamp())
+          and t->>'name'=${name} and coalesce(t->>'commandRelease',v.release_id)=${releaseId}) as available`.execute(
       this.database,
     );
     return r?.disabled ? "disabled" : r?.available ? "accepted" : "expired";

@@ -228,7 +228,10 @@ export class NamedSubagentExecutor {
       where d.operation_id=${j.id}::uuid and d.claim=${j.token}::uuid and not d.sent`.execute(db)
     ).rows[0];
     if (!d) return;
-    if (d.owner !== d.writer) {
+    if (
+      d.owner !== d.writer &&
+      !(this.options.independentSessions && d.tool === "schedule" && d.kind === "fixed")
+    ) {
       await sql`delete from subagent_deliveries where operation_id=${j.id}::uuid and claim=${j.token}::uuid`.execute(
         db,
       );

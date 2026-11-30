@@ -30,7 +30,11 @@ import { FamilyPresentation } from "./family-presentation.mjs";
 import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
 import { toolReplyTopic } from "@pi-cloud/event-log";
 const stamp = 1700000000000;
-const definition = infrastructureToolDefinitions(true, true).find((t) => t.name === "send_message");
+const ordinary = process.argv.includes("--ordinary-host");
+const definition = {
+  ...infrastructureToolDefinitions(true, true).find((t) => t.name === "send_message"),
+  name: ordinary ? "fixture_host_tool" : "send_message",
+};
 
 async function capture(first, input) {
   const models = createModels(),
@@ -70,7 +74,7 @@ async function capture(first, input) {
     }),
   );
   const calls = ["red", "blue"].map((text) =>
-    fauxToolCall("send_message", { to: "root", text, priority: "normal" }, { id: text }),
+    fauxToolCall(definition.name, { to: "root", text, priority: "normal" }, { id: text }),
   );
   fake.setResponses([
     fauxAssistantMessage(calls, { stopReason: "toolUse", timestamp: stamp }),
@@ -117,6 +121,21 @@ async function resume(rt) {
   try {
     const job = await worker.claimNext();
     assert(job?.recovering);
+    const c = await rt.store.pool.connect();
+    try {
+      await c.query(
+        "create temp table withheld_admission as select * from messages where role='pma.tool-intent' and run_id=$1",
+        [job.id],
+      );
+      await c.query("delete from messages where role='pma.tool-intent' and run_id=$1", [job.id]);
+      await assert.rejects(
+        openSegmentNative(rt.store, job, topic, async () => {}),
+        /Missing original tool admission/,
+      );
+      await c.query("insert into messages select * from withheld_admission");
+    } finally {
+      c.release(true);
+    }
     const opened = await openSegmentNative(rt.store, job, topic, async () => {});
     const models = createModels(),
       fake = fauxProvider({ api: "admission-check", tokensPerSecond: 0 });
@@ -247,6 +266,18 @@ try {
           offered.push(ref.operationId);
         },
       };
+      if (ordinary)
+        rt.hostTools = {
+          async consume(r, current, grant) {
+            if (
+              r.fact.kind === "durable_commit" &&
+              r.fact.tools.length &&
+              current() &&
+              (await grant())
+            )
+              offered.push(...r.fact.tools.map((ref) => ref.operationId));
+          },
+        };
       await rt.replayOffsets([{ partition: 0, low: 0n, high: BigInt(frames.length + 1) }]);
       for (const [i, commit] of frames.entries()) {
         const refs = [];
@@ -263,7 +294,7 @@ try {
             scope,
             taskId: w.value.id,
             conversationId: 1,
-            toolName: "send_message",
+            toolName: definition.name,
             contextAnchor: null,
             operationId: ops[id],
             replyTopic: toolReplyTopic(bootId),
@@ -288,7 +319,16 @@ try {
           await rt.consume(
             { fact, topic, partition: 0, offset: BigInt(i) },
             () => true,
-            async () => true,
+            async () => {
+              for (const ref of refs) {
+                const v = await rt.store.pool.query(
+                  "select content::jsonb->>'operationId' as op from messages where run_id=$1 and role='pma.tool-intent' and tool_task_id=$2",
+                  [scope.runId, ref.taskId],
+                );
+                assert.deepEqual(v.rows, [{ op: ref.operationId }]);
+              }
+              return true;
+            },
           ),
         );
         presented.confirmed();
@@ -326,26 +366,32 @@ try {
       await rt.store.db.destroy();
     }
   }
-  const [{ tasks: a, resent: sentAfterRed, ...red }, { tasks: b, resent: sentAfterBlue, ...blue }] =
-    arms;
+  const [red, blue] = arms;
+  for (const key of ["tasks", "turn", "mail", "receipts", "queues"])
+    assert.deepEqual(red[key], blue[key]);
+  const other = (arm) => arm.history.filter((r) => r.message.role !== "pma.tool-intent");
+  assert.deepEqual(other(red), other(blue));
+  for (const [arm, first] of [
+    [red, "red"],
+    [blue, "blue"],
+  ]) {
+    const admissions = arm.history.filter((r) => r.message.role === "pma.tool-intent");
+    assert.equal(admissions.length, 1);
+    const row = admissions[0].message,
+      source = JSON.parse(row.content);
+    assert.equal(source.nativeCallId, first);
+    assert.equal(source.operationId, ops[first]);
+    assert.equal(row.commit_seq, 8);
+    assert(arm.tasks.every((t) => t.phase === "call"));
+    assert.deepEqual(arm.resent, [first === "red" ? "blue" : "red"]);
+  }
   console.log(
     JSON.stringify({
-      red: a,
-      blue: b,
-      rows: red.history.length,
-      sentAfterRed,
-      sentAfterBlue,
-      identicalHistory: JSON.stringify(red) === JSON.stringify(blue),
+      tool: definition.name,
+      admitted: ["red", "blue"],
+      sentOnTakeover: arms.map((a) => a.resent),
+      intentRowsPerRun: 1,
     }),
-  );
-  assert.deepEqual(red, blue);
-  assert.deepEqual(
-    a.filter((t) => t.phase === "execute").map((t) => t.id),
-    ["red"],
-  );
-  assert.deepEqual(
-    b.filter((t) => t.phase === "execute").map((t) => t.id),
-    ["blue"],
   );
 } finally {
   await admin.end();

@@ -9,7 +9,9 @@
 - [x] Preserve the original command catalog publication when its retained definitions round-trip through PostgreSQL JSONB during activation. Verify a genuine command revision still rejects stale confirmation.
 - [ ] Resolve cold readiness after retention removes an already-processed duplicate beyond the last PG fact. Validate the durable evidence for the expired suffix before enabling cold recovery past it. [Reproduction](reports/independent-session-cutover-plan-20261128.zh.md#留存边界的复现).
 - [x] Project the normal native history head and effective boundary before control settlement in the serving transaction. Verify rollback after the seal insert, exact-position retry and real takeover with Stop and follow-up.
-- [ ] Set the recovery contract for two outstanding agent letters before retiring native handoff. Identical retained sender history allows opposite admission orders and different actions on actual Pi resume. [Paired PG and Harness evidence](reports/independent-session-cutover-plan-20261128.zh.md#并行发信的接手取舍).
+- [x] Persist missing admitted call and operation IDs for sender recovery. Keep the existing MCP, Guest and child delegation references. Verify opposite parallel admission orders with no destination receipt.
+- [x] Route the versioned schedule Tool to the Session command executor, sharing its scheduling service and co-committing the original command reply. [v18 contract](adr/0385-sender-tool-admission-and-schedule-execution.md).
+- [x] Hold due Flow collection while its current writer has an effective seal without matching control settlement. Verify release and retry on the actual collector.
 - [ ] Deliver [ADR-0383](adr/0383-observe-ordered-session-seals.md) at the matched serving boundary: consume certified seal ranges, coalesce hints and independently poll, settle by range in control PG, gate recovery/GC, and switch the SSE cursor and async projection policy. [Unified cutover](reports/independent-session-cutover-plan-20261128.zh.md).
 
 - [x] Verify the provider Dockerfile and the #52 Session Worker together with a local Responses upstream and no Metering receiver. Preserve source, attempt and writer attribution.

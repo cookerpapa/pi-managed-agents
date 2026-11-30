@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0385](0385-sender-tool-admission-and-schedule-execution.md) records sender Tool admission in #52 and assigns schedule commands to the Session command executor.
+
 [ADR-0384](0384-first-output-and-session-stream-multiplexing.md) fixes #52 first-output ownership and the public-to-internal streaming contract.
 
 [ADR-0383](0383-observe-ordered-session-seals.md) assigns #52 seal projection and control settlement to separate owners.

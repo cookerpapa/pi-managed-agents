@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Continue the #52 cutover on the integrated candidate. Sender admission and the schedule executor share the v18 cutover. Retire the remaining native handoff state and switch control settlement with its readers and collection. Performance tuning follows functional integration. [ADR-0385](adr/0385-sender-tool-admission-and-schedule-execution.md).
+
 [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) sets the #52 target for first-real-output fencing and multiplexed Session API subscriptions. [Implementation status and retirement order](reports/independent-session-cutover-plan-20261128.zh.md).
 
 Integrate [ADR-0383](adr/0383-observe-ordered-session-seals.md) on the same #52 Projector, control and Worker paths. The serving candidate now certifies ready-owner seal positions across PG restart and cooperative handover. Resolve the expired duplicate suffix, retire mutable Worker handoff and switch seal settlement with its readers and GC before the matched release.
