@@ -33,6 +33,8 @@ SegmentWorker.prototype.serve = function (options) {
         lane = kafkaProducerLane(scope.sessionId, Number(process.env.PI_CLOUD_SEGMENT_PARTITIONS)),
         presentation = new FamilyPresentation();
       presentation.bind(1, scope);
+      const ackTimes = process.env.PMA_FIXTURE_MESSAGE_TIMING === "1" ? [] : undefined;
+      const ackBase = Date.now();
       async function emit(f) {
         job.authority.assertActive();
         await producer.append(lane, {
@@ -40,6 +42,7 @@ SegmentWorker.prototype.serve = function (options) {
           sessionId: scope.sessionId,
           value: encodeWorkspaceFact({ ...f, scope }),
         });
+        ackTimes?.push(Date.now() - ackBase);
       }
       await emit(writerStarted(scope));
       for (const frame of frames) {
@@ -75,6 +78,15 @@ SegmentWorker.prototype.serve = function (options) {
         baseSequence: presentation.sequences.get(scope.sessionId),
         terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
       });
+      if (ackTimes)
+        console.log(
+          JSON.stringify({
+            event: "fixture.published_messages",
+            turn: scope.turnId,
+            base: ackBase,
+            acks: ackTimes,
+          }),
+        );
       if (process.env.PMA_FIXTURE_TERMINAL_TIMING === "1")
         console.log(
           JSON.stringify({

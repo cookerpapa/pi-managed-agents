@@ -91,6 +91,17 @@ try {
   const profileSql = mixed && process.argv.includes("--profile-projection-sql");
   const profileQueue = process.argv.includes("--profile-terminal-queue");
   assert(!profileQueue || (mixed && !profileSql), "Profile the mixed queue separately from SQL");
+  const profileMessages = process.argv.includes("--profile-message-queue");
+  const queueRecords = Number(process.env.PI_CLOUD_CHECK_QUEUE_RECORDS ?? 256);
+  assert(
+    !profileMessages ||
+      (mixed &&
+        !profileSql &&
+        !profileQueue &&
+        process.argv.includes("--native-partition-queues") &&
+        [256, 1024].includes(queueRecords)),
+    "Use a separate native queue capacity comparison",
+  );
   const pgFix = await testPostgres({}, { statementStats: profileSql });
   clean.push(() => pgFix.close());
   if (load && process.env.PI_CLOUD_CHECK_PG_CPUS)
@@ -458,7 +469,11 @@ try {
   const initialCommands = await selectCommands(executorPort);
   const readerProbe =
     "scripts/experiments/minimal-session-storage/" +
-    (profileQueue ? "terminal-queue-probe.mjs" : "projector-window-probe.mjs");
+    (profileMessages
+      ? "message-queue-probe.mjs"
+      : profileQueue
+        ? "terminal-queue-probe.mjs"
+        : "projector-window-probe.mjs");
   const launchProjector = (name, httpPort, schedulerPort) =>
     role(
       name,
@@ -470,6 +485,7 @@ try {
           ? { PI_CLOUD_TRIAL_NATIVE_PARTITION_QUEUES: "1" }
           : {}),
 
+        ...(profileMessages ? { PMA_FIXTURE_QUEUE_RECORDS: queueRecords } : {}),
         PORT: httpPort,
         PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
         PI_CLOUD_TOOL_HOST_URL: url(toolPort),
@@ -483,7 +499,7 @@ try {
       [
         ...mount(management, "management"),
         ...mount(enroll, "enroll"),
-        ...(profileSql || profileQueue
+        ...(profileSql || profileQueue || profileMessages
           ? [
               "--mount",
               "type=bind,src=" +
@@ -494,7 +510,7 @@ try {
             ]
           : []),
       ],
-      profileSql || profileQueue ? ["/app/" + readerProbe] : [],
+      profileSql || profileQueue || profileMessages ? ["/app/" + readerProbe] : [],
     );
   const projectorRole = launchProjector("projector", projectorPort, wakePort);
   await until("Projector ready", () => health(projectorPort), 45000);
@@ -617,7 +633,7 @@ try {
       "Existing installation accepted a concurrent Turn insert, recovered the interrupted index build and retained the valid index on retry.",
     );
   }
-  let mixedFile, tapeHash;
+  let mixedFile, tapeHash, measuredFrames;
   const mixedEntry = "scripts/experiments/minimal-session-storage/claim-mixed-probe.mjs";
   if (mixed) {
     assert(!profileClaims);
@@ -635,6 +651,7 @@ try {
             }),
           }),
         );
+    if (profileMessages) measuredFrames = JSON.parse(tape).frames;
     tapeHash = createHash("sha256").update(tape).digest("hex");
     mixedFile = await file("mixed-trace", tape);
   }
@@ -658,6 +675,7 @@ try {
         ...(process.argv.includes("--terminal-order") ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" } : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
+        ...(profileMessages ? { PMA_FIXTURE_MESSAGE_TIMING: "1" } : {}),
         ...(profileQueue ? { PMA_FIXTURE_TERMINAL_TIMING: "1" } : {}),
         ...(mixed ? { PMA_FIXTURE_TERMINALS: process.env.PI_CLOUD_CHECK_TURNS ?? "192" } : {}),
         ...(profileClaims && process.argv.includes("--selector-cpu")
@@ -1405,15 +1423,44 @@ try {
     // A repeated seal need not move the retained PG anchor. Prove every
     // readable trailing record is accounted for before accepting the run.
     const finalLag = committedDistances.reduce((sum, n) => sum + n, 0);
-    if (profileQueue) {
-      const { reportTerminalQueue } =
-        await import("./experiments/minimal-session-storage/terminal-queue-report.mjs");
+    let kafkaAckToSealedObservationMs;
+    if (mixed) {
+      const ack = await until(
+        "terminal Kafka acknowledgements",
+        () =>
+          docker(["logs", workerName], {
+            maxBuffer: 8 * 1024 * 1024,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+            .split("\n")
+            .filter((line) => line.includes('"event":"fixture.terminal-acks"'))
+            .map((line) => JSON.parse(line))
+            .findLast((v) => v.terminalAcks === count),
+        5000,
+      );
+      kafkaAckToSealedObservationMs = allSealedObservationMs - ack.lastTerminalAckMs;
+    }
+    if (profileQueue || profileMessages) {
       const timingLogs = (name) =>
         docker(["logs", name], {
           maxBuffer: 16 * 1024 * 1024,
           stdio: ["ignore", "pipe", "pipe"],
         });
-      await reportTerminalQueue(pool, ids, timingLogs(projectorRole), timingLogs(workerName));
+      if (profileMessages) {
+        const { reportMessageQueue } =
+          await import("./experiments/minimal-session-storage/message-queue-report.mjs");
+        reportMessageQueue(
+          ids,
+          measuredFrames,
+          timingLogs(projectorRole),
+          timingLogs(workerName),
+          queueRecords,
+        );
+      } else {
+        const { reportTerminalQueue } =
+          await import("./experiments/minimal-session-storage/terminal-queue-report.mjs");
+        await reportTerminalQueue(pool, ids, timingLogs(projectorRole), timingLogs(workerName));
+      }
     }
     if (profileSql) {
       for (const line of docker(["logs", projectorRole], {
@@ -1434,23 +1481,6 @@ try {
           duplicates,
         }),
       );
-    }
-    let kafkaAckToSealedObservationMs;
-    if (mixed) {
-      const ack = await until(
-        "terminal Kafka acknowledgements",
-        () =>
-          docker(["logs", workerName], {
-            maxBuffer: 8 * 1024 * 1024,
-            stdio: ["ignore", "pipe", "pipe"],
-          })
-            .split("\n")
-            .filter((line) => line.includes('"event":"fixture.terminal-acks"'))
-            .map((line) => JSON.parse(line))
-            .findLast((v) => v.terminalAcks === count),
-        5000,
-      );
-      kafkaAckToSealedObservationMs = allSealedObservationMs - ack.lastTerminalAckMs;
     }
     console.log(
       JSON.stringify({
@@ -1693,7 +1723,9 @@ try {
     console.log("Active text Stop sealed the original Turn.");
     if (mixed) {
       docker(["stop", "-t", "15", projectorRole]);
-      const summary = docker(["logs", projectorRole], { stdio: ["ignore", "pipe", "pipe"] })
+      const summary = docker(["logs", "--tail", "128", projectorRole], {
+        stdio: ["ignore", "pipe", "pipe"],
+      })
         .split("\n")
         .filter((line) => line.includes('"event":"session.projection.summary"'))
         .map((line) => JSON.parse(line))

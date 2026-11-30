@@ -66,6 +66,37 @@ JS 队列的进入点是 `PartitionPrefetch.push`。每个分区同一时刻运�
 
 从生成封口到它进入本地队列的 2,297.14 毫秒内，平均有 **2,105.65 毫秒（92%）** 与该分区前序工作的 PG 请求在途时间重叠。该数包含应用等待数据库返回的墙钟时间，不等于 SQL 的 CPU 时间。它与表格前两项重叠。这一结果把调查范围缩到前序投影占用分区处理时间，暂未区分具体 SQL、数据库服务时间或返回调度延迟。单条封口开始处理后的开销小得多。写入结算时间到 handler 返回另有 32.46 毫秒，属于指标终点之后的工作。该诊断轮得到 p99 2.58 秒、336.1 条可见消息/秒、最终积压零；时间拆分使用插桩结果，容量对照使用上面的无插桩轮次。[逐 Turn 统计](../../scripts/experiments/minimal-session-storage/terminal-queue-report.mjs)
 
+## 普通消息与同分区排队
+
+每秒投放 10 个 Turn，最多 64 个同时运行。每个 Turn 独立按原顺序等待各次 Kafka 写入确认，先后提交 20 次调用和对应结果，再提交最终回答和本 Turn 的封口。每个工具结果发布前模拟等待 50 毫秒。其他 Turn 可以同时处在这条序列的不同位置。以 Kafka 分区内的 offset 核对封口和其他 Turn 工具调用的交错顺序。
+
+按 Turn ID 和提交序号连接 Worker 的每次写入确认、Projector 的 JS 入队、分区批次开始和该条处理返回。统计毫秒级墙钟差值。消费者可能先于生产者观察到记录，因此观测可以出现负的“确认至入队”。批次开始至该条返回包含同批较早记录和共享投影操作，不能当作一条独立 SQL 的耗时。本项测的是有序消费和投影，计时不含真实模型和控制器执行。
+
+同一镜像、同一份 trace，各轮使用新的隔离 PG 和 Kafka。只更改 JS 每分区记录上限，依次为 256、1,024、1,024、256。每分区 4 MiB、全局 4,096 条和 32 MiB 预算、原生拉取设置、四个分区和 2 核 PG 在四轮中均相同。各轮会话 UUID 由真实 API 重新生成，分区上的会话分布和机器调度会有波动。每轮核对 960 个 Turn 的 180,480 条 Kafka 记录，包括 39,360 条可见消息、20,160 条仅更新 `pi.live` 的提交以及 960 条封口。可见消息的来源、次序和每个 Turn 的 20 组调用与结果均受断言检查。[测试入口](../../scripts/run-independent-session-serving-check.mjs) · [分类与计时核对](../../scripts/experiments/minimal-session-storage/message-queue-report.mjs)
+
+默认上限的两轮分别列在斜线两侧。各列为独立统计量，单位毫秒。
+
+| 记录 | 每轮样本数 | Kafka 写入确认至 JS 入队 p50 | 入队 p95 | 入队 p99 | 批次开始至该条处理返回 p50 | 同阶段 p99 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 仅更新流式草稿 | 20,160 | 2 / 2 | 84 / 250 | 681 / 464 | 5 / 7 | 54 / 67 |
+| 工具调用正文 | 19,200 | 3 / 3 | 81 / 265 | 654 / 467 | 14 / 20 | 73 / 86 |
+| 工具结果正文 | 19,200 | 2 / 2 | 77 / 238 | 729 / 452 | 16 / 23 | 85 / 94 |
+| 最终回答 | 960 | 3 / 3 | 91 / 216 | 652 / 472 | 12 / 15 | 58 / 85 |
+| 正常封口 | 960 | 3 / 3 | 141 / 222 | 644 / 453 | 34 / 52 | 161 / 183 |
+
+工具结果的分段 p99 及整轮吞吐如下。不同阶段的 p99 通常对应不同的消息，不能相加。每个分区在一个批次结束后才继续同分区的下一批。
+
+| 每分区上限／轮次 | 确认至 JS 入队 p99 (ms) | 入队至批次开始 p99 (ms) | 确认至处理返回 p99 (ms) | 可见消息/秒，含排空 | 最后投放后排空 (s) | 同时缓冲记录峰值，所有分区合计 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256-1 | 729 | 339 | 946 | 401.0 | 2.25 | 676 |
+| 1024-1 | 28 | 1,278 | 1,322 | 368.8 | 10.78 | 1,434 |
+| 1024-2 | 16 | 409 | 450 | 392.5 | 4.29 | 821 |
+| 256-2 | 452 | 458 | 731 | 374.8 | 9.08 | 761 |
+
+每轮 19,200 条工具调用中，有 18,083 至 18,826 条的 Kafka offset 晚于各自分区的第一条封口，四个分区都观察到了这种交错。在第一轮默认上限下，按分区分别计算可见消息的入队 p99 得到 191、992、79、232 毫秒。等待由同分区前序工作传递，各分区仍共享 Projector 和 PG 资源。
+
+扩大队列后，工具结果入队的 p99 两轮都缩短。确认至处理返回的 p99 一轮高于两次对照，另一轮低于两次对照；在这个固定投放率下也没有一致的吞吐提升。维持候选默认值 256。四轮负载均排空。第一次 1,024 条实验在计时结束之后的子 Agent 定向 Stop 检查超时，第二次相同上限与两次 256 条检查均通过，尚不能据此判断故障原因。仪表校准轮因验收器读取了过多日志而退出，已改为读取关机摘要的末尾，该轮未计入表格。
+
 ## 复现
 
 在仓库根目录按当前提交构建 #52 基础角色镜像。以下构建只替换隔离环境里的 Projector。传入的编译镜像需要 Debian Bookworm、g++、make 和 Python 3，Node 24 的头文件和 npm 随本地 Node 安装提供。试验使用本机三副本明文 PLAINTEXT Kafka。生产 TLS、认证、压缩能力及多平台打包须单独验证。
@@ -88,6 +119,9 @@ export PI_CLOUD_CHECK_PG_CPUS=2 PI_CLOUD_CHECK_WORKER_SLOTS=64 PI_CLOUD_CHECK_AR
 # Set PI_CLOUD_CHECK_MIXED_TAPE to the same captured Pi trace for both runs.
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --mixed --native-partition-queues
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --mixed --native-partition-queues --profile-terminal-queue
+for limit in 256 1024 1024 256; do
+  PI_CLOUD_CHECK_QUEUE_RECORDS=$limit node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --mixed --native-partition-queues --profile-message-queue
+done
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --mixed
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --large-answer --native-partition-queues
 node --import tsx scripts/run-independent-session-serving-check.mjs "$tag" --load --stream-owners --native-partition-queues
