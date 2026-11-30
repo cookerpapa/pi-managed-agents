@@ -385,6 +385,17 @@ export class WorkerToolRuntime {
             } catch (error) {
               if (signal?.aborted) throw signal.reason;
               if (deadline?.aborted && error === deadline.reason) {
+                if (namedWait && definition.name === "schedule")
+                  return {
+                    isError: true,
+                    content: [
+                      {
+                        type: "text" as const,
+                        text: "定时计划操作还没有回执。请先用 schedule 的 list 或 get 查看计划，再决定是否重试。",
+                      },
+                    ],
+                    details: { code: "schedule_reply_timeout", effect: "unknown" },
+                  };
                 if (namedWait) {
                   const name = String(args.name ?? args.target ?? "");
                   return {

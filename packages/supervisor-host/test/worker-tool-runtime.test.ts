@@ -1,3 +1,4 @@
+import { sessionCommandManifest } from "../../control-plane/src/session-command-publication.ts";
 import { expect, it, vi } from "vitest";
 import { WorkerToolRuntime } from "../src/tools/worker-tool-runtime.ts";
 import { ToolReplyMailbox } from "@pi-cloud/event-log";
@@ -18,10 +19,11 @@ const command = {
   },
 } as ExecuteTurnCommandMessage;
 
-function fixture(codec?: ImageAttachmentCodec, namedSubagents = false) {
+function fixture(codec?: ImageAttachmentCodec, namedSubagents = false, publishedSchedule = false) {
   const mailbox = new ToolReplyMailbox();
   const runtime = new WorkerToolRuntime({
     namedSubagents,
+    publishedSessionCommands: publishedSchedule,
     ...(namedSubagents ? { subagentWaitMs: 25 } : {}),
     implementation: () => ({ releaseId: "test-v1", generation: 1, replay: "never" }),
     catalog: (() => {
@@ -32,6 +34,15 @@ function fixture(codec?: ImageAttachmentCodec, namedSubagents = false) {
           throw new Error("Worker cannot execute platform effects");
         },
       });
+      if (publishedSchedule)
+        catalog.register({
+          definition: sessionCommandManifest("fixture").catalog.tools.find(
+            (t) => t.name === "schedule",
+          )!,
+          execute: async () => {
+            throw Error("Unexpected Worker execution");
+          },
+        });
       return catalog;
     })(),
     maximumDepth: 3,
@@ -683,5 +694,30 @@ it("returns the named child and a concrete status lookup on timeout, without ret
     expect(wait).toHaveBeenCalledOnce();
   } finally {
     prepared.dispose();
+  }
+});
+
+it("reports an unconfirmed schedule command without treating its timeout as a child failure", async () => {
+  const { runtime, mailbox } = fixture(undefined, true, true);
+  try {
+    const bindings = await runtime.create({
+      command,
+      environment: () => {
+        throw Error("Unexpected environment");
+      },
+    });
+    const tool = bindings.current().find((b) => b.tool.name === "schedule")!
+      .tool as PreparedAgentTool;
+    const prepared = await withToolInvocation({ id: "task:8", nativeToolCallId: "call" }, () =>
+      tool.prepareExecution!("call", { action: "list" }),
+    );
+    const result = await prepared.result();
+    expect(result).toMatchObject({
+      isError: true,
+      details: { code: "schedule_reply_timeout", effect: "unknown" },
+    });
+    prepared.dispose();
+  } finally {
+    mailbox.close();
   }
 });
