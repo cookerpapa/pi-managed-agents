@@ -19,7 +19,14 @@ import { writerStarted, encodeWorkspaceFact } from "./workspace-operations.mjs";
 
 const order = process.argv[2];
 assert(
-  !order || ["before-read", "after-read", "replacement-first", "after-seal"].includes(order),
+  !order ||
+    [
+      "before-read",
+      "after-read",
+      "replacement-first",
+      "after-seal",
+      "observed-seal-window",
+    ].includes(order),
   "Unknown handoff trial",
 );
 assert(process.argv.length <= (order ? 3 : 2));
@@ -44,7 +51,7 @@ try {
   await admin.createTopics({
     topics: [{ topic, numPartitions: partitions.length, replicationFactor: 3 }],
   });
-  if (order) {
+  if (order && order !== "observed-seal-window") {
     const { openRecordRace } = await import("./projector-record-race.mjs");
     race = await openRecordRace(dbFixture.url, order);
   }
@@ -167,7 +174,103 @@ try {
       a.rt.projection.view.sessions.size === 4 &&
       partitions.every((p) => a.counts.get(p + "/1") === 1),
   );
-  if (race) {
+  if (order === "observed-seal-window") {
+    // Stage precisely the new intermediate state in the real serving schema:
+    // history has the effective seal, control has not released this lease yet.
+    // Nothing in this fixture decides that a replacement may claim it.
+    const { scope } = jobs[0];
+    const partition = kafkaProducerLane(scope.sessionId, partitions.length);
+    await a.reader.close();
+    const seal = {
+      kind: "execution_seal",
+      factId: randomUUID(),
+      scope,
+      agentId: "root",
+      baseSequence: 0,
+      recover: true,
+      occurredAt: new Date().toISOString(),
+    };
+    await publish(scope, seal);
+    const pool = a.rt.store.pool;
+    const inserted = await pool.query(
+      `insert into messages(tenant_id,pi_session_id,run_id,role,content,
+        sealed_writer_id,source_topic,source_partition,source_offset)
+      select t.tenant_id,t.session_id,t.id,'pma.writer-seal',$1,t.lease_id,$2,$3,2
+      from turns t where t.id=$4 and t.lease_id=$5 and t.fencing_token=$6 and t.state='running'`,
+      [
+        JSON.stringify({
+          sealId: seal.factId,
+          sessionId: scope.sessionId,
+          fencingToken: scope.fencingToken,
+          outcome: "worker_lost",
+          nativeSequence: commits[0].seq,
+          occurredAt: seal.occurredAt,
+        }),
+        topic,
+        partition,
+        scope.runId,
+        scope.writerId,
+        scope.fencingToken,
+      ],
+    );
+    assert.equal(inserted.rowCount, 1);
+    await publish(scope, nativeCommit(scope, commits[1]));
+    const lateSeal = {
+      kind: "work_finished",
+      factId: randomUUID(),
+      scope,
+      agentId: "root",
+      nativeSequence: commits[0].seq,
+      baseSequence: 0,
+      terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
+      occurredAt: new Date().toISOString(),
+    };
+    await publish(scope, lateSeal);
+    await publish(scope, seal);
+    const b = await member("projector-b");
+    await b.reader.waitForAssignedReplay();
+    await until(() => b.counts.has(partition + "/5"));
+    assert(
+      !b.rt.projection.view.sessions.has(scope.runId),
+      "A cold Projector reopened a writer whose effective seal is already in history",
+    );
+    const {
+      rows: [evidence],
+    } = await pool.query(
+      `select
+      (select count(*)::int from messages where run_id=$1 and sealed_writer_id=$2 and source_offset=2) effective,
+      (select count(*)::int from messages where run_id=$1 and source_offset in (3,5)) obsolete_writes,
+      (select count(*)::int from messages where run_id=$1 and source_offset=4 and role='pma.late-seal' and content::jsonb->>'sealId'=$3) late,
+      (select count(*)::int from turns t join session_leases l on t.lease_id=l.lease_id where t.id=$1 and
+        t.lease_id=$2 and l.released_at is null and t.state='running') still_leased`,
+      [scope.runId, scope.writerId, lateSeal.factId],
+    );
+    assert.deepEqual(evidence, { effective: 1, obsolete_writes: 0, late: 1, still_leased: 1 });
+    // A fresh Projector must reject ordinary output using only messages,
+    // including while the old control lease remains valid.
+    await pool.query(
+      "create role seal_history_reader; grant usage on schema pma_segments to seal_history_reader; grant select on messages to seal_history_reader",
+    );
+    const auditPool = new pg.Pool({
+      connectionString: dbFixture.url,
+      options: "-c role=seal_history_reader -c search_path=pma_segments,public",
+    });
+    const audit = new IndependentSessionRuntime({ pool: auditPool, topic, partitions: 4 });
+    try {
+      const check = async (s) =>
+        audit.consume(
+          { topic, partition, offset: 7n, fact: nativeCommit(s, commits[1]) },
+          () => true,
+          () => assert.fail("an obsolete or unopened generation requested dispatch"),
+        );
+      assert.equal(await check(scope), false);
+      await pool.query("revoke select on messages from seal_history_reader");
+      assert.equal(await check(scope), false);
+    } finally {
+      await audit.store.db.destroy();
+    }
+    console.log(JSON.stringify({ scenario: order, ...evidence }));
+  } else if (race) {
     await race.run({ a, member, producer, jobs });
   } else {
     const before = a.resets.length,

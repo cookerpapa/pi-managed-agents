@@ -28,6 +28,7 @@ import {
   installMailboxClaims,
   installWriterHistory,
   installCatalogHistory,
+  installSessionFenceIndex,
   installDisplayHistory,
   installDisplayReadLayout,
   installRetainedProjection,
@@ -303,6 +304,12 @@ export async function migrate(config) {
           );
         await c.query(await physicalTurnBinding());
         await c.query("update installation set version=15");
+        await c.query("commit");
+      }
+      if (row.version < 16) {
+        await c.query("begin");
+        await installSessionFenceIndex(c);
+        await c.query("update installation set version=16");
         await c.query("commit");
       }
       const {

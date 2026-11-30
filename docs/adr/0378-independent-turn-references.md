@@ -1,5 +1,7 @@
 # ADR-0378. Bind operational records to their independent Turn or mailbox input
 
+[ADR-0383](0383-observe-ordered-session-seals.md) supersedes the combined synchronous seal/settlement transaction for the matched cutover. The description below records the earlier installation.
+
 The isolated #52 installation has one physical Turn store. A matched, drained
 migration attaches execution target bindings, schedule firing, Skill selections,
 environment validations and issue-job references to that store. Preserve tenant

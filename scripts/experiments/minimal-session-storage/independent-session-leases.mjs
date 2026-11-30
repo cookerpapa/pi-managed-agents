@@ -61,8 +61,17 @@ export async function installWriterHistory(db) {
   await db.query(await readFile(new URL("writer-seals.sql", import.meta.url), "utf8"));
 }
 
+// Physical Flows can change on a prune. Fence the original logical Session,
+// including across its prior Flows, using only effective boundaries.
+export async function installSessionFenceIndex(db) {
+  await db.query(`create index if not exists logical_session_fence on messages
+    (source_topic,source_partition,tenant_id,((content::jsonb)->>'sessionId'),source_offset desc)
+    where opening_writer_id is not null or sealed_writer_id is not null`);
+}
+
 export async function installCatalogHistory(db) {
   await db.query(await readFile(new URL("catalog-history.sql", import.meta.url), "utf8"));
+  await installSessionFenceIndex(db);
   await installPhysicalTurnProjection(db);
 }
 

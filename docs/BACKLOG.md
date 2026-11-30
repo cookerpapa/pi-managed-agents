@@ -2,6 +2,9 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Recover ordinary Session writer admission from effective history boundaries, including an open control lease behind an already closed epoch. Verify cold replay and subsequent in-memory fencing with restricted PG permissions.
+- [ ] Deliver [ADR-0383](adr/0383-observe-ordered-session-seals.md) at the matched serving boundary: certify ordered seal ranges, coalesce hints and independently poll, settle by range in control PG, gate recovery/GC, and switch the SSE cursor and async projection policy. [Unified cutover](reports/independent-session-cutover-plan-20261128.zh.md).
+
 - [x] Verify the provider Dockerfile and the #52 Session Worker together with a local Responses upstream and no Metering receiver. Preserve source, attempt and writer attribution.
 - [x] Reuse the source-message INSERT plan on fresh and existing #52 installations. Verify repeated and conflicting rows and compare the same mixed trace. [Measurements](reports/session-projection-handoff-20261130.md).
 - [x] Exercise native librdkafka partition queues in the #52 Projector, including cooperative reassignment and old-owner SQL. [Trial and measurements](reports/projector-native-queues-20261130.md).

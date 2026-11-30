@@ -1,5 +1,7 @@
 # Architecture
 
+[ADR-0383](adr/0383-observe-ordered-session-seals.md) defines the #52 target for asynchronous Kafka projection and independent, synchronous control settlement. The current serving candidate still settles leases directly at a boundary.
+
 The independent Session cutover follows [ADR-0381](adr/0381-tool-driven-elastic-retention.md) for Turn binding, tool-driven elastic retention and usage ownership. Its release checks distinguish retained capacity from observed service minutes and actual model usage from customer eligibility.
 
 

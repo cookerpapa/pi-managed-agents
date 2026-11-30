@@ -48,6 +48,7 @@ const matches = (s, r) =>
 
 export class IndependentSessionRuntime {
   #owners = new Map();
+  #closedFences = new Map();
   #assignments = new Map();
   #prepared = new WeakMap();
   constructor({ pool, topic, partitions = 1, selectSandbox, resolveSandbox, bashLog = false }) {
@@ -57,10 +58,20 @@ export class IndependentSessionRuntime {
     this.partitions = partitions;
     this.bashLog = bashLog;
     this.leases = new SegmentLeaseProjection(this.store.db, topic, partitions);
-    const selectForTurn = (scope, lane) => {
+    const selectForTurn = async (scope, lane) => {
       const owner = this.#owners.get(scope.tenantId + "/" + scope.sessionId);
-      if (!owner || !matches(scope, owner) || !owner.workspace_grant)
+      if (!owner || !matches(scope, owner))
         throw Error("No admitted Turn workspace for tool routing");
+      if (!owner.workspace_grant) {
+        const {
+          rows: [target],
+        } = await this.store.pool.query(
+          "select workspace_grant from turns where tenant_id=$1 and id=$2 and session_id=$3",
+          [scope.tenantId, scope.runId, owner.flow_id],
+        );
+        if (!target?.workspace_grant) throw Error("No frozen execution target for this Turn");
+        owner.workspace_grant = target.workspace_grant;
+      }
       return selectSandbox(scope, lane, owner.workspace_grant);
     };
     this.projection = normalRootProjection(pool, topic, selectForTurn, resolveSandbox, undefined, {
@@ -79,10 +90,13 @@ export class IndependentSessionRuntime {
     });
     const { rows } = await this.store.pool.query(
       `select p as partition,retained_projection_next($1,p) as next_offset,
-         (select min(m.source_offset) from messages m join turns t
-           on t.id=m.run_id and t.lease_id=m.opening_writer_id
-           where t.state in ('running','cancel_requested') and m.opening_writer_id is not null
-             and m.source_topic=$1 and m.source_partition=p) as opening
+         (select min(latest.source_offset) from (
+           select distinct on (tenant_id, (content::jsonb)->>'sessionId')
+             opening_writer_id, source_offset from messages
+           where source_topic=$1 and source_partition=p
+             and (opening_writer_id is not null or sealed_writer_id is not null)
+           order by tenant_id,(content::jsonb)->>'sessionId',source_offset desc
+          ) latest where latest.opening_writer_id is not null) as opening
        from unnest($2::int[]) p`,
       [this.topic, bounds.map((b) => b.partition)],
     );
@@ -315,6 +329,8 @@ export class IndependentSessionRuntime {
         });
         this.#owners.delete(key);
       }
+      for (const [key, fence] of this.#closedFences)
+        if (moved.has(fence.partition)) this.#closedFences.delete(key);
       for (const p of moved) {
         this.projection.view.effects.delete(p);
         this.projection.view.next.delete(p);
@@ -326,26 +342,75 @@ export class IndependentSessionRuntime {
     this.hostTools?.reset();
     this.subagents?.reset();
     this.#owners.clear();
+    this.#closedFences.clear();
     this.#prepared = new WeakMap();
     this.browser?.reset();
     this.projection.nativeStore.projection.reset();
   }
-  async #admitted(s, current) {
+  #closedFence(key, epoch, partition) {
+    // Closed entries are only a bounded accelerator. History is the cold source.
+    this.#closedFences.delete(key);
+    this.#closedFences.set(key, { epoch, partition });
+    if (this.#closedFences.size > 4096)
+      this.#closedFences.delete(this.#closedFences.keys().next().value);
+  }
+  async #admitted(fact, partition, current) {
+    const s = fact.scope;
     const key = s.tenantId + "/" + s.sessionId,
       old = this.#owners.get(key);
     if (old && matches(s, old)) return old;
+    const canOpenOrCloseUnstartedGrant =
+      fact.kind === "writer_started" || (fact.kind === "execution_seal" && fact.recover);
+    if (old && (s.fencingToken <= old.epoch || !canOpenOrCloseUnstartedGrant)) return;
+    const closed = this.#closedFences.get(key);
+    if (closed && (s.fencingToken <= closed.epoch || !canOpenOrCloseUnstartedGrant)) {
+      this.#closedFence(key, closed.epoch, partition);
+      return;
+    }
+    // Read the latest effective boundary of the logical Session. Filtering by
+    // the candidate's Turn, writer UUID or Flow could resurrect an older epoch.
+    const {
+      rows: [boundary],
+    } =
+      await sql`select m.run_id,m.pi_session_id as flow_id,m.opening_writer_id,m.source_offset as start_offset,
+        (m.content::jsonb->>'fencingToken')::bigint as epoch,
+        segment_fault_cutoff(m.tenant_id,m.run_id) as predecessor_cutoff,
+        coalesce((select max(b.display_through) from messages b where b.tenant_id=m.tenant_id
+          and b.run_id=m.run_id and b.sealed_writer_id is not null),0) as sealed_display
+       from messages m where m.source_topic=${this.topic} and m.source_partition=${partition} and m.tenant_id=${s.tenantId}::uuid
+         and m.content::jsonb->>'sessionId'=${s.sessionId} and (m.opening_writer_id is not null or m.sealed_writer_id is not null)
+       order by m.source_offset desc limit 1`.execute(this.store.db);
+    if (!current()) return;
+    if (boundary && !boundary.opening_writer_id)
+      this.#closedFence(key, Number(boundary.epoch), partition);
+    if (boundary && s.fencingToken <= Number(boundary.epoch)) {
+      if (
+        s.fencingToken !== Number(boundary.epoch) ||
+        !boundary.opening_writer_id ||
+        boundary.run_id !== s.runId ||
+        boundary.opening_writer_id !== s.writerId
+      )
+        return;
+      return this.#remember(s, key, boundary);
+    }
+    // Regular output never opens a generation. Until the initial grant
+    // contract changes, keep its existing authority check on opening and on
+    // the control-generated expiry of a grant that produced no start.
+    if (!canOpenOrCloseUnstartedGrant) return;
     const {
       rows: [r],
-    } =
-      await sql`select s.flow_id,segment_fault_cutoff(r.tenant_id,r.id) as predecessor_cutoff,r.workspace_grant,
+    } = await sql`select s.flow_id,segment_fault_cutoff(r.tenant_id,r.id) as predecessor_cutoff,
         coalesce((select max(b.display_through) from messages b where b.run_id=r.id and b.sealed_writer_id is not null),0) as sealed_display,
         (select m.source_offset from messages m where m.run_id=r.id and m.opening_writer_id=r.lease_id) as start_offset from sessions s
       join turns r on r.tenant_id=s.tenant_id and r.session_id=s.flow_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
       where s.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
       and r.fencing_token=${s.fencingToken} and l.fencing_token=r.fencing_token and l.released_at is null and r.state in ('running','cancel_requested')`.execute(
-        this.store.db,
-      );
+      this.store.db,
+    );
     if (!r || !current()) return;
+    return this.#remember(s, key, r);
+  }
+  #remember(s, key, r) {
     const owner = {
       ...r,
       tenant: s.tenantId,
@@ -356,6 +421,7 @@ export class IndependentSessionRuntime {
       text: new WriterText(),
       run: s.runId,
     };
+    this.#closedFences.delete(key);
     this.#owners.set(key, owner);
     return owner;
   }
@@ -404,7 +470,7 @@ export class IndependentSessionRuntime {
     )
       throw Error("Invalid independent Session record");
     const boundary = fact.kind === "execution_seal" || fact.kind === "work_finished";
-    const owner = await this.#admitted(s, current);
+    const owner = await this.#admitted(fact, partition, current);
     if (!current()) throw Error("Session partition revoked");
     if (!owner) {
       if (boundary) await this.#observeClosedWriter(record);
@@ -413,10 +479,13 @@ export class IndependentSessionRuntime {
       return false;
     }
     if (fact.kind === "writer_started") {
-      const start = await this.store.db.transaction().execute(async (tx) => {
-        const {
-          rows: [row],
-        } = await sql`with admitted as materialized (
+      // An already recorded opening is its own replay evidence.
+      const start =
+        owner.start_offset ??
+        (await this.store.db.transaction().execute(async (tx) => {
+          const {
+            rows: [row],
+          } = await sql`with admitted as materialized (
           select r.tenant_id,r.session_id,r.id,r.lease_id from turns r
           where r.id=${s.runId}::uuid and r.tenant_id=${s.tenantId}::uuid and r.lease_id=${s.writerId}::uuid
             and r.fencing_token=${s.fencingToken} and r.state in ('running','cancel_requested') for share
@@ -430,13 +499,13 @@ export class IndependentSessionRuntime {
           returning source_offset
         ) select coalesce((select source_offset from inserted),(select m.source_offset from messages m
           join admitted a on a.id=m.run_id and a.lease_id=m.opening_writer_id)) as source`.execute(
-          tx,
-        );
-        return row.source;
-      });
+            tx,
+          );
+          return row.source;
+        }));
       if (!current()) return false;
       this.projection.nativeStore.controlProjected(record);
-      if (start === null) return false;
+      if (start === null || offset < BigInt(start)) return false;
       // A replacement may have nothing left to publish except work_finished.
       // Establish its projection view at the ordered start, before *either*
       // another Pi commit or the finish. A duplicate start must not rewind it.
@@ -539,7 +608,9 @@ export class IndependentSessionRuntime {
       }
       if (terminalEvent) this.browser.accept(s.tenantId, terminalEvent, owner.flow_id);
       await this.hostTools?.consume(record, current);
-      this.#owners.delete(s.tenantId + "/" + s.sessionId);
+      const key = s.tenantId + "/" + s.sessionId;
+      this.#closedFence(key, s.fencingToken, partition);
+      this.#owners.delete(key);
       this.projection.nativeStore.projection.releaseSettled(local);
       this.projection.nativeStore.controlProjected(record);
       return true;

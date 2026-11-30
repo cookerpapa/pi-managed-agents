@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Integrate [ADR-0383](adr/0383-observe-ordered-session-seals.md) on the same #52 Projector, control and Worker paths. Prove recovery and cold writer fencing before switching seal responsibilities and the matched release.
+
 #52 adopts native librdkafka partition queues in the independent Session Projector. Qualify the matched release image, cooperative handoff and terminal latency on the same serving path. [Cutover sequence](reports/independent-session-cutover-plan-20261128.zh.md).
 
 The integrated #52 candidate captures model receipts directly in PG and applies a bounded idle range for elastic tool activity. Personal statement optimization and administrator aggregates are deferred. [Source and lifecycle decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).
