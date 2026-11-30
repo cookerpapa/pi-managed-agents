@@ -9,12 +9,21 @@ import type {
   Producer,
 } from "@confluentinc/kafka-javascript";
 
+// Opt-in #52 trial. All queues belong to the same native group member as
+// commitOffset and sendOffsetsToTransaction.
+type NativePartitionQueues = {
+  splitQueue(topic: string, partition: number): void;
+  releaseQueue(topic: string, partition: number): void;
+  pollQueue(topic: string, partition: number): Message | number | undefined;
+};
+
 type Assignment = { topic: string; partition: number; offset?: number };
 export type PartitionReaderOptions = {
   cooperative?: boolean;
   independentSessionLog?: boolean;
   prefetch?: PrefetchLimits;
   batchRead?: boolean;
+  nativeQueuePartitions?: number;
   readyPrefixes?: boolean;
   readyPrefixLimit?: number;
   /** Optional diagnostics only; observer failure cannot change delivery. */
@@ -45,6 +54,8 @@ export type PartitionReaderOptions = {
  */
 export class KafkaPartitionReader {
   readonly #client: KafkaConsumer;
+  #queues: NativePartitionQueues | undefined;
+  #firstQueue = 0;
   readonly #options: PartitionReaderOptions;
   readonly #assigned = new Set<number>();
   readonly #active = new Map<number, Promise<void>>();
@@ -94,6 +105,13 @@ export class KafkaPartitionReader {
   constructor(options: PartitionReaderOptions) {
     this.#options = options;
     this.#prefetch = new PartitionPrefetch(options.prefetch);
+    if (
+      options.nativeQueuePartitions !== undefined &&
+      (!options.cooperative ||
+        !Number.isSafeInteger(options.nativeQueuePartitions) ||
+        options.nativeQueuePartitions < 1)
+    )
+      throw new Error("Split queues require the cooperative Topic partition count");
     this.#client = new kafkaNative.KafkaConsumer({
       "metadata.broker.list": options.brokers.join(","),
       "client.id": options.clientId,
@@ -107,7 +125,10 @@ export class KafkaPartitionReader {
       "allow.auto.create.topics": false,
       "session.timeout.ms": 10_000,
       "heartbeat.interval.ms": 1_000,
-      "queued.max.messages.kbytes": 32 * 1024,
+      "queued.max.messages.kbytes": Math.max(
+        1,
+        Math.floor((32 * 1024) / (options.nativeQueuePartitions ?? 1)),
+      ),
       "queued.min.messages": 1,
       "fetch.queue.backoff.ms": 5,
       "fetch.wait.max.ms": 25,
@@ -129,6 +150,9 @@ export class KafkaPartitionReader {
           : [...this.#assigned];
         if (!options.cooperative) this.#generation++;
         for (const p of retired) {
+          // Native close holds the connection lock while asking JS to finish
+          // revocation. Its queues have already been released before disconnect.
+          if (!this.#closing) this.#queues?.releaseQueue(options.topic, p);
           this.#assigned.delete(p);
           this.#assignments.delete(p);
           this.#epochs.set(p, this.#epoch(p) + 1);
@@ -156,8 +180,9 @@ export class KafkaPartitionReader {
               // Its old-generation handler deliberately cannot resume it;
               // reset transport pauses when the new assignment is installed.
               // Recovery may explicitly pause blocked partitions afterwards.
-              if (values.length) this.#client.resume(values);
+              if (values.length && !this.#queues) this.#client.resume(values);
               for (const value of values) {
+                this.#queues?.splitQueue(value.topic, value.partition);
                 this.#assigned.add(value.partition);
                 this.#assignments.set(value.partition, rebalanceId);
                 if (value.offset !== undefined) this.#starts.set(value.partition, value.offset);
@@ -172,7 +197,12 @@ export class KafkaPartitionReader {
           .catch((failure) => this.#fail(failure));
       },
     });
-    this.#client.setDefaultConsumeTimeout(25);
+    if (options.nativeQueuePartitions) {
+      this.#queues = this.#client.getClient() as NativePartitionQueues;
+      if (typeof this.#queues.splitQueue !== "function")
+        throw new Error("The split-queue trial needs the pinned experimental native binding");
+    }
+    this.#client.setDefaultConsumeTimeout(this.#queues ? 0 : 25);
     if (options.onStatistics)
       this.#client.on("event.stats", (event: { message: string }) => {
         try {
@@ -362,12 +392,48 @@ export class KafkaPartitionReader {
       }
       // A blocking poll waits for one record only. Drain ready records with
       // public zero-timeout polls until a short read returns us to idle mode.
+      if (this.#queues) {
+        // Consume any data already forwarded before splitQueue() before touching
+        // the partition queues. The main poll still serves group/commit callbacks.
+        const records = messages.length || this.#readSplitQueues();
+        if (!records) await new Promise<void>((resolve) => setTimeout(resolve, 4));
+        continue;
+      }
       const nextDrain = this.#options.batchRead === true && messages.length === count;
       if (nextDrain !== draining) this.#client.setDefaultConsumeTimeout(nextDrain ? 0 : 25);
       draining = nextDrain;
       if (!messages.length && count === 1)
         await new Promise<void>((resolve) => setTimeout(resolve, 5));
     }
+  }
+
+  #readSplitQueues(): number {
+    if (this.#closing || this.#failed !== undefined) return 0;
+    const lanes = [...this.#assigned];
+    if (!lanes.length) return 0;
+    let read = 0;
+    for (let index = 0; index < lanes.length; index++) {
+      const partition = lanes[(this.#firstQueue + index) % lanes.length]!;
+      if (
+        this.#paused.has(partition) ||
+        this.#seeking.has(partition) ||
+        this.#deferredOffsets.has(partition)
+      )
+        continue;
+      for (let count = 0; count < 32 && !this.#prefetch.paused(partition); count++) {
+        const item = this.#queues!.pollQueue(this.#options.topic, partition);
+        if (item === undefined) break;
+        if (typeof item === "number") {
+          this.#eof.set(partition, { offset: BigInt(item), epoch: this.#epoch(partition) });
+          break;
+        }
+        this.#prefetch.push(item, this.#generation, this.#epoch(partition));
+        read++;
+      }
+      this.#drain(partition);
+    }
+    this.#firstQueue = (this.#firstQueue + 1) % lanes.length;
+    return read;
   }
 
   #drain(partition: number): void {
@@ -438,8 +504,10 @@ export class KafkaPartitionReader {
           },
           heartbeat: async () => {},
           pause: () => {
-            this.pause([{ topic: message.topic, partitions: [partition] }]);
-            return () => this.resume([{ topic: message.topic, partitions: [partition] }]);
+            if (current()) this.pause([{ topic: message.topic, partitions: [partition] }]);
+            return () => {
+              if (current()) this.resume([{ topic: message.topic, partitions: [partition] }]);
+            };
           },
           commitOffsetsIfNecessary: async () => {},
         }),
@@ -473,7 +541,7 @@ export class KafkaPartitionReader {
   }
 
   #updatePauses(): void {
-    if (this.#closing || this.#failed !== undefined) return;
+    if (this.#closing || this.#failed !== undefined || this.#queues) return;
     for (const partition of this.#assigned) {
       const paused =
         this.#paused.has(partition) ||
@@ -733,6 +801,8 @@ export class KafkaPartitionReader {
     // set. Every group transaction borrows this native client through these
     // locks, so join them before disposal even during consumer-only restart.
     await Promise.allSettled([...this.#commitLocks.values()]);
+    for (const partition of this.#assigned)
+      this.#queues?.releaseQueue(this.#options.topic, partition);
     if (this.#connected)
       await new Promise<void>((resolve, reject) =>
         this.#client.disconnect((error) => (error ? reject(error) : resolve())),

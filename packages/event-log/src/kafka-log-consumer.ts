@@ -23,6 +23,7 @@ export type KafkaLogConsumerOptions<T> = {
   commitMessages?: boolean;
   /** Drain immediately available native records in one bounded callback. */
   batchRead?: boolean;
+  nativeQueuePartitions?: number;
   /** Synchronously materialize a ready prefix before any per-record handler
    * or progress acknowledgement. Return its length, ending at the first
    * externally observable barrier. A retry first isolates the failing record.
@@ -249,6 +250,9 @@ export class KafkaLogConsumer<T> {
         cooperative: this.#options.cooperative === true,
         independentSessionLog: this.#options.independentSessionLog === true,
         batchRead: this.#options.batchRead === true,
+        ...(this.#options.nativeQueuePartitions
+          ? { nativeQueuePartitions: this.#options.nativeQueuePartitions }
+          : {}),
         readyPrefixes: this.#options.prepareReady !== undefined,
         ...(this.#options.effectPrefixLimit
           ? { readyPrefixLimit: this.#options.effectPrefixLimit }

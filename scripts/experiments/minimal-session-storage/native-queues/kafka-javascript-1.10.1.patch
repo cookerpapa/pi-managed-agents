@@ -1,0 +1,97 @@
+--- a/src/kafka-consumer.cc
++++ b/src/kafka-consumer.cc
+@@ -106,6 +106,7 @@
+     {
+       scoped_shared_write_lock lock(m_connection_lock);
+
++      m_split_queues.clear();
+       err = m_consumer->close();
+
+       delete m_client;
+@@ -560,6 +561,9 @@
+   Nan::SetPrototypeMethod(tpl, "subscription", NodeSubscription);
+   Nan::SetPrototypeMethod(tpl, "subscribe", NodeSubscribe);
+   Nan::SetPrototypeMethod(tpl, "unsubscribe", NodeUnsubscribe);
++  Nan::SetPrototypeMethod(tpl, "splitQueue", NodeSplitQueue);
++  Nan::SetPrototypeMethod(tpl, "releaseQueue", NodeReleaseQueue);
++  Nan::SetPrototypeMethod(tpl, "pollQueue", NodePollQueue);
+   Nan::SetPrototypeMethod(tpl, "consumeLoop", NodeConsumeLoop);
+   Nan::SetPrototypeMethod(tpl, "consume", NodeConsume);
+   Nan::SetPrototypeMethod(tpl, "seek", NodeSeek);
+@@ -1236,6 +1240,53 @@
+   info.GetReturnValue().Set(Nan::New<v8::Number>(error_code));
+ }
+
++// Nonblocking, single-record dequeue. JS can account for the exact record
++// (including headers) before asking for another one.
++NAN_METHOD(KafkaConsumer::NodePollQueue) {
++  auto* consumer = ObjectWrap::Unwrap<KafkaConsumer>(info.This());
++  if (info.Length() != 2 || !info[0]->IsString() || !info[1]->IsInt32())
++    return Nan::ThrowTypeError("Expected topic and partition");
++  auto key = std::make_pair(std::string(*Nan::Utf8String(info[0])), Nan::To<int32_t>(info[1]).FromJust());
++  scoped_shared_read_lock lock(consumer->m_connection_lock);
++  auto it = consumer->m_split_queues.find(key);
++  if (it == consumer->m_split_queues.end()) return Nan::ThrowError("Partition queue is not assigned");
++  std::unique_ptr<RdKafka::Message> message(it->second->consume(0));
++  switch (message->err()) {
++    case RdKafka::ERR__TIMED_OUT: return;
++    case RdKafka::ERR__PARTITION_EOF:
++      info.GetReturnValue().Set(Nan::New<v8::Number>(message->offset()));
++      return;
++    case RdKafka::ERR_NO_ERROR:
++      info.GetReturnValue().Set(Conversion::Message::ToV8Object(message.get()));
++      return;
++    default: return Nan::ThrowError(message->errstr().c_str());
++  }
++}
++
++NAN_METHOD(KafkaConsumer::NodeSplitQueue) {
++  auto* consumer = ObjectWrap::Unwrap<KafkaConsumer>(info.This());
++  if (info.Length() != 2 || !info[0]->IsString() || !info[1]->IsInt32())
++    return Nan::ThrowTypeError("Expected topic and partition");
++  auto key = std::make_pair(std::string(*Nan::Utf8String(info[0])), Nan::To<int32_t>(info[1]).FromJust());
++  scoped_shared_write_lock lock(consumer->m_connection_lock);
++  if (!consumer->m_consumer || consumer->m_split_queues.count(key))
++    return Nan::ThrowError("Unexpected partition queue assignment");
++  std::unique_ptr<RdKafka::TopicPartition> tp(RdKafka::TopicPartition::create(key.first, key.second));
++  std::unique_ptr<RdKafka::Queue> queue(consumer->m_consumer->get_partition_queue(tp.get()));
++  if (!queue || queue->forward(nullptr) != RdKafka::ERR_NO_ERROR)
++    return Nan::ThrowError("Cannot split assigned native partition queue");
++  consumer->m_split_queues.emplace(key, std::move(queue));
++}
++
++NAN_METHOD(KafkaConsumer::NodeReleaseQueue) {
++  auto* consumer = ObjectWrap::Unwrap<KafkaConsumer>(info.This());
++  if (info.Length() != 2 || !info[0]->IsString() || !info[1]->IsInt32())
++    return Nan::ThrowTypeError("Expected topic and partition");
++  auto key = std::make_pair(std::string(*Nan::Utf8String(info[0])), Nan::To<int32_t>(info[1]).FromJust());
++  scoped_shared_write_lock lock(consumer->m_connection_lock);
++  consumer->m_split_queues.erase(key);
++}
++
+ NAN_METHOD(KafkaConsumer::NodePause) {
+   Nan::HandleScope scope;
+
+--- a/src/kafka-consumer.h
++++ b/src/kafka-consumer.h
+@@ -19,6 +19,8 @@
+
+ #include "rdkafkacpp.h" // NOLINT
+
++#include <map>
++#include <memory>
+ #include "src/common.h"
+ #include "src/connection.h"
+ #include "src/callbacks.h"
+@@ -113,6 +115,11 @@
+    * Prevents a dynamic_cast in every single method. */
+   RdKafka::KafkaConsumer *m_consumer = nullptr;
+
++  std::map<std::pair<std::string, int32_t>, std::unique_ptr<RdKafka::Queue>> m_split_queues;
++  static NAN_METHOD(NodeSplitQueue);
++  static NAN_METHOD(NodeReleaseQueue);
++  static NAN_METHOD(NodePollQueue);
++
+   // Node methods
+   static NAN_METHOD(NodeConnect);
+   static NAN_METHOD(NodeSubscribe);

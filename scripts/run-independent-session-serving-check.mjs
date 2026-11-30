@@ -165,7 +165,11 @@ try {
       ...Object.entries({ ...config, ...env }).flatMap(([k, v]) => ["-e", k + "=" + v]),
       ...mount(dbFile, "database"),
       ...files,
-      matched || "pi-managed-agents/segment-" + roleName + ":" + imageTag,
+      (roleName === "projector" &&
+        imageTag === tag &&
+        process.env.PI_CLOUD_CHECK_PROJECTOR_IMAGE) ||
+        matched ||
+        "pi-managed-agents/segment-" + roleName + ":" + imageTag,
       ...(matched && !command.length ? ["/app/" + spec[2]] : command),
     ]);
     names.push(label);
@@ -458,6 +462,9 @@ try {
       {
         ...mgEnv,
         ...enEnv,
+        ...(process.argv.includes("--native-partition-queues")
+          ? { PI_CLOUD_TRIAL_NATIVE_PARTITION_QUEUES: "1" }
+          : {}),
 
         PORT: httpPort,
         PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),

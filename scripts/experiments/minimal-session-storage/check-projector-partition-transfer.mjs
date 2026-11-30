@@ -138,27 +138,29 @@ try {
     clientId: "transfer-fixture",
   });
   await producer.start();
+  async function publish(scope, fact) {
+    await producer.append(kafkaProducerLane(scope.sessionId, 4), {
+      factId: fact.factId,
+      sessionId: scope.sessionId,
+      value: encodeWorkspaceFact(fact),
+    });
+  }
+  function nativeCommit(scope, commit) {
+    return {
+      kind: "durable_commit",
+      scope,
+      commit,
+      factId: randomUUID(),
+      occurredAt: new Date().toISOString(),
+      tools: [],
+      origins: [],
+      display: [],
+      cancellations: [],
+    };
+  }
   for (const { scope } of jobs) {
-    const p = kafkaProducerLane(scope.sessionId, 4);
-    for (const fact of [
-      writerStarted(scope),
-      {
-        kind: "durable_commit",
-        scope,
-        commit: commits[0],
-        factId: randomUUID(),
-        occurredAt: new Date().toISOString(),
-        tools: [],
-        origins: [],
-        display: [],
-        cancellations: [],
-      },
-    ])
-      await producer.append(p, {
-        factId: fact.factId,
-        sessionId: scope.sessionId,
-        value: encodeWorkspaceFact(fact),
-      });
+    await publish(scope, writerStarted(scope));
+    await publish(scope, nativeCommit(scope, commits[0]));
   }
   await until(
     () =>
@@ -189,6 +191,14 @@ try {
       retained.map((p) => a.counts.get(p + "/1")),
       [1, 1],
     );
+    for (const { scope } of jobs) await publish(scope, nativeCommit(scope, commits[1]));
+    await until(() => partitions.every((p) => a.counts.get(p + "/2") === 1));
+    const startRows = (
+      await a.rt.store.pool.query(
+        "select count(*)::int as n from messages where opening_writer_id is not null",
+      )
+    ).rows[0].n;
+    assert.equal(startRows, 4);
     console.log(
       JSON.stringify({
         partitions: 4,
@@ -198,11 +208,8 @@ try {
         oldOwnerRecovered: a.recoveries.slice(bootstrap),
         oldOwnerNativeReads: retained.map((p) => a.counts.get(p + "/1")),
         newOwnerNativeReads: moved.map((p) => b.counts.get(p + "/1")),
-        startRows: (
-          await a.rt.store.pool.query(
-            "select count(*)::int as n from messages where opening_writer_id is not null",
-          )
-        ).rows[0].n,
+        startRows,
+        freshReadsAfterReturn: partitions.map((p) => a.counts.get(p + "/2")),
       }),
     );
   }

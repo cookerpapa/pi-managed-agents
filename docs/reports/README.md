@@ -1,5 +1,7 @@
 # Delivery and research evidence
 
+- [#52 native partition queues](projector-native-queues-20261130.md) compares the matched Projector readers and exercises cooperative scale-out and scale-in.
+
 - [#52 takeover, statement planning and gateway receipts](session-projection-handoff-20261130.md) compares identical message writes and exercises terminal-only takeover through the serving roles.
 
 - [Elastic retention and usage at 200,000 VMs](elastic-retention-and-usage-200k-20261129.md) measures renewal CPU, minute settlement and tenant statement query plans on the #52 candidate.

@@ -6,6 +6,7 @@ vi.mock("@confluentinc/kafka-javascript", async () => {
   const { EventEmitter } = await import("node:events");
   return {
     default: {
+      CODES: { ERRORS: { ERR__ASSIGN_PARTITIONS: 1 } },
       KafkaConsumer: class extends EventEmitter {
         history: any[] = [];
         frames: any[] = [];
@@ -40,6 +41,40 @@ vi.mock("@confluentinc/kafka-javascript", async () => {
             (m) => this.assigned.has(m.partition) && m.offset >= this.assigned.get(m.partition)!,
           );
         }
+        split = new Set<number>();
+        closing = false;
+        queueEvents: string[] = [];
+        getClient() {
+          return this;
+        }
+        incrementalAssign(values: any[]) {
+          for (const { partition, offset } of values) {
+            this.assigned.set(partition, offset);
+            this.frames = this.frames.filter((m) => m.partition !== partition);
+            this.frames.push(
+              ...this.history.filter((m) => m.partition === partition && m.offset >= offset),
+            );
+          }
+        }
+        incrementalUnassign(values: any[]) {
+          for (const { partition } of values) this.assigned.delete(partition);
+        }
+        splitQueue(_topic: string, partition: number) {
+          this.split.add(partition);
+          this.queueEvents.push("attach " + partition);
+        }
+        releaseQueue(_topic: string, partition: number) {
+          if (this.closing) throw Error("native close holds the connection lock");
+          this.split.delete(partition);
+          this.queueEvents.push("release " + partition);
+        }
+        pollQueue(_topic: string, partition: number) {
+          if (!this.split.has(partition)) throw Error("stale queue");
+          const index = this.frames.findIndex((m) => m.partition === partition);
+          if (index < 0) return;
+          const [frame] = this.frames.splice(index, 1);
+          return frame.eof ? frame.offset : frame;
+        }
         unassign() {
           this.assigned.clear();
           this.frames = [];
@@ -71,7 +106,10 @@ vi.mock("@confluentinc/kafka-javascript", async () => {
             const records = [];
             while (records.length < count) {
               const at = this.frames.findIndex(
-                (m) => this.assigned.has(m.partition) && !this.paused.has(m.partition),
+                (m) =>
+                  this.assigned.has(m.partition) &&
+                  !this.paused.has(m.partition) &&
+                  !this.split.has(m.partition),
               );
               if (at < 0) break;
               const [m] = this.frames.splice(at, 1);
@@ -103,6 +141,12 @@ vi.mock("@confluentinc/kafka-javascript", async () => {
             queueMicrotask(() => this.emit("offset.commit", null, offsets));
         }
         disconnect(done: () => void) {
+          this.closing = true;
+          if (this.options["partition.assignment.strategy"] === "cooperative-sticky")
+            this.options.rebalance_cb(
+              { code: 2 },
+              [...this.assigned.keys()].map((partition) => ({ topic: "prefetch", partition })),
+            );
           done();
         }
       },
@@ -119,6 +163,7 @@ async function create(
   handler: KafkaJS.EachBatchHandler,
   prefetch?: PrefetchLimits,
   readyPrefixes = false,
+  split = false,
 ) {
   const positions: [number, bigint][] = [],
     errors: unknown[] = [];
@@ -129,9 +174,10 @@ async function create(
     topic: "prefetch",
     batchRead: true,
     readyPrefixes,
+    ...(split ? { cooperative: true, nativeQueuePartitions: 2 } : {}),
     ...(prefetch ? { prefetch } : {}),
     logger: { error: (e: unknown) => errors.push(e) } as unknown as KafkaJS.Logger,
-    rebalance: async (_e, a, f) => f.assign(a),
+    rebalance: async (e, a, f) => (e.code === 2 ? f.unassign(a) : f.assign(a)),
     onPosition: (p, o) => positions.push([p, o]),
   });
   readers.push(reader);
@@ -515,4 +561,48 @@ it("does not adopt an old offset acknowledgement into a replacement assignment",
   expect(native.commits).toHaveLength(2);
   expect(native.commits[1][0].offset).toBe(3);
   expect(errors).toEqual([]);
+});
+
+it("keeps the peer queue during cooperative transfer and fences the first handler when its partition returns", async () => {
+  const gate = Promise.withResolvers<void>(),
+    entered = Promise.withResolvers<void>();
+  const observations: string[] = [];
+  const { reader, native, positions, errors } = await create(
+    async ({ batch, isStale, resolveOffset, pause }) => {
+      const offset = batch.firstOffset()!;
+      if (batch.partition === 0 && offset === "0") {
+        entered.resolve();
+        await gate.promise;
+        pause(); // The obsolete callback cannot pause the newly assigned partition.
+      }
+      observations.push([batch.partition, offset, isStale()].join("/"));
+      resolveOffset(offset);
+    },
+    undefined,
+    false,
+    true,
+  );
+  const partition = { topic: "prefetch", partition: 0, offset: 1 };
+  try {
+    native.add(0, 0);
+    await entered.promise;
+    native.options.rebalance_cb({ code: 2 }, [partition]);
+    native.options.rebalance_cb({ code: 1 }, [partition]);
+    native.add(0, 1);
+    native.add(0, 2, "", true);
+    native.add(1, 9);
+    await vi.waitFor(() => expect(observations).toContain("1/9/false"));
+    expect(positions).toEqual([]);
+    gate.resolve();
+    await vi.waitFor(() => expect(positions).toContainEqual([0, 2n]));
+    expect(observations).toEqual(["1/9/false", "0/0/true", "0/1/false"]);
+    expect(native.stores.map((v: any) => v.offset)).toEqual([10, 2]);
+    expect(native.queueEvents).toEqual(["attach 0", "attach 1", "release 0", "attach 0"]);
+    expect(native.pauseCalls).toEqual([]);
+  } finally {
+    gate.resolve();
+    await reader.disconnect();
+  }
+  expect(errors).toEqual([]);
+  expect(native.split.size).toBe(0);
 });

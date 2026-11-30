@@ -32,14 +32,22 @@ try {
     });
   }
   await producer.send({ topic, messages: [{ partition: 1, value: "peer" }] });
-  for (const limit of [256, 128, 512, 256]) await trial(limit);
+  if (process.argv.includes("--compare-queues"))
+    for (const split of [false, true, true, false]) await trial(256, split);
+  else for (const limit of [256, 128, 512, 256]) await trial(limit);
 } finally {
   await producer.disconnect();
   await admin.disconnect();
   await kafka.close();
 }
 
-async function trial(limit) {
+async function trial(limit, split) {
+  const marker = randomUUID();
+  let peerSent,
+    peerReceived,
+    held = false,
+    peerDuringHold = false;
+  const comparing = split !== undefined;
   const opts = { ...DEFAULT_PREFETCH_LIMITS, partitionRecords: limit };
   const all = Promise.withResolvers(),
     resumeDelays = [];
@@ -73,6 +81,8 @@ async function trial(limit) {
     groupId: randomUUID(),
     clientId: "pressure-study",
     prefetch: opts,
+    cooperative: comparing,
+    ...(split ? { nativeQueuePartitions: 2 } : {}),
     batchRead: true,
     readyPrefixes: true,
     readyPrefixLimit: 16,
@@ -91,7 +101,21 @@ async function trial(limit) {
       eachBatch: async ({ batch }) => {
         if (batch.partition === 1) {
           peer = true;
+          if (batch.messages.some((m) => m.value.toString() === marker)) {
+            peerReceived = performance.now();
+            peerDuringHold = held;
+          }
         } else {
+          if (comparing && first === undefined) {
+            first = performance.now();
+            held = true;
+            // Publish to the other partition after the busy handler is occupied.
+            await delay(120);
+            peerSent = performance.now();
+            await producer.send({ topic, messages: [{ partition: 1, value: marker }] });
+            await delay(1500);
+            held = false;
+          }
           first ??= performance.now();
           const started = performance.now();
           await delay(6);
@@ -112,11 +136,23 @@ async function trial(limit) {
     ]);
     assert.equal(handled, count);
     assert(peer);
+    if (comparing)
+      assert(peerDuringHold, "Peer delivery must complete with the hot handler still held");
+    if (split) assert.equal(pauses, 0);
+    assert(reader.statistics().peakRecords <= limit + 5);
     const elapsed = performance.now() - first;
     resumeDelays.sort((a, b) => a - b);
     console.log(
       JSON.stringify({
         limit,
+        ...(comparing
+          ? {
+              split,
+              peerDuringHold,
+              peerMs: peerReceived - peerSent,
+              peakRecords: reader.statistics().peakRecords,
+            }
+          : {}),
         handled,
         peer,
         pauses,
