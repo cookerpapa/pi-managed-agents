@@ -38,7 +38,7 @@ export async function openSegmentNative(
   job,
   topic,
   publish,
-  { bashIntentLog = false } = {},
+  { bashIntentLog = false, onRestoreCommit } = {},
 ) {
   const s = historyScope(job.scope, job.flow_id);
   const capture =
@@ -67,7 +67,16 @@ export async function openSegmentNative(
     const restored = {
       prepareCommit(writes, seq) {
         const first = entries.length ? [...entries.splice(0), ...writes] : writes;
-        return mem.prepareCommit(first, seq);
+        const batch = mem.prepareCommit(first, seq);
+        if (!job.recovering || !onRestoreCommit) return batch;
+        return {
+          ...batch,
+          apply() {
+            const applied = batch.apply();
+            onRestoreCommit(batch);
+            return applied;
+          },
+        };
       },
       mintId: () => mem.mintId(),
       get nextId() {
@@ -117,7 +126,10 @@ export async function openSegmentNative(
         storage: mem,
         resumed: true,
         catalogSelection: boundary.selection,
-        family,
+        sealedSequence: Number(boundary.native_cutoff),
+        originalToolIntents: family.intents.flatMap((item) =>
+          item.original ? [item.original] : [],
+        ),
         load,
         originalControlIntent: (lane, task) =>
           readDelegationIntent(store.pool, s, topic, lane, task),

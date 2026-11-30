@@ -523,7 +523,7 @@ export class SegmentLeaseProjection {
   }
   async projectBoundary(
     { fact, topic, partition, offset },
-    settleNative,
+    projectHistory,
     observedThrough = 0,
     nativeCutoff = 0,
   ) {
@@ -544,7 +544,8 @@ export class SegmentLeaseProjection {
         rows: [r],
       } =
         await sql`with target as materialized (select * from sessions where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid for no key update)
-        select r.state,r.stop_on_resume,r.stop_request,r.output_seal_id,r.session_id as flow_id,l.writer_failed_at
+        select r.state,r.stop_on_resume,r.stop_request,r.output_seal_id,r.session_id as flow_id,l.writer_failed_at,
+          r.projection_tools='{}'::jsonb as tools_settled
         from turns r join target s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
         where r.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
           and r.fencing_token=${s.fencingToken} and l.fencing_token=r.fencing_token and l.released_at is null and r.state in ('running','cancel_requested')
@@ -554,18 +555,50 @@ export class SegmentLeaseProjection {
       if (!r || (recover && (r.output_seal_id !== fact.factId || !r.writer_failed_at)))
         return false;
       const through = Math.max(fact.baseSequence ?? 0, observedThrough) + (recover ? 0 : 1);
-      let outcome = "worker_lost";
-      if (recover) {
-        await settleNative(tx, r);
-        if (nativeCutoff > 0) {
-          const { rows } =
-            await sql`select from turns where id=${s.runId}::uuid and native_work_handoff->>'sealId'=${fact.factId}
+      const stopped = r.state === "cancel_requested" || r.stop_on_resume || r.stop_request !== null;
+      const terminal = recover
+        ? undefined
+        : stopped && fact.terminal.type !== "turn.cancelled"
+          ? { type: "turn.cancelled", payload: { reason: "user_request", forced: false } }
+          : fact.terminal;
+      const outcome = recover
+        ? "worker_lost"
+        : {
+            "turn.completed": "completed",
+            "turn.failed": "failed",
+            "turn.cancelled": "cancelled",
+          }[terminal.type];
+      if (!outcome) throw Error("Invalid terminal outcome");
+      if (!recover && !r.tools_settled) throw Error("Terminal still has an outstanding tool");
+      const head = await projectHistory(tx, r, terminal, outcome, through);
+      if (recover && nativeCutoff > 0) {
+        const { rows } =
+          await sql`select from turns where id=${s.runId}::uuid and native_work_handoff->>'sealId'=${fact.factId}
             and native_work_handoff->>'offset'=${String(offset)} and native_work_handoff->>'topic'=${topic}
             and native_work_handoff#>>'{scope,writerId}'=${s.writerId}`.execute(tx);
-          if (!rows.length) throw Error("No native checkpoint for this writer seal");
-        }
+        if (!rows.length) throw Error("No native checkpoint for this writer seal");
+      } else if (
+        !recover &&
+        fact.nativeSequence > 0 &&
+        (head?.version !== fact.factId || head.seq !== fact.nativeSequence)
+      ) {
+        throw Error("Terminal native state is not projected");
       }
-
+      const seal = {
+        sealId: fact.factId,
+        sessionId: s.sessionId,
+        fencingToken: s.fencingToken,
+        outcome,
+        nativeSequence: recover ? nativeCutoff : fact.nativeSequence,
+        ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
+        occurredAt: fact.occurredAt,
+      };
+      await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,
+        source_topic,source_partition,source_offset,display_through)
+        values(${s.tenantId}::uuid,${r.flow_id}::uuid,${s.runId}::uuid,'pma.writer-seal',
+          ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint,${through}::bigint)`.execute(
+        tx,
+      );
       await sql`update session_leases set writer_seal_offset=${String(offset)}::bigint,writer_sealed_at=clock_timestamp(),
         tool_bindings_closed_at=coalesce(tool_bindings_closed_at,clock_timestamp()),released_at=clock_timestamp()
         where lease_id=${s.writerId}::uuid`.execute(tx);
@@ -583,46 +616,13 @@ export class SegmentLeaseProjection {
           tx,
         );
       } else {
-        const stopped =
-          r.state === "cancel_requested" || r.stop_on_resume || r.stop_request !== null;
-        const terminal =
-          stopped && fact.terminal.type !== "turn.cancelled"
-            ? { type: "turn.cancelled", payload: { reason: "user_request", forced: false } }
-            : fact.terminal;
-        const state = {
-          "turn.completed": "completed",
-          "turn.failed": "failed",
-          "turn.cancelled": "cancelled",
-        }[terminal.type];
-        if (!state) throw Error("Invalid terminal outcome");
-        outcome = state;
-        await sql`update turns set state=${state},settled_at=clock_timestamp(),output_seal_id=${fact.factId}::uuid,
-          output_sealed_at=clock_timestamp(),output_seal_offset=${String(offset)}::bigint,recovery_requested_at=null,seal_offer_after=null where id=${s.runId}::uuid`.execute(
+        await sql`update turns set state=${outcome},settled_at=clock_timestamp(),output_seal_id=${fact.factId}::uuid,
+          output_sealed_at=clock_timestamp(),output_seal_offset=${String(offset)}::bigint,recovery_requested_at=null,seal_offer_after=null,
+          history_head=${head ? JSON.stringify(head) : null}::jsonb,projection_first=null,projection_partition=null,projection_pin=null,
+          projection_state=null,native_work_handoff=null,cancel_positions='{}'::jsonb where id=${s.runId}::uuid`.execute(
           tx,
         );
-        await settleNative(tx, r, terminal, state, through);
-        if (fact.nativeSequence > 0) {
-          const { rows } =
-            await sql`select from turns where id=${s.runId}::uuid and history_head->>'version'=${fact.factId}
-            and (history_head->>'seq')::bigint=${fact.nativeSequence}`.execute(tx);
-          if (!rows.length) throw Error("Terminal native state is not projected");
-        }
       }
-      const seal = {
-        sealId: fact.factId,
-        sessionId: s.sessionId,
-        fencingToken: s.fencingToken,
-        outcome,
-        nativeSequence: recover ? nativeCutoff : fact.nativeSequence,
-        ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
-        occurredAt: fact.occurredAt,
-      };
-      await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,
-        source_topic,source_partition,source_offset,display_through)
-        values(${s.tenantId}::uuid,${r.flow_id}::uuid,${s.runId}::uuid,'pma.writer-seal',
-          ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint,${through}::bigint)`.execute(
-        tx,
-      );
       return true;
     });
   }

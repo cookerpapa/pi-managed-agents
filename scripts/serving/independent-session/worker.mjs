@@ -153,6 +153,13 @@ export async function startIndependentWorker() {
       });
     };
     const modelTasks = new Map();
+    function trackModelTasks(commit) {
+      for (const w of commit.writes)
+        if (w.type === "task" && ["pi.generation", "pi.compaction"].includes(w.value.kind)) {
+          if (w.value.state.status === "terminal") modelTasks.delete(w.value.id);
+          else modelTasks.set(w.value.id, commit.seq);
+        }
+    }
     let runtime,
       tools,
       scoped,
@@ -168,43 +175,42 @@ export async function startIndependentWorker() {
         binding = turnBinding(job, registry.models);
       presentation.sequences.set(scope.sessionId, Number(job.display_base));
       presentation.bind(1, scope);
-      const opened = await openSegmentNative(store, job, config.topic, async (commit) => {
-        const display = presentation.prepare(commit);
-        const effects = runtime?.preparePublication(commit);
-        const selection = tools?.selectionChange();
-        await emit({
-          kind: "durable_commit",
-          factId: randomUUID(),
-          occurredAt: new Date().toISOString(),
-          commit,
-          origins: [],
-          ...(selection ? { catalogSelection: selection.selection } : {}),
-          tools: await segmentControlReferences(commit, effects, scope, {
-            mailbox,
-            replyTopic: mailbox.topic,
-          }),
-          cancellations: [],
-          display: display.display,
-        });
-        selection?.confirmed();
-        effects?.confirmed();
-        display.confirmed();
-        sequence = commit.seq;
-        for (const w of commit.writes)
-          if (w.type === "task" && ["pi.generation", "pi.compaction"].includes(w.value.kind)) {
-            if (w.value.state.status === "terminal") modelTasks.delete(w.value.id);
-            else modelTasks.set(w.value.id, commit.seq);
-          }
-      });
-      if (opened.family) {
-        sequence = opened.family.handoff.state.seq;
-        for (const rec of opened.family.handoff.state.records) {
-          const w = rec.write;
-          if (w.type === "task") modelTasks.set(w.value.id, rec.seq);
-          if (w.type === "document.create" && w.record.kind === "pi.live")
-            presentation.live[w.record.id] = { conversation: 1, value: w.content.value };
-        }
-      }
+      const opened = await openSegmentNative(
+        store,
+        job,
+        config.topic,
+        async (commit) => {
+          const display = presentation.prepare(commit);
+          const effects = runtime?.preparePublication(commit);
+          const selection = tools?.selectionChange();
+          await emit({
+            kind: "durable_commit",
+            factId: randomUUID(),
+            occurredAt: new Date().toISOString(),
+            commit,
+            origins: [],
+            ...(selection ? { catalogSelection: selection.selection } : {}),
+            tools: await segmentControlReferences(commit, effects, scope, {
+              mailbox,
+              replyTopic: mailbox.topic,
+            }),
+            cancellations: [],
+            display: display.display,
+          });
+          selection?.confirmed();
+          effects?.confirmed();
+          display.confirmed();
+          sequence = commit.seq;
+          trackModelTasks(commit);
+        },
+        {
+          onRestoreCommit(commit) {
+            trackModelTasks(commit);
+            presentation.restore({ commit });
+          },
+        },
+      );
+      if (opened.resumed) sequence = opened.sealedSequence;
       scoped = await directories.open(job);
       tools = await segmentWorkerTools({
         scoped,

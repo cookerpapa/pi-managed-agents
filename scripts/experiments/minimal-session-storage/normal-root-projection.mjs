@@ -101,6 +101,51 @@ export function normalRootProjection(
   const router = new WorkspaceOperationRouter({ pool, view, env, select, resolve });
   const deliveries = new WeakMap(),
     childDisplays = new Map();
+  async function terminalHistory(tx, f) {
+    assert(
+      f.kind === "work_finished" &&
+        (["turn.completed", "turn.cancelled"].includes(f.terminal.type) ||
+          (f.terminal.type === "turn.failed" &&
+            (independentSessions || f.terminal.payload.code === "workspace_directory_missing"))),
+    );
+    const s = view.sessions.get(f.scope.runId);
+    assert(s && s.seq === f.nativeSequence && s.writer === f.scope.writerId);
+    if (f.terminal.type === "turn.completed" && s.lastAnswerCommit === undefined) {
+      // A can finish the chat while a manual summary is still running. B may
+      // then produce only the summary Entry before closing this same Turn.
+      assert(
+        independentSessions && s.settledAnswers?.length,
+        "Completion lacks a native answer receipt",
+      );
+      const answer = await sql`select from messages where tenant_id=${f.scope.tenantId}::uuid
+          and pi_session_id=${f.scope.piSessionId}::uuid and run_id=${f.scope.runId}::uuid and conversation_id=1
+          and role='assistant' and entry_id=any(${s.settledAnswers}::bigint[]) and commit_seq<=${s.seq} limit 1`.execute(
+        tx,
+      );
+      assert(answer.rows.length, "Completion lacks the preceding writer's committed answer");
+    }
+    const h = {
+      version: f.factId,
+      ...worldRoutes(s),
+      ...(s.agentRoutes ? { agentRoutes: s.agentRoutes } : {}),
+      seq: s.seq,
+      nextId: s.nextId,
+      floor: s.floor,
+      count: s.count,
+      bytes: s.bytes,
+    };
+    if (s.floorChanged) {
+      const {
+        rows: [row],
+      } =
+        await sql`select count(*)::int count,coalesce(sum(octet_length(content)),0)::bigint bytes from messages where tenant_id=${f.scope.tenantId}::uuid and pi_session_id=${f.scope.piSessionId} and conversation_id=1 and entry_id>=${s.floor} and entry_id<${s.nextId} and commit_seq<=${s.seq}`.execute(
+          tx,
+        );
+      h.count = row.count;
+      h.bytes = Number(row.bytes);
+    }
+    return h;
+  }
   const nativeStore = {
     controlProjected(pos) {
       const next = pos.offset + 1n;
@@ -225,58 +270,13 @@ export function normalRootProjection(
         }
       },
     },
+    terminalHistory,
     async settle(tx, f, pos, publicState) {
-      assert(
-        f.kind === "work_finished" &&
-          (["turn.completed", "turn.cancelled"].includes(f.terminal.type) ||
-            (f.terminal.type === "turn.failed" &&
-              (independentSessions || f.terminal.payload.code === "workspace_directory_missing"))),
-      );
-      const state =
-        f.terminal.type === "turn.completed"
-          ? "completed"
-          : f.terminal.type === "turn.failed"
-            ? "failed"
-            : "cancelled";
-      const s = view.sessions.get(f.scope.runId);
-      assert(s && s.seq === f.nativeSequence && s.writer === f.scope.writerId);
-      if (state === "completed" && s.lastAnswerCommit === undefined) {
-        // A can finish the chat while a manual summary is still running. B may
-        // then produce only the summary Entry before closing this same Turn.
-        assert(
-          independentSessions && s.settledAnswers?.length,
-          "Completion lacks a native answer receipt",
-        );
-        const answer = await sql`select from messages where tenant_id=${f.scope.tenantId}::uuid
-          and pi_session_id=${f.scope.piSessionId}::uuid and run_id=${f.scope.runId}::uuid and conversation_id=1
-          and role='assistant' and entry_id=any(${s.settledAnswers}::bigint[]) and commit_seq<=${s.seq} limit 1`.execute(
-          tx,
-        );
-        assert(answer.rows.length, "Completion lacks the preceding writer's committed answer");
-      }
-      const h = {
-        version: f.factId,
-        ...worldRoutes(s),
-        ...(s.agentRoutes ? { agentRoutes: s.agentRoutes } : {}),
-        seq: s.seq,
-        nextId: s.nextId,
-        floor: s.floor,
-        count: s.count,
-        bytes: s.bytes,
-      };
-      if (s.floorChanged) {
-        const {
-          rows: [row],
-        } =
-          await sql`select count(*)::int count,coalesce(sum(octet_length(content)),0)::bigint bytes from messages where tenant_id=${f.scope.tenantId}::uuid and pi_session_id=${f.scope.piSessionId} and conversation_id=1 and entry_id>=${s.floor} and entry_id<${s.nextId} and commit_seq<=${s.seq}`.execute(
-            tx,
-          );
-        h.count = row.count;
-        h.bytes = Number(row.bytes);
-      }
+      const h = await terminalHistory(tx, f);
+      const state = publicState ?? f.terminal.type.slice("turn.".length);
       const checked =
         await sql`with bound as (update runs set history_head=${JSON.stringify(h)}::jsonb,projection_first=null,projection_partition=null,projection_pin=null,projection_state=null,native_work_handoff=null,cancel_positions='{}'::jsonb
-        where id=${f.scope.runId}::uuid and tenant_id=${f.scope.tenantId}::uuid and lease_id=${s.writer}::uuid and state=${publicState ?? state} and output_seal_offset=${String(pos.offset)}::bigint and projection_tools='{}'::jsonb ${bashLog ? sql`and not exists(select from pending_bash_intents where run_id=${f.scope.runId}::uuid)` : sql``} returning id),
+        where id=${f.scope.runId}::uuid and tenant_id=${f.scope.tenantId}::uuid and lease_id=${f.scope.writerId}::uuid and state=${state} and output_seal_offset=${String(pos.offset)}::bigint and projection_tools='{}'::jsonb ${bashLog ? sql`and not exists(select from pending_bash_intents where run_id=${f.scope.runId}::uuid)` : sql``} returning id),
         retired as (delete from workspace_route_spans where run_id in(select id from bound))select id from bound`.execute(
           tx,
         );

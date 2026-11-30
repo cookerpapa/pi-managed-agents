@@ -27,7 +27,7 @@ export async function segmentWorkerTools({
 }) {
   const scope = job.scope;
   const originals = new Map(
-    (opened.family?.intents ?? []).filter((r) => r.original).map((r) => [r.taskId, r.original]),
+    (opened.originalToolIntents ?? []).map((intent) => [intent.taskId, intent]),
   );
   const life = new AbortController();
   if (originals.size)

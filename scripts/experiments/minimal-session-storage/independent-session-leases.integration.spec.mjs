@@ -115,6 +115,17 @@ it.skipIf(!endpoint)(
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
       await installIndependentSessionLeases(pool);
+      await pool.query(`create function check_seal_precedes_control() returns trigger language plpgsql as $$
+        begin
+          if not exists (select from turns t join session_leases l on l.lease_id=t.lease_id and l.tenant_id=t.tenant_id
+            where t.id=new.run_id and t.tenant_id=new.tenant_id and t.lease_id=new.sealed_writer_id
+            and t.state in ('running','cancel_requested') and l.released_at is null) then
+            raise exception 'control was settled before execution history';
+          end if;
+          return new;
+        end $$;
+        create trigger check_first_seal before insert on messages for each row when (new.sealed_writer_id is not null)
+        execute function check_seal_precedes_control()`);
       const parent = randomUUID(),
         turn = randomUUID();
       await store.register(t, [parent]);
@@ -199,6 +210,41 @@ it.skipIf(!endpoint)(
         /checkpoint failed/,
       );
       assert.equal((await spare.ask({ op: "claim" })).scope, null);
+      // Fail *after* the effective seal INSERT, when control tries to make
+      // the Turn claimable. The same source record must remain retryable.
+      await pool.query(`create function reject_handoff() returns trigger language plpgsql as $$
+        begin
+          if not exists(select from messages where run_id=old.id and sealed_writer_id=old.lease_id) then
+            raise exception 'missing effective seal';
+          end if;
+          raise exception 'control settlement interrupted';
+        end $$;
+        create trigger fail_control before update of state on turns for each row
+        when (old.lease_id is not null and new.state='queued') execute function reject_handoff()`);
+      const position = { fact: seals[0], topic, partition: 0, offset };
+      await assert.rejects(
+        projection.projectBoundary(position, async () => {}),
+        /control settlement interrupted/,
+      );
+      assert.equal(
+        (
+          await pool.query("select from messages where run_id=$1 and sealed_writer_id=$2", [
+            turn,
+            p.writerId,
+          ])
+        ).rowCount,
+        0,
+      );
+      assert.equal(
+        (
+          await pool.query("select from session_leases where lease_id=$1 and released_at is null", [
+            p.writerId,
+          ])
+        ).rowCount,
+        1,
+      );
+      assert.equal((await spare.ask({ op: "claim" })).scope, null);
+      await pool.query("drop trigger fail_control on turns");
       assert.equal(await consume(seals[0]), true);
       assert.equal(await consume(seals[0]), false);
       const parent2 = (await spare.ask({ op: "claim" })).scope;
@@ -916,9 +962,6 @@ it.skipIf(!endpoint)(
         await runtime.leases.projectBoundary(
           { fact, topic: "slots", partition: 0, offset: offset++ },
           async (tx) => {
-            await sql`update runs set history_head=jsonb_build_object('version',${fact.factId}::text,'seq',1,'nextId',${entry + 1}::int) where id=${job.id}::uuid`.execute(
-              tx,
-            );
             const value = {
               id: entry,
               conversationId: 1,
@@ -929,6 +972,7 @@ it.skipIf(!endpoint)(
         values(${job.tenant_id}::uuid,${job.flow_id}::uuid,1,${entry},${job.id}::uuid,'assistant',1,0,${JSON.stringify(value)})`.execute(
               tx,
             );
+            return { version: fact.factId, seq: 1, nextId: entry + 1 };
           },
         ),
       );

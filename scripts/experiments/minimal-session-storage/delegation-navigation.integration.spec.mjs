@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { it } from "vitest";
-import { sql } from "kysely";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
 import {
   createPrivateTenant,
@@ -200,11 +199,7 @@ it.skipIf(!endpoint)(
         assert(
           await rt.leases.projectBoundary(
             { fact, topic: "nav", partition: 0, offset: BigInt(id) },
-            async (tx) => {
-              await sql`update turns set history_head=jsonb_build_object('version',${key}::text,'seq',${id}::int,'nextId',${id + 1}::int) where id=${job.id}::uuid`.execute(
-                tx,
-              );
-            },
+            async () => ({ version: key, seq: id, nextId: id + 1 }),
           ),
         );
         await job.release();

@@ -125,6 +125,7 @@ process.on("message", async (msg) => {
         selection?.confirmed();
         effects?.confirmed();
       });
+      if (opened.resumed) sequence = opened.sealedSequence;
       const models = createModels(),
         fake = fauxProvider({
           provider: job.model_snapshot.provider,

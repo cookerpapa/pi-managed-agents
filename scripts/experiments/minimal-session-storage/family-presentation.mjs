@@ -62,9 +62,9 @@ export class FamilyPresentation {
   views = new Map();
   live = {};
   sequences = new Map();
-  restore(f) {
-    this.live = foldLive(this.live, f.commit.writes);
-    for (const d of f.display)
+  restore({ commit, display = [] }) {
+    this.live = foldLive(this.live, commit.writes);
+    for (const d of display)
       this.sequences.set(
         d.scope.sessionId,
         Math.max(

@@ -141,6 +141,11 @@ export async function checkStreamHandoff({
       );
       const next = observedRequests.at(-1);
       assert.equal(next.incremental, false);
+      assert.equal(
+        next.sawInterrupted,
+        true,
+        "The next model request lost the text seen before Stop",
+      );
       console.log(
         JSON.stringify({
           event: "session.stop.during_handoff",

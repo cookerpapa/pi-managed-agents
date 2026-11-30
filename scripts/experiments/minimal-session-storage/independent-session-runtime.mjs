@@ -575,6 +575,7 @@ export class IndependentSessionRuntime {
       const changed = await this.leases.projectBoundary(
         record,
         async (tx, r, terminal, state, through) => {
+          let head;
           if (fact.kind === "execution_seal") {
             let state = owner.witness?.snapshot();
             if (!state && Number(owner.predecessor_cutoff) > 0) {
@@ -595,7 +596,16 @@ export class IndependentSessionRuntime {
               current,
               fact.nativeSequence,
             );
-            await this.projection.nativeStore.settle(tx, { ...fact, scope: local }, record, state);
+            head = await this.projection.nativeStore.terminalHistory(tx, { ...fact, scope: local });
+            if (this.bashLog) {
+              const pending =
+                await sql`select from pending_bash_intents where run_id=${s.runId}::uuid limit 1`.execute(
+                  tx,
+                );
+              if (pending.rows.length)
+                throw Error("Terminal still has an outstanding Bash operation");
+            }
+            await sql`delete from workspace_route_spans where run_id=${s.runId}::uuid`.execute(tx);
           }
           if (
             fragments.length &&
@@ -621,6 +631,7 @@ export class IndependentSessionRuntime {
               through,
             );
           if (!current()) throw Error("Session partition revoked");
+          return head;
         },
         owner.displayThrough,
         owner.witness?.seq ?? Number(owner.predecessor_cutoff),

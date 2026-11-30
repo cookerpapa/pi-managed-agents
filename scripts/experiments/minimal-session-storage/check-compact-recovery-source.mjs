@@ -120,27 +120,33 @@ try {
     presenter.bind(1, claim.scope);
     presenter.sequences.set(session, Number(claim.display_base));
     let last = 0;
-    const opened = await openSegmentNative(rt.store, claim, topic, async (commit) => {
-      const batch = presenter.prepare(commit);
-      await send({
-        kind: "durable_commit",
-        scope: claim.scope,
-        commit,
-        origins: [],
-        tools: [],
-        cancellations: [],
-        display: batch.display,
-        factId: randomUUID(),
-        occurredAt: new Date().toISOString(),
-      });
-      batch.confirmed();
-      last = commit.seq;
-    });
-    if (opened.family)
-      for (const { write: w } of opened.family.handoff.state.records) {
-        if (w.type === "document.create" && w.record.kind === "pi.live")
-          presenter.live[w.record.id] = { conversation: 1, value: w.content.value };
-      }
+    const opened = await openSegmentNative(
+      rt.store,
+      claim,
+      topic,
+      async (commit) => {
+        const batch = presenter.prepare(commit);
+        await send({
+          kind: "durable_commit",
+          scope: claim.scope,
+          commit,
+          origins: [],
+          tools: [],
+          cancellations: [],
+          display: batch.display,
+          factId: randomUUID(),
+          occurredAt: new Date().toISOString(),
+        });
+        batch.confirmed();
+        last = commit.seq;
+      },
+      {
+        onRestoreCommit(commit) {
+          presenter.restore({ commit });
+        },
+      },
+    );
+    if (opened.resumed) last = opened.sealedSequence;
     return { opened, presenter, sequence: () => last };
   }
   const { opened } = await startStorage(job);
