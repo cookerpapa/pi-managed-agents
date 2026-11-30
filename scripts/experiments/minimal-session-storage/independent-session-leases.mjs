@@ -22,7 +22,7 @@ export function createUnsettledTurnIndex(db, concurrently = false) {
        or (output_seal_id is not null and output_sealed_at is null)`);
 }
 
-export async function installIndependentSessionLeases(db) {
+export async function installIndependentSessionLeases(db, topic) {
   for (const file of [
     "subagent-deliveries.sql",
     "independent-session-leases.sql",
@@ -38,11 +38,17 @@ export async function installIndependentSessionLeases(db) {
   await createUnsettledTurnIndex(db);
   await installTurnQueue(db);
   await installMailboxClaims(db);
-  await installRetainedProjection(db);
+  await installRetainedProjection(db, topic);
 }
 
-export async function installRetainedProjection(db) {
-  await db.query(await readFile(new URL("retained-projection.sql", import.meta.url), "utf8"));
+export async function installRetainedProjection(db, topic) {
+  const ddl = await readFile(new URL("retained-projection.sql", import.meta.url), "utf8");
+  // Closed history can span two transport generations after a matched cutover.
+  // Only deletions from the current source advance its recovery evidence.
+  const arg = topic
+    ? (await db.query("select quote_literal($1::text) as topic", [topic])).rows[0].topic
+    : "";
+  await db.query(ddl.replace("/* installation topic */", arg));
   await installPhysicalTurnProjection(db);
   await db.query(
     `do $$ begin execute format('drop table if exists %I.accepted_fact_projection_offsets',current_schema()); end $$`,
@@ -64,9 +70,12 @@ export async function installWriterHistory(db) {
 // Physical Flows can change on a prune. Fence the original logical Session,
 // including across its prior Flows, using only effective boundaries.
 export async function installSessionFenceIndex(db) {
-  await db.query(`create index if not exists logical_session_fence on messages
+  await db.query(`create unique index if not exists logical_session_output on messages
+    (source_topic,source_partition,tenant_id,source_session_id,source_generation desc)
+    where source_writer_id is not null;
+    create index if not exists logical_session_seal on messages
     (source_topic,source_partition,tenant_id,((content::jsonb)->>'sessionId'),source_offset desc)
-    where opening_writer_id is not null or sealed_writer_id is not null`);
+    where sealed_writer_id is not null`);
 }
 
 export async function installCatalogHistory(db) {

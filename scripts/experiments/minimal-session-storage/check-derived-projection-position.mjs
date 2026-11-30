@@ -205,10 +205,10 @@ export async function checkCursorGc({
       const bounds = { partition, low: BigInt(retained.low), high: BigInt(retained.high) };
       const starts = await runtime.replayOffsets([bounds]);
       start = starts.get(partition);
-      assert.equal(start, BigInt(high));
-      assert.equal(runtime.projection.view.next.get(partition), start);
+      assert.equal(start, bounds.low);
+      assert.equal(runtime.projection.view.next.get(partition), BigInt(high));
       const unexplained = await runtime.replayOffsets([
-        { partition, low: start + 1n, high: start + 2n },
+        { partition, low: BigInt(high) + 1n, high: BigInt(high) + 2n },
       ]);
       assert(unexplained.get(partition) instanceof Error);
     } finally {

@@ -1,5 +1,6 @@
 import type { PiCloudEvent } from "@pi-cloud/protocol";
 import { SessionEventHub } from "./session-event-hub.ts";
+import { SessionSourceTail, type SourcePosition } from "./session-source-tail.ts";
 import { CompactEventTail } from "./compact-event-tail.ts";
 
 export type LiveSessionTailSnapshot = Readonly<{
@@ -19,7 +20,9 @@ const key = (tenant: string, session: string) => `${tenant}\0${session}`;
 
 /** The single consumer feeds live delivery and a compact, disposable view. */
 export class SessionLiveView {
+  waitForCursor?: (tenant: string, session: string, cursor: string) => Promise<void>;
   owner?: (tenant: string, session: string) => Promise<string | undefined>;
+  readonly sourceTail = new SessionSourceTail();
   readonly eventHub = new SessionEventHub();
   readonly #tails = new Map<string, Tail>();
   readonly #empty = new Map<string, Tail>();
@@ -45,6 +48,7 @@ export class SessionLiveView {
     this.#sweep.unref();
   }
   revokeSessions(matches: (session: string) => boolean): void {
+    this.sourceTail.clear(matches);
     for (const id of this.#tails.keys()) {
       if (matches(id.slice(id.indexOf("\0") + 1))) {
         this.#dropEmpty(id);
@@ -54,6 +58,7 @@ export class SessionLiveView {
     this.eventHub.resyncMatching(matches);
   }
   reset(): void {
+    this.sourceTail.clear();
     this.#tails.clear();
     this.#empty.clear();
     this.#emptyBytes = 0;
@@ -112,7 +117,7 @@ export class SessionLiveView {
     )
       this.#dropEmpty(this.#empty.keys().next().value!);
   }
-  accept(tenant: string, event: PiCloudEvent, historyFlow?: string): void {
+  accept(tenant: string, event: PiCloudEvent, historyFlow?: string, at?: SourcePosition): void {
     const content = this.#tail(tenant, event.sessionId, historyFlow);
     if (!content.accept(event)) {
       this.#duplicates++;
@@ -122,7 +127,14 @@ export class SessionLiveView {
     this.#accepted++;
     this.#trackEmpty(tenant, event.sessionId);
     // Normal subscribers receive each original event immediately, not its span.
-    this.eventHub.publish(tenant, event, historyFlow);
+    const cursor = at
+      ? this.sourceTail.record(
+          tenant,
+          { event, throughSequence: event.seq, ...(historyFlow ? { historyFlow } : {}) },
+          at,
+        )
+      : undefined;
+    this.eventHub.publish(tenant, event, historyFlow, cursor);
     if (["turn.completed", "turn.failed", "turn.cancelled"].includes(event.type))
       this.cover(tenant, event.sessionId, event.seq, historyFlow);
   }

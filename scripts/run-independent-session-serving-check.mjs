@@ -1,3 +1,4 @@
+import WebSocket from "ws";
 import { independentSessionImages } from "./lib/independent-session-images.mjs";
 // Isolated database and RF3 brokers; the only external dependency is the
 // explicitly configured provider. No credentials, prompts or responses are reported.
@@ -191,7 +192,14 @@ try {
   }
   const priorImage = process.env.PI_CLOUD_CHECK_QUEUE_UPGRADE_FROM;
   if (priorImage) assert(/^[a-z0-9][a-z0-9_.-]{0,90}$/.test(priorImage));
-  const migration = role("migration", "migrate", {}, [], [], priorImage ?? tag);
+  const migration = role(
+    "migration",
+    "migrate",
+    priorImage ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" } : {},
+    [],
+    [],
+    priorImage ?? tag,
+  );
   const exit = docker(["wait", migration]).trim();
   assert.equal(exit, "0", "migration failed");
   const db = createDatabase({ connectionString: pgFix.url });
@@ -287,69 +295,84 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      assert([1, 2].includes(before));
-      await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
-        identity.tenantId,
-        logical,
-      ]);
-      await c.query(
-        "insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model) values($1,$2,$2,$2,'root','{}')",
-        [identity.tenantId, logical],
-      );
-      for (const [i, id] of [first, second].entries())
+      if (before === 15 || before === 16) {
+        const { verifyFirstOutputUpgrade } =
+          await import("./experiments/minimal-session-storage/first-output-upgrade.mjs");
+        await verifyFirstOutputUpgrade({
+          c,
+          role,
+          docker,
+          owner,
+          logical,
+          first,
+          tenant: identity.tenantId,
+          oldTopic: topic + "-prior",
+        });
+      } else {
+        assert([1, 2].includes(before));
+        await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+          identity.tenantId,
+          logical,
+        ]);
         await c.query(
-          "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'upgrade','queued')",
-          [id, identity.tenantId, logical, i + 1],
+          "insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model) values($1,$2,$2,$2,'root','{}')",
+          [identity.tenantId, logical],
         );
-      await c.query(
-        "insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,fingerprint,turn_id,request_key) values($1,$2,$3,$4,'user','follow_up','upgrade','fixture',$5,'stable')",
-        [identity.tenantId, logical, input, owner, first],
-      );
-      if (before === 2)
-        await c.query("update user_or_agent_messages set starts_turn=true where id=$1", [input]);
-      const denied = role("old-boot-guard", "migrate", {}, []);
-      assert.notEqual(docker(["wait", denied]).trim(), "0");
-      assert.equal((await c.query("select version from installation")).rows[0].version, before);
-      await c.query(
-        "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1",
-        [owner],
-      );
-      const upgrade = role("queue-upgrade", "migrate", {}, []);
-      assert.equal(docker(["wait", upgrade]).trim(), "0");
-      assert.equal(
-        (
+        for (const [i, id] of [first, second].entries())
           await c.query(
-            "select version,to_regclass('pma_segments.ready_agent_sessions') as retired from installation",
-          )
-        ).rows[0].retired,
-        null,
-      );
-      assert.equal((await c.query("select version from installation")).rows[0].version, 15);
-      assert.deepEqual(
-        (
-          await c.query(
-            "select versions from public.run_skill_catalogs where run_id=any($1::uuid[])",
-            [[first, second]],
-          )
-        ).rows,
-        [{ versions: [] }, { versions: [] }],
-      );
-      const { rows } = await c.query(
-        "select id,ready_at is not null as ready from turns where session_id=$1 order by mailbox_position",
-        [logical],
-      );
-      assert.deepEqual(rows, [
-        { id: first, ready: true },
-        { id: second, ready: false },
-      ]);
-      assert(
-        (await c.query("select starts_turn from user_or_agent_messages where id=$1", [input]))
-          .rows[0].starts_turn,
-      );
-      await c.query("delete from turns where session_id=$1", [logical]);
-      console.log(
-        "Matched queue upgrade rejected an active old boot, preserved both Turns and their input, and promoted only the head.",
-      );
+            "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'upgrade','queued')",
+            [id, identity.tenantId, logical, i + 1],
+          );
+        await c.query(
+          "insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,fingerprint,turn_id,request_key) values($1,$2,$3,$4,'user','follow_up','upgrade','fixture',$5,'stable')",
+          [identity.tenantId, logical, input, owner, first],
+        );
+        if (before === 2)
+          await c.query("update user_or_agent_messages set starts_turn=true where id=$1", [input]);
+        const denied = role("old-boot-guard", "migrate", {}, []);
+        assert.notEqual(docker(["wait", denied]).trim(), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, before);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1",
+          [owner],
+        );
+        const upgrade = role("queue-upgrade", "migrate", {}, []);
+        assert.equal(docker(["wait", upgrade]).trim(), "0");
+        assert.equal(
+          (
+            await c.query(
+              "select version,to_regclass('pma_segments.ready_agent_sessions') as retired from installation",
+            )
+          ).rows[0].retired,
+          null,
+        );
+        assert.equal((await c.query("select version from installation")).rows[0].version, 15);
+        assert.deepEqual(
+          (
+            await c.query(
+              "select versions from public.run_skill_catalogs where run_id=any($1::uuid[])",
+              [[first, second]],
+            )
+          ).rows,
+          [{ versions: [] }, { versions: [] }],
+        );
+        const { rows } = await c.query(
+          "select id,ready_at is not null as ready from turns where session_id=$1 order by mailbox_position",
+          [logical],
+        );
+        assert.deepEqual(rows, [
+          { id: first, ready: true },
+          { id: second, ready: false },
+        ]);
+        assert(
+          (await c.query("select starts_turn from user_or_agent_messages where id=$1", [input]))
+            .rows[0].starts_turn,
+        );
+        await c.query("delete from turns where session_id=$1", [logical]);
+        console.log(
+          "Matched queue upgrade rejected an active old boot, preserved both Turns and their input, and promoted only the head.",
+        );
+      }
     } finally {
       await c.query("reset search_path");
       c.release();
@@ -1013,30 +1036,43 @@ try {
     await until("new Projector caught up its assigned partitions", () => health(http), 45000);
     let redirected = 0;
     for (const [p, id] of windows) {
-      const route = "/internal/v1/session-events/" + identity.tenantId + "/" + id;
-      const fetchOwner = async (origin) => {
-        const res = await fetch(origin + route, {
-          headers,
-          redirect: "manual",
-          signal: AbortSignal.timeout(10000),
+      const fetchOwner = (origin) =>
+        new Promise((resolve, reject) => {
+          const ws = new WebSocket(origin.replace(/^http/, "ws") + "/internal/v1/session-link", {
+            headers,
+          });
+          const timer = setTimeout(() => {
+            ws.terminate();
+            reject(Error("Owner watch timed out"));
+          }, 10000);
+          ws.on("error", reject);
+          ws.on("open", () =>
+            ws.send(
+              JSON.stringify({ op: "watch", id: "owner", tenant: identity.tenantId, session: id }),
+            ),
+          );
+          ws.on("message", (raw) => {
+            const m = JSON.parse(raw);
+            clearTimeout(timer);
+            ws.close();
+            resolve(m);
+          });
         });
-        const target = res.headers.get("location");
-        await res.body?.cancel();
-        return { status: res.status, target };
-      };
       const [a, b] = await until(
-        "cooperative assignment advertised for partition " + p,
+        "cooperative stream assignment for partition " + p,
         async () => {
-          const a = await fetchOwner(runtimeUrl),
-            b = await fetchOwner(url(http));
-          return a.status !== 503 && b.status !== 503 && [a, b];
+          const both = await Promise.all([fetchOwner(runtimeUrl), fetchOwner(url(http))]);
+          return both.some((m) => m.op === "reset") ? false : both;
         },
         25000,
       );
-      assert.deepEqual([a.status, b.status].sort(), [200, 307]);
-      const peer = a.status === 307 ? url(http) : runtimeUrl;
-      assert.equal((a.status === 307 ? a : b).target, peer + route);
-      if (a.status === 307) redirected++;
+      assert.deepEqual([a.op, b.op].sort(), ["attached", "move"]);
+      const moved = a.op === "move" ? a : b;
+      assert.equal(
+        new URL(moved.owner).port,
+        new URL(a.op === "move" ? url(http) : runtimeUrl).port,
+      );
+      if (a.op === "move") redirected++;
       const stop = AbortSignal.timeout(10000),
         done = new AbortController();
       await api.streamSession({
@@ -1052,7 +1088,73 @@ try {
       assert(done.signal.aborted);
     }
     assert(redirected > 0 && redirected < partitions);
-    console.log(JSON.stringify({ event: "session.stream.owners", partitions, redirected }));
+    // Count established sockets belonging to the API container; test roles share the host network.
+    const socketCount = () =>
+      Number(
+        docker([
+          "exec",
+          apiRole,
+          "node",
+          "-e",
+          String.raw`
+      const fs=require('node:fs'), ports=new Set([${projectorPort},${http}]), owned=new Set();
+      for(const pid of fs.readdirSync('/proc').filter(s=>/^[0-9]+$/.test(s))){
+        try {for(const fd of fs.readdirSync('/proc/'+pid+'/fd')){
+          try {owned.add(fs.readlinkSync('/proc/'+pid+'/fd/'+fd));}catch{}
+        }}catch{}
+      }
+      let n=0;for(const file of ['tcp','tcp6']) for(const s of fs.readFileSync('/proc/net/'+file,'utf8').trim().split('\n').slice(1)){
+        const row=s.trim().split(/\s+/);if(row[3]==='01'&&ports.has(parseInt(row[2].split(':')[1],16))&&owned.has('socket:['+row[9]+']'))n++;
+      }console.log(n);`,
+        ]).trim(),
+      );
+    const active = [],
+      end = new AbortController();
+    const watch = async (id) => {
+      const ready = Promise.withResolvers();
+      const stream = api.streamSession({
+        sessionId: id,
+        signal: end.signal,
+        onStatus() {},
+        onEvent() {},
+        onSnapshot() {
+          ready.resolve();
+        },
+      });
+      active.push(stream);
+      await Promise.race([
+        ready.promise,
+        stream.then(() => {
+          throw Error("Viewer ended before snapshot");
+        }),
+        delay(10000, undefined, { ref: false }).then(() => {
+          throw Error("Viewer missed snapshot");
+        }),
+      ]);
+    };
+    try {
+      for (const id of windows.values()) await watch(id);
+      const withFour = socketCount();
+      for (const id of windows.values()) await watch(id);
+      const withEight = socketCount();
+      assert(
+        withFour >= 2 && withEight === withFour,
+        "New viewers must share the existing owner links",
+      );
+      console.log(
+        JSON.stringify({
+          event: "session.stream.owners",
+          partitions,
+          redirected,
+          viewers: 8,
+          withFour,
+          withEight,
+        }),
+      );
+    } finally {
+      end.abort();
+      await Promise.allSettled(active);
+    }
   } else if (load && process.argv.includes("--stream-replay")) {
     assert(!mixed && !profileClaims);
     await checkStreamReplay({
@@ -1439,6 +1541,16 @@ try {
         5000,
       );
       kafkaAckToSealedObservationMs = allSealedObservationMs - ack.lastTerminalAckMs;
+    }
+    if (mixed) {
+      const {
+        rows: [evidence],
+      } = await pool.query(
+        `select count(*)::int stamps,count(distinct run_id)::int turns from pma_segments.messages
+        where run_id=any($1::uuid[]) and source_writer_id is not null`,
+        [ids],
+      );
+      assert.deepEqual(evidence, { stamps: count, turns: count });
     }
     if (profileQueue || profileMessages) {
       const timingLogs = (name) =>

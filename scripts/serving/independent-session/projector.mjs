@@ -30,8 +30,7 @@ import { installation, openStore, integer, secret, required } from "./config.mjs
 export async function startIndependentProjector() {
   const config = await installation(),
     pool = await openStore(config);
-  const db = createDatabase({ connectionString: config.url }),
-    reads = createDatabase({ connectionString: config.read });
+  const db = createDatabase({ connectionString: config.url });
   const rt = new IndependentSessionRuntime({
     pool,
     topic: config.topic,
@@ -100,9 +99,29 @@ export async function startIndependentProjector() {
     groupId,
     readPartitionOwners: () => logTopic.partitionOwners(groupId),
   });
-  const live = new SessionLiveView((_tenant, session) =>
-    reader.waitForPartition(kafkaProducerLane(session, config.partitions)),
-  );
+  const waiting = new Map();
+  const live = new SessionLiveView((_tenant, session) => {
+    const partition = kafkaProducerLane(session, config.partitions);
+    let pending = waiting.get(partition);
+    if (!pending) {
+      pending = reader.waitForPartition(partition).finally(() => waiting.delete(partition));
+      waiting.set(partition, pending);
+    }
+    return pending;
+  });
+  live.waitForCursor = async (tenant, session, cursor) => {
+    const parts = cursor.split("/"),
+      partition = kafkaProducerLane(session, config.partitions);
+    if (
+      parts.length === 8 &&
+      parts[0] === tenant &&
+      parts[1] === session &&
+      parts[3] === config.topic &&
+      parts[4] === String(partition) &&
+      /^[0-9]{1,19}$/.test(parts[5])
+    )
+      await reader.waitForPartition(partition, 10000, BigInt(parts[5]));
+  };
   live.owner = async (_tenant, session) => {
     const partition = kafkaProducerLane(session, config.partitions);
     if (reader.ownsPartition(partition)) return;
@@ -111,7 +130,7 @@ export async function startIndependentProjector() {
     return target;
   };
   rt.browser = {
-    accept: (t, e, flow) => live.accept(t, e, flow),
+    accept: (t, e, flow, at) => live.accept(t, e, flow, at),
     cover: (t, s, n, flow) => live.cover(t, s, n, flow),
     reset: () => live.reset(),
     revokeSessions: (matches) => live.revokeSessions(matches),
@@ -175,11 +194,7 @@ export async function startIndependentProjector() {
     },
   };
   new SessionLiveService({
-    database: reads,
     stream: new SessionEventStream(live, live.eventHub),
-    rootMessageHistory: true,
-    flowRootHistory: true,
-    placedInputHistory: true,
     token,
   }).install(control.server);
   const writer = new KafkaWorkerProducer({
@@ -218,7 +233,7 @@ export async function startIndependentProjector() {
       await logTopic.close();
       live.close();
       await Promise.all([...clients.values()].map((c) => c.close?.()));
-      await Promise.all([db.destroy(), reads.destroy(), rt.store.db.destroy()]);
+      await Promise.all([db.destroy(), rt.store.db.destroy()]);
     }
   };
   try {

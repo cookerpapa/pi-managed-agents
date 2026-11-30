@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Replace the synthetic start and per-viewer internal SSE on the v17 serving paths under [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md). Verify draft-first, terminal-only handoff, shared subscriptions and independent resume cursors. [v17 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v17-集成状态).
+
 - [x] Recover ordinary Session writer admission from effective history boundaries, including an open control lease behind an already closed epoch. Verify cold replay and subsequent in-memory fencing with restricted PG permissions.
 - [ ] Deliver [ADR-0383](adr/0383-observe-ordered-session-seals.md) at the matched serving boundary: certify ordered seal ranges, coalesce hints and independently poll, settle by range in control PG, gate recovery/GC, and switch the SSE cursor and async projection policy. [Unified cutover](reports/independent-session-cutover-plan-20261128.zh.md).
 
@@ -47,7 +49,7 @@
 
 - [x] Compare duplicate final-answer projection in both commit orders and after sealing, with and without the stored partition cursor. [Handoff matrix](reports/independent-session-cutover-plan-20261128.zh.md#两任-projector-重放同一条回答).
 
-- [ ] Remove the independent PG partition cursor on the append-only serving candidate. Verify retained-source recovery across PG crashes, delayed SQL after reassignment and history collection. Then implement cold rebuild of in-memory drafts, seal-time interrupted text and snapshot-first subscription on that installation.
+- [ ] Qualify the shared draft changelog and recovery bounds on the cursor-free #52 installation under PG crashes, delayed SQL after reassignment and history collection. Preserve the already tested interrupted text and snapshot-first subscription.
 
 - [ ] Complete the remaining #52 storage and cutover gates, including sustained settlement latency after ordered terminal arbitration. [Serving race, regression fixes and upgrade measurements](reports/independent-session-claim-settlement-20261128.md).
 

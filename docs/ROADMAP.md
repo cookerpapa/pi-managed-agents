@@ -1,12 +1,14 @@
 # Implementation roadmap
 
+[ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) sets the #52 target for first-real-output fencing and multiplexed Session API subscriptions. [Implementation status and retirement order](reports/independent-session-cutover-plan-20261128.zh.md).
+
 Integrate [ADR-0383](adr/0383-observe-ordered-session-seals.md) on the same #52 Projector, control and Worker paths. Prove recovery and cold writer fencing before switching seal responsibilities and the matched release.
 
 #52 adopts native librdkafka partition queues in the independent Session Projector. Qualify the matched release image, cooperative handoff and terminal latency on the same serving path. [Cutover sequence](reports/independent-session-cutover-plan-20261128.zh.md).
 
 The integrated #52 candidate captures model receipts directly in PG and applies a bounded idle range for elastic tool activity. Personal statement optimization and administrator aggregates are deferred. [Source and lifecycle decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).
 
-The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. Validate all remaining cold-open inputs, beyond the verified manual compaction command and selected range, before retiring the native handoff payload and the stored partition cursor. Then implement draft changelog recovery and measure the matched serving roles. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
+The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. Validate all remaining cold-open inputs, beyond the verified manual compaction command and selected range, before retiring the native handoff payload. The independent per-batch projection cursor has already been retired. Then implement draft changelog recovery and measure the matched serving roles. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
 
 The [independent Session integration record](reports/independent-session-reconciliation-20261128.md) tracks the November storage decisions against the serving roles and fixed mixed trace.
 

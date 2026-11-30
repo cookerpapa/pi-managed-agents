@@ -1,3 +1,4 @@
+import { SessionMultiplexClient } from "./session-multiplex.ts";
 import { McpConnectionService } from "./mcp/connection-service.ts";
 import { McpCredentialVault } from "./mcp/credential-vault.ts";
 import { ResourceBackendService } from "./resource-backend-service.ts";
@@ -102,6 +103,13 @@ export async function openSessionApi(
       }
     }
     const runtimeUrl = process.env.PI_CLOUD_SESSION_RUNTIME_URL ?? "http://session-runtime:3000";
+    const streamHub = new SessionEventHub();
+    const ownerLink = new SessionMultiplexClient(
+      runtimeUrl,
+      config.supervisorManagementToken,
+      streamHub,
+    );
+    cleanup.push(() => ownerLink.close());
     const executionUrl =
       process.env.PI_CLOUD_SESSION_EXECUTION_URL ?? "http://session-runtime:4300";
     const publication = new HttpPublicationClient({
@@ -192,17 +200,7 @@ export async function openSessionApi(
         admissionDatabase,
         environmentImageRevision: config.environmentImageRevision,
       }),
-      eventRuntime: {
-        eventHub: new SessionEventHub(),
-        eventStore: {
-          snapshot: () => {
-            throw new Error("Session live reads require the execution owner");
-          },
-        },
-      },
-      sessionEventStreamOptions: {
-        remote: { baseUrl: runtimeUrl, token: config.supervisorManagementToken },
-      },
+      eventRuntime: { eventHub: streamHub, eventStore: ownerLink },
       platformRuntimeSettings,
       resourceBackends: new ResourceBackendService(database, {
         url: process.env.PI_CLOUD_RESOURCE_MANAGEMENT_URL ?? "http://control-plane:3000",

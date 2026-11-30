@@ -11,7 +11,9 @@ export function* sessionJsonFrames(
   value: unknown,
   kind: "snapshot" | "event",
   eventType?: string,
+  cursor?: string,
 ): Generator<string> {
+  const id = cursor ? `id: ${cursor}\n` : "";
   const chunks = stringifyChunked(value, { highWaterMark: SESSION_STREAM_PART_CHARACTERS });
   const first = chunks.next();
   if (kind === "event") {
@@ -20,7 +22,7 @@ export function* sessionJsonFrames(
       second.done &&
       Buffer.byteLength(first.value as string) < SESSION_STREAM_MAX_FRAME_BYTES - 256
     ) {
-      yield `event: ${eventType}\ndata: ${first.value}\n\n`;
+      yield `${id}event: ${eventType}\ndata: ${first.value}\n\n`;
       return;
     }
     yield `event: stream.begin\ndata: {"kind":"event"}\n\n`;
@@ -31,5 +33,5 @@ export function* sessionJsonFrames(
     if (!first.done) yield* parts(first.value);
   }
   for (const chunk of chunks) yield* parts(chunk);
-  yield `event: stream.end\ndata: {}\n\n`;
+  yield `${id}event: stream.end\ndata: {}\n\n`;
 }

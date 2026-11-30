@@ -9,7 +9,7 @@ import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { SegmentWorker } from "./independent-session-leases.mjs";
 import { SegmentMailReader } from "./segment-mail-reader.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
-import { encodeWorkspaceFact, writerStarted } from "./workspace-operations.mjs";
+import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 const { frames, requestId } = JSON.parse(await readFile("/run/pma/mixed-trace", "utf8"));
 const start = KafkaWorkerProducer.prototype.start,
   serve = SegmentWorker.prototype.serve;
@@ -44,7 +44,7 @@ SegmentWorker.prototype.serve = function (options) {
         });
         ackTimes?.push(Date.now() - ackBase);
       }
-      await emit(writerStarted(scope));
+
       for (const frame of frames) {
         const commit = {
           ...frame,

@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0384](0384-first-output-and-session-stream-multiplexing.md) fixes #52 first-output ownership and the public-to-internal streaming contract.
+
 [ADR-0383](0383-observe-ordered-session-seals.md) assigns #52 seal projection and control settlement to separate owners.
 
 [ADR-0382](0382-source-model-receipts-and-elastic-idle-window.md) moves gateway receipts to PostgreSQL, retires the chat usage report and defines approximate elastic idle retention.

@@ -1,4 +1,6 @@
 > Current transport changes are specified in [ADR-0306](adr/0306-runtime-decoupling-and-continuation.md):
+
+The independent Session candidate uses the [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) public SSE / multiplexed owner link. Browser resume positions include the Flow, Kafka source and within-record ordinal.
 > Session topic v19, original reply-topic recovery and pending-reference retention.
 > Maintenance probes are now execution-initiated HTTP/Guest/reply traffic, not Session publications.
 

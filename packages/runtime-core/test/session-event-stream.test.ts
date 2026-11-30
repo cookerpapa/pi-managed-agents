@@ -205,3 +205,35 @@ describe("Session snapshot and live stream", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+it("withholds a regressed snapshot for the same history and replaces a pruned history", async () => {
+  const hub = new SessionEventHub(),
+    release = vi.fn();
+  let flow = "old-flow";
+  const tails = {
+    snapshot: () => ({
+      historyFlow: flow,
+      canonicalThroughSequence: 0,
+      highWaterMark: 0,
+      events: [],
+    }),
+    capture: async () => ({ tail: tails.snapshot(), release }),
+  };
+  const stream = new SessionEventStream(tails, hub);
+  const options = {
+    tenantId: "tenant",
+    sessionId: "session",
+    after: "tenant/session/old-flow/topic/0/102/0/3",
+    loadCanonical: async () => ({
+      historyFlow: flow,
+      canonicalThroughSequence: 0,
+      conversation: { turns: [] } as unknown as ConversationDetailResource,
+    }),
+  };
+  await expect(stream.open(options)).rejects.toThrow("catching up");
+  expect(release).toHaveBeenCalledTimes(1);
+  flow = "pruned-flow";
+  const fresh = await stream.open(options);
+  fresh.close();
+  expect(release).toHaveBeenCalledTimes(2);
+});

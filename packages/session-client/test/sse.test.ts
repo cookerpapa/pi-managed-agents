@@ -511,3 +511,47 @@ describe("cursor-free SSE Session client", () => {
     expect(statuses.at(-1)).toMatchObject({ phase: "failed" });
   });
 });
+
+it("resumes from the last completely applied event and keeps visible text across a broken frame", async () => {
+  const stop = new AbortController(),
+    positions: (string | null)[] = [],
+    applied: number[] = [];
+  let snapshots = 0,
+    ready = 0;
+  const resumedText = event(3, "third");
+  await streamSessionEvents({
+    sessionId: SESSION_ID,
+    signal: stop.signal,
+    retryDelayMs: 1,
+    fetchImplementation: async (_url, init) => {
+      positions.push(new Headers(init?.headers).get("last-event-id"));
+      if (positions.length === 1)
+        return eventStream(
+          [
+            ...sessionJsonFrames(snapshot(), "snapshot", undefined, "view/1"),
+            ...sessionJsonFrames(event(2, "second"), "event", "assistant.text.delta", "view/2"),
+            'event: stream.begin\ndata: {"kind":"event"}\n\n',
+          ].join(""),
+        );
+      return eventStream(
+        [
+          frame("stream.resume", {}),
+          ...sessionJsonFrames(resumedText, "event", "assistant.text.delta", "view/3"),
+          frame("stream.ready", {}),
+        ].join(""),
+      );
+    },
+    onSnapshot() {
+      snapshots++;
+    },
+    onEvent(e) {
+      applied.push(e.seq);
+    },
+    onStatus(s) {
+      if (s.phase === "live" && ++ready === 2) stop.abort();
+    },
+  });
+  expect(snapshots).toBe(1);
+  expect(positions).toEqual([null, "view/2"]);
+  expect(applied).toEqual([2, 3]);
+});

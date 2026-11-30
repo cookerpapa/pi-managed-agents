@@ -23,7 +23,7 @@ import {
 import { batchHash } from "./moving-checkpoint.mjs";
 
 export async function projectRecord(
-  { fact: f, partition, offset, openingRow, partitionKey },
+  { fact: f, partition, offset, openingRow, partitionKey, firstSourceOffset, stampedAt },
   draft,
   environment,
 ) {
@@ -291,6 +291,14 @@ export async function projectRecord(
     }
   }
   if (stage?.independentSessions && messages.length) {
+    if (!s.sourceRecorded && (stampedAt == null || stampedAt === offset)) {
+      const m = messages[0];
+      s.sourceRecorded = true;
+      m.source_session_id = partitionKey ?? f.scope.sessionId;
+      m.source_generation = f.scope.fencingToken;
+      m.source_writer_id = writerId;
+      m.source_first_offset = String(firstSourceOffset ?? offset);
+    }
     const through = stableDisplayCoverage(f);
     if (through !== undefined) messages.at(-1).display_through = through;
   }

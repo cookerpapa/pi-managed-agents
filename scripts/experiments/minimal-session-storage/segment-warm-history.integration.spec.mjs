@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import pg from "pg";
-import { writerStarted } from "./workspace-operations.mjs";
 import { it } from "vitest";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -177,7 +176,7 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
           ),
         );
       };
-      await publish(writerStarted(job.scope));
+
       const priorBytes = observedBytes,
         started = performance.now();
       const opened = await openSegmentNative(

@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 function categories(frames) {
   let liveDocument;
   return [
-    "start",
     ...frames.map((frame, i) => {
       assert.equal(frame.seq, i + 1);
       for (const w of frame.writes)
@@ -67,7 +66,7 @@ export function reportMessageQueue(ids, frames, projectorLogs, workerLogs, parti
     for (const [i, row] of p.records.entries()) {
       const [seq, offset, queued, batch, end, admitted] = row;
       const kind = kinds[i];
-      assert.equal(seq, kind === "seal" ? -1 : i);
+      assert.equal(seq, kind === "seal" ? -1 : i + 1);
       if (i) assert(offset > p.records[i - 1][1]);
       assert(queued <= batch && batch <= end);
       const ack = w.base + w.acks[i] - p.base;

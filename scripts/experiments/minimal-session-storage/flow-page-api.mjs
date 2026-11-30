@@ -137,16 +137,25 @@ if (import.meta.main) {
       );
       const { SessionEventStream } = await import("@pi-cloud/runtime-core/session-event-stream");
       liveServer = fastify({ forceCloseConnections: true });
+      liveServer.register((await import("@fastify/websocket")).default);
       const token = randomUUID() + randomUUID();
       new SessionLiveService({
-        database: reads,
         stream: new SessionEventStream(live, live.eventHub),
-        ...(hasPlacedInputs ? { placedInputHistory: true } : {}),
-        rootMessageHistory: true,
-        flowRootHistory,
         token,
       }).install(liveServer);
-      remote = { baseUrl: await liveServer.listen({ port: 0, host: "127.0.0.1" }), token };
+      const { SessionEventHub } = await import("@pi-cloud/runtime-core/session-event-hub");
+      const { SessionMultiplexClient } = await import(
+        moduleUrl("packages/control-plane/src/session-multiplex.ts")
+      );
+      const hub = new SessionEventHub();
+      remote = {
+        eventHub: hub,
+        eventStore: new SessionMultiplexClient(
+          await liveServer.listen({ port: 0, host: "127.0.0.1" }),
+          token,
+          hub,
+        ),
+      };
     }
     const mutations = segmentedForks
       ? (
@@ -160,8 +169,7 @@ if (import.meta.main) {
       rootMessageHistory: true,
       flowRootHistory,
       ...(guard ? { olderHistoryReader: guard.read } : {}),
-      eventRuntime: emptyEventRuntime(),
-      ...(remote ? { sessionEventStreamOptions: { remote } } : {}),
+      eventRuntime: remote ?? emptyEventRuntime(),
       productionHttpGateway: new ProductionHttpGateway({
         authenticator: new PostgresTenantApiAuthenticator({ database }),
         readiness: () => true,
@@ -255,6 +263,7 @@ if (import.meta.main) {
       app?.getHttpServer().closeAllConnections();
       liveServer.server.closeAllConnections();
     }
+    remote?.eventStore.close();
     await app?.close();
     await liveServer?.close();
     live?.close();

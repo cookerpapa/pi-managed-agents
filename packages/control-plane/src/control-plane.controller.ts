@@ -15,7 +15,6 @@ import { RouteConfig } from "@nestjs/platform-fastify";
 import { parseUploadIdentity, parseReuseAttachmentRequest } from "@pi-cloud/protocol";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { Agent, fetch as internalFetch } from "undici";
 import {
   Body,
   Controller,
@@ -104,10 +103,6 @@ import { SourceControlService } from "./source-control-service.ts";
 
 @Controller("v1")
 export class ControlPlaneController {
-  readonly #projectorHttp = new Agent();
-  async onApplicationShutdown(): Promise<void> {
-    await this.#projectorHttp.destroy();
-  }
   constructor(
     @Inject(SessionScheduleService) private readonly schedules: SessionScheduleService,
     @Inject(ControlPlaneStoreFactory) private readonly controlPlaneStores: ControlPlaneStoreFactory,
@@ -1226,58 +1221,16 @@ export class ControlPlaneController {
     const sessionId = parseUuidPathParameter(sessionIdValue, "sessionId");
     const identity = this.tenantRequestContext.resolve(request);
     const store = this.controlPlaneStores.forIdentity(identity);
-    const remote = this.sessionEventStream.remoteTarget(identity.tenantId, sessionId);
-    if (remote) {
-      const abort = new AbortController();
-      const close = () => abort.abort();
-      reply.raw.once("close", close);
-      try {
-        let destination = remote.url;
-        let upstream: Awaited<ReturnType<typeof internalFetch>> | undefined;
-        for (let hop = 0; hop < 3; hop++) {
-          upstream = await internalFetch(destination, {
-            dispatcher: this.#projectorHttp,
-            headers: remote.headers,
-            signal: abort.signal,
-            redirect: "manual",
-          });
-          if (upstream.status !== 307) break;
-          const location = upstream.headers.get("location");
-          await upstream.body?.cancel();
-          if (!location) throw new Error("Session stream owner is unavailable");
-          const next = new URL(location);
-          if (
-            next.pathname !== remote.url.pathname ||
-            next.search ||
-            next.username ||
-            next.password ||
-            !["http:", "https:"].includes(next.protocol)
-          )
-            throw new Error("Invalid Session stream owner");
-          destination = next;
-        }
-        if (!upstream?.ok || !upstream.body) {
-          await upstream?.body?.cancel();
-          await reply.code(503).send();
-          return;
-        }
-        reply.hijack();
-        reply.raw.writeHead(200, {
-          "content-type": "text/event-stream; charset=utf-8",
-          "cache-control": "no-cache, no-transform",
-          "x-accel-buffering": "no",
-        });
-        reply.raw.flushHeaders();
-        await pipeline(Readable.fromWeb(upstream.body as never), reply.raw);
-      } finally {
-        reply.raw.off("close", close);
-        abort.abort();
-      }
+    const after = request.headers["last-event-id"];
+    if (after !== undefined && (typeof after !== "string" || after.length > 512)) {
+      await reply.code(400).send();
       return;
     }
     const stream = await abortableHistoryRead(request, (signal) =>
       withDatabaseReadSignal(signal, () =>
         this.sessionEventStream.open({
+          signal,
+          ...(after ? { after } : {}),
           tenantId: identity.tenantId,
           sessionId,
           loadCanonical: () => store.getConversationView(sessionId),

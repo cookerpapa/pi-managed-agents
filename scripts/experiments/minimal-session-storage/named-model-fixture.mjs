@@ -1,19 +1,22 @@
-import { up as installSource } from "../../../packages/database/src/migrations/234_gateway_receipts.ts";
 // Real Worker receipt preparation and accounting tables with a deterministic provider receipt.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createDatabase } from "@pi-cloud/database";
+import { sql } from "kysely";
+import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { ModelReceiptFixture } from "../../../packages/accounting/test/fixtures/model-receipts.ts";
 import { createExecutionReference, MODEL_METERING_HEADER } from "@pi-cloud/protocol";
 import { attributedModelFetch } from "../../../packages/sandbox-supervisor/src/durable/model-accounting.ts";
-import { up as installReceipts } from "../../../packages/database/src/migrations/210_model_metering.ts";
-import { up as installEligibility } from "../../../packages/database/src/migrations/226_model_charge_evidence.ts";
 import { createControlPlaneApplication } from "../../../packages/control-plane/src/application.ts";
 import { emptyEventRuntime } from "../../../packages/control-plane/test/fixtures/event-runtime.ts";
 
 export function namedModelFixture(url, scope) {
   const database = createDatabase({ connectionString: url, maxConnections: 2 });
-  const metering = new ModelReceiptFixture(database);
+  // The gateway SQL function writes to the public receipt store. Session
+  // histories remain in the fixture schema, as in the matched installation.
+  const origin = new URL(url);
+  origin.searchParams.delete("options");
+  const receipts = createDatabase({ connectionString: origin.href, maxConnections: 2 });
+  const metering = new ModelReceiptFixture(receipts);
   const measured = new Map();
   async function provider(_url, init) {
     const c = JSON.parse(
@@ -51,9 +54,7 @@ export function namedModelFixture(url, scope) {
   }
   return {
     async install() {
-      await installReceipts(database);
-      await installEligibility(database);
-      await installSource(database);
+      await runMigrations(receipts, "up");
     },
     bind(conversationId, sessionId) {
       const command = {
@@ -104,10 +105,11 @@ export function namedModelFixture(url, scope) {
           assert(resource.context.estimatedTokens > 0);
           assert(measured.get(id) > 0);
         }
-        const result = await database
+        const result = await receipts
           .selectFrom("model_billing_events")
           .select(["customer_eligibility"])
           .where("kind", "=", "usage")
+          .where(sql`payload#>>'{context,tenantId}'`, "=", scope.tenantId)
           .execute();
         assert.equal(
           result.length * 10,
@@ -118,6 +120,6 @@ export function namedModelFixture(url, scope) {
         await app.close();
       }
     },
-    close: () => database.destroy(),
+    close: () => Promise.all([database.destroy(), receipts.destroy()]),
   };
 }

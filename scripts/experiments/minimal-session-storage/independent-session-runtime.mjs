@@ -90,15 +90,12 @@ export class IndependentSessionRuntime {
     });
     const { rows } = await this.store.pool.query(
       `select p as partition,retained_projection_next($1,p) as next_offset,
-         (select min(latest.source_offset) from (
-           select distinct on (tenant_id, (content::jsonb)->>'sessionId')
-             opening_writer_id, source_offset from messages
-           where source_topic=$1 and source_partition=p
-             and (opening_writer_id is not null or sealed_writer_id is not null)
-           order by tenant_id,(content::jsonb)->>'sessionId',source_offset desc
-          ) latest where latest.opening_writer_id is not null) as opening
-       from unnest($2::int[]) p`,
-      [this.topic, bounds.map((b) => b.partition)],
+         (select min(m.source_first_offset) from messages m
+          where m.source_topic=$1 and m.source_partition=p and m.source_writer_id is not null
+            and m.source_first_offset < bounds.lo
+            and not exists(select from messages b where b.run_id=m.run_id and b.sealed_writer_id=m.source_writer_id)) as opening
+       from unnest($2::int[], $3::bigint[]) bounds(p,lo)`,
+      [this.topic, bounds.map((b) => b.partition), bounds.map((b) => String(b.low))],
     );
     assert(
       terms.every((term) => !term.signal.aborted),
@@ -109,14 +106,10 @@ export class IndependentSessionRuntime {
     for (const bound of bounds) {
       const row = heads.get(bound.partition);
       const next = row && BigInt(row.next_offset);
-      const first = row?.opening != null ? BigInt(row.opening) : next;
-      if (
-        !row ||
-        next > bound.high ||
-        next < bound.low ||
-        first < bound.low ||
-        (first >= next && row.opening !== null)
-      ) {
+      // A draft-only incarnation can precede another Session's latest PG row.
+      // Until a verified changelog is installed, rebuild volatile state from the retained source.
+      const first = bound.low;
+      if (!row || next > bound.high || next < bound.low || row.opening !== null) {
         starts.set(
           bound.partition,
           new Error("Required writer history is outside retained partition bounds"),
@@ -203,6 +196,8 @@ export class IndependentSessionRuntime {
         ...record,
         fact: mapped,
         partitionKey: s.sessionId,
+        firstSourceOffset: owner.firstOffset,
+        stampedAt: owner.stampedAt,
         rootPresentation: true,
         workspaceBatch: true,
         nativeDispatches: [],
@@ -354,72 +349,67 @@ export class IndependentSessionRuntime {
     if (this.#closedFences.size > 4096)
       this.#closedFences.delete(this.#closedFences.keys().next().value);
   }
-  async #admitted(fact, partition, current) {
-    const s = fact.scope;
+  async #admitted(s, partition, offset, current) {
     const key = s.tenantId + "/" + s.sessionId,
       old = this.#owners.get(key);
-    if (old && matches(s, old)) return old;
-    const canOpenOrCloseUnstartedGrant =
-      fact.kind === "writer_started" || (fact.kind === "execution_seal" && fact.recover);
-    if (old && (s.fencingToken <= old.epoch || !canOpenOrCloseUnstartedGrant)) return;
+    if (old) return matches(s, old) ? old : undefined;
     const closed = this.#closedFences.get(key);
-    if (closed && (s.fencingToken <= closed.epoch || !canOpenOrCloseUnstartedGrant)) {
+    if (closed && s.fencingToken <= closed.epoch) {
       this.#closedFence(key, closed.epoch, partition);
       return;
     }
-    // Read the latest effective boundary of the logical Session. Filtering by
-    // the candidate's Turn, writer UUID or Flow could resurrect an older epoch.
+    // The trusted publication carries the PG-issued epoch. Consult actual
+    // history across Flows, never a candidate-supplied writer/Turn as the fence.
     const {
       rows: [boundary],
-    } =
-      await sql`select m.run_id,m.pi_session_id as flow_id,m.opening_writer_id,m.source_offset as start_offset,
-        (m.content::jsonb->>'fencingToken')::bigint as epoch,
-        segment_fault_cutoff(m.tenant_id,m.run_id) as predecessor_cutoff,
-        coalesce((select max(b.display_through) from messages b where b.tenant_id=m.tenant_id
-          and b.run_id=m.run_id and b.sealed_writer_id is not null),0) as sealed_display
-       from messages m where m.source_topic=${this.topic} and m.source_partition=${partition} and m.tenant_id=${s.tenantId}::uuid
-         and m.content::jsonb->>'sessionId'=${s.sessionId} and (m.opening_writer_id is not null or m.sealed_writer_id is not null)
-       order by m.source_offset desc limit 1`.execute(this.store.db);
+    } = await sql`select * from (
+      (select run_id,pi_session_id as flow_id,source_generation as epoch,source_writer_id as writer,
+          source_first_offset as first_offset,source_offset,false as closed
+        from messages where tenant_id=${s.tenantId}::uuid and source_session_id=${s.sessionId}::uuid
+          and source_topic=${this.topic} and source_partition=${partition} and source_writer_id is not null
+        order by source_generation desc,source_offset desc limit 1)
+      union all
+      (select run_id,pi_session_id,(content::jsonb->>'fencingToken')::bigint,sealed_writer_id,null::bigint,source_offset,true
+        from messages where tenant_id=${s.tenantId}::uuid and content::jsonb->>'sessionId'=${s.sessionId}
+          and source_topic=${this.topic} and source_partition=${partition} and sealed_writer_id is not null
+        order by source_offset desc limit 1)
+      ) history order by epoch desc,closed desc,source_offset desc limit 1`.execute(this.store.db);
     if (!current()) return;
-    if (boundary && !boundary.opening_writer_id)
-      this.#closedFence(key, Number(boundary.epoch), partition);
-    if (boundary && s.fencingToken <= Number(boundary.epoch)) {
+    if (boundary) {
+      const epoch = Number(boundary.epoch);
+      if (boundary.closed) this.#closedFence(key, epoch, partition);
+      if (s.fencingToken < epoch || (boundary.closed && s.fencingToken === epoch)) return;
       if (
-        s.fencingToken !== Number(boundary.epoch) ||
-        !boundary.opening_writer_id ||
-        boundary.run_id !== s.runId ||
-        boundary.opening_writer_id !== s.writerId
+        !boundary.closed &&
+        (s.fencingToken !== epoch || s.runId !== boundary.run_id || s.writerId !== boundary.writer)
       )
         return;
-      return this.#remember(s, key, boundary);
     }
-    // Regular output never opens a generation. Until the initial grant
-    // contract changes, keep its existing authority check on opening and on
-    // the control-generated expiry of a grant that produced no start.
-    if (!canOpenOrCloseUnstartedGrant) return;
+    // Resolve the logical Session's immutable Turn-to-Flow association. A
+    // reclaimed/retired Flow cannot be reopened by an old retained publication.
+    const origin =
+      boundary && !boundary.closed
+        ? sql`select ${boundary.flow_id}::uuid as flow_id`
+        : sql`select t.session_id as flow_id from turns t join sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
+           where t.tenant_id=${s.tenantId}::uuid and t.id=${s.runId}::uuid and s.id=${s.sessionId}::uuid`;
     const {
-      rows: [r],
-    } = await sql`select s.flow_id,segment_fault_cutoff(r.tenant_id,r.id) as predecessor_cutoff,
-        coalesce((select max(b.display_through) from messages b where b.run_id=r.id and b.sealed_writer_id is not null),0) as sealed_display,
-        (select m.source_offset from messages m where m.run_id=r.id and m.opening_writer_id=r.lease_id) as start_offset from sessions s
-      join turns r on r.tenant_id=s.tenant_id and r.session_id=s.flow_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
-      where s.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
-      and r.fencing_token=${s.fencingToken} and l.fencing_token=r.fencing_token and l.released_at is null and r.state in ('running','cancel_requested')`.execute(
-      this.store.db,
-    );
-    if (!r || !current()) return;
-    return this.#remember(s, key, r);
-  }
-  #remember(s, key, r) {
+      rows: [meta],
+    } =
+      await sql`select origin.flow_id,segment_fault_cutoff(${s.tenantId}::uuid,${s.runId}::uuid) as predecessor_cutoff,
+       coalesce((select max(b.display_through) from messages b where b.run_id=${s.runId}::uuid and b.tenant_id=${s.tenantId}::uuid and b.sealed_writer_id is not null),0) as sealed_display
+       from (${origin}) origin`.execute(this.store.db);
+    if (!meta || !current()) return;
     const owner = {
-      ...r,
+      ...meta,
       tenant: s.tenantId,
       session: s.sessionId,
+      run: s.runId,
       writer: s.writerId,
       epoch: s.fencingToken,
-      displayThrough: Number(r.sealed_display),
+      stampedAt: boundary && !boundary.closed ? BigInt(boundary.source_offset) : undefined,
+      firstOffset: boundary && !boundary.closed ? BigInt(boundary.first_offset) : offset,
+      displayThrough: Number(meta.sealed_display),
       text: new WriterText(),
-      run: s.runId,
     };
     this.#closedFences.delete(key);
     this.#owners.set(key, owner);
@@ -470,7 +460,7 @@ export class IndependentSessionRuntime {
     )
       throw Error("Invalid independent Session record");
     const boundary = fact.kind === "execution_seal" || fact.kind === "work_finished";
-    const owner = await this.#admitted(fact, partition, current);
+    const owner = await this.#admitted(s, partition, offset, current);
     if (!current()) throw Error("Session partition revoked");
     if (!owner) {
       if (boundary) await this.#observeClosedWriter(record);
@@ -478,55 +468,24 @@ export class IndependentSessionRuntime {
       this.projection.nativeStore.controlProjected(record);
       return false;
     }
-    if (fact.kind === "writer_started") {
-      // An already recorded opening is its own replay evidence.
-      const start =
-        owner.start_offset ??
-        (await this.store.db.transaction().execute(async (tx) => {
-          const {
-            rows: [row],
-          } = await sql`with admitted as materialized (
-          select r.tenant_id,r.session_id,r.id,r.lease_id from turns r
-          where r.id=${s.runId}::uuid and r.tenant_id=${s.tenantId}::uuid and r.lease_id=${s.writerId}::uuid
-            and r.fencing_token=${s.fencingToken} and r.state in ('running','cancel_requested') for share
-        ), inserted as (
-          insert into messages(tenant_id,pi_session_id,run_id,opening_writer_id,role,content,source_topic,source_partition,source_offset)
-          select a.tenant_id,a.session_id,a.id,a.lease_id,'pma.writer-start',
-            jsonb_build_object('sessionId',${s.sessionId}::text,'fencingToken',${s.fencingToken}::bigint,
-              'occurredAt',${fact.occurredAt}::text,'takeover',exists(select from messages old where old.run_id=a.id
-              and old.sealed_writer_id is not null))::text,${topic},${partition},${String(offset)}::bigint from admitted a
-          on conflict(run_id,opening_writer_id) where opening_writer_id is not null do nothing
-          returning source_offset
-        ) select coalesce((select source_offset from inserted),(select m.source_offset from messages m
-          join admitted a on a.id=m.run_id and a.lease_id=m.opening_writer_id)) as source`.execute(
-            tx,
-          );
-          return row.source;
-        }));
+    if (offset < owner.firstOffset) return false;
+    const sourceRecord = record;
+    record = { ...record, firstSourceOffset: owner.firstOffset, stampedAt: owner.stampedAt };
+    if (!owner.restored && fact.kind !== "execution_seal" && Number(owner.predecessor_cutoff) > 0) {
+      const restored = await reopenRootProjection(
+        this.store.pool,
+        historyScope(s, owner.flow_id),
+        record,
+        Number(owner.predecessor_cutoff),
+        false,
+        false,
+        this.bashLog,
+        s.sessionId,
+        true,
+      );
       if (!current()) return false;
-      this.projection.nativeStore.controlProjected(record);
-      if (start === null || offset < BigInt(start)) return false;
-      // A replacement may have nothing left to publish except work_finished.
-      // Establish its projection view at the ordered start, before *either*
-      // another Pi commit or the finish. A duplicate start must not rewind it.
-      if (!owner.sawStart && Number(owner.predecessor_cutoff) > 0) {
-        const restored = await reopenRootProjection(
-          this.store.pool,
-          historyScope(s, owner.flow_id),
-          record,
-          Number(owner.predecessor_cutoff),
-          false,
-          false,
-          this.bashLog,
-          s.sessionId,
-          true,
-        );
-        if (!current()) return false;
-        this.projection.view.sessions.set(s.runId, restored);
-      }
-      owner.start_offset = start;
-      owner.sawStart = true;
-      return true;
+      this.projection.view.sessions.set(s.runId, restored);
+      owner.restored = true;
     }
     const local = historyScope(s, owner.flow_id);
     if (boundary) {
@@ -549,8 +508,6 @@ export class IndependentSessionRuntime {
         record,
         async (tx, r, terminal, state, through) => {
           if (fact.kind === "execution_seal") {
-            if (owner.start_offset !== null && !owner.sawStart)
-              throw Error("Writer start did not replay before its seal");
             let state = owner.witness?.snapshot();
             if (!state && Number(owner.predecessor_cutoff) > 0) {
               // The successor died before its first native commit. saveSealedFamily
@@ -560,6 +517,7 @@ export class IndependentSessionRuntime {
             if (state?.seq) {
               await saveSealedFamily(tx, local, record, fact.factId, state, {
                 bashIntentLog: !!this.bashLog,
+                firstSourceOffset: owner.firstOffset,
               });
             }
           } else {
@@ -606,7 +564,13 @@ export class IndependentSessionRuntime {
         this.projection.nativeStore.controlProjected(record);
         return false;
       }
-      if (terminalEvent) this.browser.accept(s.tenantId, terminalEvent, owner.flow_id);
+      if (terminalEvent)
+        this.browser.accept(s.tenantId, terminalEvent, owner.flow_id, {
+          topic,
+          partition,
+          offset: String(offset),
+          ordinal: 0,
+        });
       await this.hostTools?.consume(record, current);
       const key = s.tenantId + "/" + s.sessionId;
       this.#closedFence(key, s.fencingToken, partition);
@@ -626,12 +590,9 @@ export class IndependentSessionRuntime {
     const mapped = this.#mapFact(fact, owner);
     // Embedded tool and origin scopes stay on the original trusted Session.
     const covered = offset < (this.projection.view.next.get(partition) ?? 0n);
-    if (owner.start_offset === null) throw Error("Native output has no ordered writer start");
-    if (offset <= BigInt(owner.start_offset)) return false;
-    if (!owner.sawStart) throw Error("Writer start did not replay before native output");
     owner.witness ??= await this.#base(owner, local, record);
-    const prepared = this.#prepared.get(record);
-    this.#prepared.delete(record);
+    const prepared = this.#prepared.get(sourceRecord);
+    this.#prepared.delete(sourceRecord);
     const result =
       prepared ??
       (await this.projection.nativeStore.projection.project(
@@ -657,7 +618,13 @@ export class IndependentSessionRuntime {
     if (this.browser) {
       await this.browser.placements?.(s, owner.flow_id, fact.commit);
       if (!current()) return false;
-      for (const event of result.events) this.browser.accept(s.tenantId, event, owner.flow_id);
+      for (const [ordinal, event] of result.events.entries())
+        this.browser.accept(s.tenantId, event, owner.flow_id, {
+          topic,
+          partition,
+          offset: String(offset),
+          ordinal,
+        });
       for (const cover of result.covers)
         this.browser.cover(s.tenantId, s.sessionId, cover.through, owner.flow_id);
     }

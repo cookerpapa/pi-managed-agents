@@ -18,6 +18,7 @@ declare removed record;
 begin
   for removed in select tenant_id,pi_session_id,source_topic,source_partition,max(source_offset) as last_offset
     from removed_messages where source_offset is not null
+      and (tg_nargs=0 or source_topic=tg_argv[0])
     group by tenant_id,pi_session_id,source_topic,source_partition
   loop
     update session_history_edits set removed_topic=removed.source_topic,
@@ -32,7 +33,7 @@ begin
   return null;
 end $$;
 create or replace trigger retain_collected_projection_evidence after delete on messages
- referencing old table as removed_messages for each statement execute function remember_removed_source();
+ referencing old table as removed_messages for each statement execute function remember_removed_source(/* installation topic */);
 
 create or replace function retained_projection_next(t text,p integer) returns bigint
 language sql stable set search_path from current as $$

@@ -80,40 +80,7 @@ function checkSelection(value) {
       value.releaseId.length <= 256,
   );
 }
-export function writerStarted(scope) {
-  return {
-    kind: "writer_started",
-    scope,
-    factId: randomUUID(),
-    occurredAt: new Date().toISOString(),
-  };
-}
-function validateStart(fact) {
-  fields(fact, ["kind", "scope", "factId", "occurredAt"]);
-  const s = fact.scope;
-  fields(s, [
-    "tenantId",
-    "sessionId",
-    "piSessionId",
-    "turnId",
-    "runId",
-    "writerId",
-    "fencingToken",
-  ]);
-  assert(
-    [s.tenantId, s.sessionId, s.turnId, s.writerId, fact.factId].every(
-      (id) => typeof id === "string" && uuid.test(id),
-    ),
-  );
-  assert(s.sessionId === s.piSessionId && s.turnId === s.runId);
-  assert(Number.isSafeInteger(s.fencingToken) && s.fencingToken > 0);
-  assert(typeof fact.occurredAt === "string" && Number.isFinite(Date.parse(fact.occurredAt)));
-}
 export function encodeWorkspaceFact(fact) {
-  if (fact.kind === "writer_started") {
-    validateStart(fact);
-    return JSON.stringify(fact);
-  }
   const { workspaceOperations, catalogSelection, ...base } = fact;
   assert(
     (base.tools ?? []).every(logicalControlReference) &&
@@ -132,10 +99,6 @@ export function encodeWorkspaceFact(fact) {
 }
 export function decodeWorkspaceFact(bytes) {
   const value = JSON.parse(bytes.toString());
-  if (value.kind === "writer_started") {
-    validateStart(value);
-    return { fact: value, tools: [] };
-  }
   const { workspaceOperations = [], catalogSelection, ...wire } = value;
   assert(
     (wire.tools ?? []).every(logicalControlReference) &&

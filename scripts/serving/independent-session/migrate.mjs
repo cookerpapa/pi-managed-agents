@@ -64,13 +64,27 @@ export async function migrate(config) {
         !Number.isInteger(row?.version) ||
         row.version < 1 ||
         row.version > installationVersion ||
-        row.topic !== config.topic ||
+        (row.version === installationVersion && row.topic !== config.topic) ||
         row.partitions !== config.partitions
       )
         throw Error("Mismatched installation");
       // The advisory lock serializes installers. Both Worker revisions can use
       // the same data while PG builds this additive index outside a transaction.
       await c.query("set search_path=pma_segments,public");
+      if (row.version < 17) {
+        if (row.topic === config.topic)
+          throw Error(
+            "First-output cutover requires a fresh Session topic after draining the old installation",
+          );
+        if (
+          (
+            await c.query(
+              "select 1 from turns where (state not in ('completed','cancelled','failed','timed_out') and (state<>'queued' or started_at is not null)) or (output_seal_id is not null and output_sealed_at is null) limit 1",
+            )
+          ).rowCount
+        )
+          throw Error("Drain active Session writers before replacing the source protocol");
+      }
       const {
         rows: [index],
       } = await c.query(`select i.indisvalid,
@@ -83,6 +97,13 @@ export async function migrate(config) {
         if (index) await c.query("drop index concurrently pma_segments.turns_unsettled_by_session");
         await createUnsettledTurnIndex(c, true);
       }
+      const legacyOpenings =
+        row.version < 17 &&
+        (
+          await c.query(
+            "select from pg_attribute where attrelid='messages'::regclass and attname='opening_writer_id' and not attisdropped",
+          )
+        ).rowCount > 0;
       if (row.version === 1) {
         await c.query("begin");
         await c.query("lock table turns,sessions in access exclusive mode");
@@ -182,7 +203,7 @@ export async function migrate(config) {
         )
           throw Error("Settle interrupted Turns before switching catalog recovery");
         if (row.version < 5) await installWriterHistory(c);
-        await installCatalogHistory(c);
+        if (!legacyOpenings) await installCatalogHistory(c);
         await c.query(
           await readFile(
             new URL("../../experiments/minimal-session-storage/fork-pin.sql", import.meta.url),
@@ -218,7 +239,7 @@ export async function migrate(config) {
           throw Error(
             "Drain all writers and settle interrupted Turns before switching delegation history",
           );
-        await installCatalogHistory(c);
+        if (!legacyOpenings) await installCatalogHistory(c);
         await installDisplayHistory(c);
         await c.query(await executionScopes());
         await c.query("update installation set version=8");
@@ -240,7 +261,7 @@ export async function migrate(config) {
             "Drain existing writers and settle interrupted Turns before installing compaction range history",
           );
         await installDisplayHistory(c);
-        await installCatalogHistory(c);
+        if (!legacyOpenings) await installCatalogHistory(c);
         await c.query(await executionScopes());
         await installForkMaintenance(c);
         if (row.version < 10) await c.query("drop view pma_segments.runs");
@@ -271,7 +292,7 @@ export async function migrate(config) {
           ).rowCount
         )
           throw Error("Drain writers before removing the serving projection cursor");
-        await installCatalogHistory(c);
+        if (!legacyOpenings) await installCatalogHistory(c);
         await installForkMaintenance(c);
         if (
           (
@@ -308,8 +329,55 @@ export async function migrate(config) {
       }
       if (row.version < 16) {
         await c.query("begin");
-        await installSessionFenceIndex(c);
+        if (!legacyOpenings) await installSessionFenceIndex(c);
         await c.query("update installation set version=16");
+        await c.query("commit");
+      }
+      if (row.version < 17) {
+        await c.query("begin");
+        await c.query(
+          "lock table turns, sessions, public.supervisor_connections, public.session_leases in share row exclusive mode",
+        );
+        if (
+          (
+            await c.query(`select from turns where (state not in ('completed','cancelled','failed','timed_out') and (state<>'queued' or started_at is not null))
+          or (output_seal_id is not null and output_sealed_at is null)
+          union all select from public.session_leases where released_at is null
+          union all select from public.supervisor_connections where state='active' and expires_at>clock_timestamp() limit 1`)
+          ).rowCount
+        )
+          throw Error("Drain old writers before retiring the old Session topic");
+        if (legacyOpenings)
+          await c.query(`lock table messages in share row exclusive mode;
+          alter table messages add column if not exists source_session_id uuid, add column if not exists source_generation bigint,
+            add column if not exists source_writer_id uuid, add column if not exists source_first_offset bigint;
+          with stamps as (
+            select o.opening_writer_id,o.source_offset as floor,(o.content::jsonb->>'sessionId')::uuid as session,
+              (o.content::jsonb->>'fencingToken')::bigint as epoch,first_real.target
+            from messages o cross join lateral (
+              select m.ctid as target from messages m
+              where m.tenant_id=o.tenant_id and m.run_id=o.run_id and m.source_topic=o.source_topic
+                and m.source_partition=o.source_partition and m.source_offset>o.source_offset
+                and m.opening_writer_id is null and m.sealed_writer_id is null
+                and m.role not in ('pma.late-seal','pma.interrupted-text')
+                and not exists(select from messages fence where fence.run_id=o.run_id and
+                  (fence.opening_writer_id is not null or fence.sealed_writer_id is not null) and
+                  fence.source_offset>o.source_offset and fence.source_offset<=m.source_offset)
+              order by m.source_offset,m.ordinal nulls last,m.ctid limit 1
+            ) first_real where o.opening_writer_id is not null
+          ) update messages m set source_session_id=s.session,source_generation=s.epoch,
+            source_writer_id=s.opening_writer_id,source_first_offset=s.floor from stamps s where m.ctid=s.target;
+          delete from messages where opening_writer_id is not null;
+          alter table messages drop constraint message_record_shape, drop column opening_writer_id;
+          drop index if exists logical_session_fence`);
+        await installCatalogHistory(c);
+        await installForkMaintenance(c);
+        await installRetainedProjection(c, config.topic);
+        await c.query(
+          "update session_history_edits set removed_topic=null,removed_partition=null,removed_through=null where removed_topic<>$1",
+          [config.topic],
+        );
+        await c.query("update installation set version=17,topic=$1", [config.topic]);
         await c.query("commit");
       }
       const {
@@ -358,7 +426,7 @@ export async function migrate(config) {
       await installForkLayout(c);
       await installForkAttachmentChecks(c);
       await installWorkspaceRoutes(c);
-      await installIndependentSessionLeases(c);
+      await installIndependentSessionLeases(c, config.topic);
       await c.query("create view " + readSchema + ".sessions as select * from public.sessions");
       await c.query(
         "create table session_terminal_events (like public.session_terminal_events including defaults including constraints including indexes)",

@@ -165,7 +165,7 @@ export async function openRecordRace(url, order) {
     dispatchers.push(executor);
     rt.hostTools = executor;
   }
-  async function run({ a, member, producer, jobs }) {
+  async function run({ a, member, producer, jobs, admin, topic }) {
     const scope = jobs.find((j) => kafkaProducerLane(j.scope.sessionId, 4) === partition).scope;
     const input = await a.rt.inputs.selectAt(scope, "start");
     assert(input);
@@ -176,8 +176,8 @@ export async function openRecordRace(url, order) {
     assert.equal(init.display.length, 0);
     init.confirmed();
     const last = commits.at(-1);
-    const offset = last.seq; // writer_started at 0, native seq 1 onwards on this partition
-    targetOffset = offset;
+    const nextSource = async () =>
+      Number((await admin.fetchTopicOffsets(topic)).find((p) => p.partition === partition).offset);
     let toolOffset;
     const answer = last.writes.find(
       (w) => w.type === "entry" && w.value.kind === "pi.assistant",
@@ -197,7 +197,7 @@ export async function openRecordRace(url, order) {
           w.value.kind === "pi.tool" &&
           w.value.state.checkpoint?.phase === "execute",
       );
-      if (task) toolOffset = commit.seq;
+      if (task) toolOffset = await nextSource();
       const tools = task
         ? [
             {
@@ -229,6 +229,8 @@ export async function openRecordRace(url, order) {
       if (task) await wait("first execution and reply", () => replies.includes(operationId));
     };
     for (const commit of commits.slice(1, -1)) await publish(commit);
+    const offset = await nextSource();
+    targetOffset = offset;
     await wait("original owner processed prefix", () =>
       a.counts.has(partition + "/" + (offset - 1)),
     );

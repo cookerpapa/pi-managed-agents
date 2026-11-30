@@ -9,7 +9,7 @@ import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
 import { readSealedFamily } from "@pi-cloud/pi-session-postgres/durable";
 import { verifyTurnSettings } from "./turn-settings-acceptance.mjs";
 import { waitingDelegation, resumeParent } from "./direct-delegation-worker.mjs";
-import { encodeWorkspaceFact, writerStarted } from "./workspace-operations.mjs";
+import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 import { installWorkspaceRoutes } from "./workspace-route-spans.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -439,9 +439,6 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       const one = await actor(db, url.href, 1, directed);
       actors.push(one);
       await until(() => scheduler.snapshot().waiting === 1);
-      const opening = writerStarted(job.scope);
-      await send(opening);
-      await send(opening); // A redelivery at a second offset must preserve the original start.
       for (const f of nativeParent.prefix) await send(f);
       const child = await until(
         async () =>
@@ -486,7 +483,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         assert.equal(scope.runId, parentRun);
         assert.equal(scope.fencingToken, job.scope.fencingToken + 1);
         const family = await readSealedFamily(rt.store.db, scope, topic);
-        await send(writerStarted(scope));
+
         const restored = resumeParent(
           pool,
           rt.store.db,
@@ -559,7 +556,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           async () =>
             (
               await pool.query(
-                "select source_offset from messages where run_id=$1 and role='pma.writer-start'",
+                "select source_offset from messages where run_id=$1 and source_writer_id is not null",
                 [child.turn],
               )
             ).rowCount,
@@ -835,41 +832,15 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           ).rows[0].n === 2,
       );
       const { rows: boundaries } = await pool.query(
-        `select role,coalesce(opening_writer_id,sealed_writer_id) as writer,(content::jsonb->>'takeover')::boolean as takeover
-         from messages where run_id=$1 and role in ('pma.writer-start','pma.writer-seal') order by source_offset`,
+        `select sealed_writer_id as writer, (content::jsonb->>'fencingToken')::bigint as epoch
+         from messages where run_id=$1 and sealed_writer_id is not null order by source_offset`,
         [child.turn],
       );
-      assert.deepEqual(
-        boundaries.map((b) => b.role),
-        mode === "fresh"
-          ? [
-              "pma.writer-start",
-              "pma.writer-seal",
-              "pma.writer-seal",
-              "pma.writer-start",
-              "pma.writer-seal",
-            ]
-          : [
-              "pma.writer-start",
-              "pma.writer-seal",
-              "pma.writer-start",
-              "pma.writer-seal",
-              "pma.writer-start",
-              "pma.writer-seal",
-            ],
-      );
+      assert.equal(boundaries.length, 3);
       assert.equal(boundaries[0].writer, first.writerId);
       assert.deepEqual(
-        boundaries.filter((b) => b.role === "pma.writer-start").map((b) => b.takeover),
-        mode === "fresh" ? [false, true] : [false, true, true],
-      );
-      assert.equal(
-        (
-          await pool.query("select count(*)::int as n from messages where opening_writer_id=$1", [
-            job.scope.writerId,
-          ])
-        ).rows[0].n,
-        1,
+        boundaries.map((b) => Number(b.epoch)),
+        [first.fencingToken, first.fencingToken + 1, first.fencingToken + 2],
       );
       assert.equal(
         (

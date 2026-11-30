@@ -14,8 +14,9 @@ import { paths } from "../../serving/independent-session/config.mjs";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { testKafka } from "../../lib/test-kafka.mjs";
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { FamilyPresentation } from "./family-presentation.mjs";
 import { captureNativeUsage } from "./native-usage-fixture.mjs";
-import { writerStarted, encodeWorkspaceFact } from "./workspace-operations.mjs";
+import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 
 const order = process.argv[2];
 assert(
@@ -26,6 +27,7 @@ assert(
       "replacement-first",
       "after-seal",
       "observed-seal-window",
+      "draft-first",
     ].includes(order),
   "Unknown handoff trial",
 );
@@ -51,7 +53,7 @@ try {
   await admin.createTopics({
     topics: [{ topic, numPartitions: partitions.length, replicationFactor: 3 }],
   });
-  if (order && order !== "observed-seal-window") {
+  if (order && !["observed-seal-window", "draft-first"].includes(order)) {
     const { openRecordRace } = await import("./projector-record-race.mjs");
     race = await openRecordRace(dbFixture.url, order);
   }
@@ -61,6 +63,16 @@ try {
       application_name: id,
     });
     const rt = new IndependentSessionRuntime({ pool, topic, partitions: partitions.length });
+    const displayed = new Map();
+    if (order === "draft-first")
+      rt.browser = {
+        accept: (_tenant, e) => {
+          if (e.type === "assistant.text.delta")
+            displayed.set(e.sessionId, (displayed.get(e.sessionId) ?? "") + e.payload.text);
+        },
+        cover: () => {},
+        reset: () => displayed.clear(),
+      };
     const resets = [],
       recoveries = [],
       counts = new Map();
@@ -94,6 +106,7 @@ try {
       counts,
       recoveries,
       resets,
+      displayed,
       owned: () => partitions.filter((p) => reader.ownsPartition(p)),
     };
     members.push(m);
@@ -111,8 +124,15 @@ try {
     const id = randomUUID();
     sessions.set(kafkaProducerLane(id, 4), id);
   }
-  await a.rt.store.register(tenantId, [...sessions.values()]);
-  for (const session of sessions.values())
+  const sessionIds = [...sessions.values()];
+  if (order === "draft-first") {
+    const p = kafkaProducerLane(sessionIds[0], 4);
+    do {
+      sessionIds[1] = randomUUID();
+    } while (kafkaProducerLane(sessionIds[1], 4) !== p);
+  }
+  await a.rt.store.register(tenantId, sessionIds);
+  for (const session of sessionIds)
     await a.rt.inputs.admit({
       tenant: tenantId,
       session,
@@ -146,7 +166,7 @@ try {
   });
   await producer.start();
   async function publish(scope, fact) {
-    await producer.append(kafkaProducerLane(scope.sessionId, 4), {
+    return producer.append(kafkaProducerLane(scope.sessionId, 4), {
       factId: fact.factId,
       sessionId: scope.sessionId,
       value: encodeWorkspaceFact(fact),
@@ -165,156 +185,214 @@ try {
       cancellations: [],
     };
   }
-  for (const { scope } of jobs) {
-    await publish(scope, writerStarted(scope));
-    await publish(scope, nativeCommit(scope, commits[0]));
-  }
-  await until(
-    () =>
-      a.rt.projection.view.sessions.size === 4 &&
-      partitions.every((p) => a.counts.get(p + "/1") === 1),
-  );
-  if (order === "observed-seal-window") {
-    // Stage precisely the new intermediate state in the real serving schema:
-    // history has the effective seal, control has not released this lease yet.
-    // Nothing in this fixture decides that a replacement may claim it.
-    const { scope } = jobs[0];
-    const partition = kafkaProducerLane(scope.sessionId, partitions.length);
-    await a.reader.close();
-    const seal = {
-      kind: "execution_seal",
-      factId: randomUUID(),
-      scope,
-      agentId: "root",
-      baseSequence: 0,
-      recover: true,
-      occurredAt: new Date().toISOString(),
+  if (order === "draft-first") {
+    const scope = jobs.find((j) => j.scope.sessionId === sessionIds[0]).scope;
+    const other = jobs.find((j) => j.scope.sessionId === sessionIds[1]).scope;
+    const partition = kafkaProducerLane(scope.sessionId, 4);
+    // Construct an independent native live document using a real captured Pi
+    // model response. Its first publication has visible text and no Entry.
+    const answer = commits
+      .flatMap((c) => c.writes)
+      .findLast((w) => w.type === "entry" && w.value.kind === "pi.assistant").value;
+    const live = {
+      run: { taskId: answer.byTaskId },
+      generation: { attempt: 1, message: answer.model[0] },
     };
-    await publish(scope, seal);
-    const pool = a.rt.store.pool;
-    const inserted = await pool.query(
-      `insert into messages(tenant_id,pi_session_id,run_id,role,content,
-        sealed_writer_id,source_topic,source_partition,source_offset)
-      select t.tenant_id,t.session_id,t.id,'pma.writer-seal',$1,t.lease_id,$2,$3,2
-      from turns t where t.id=$4 and t.lease_id=$5 and t.fencing_token=$6 and t.state='running'`,
-      [
-        JSON.stringify({
-          sealId: seal.factId,
-          sessionId: scope.sessionId,
-          fencingToken: scope.fencingToken,
-          outcome: "worker_lost",
-          nativeSequence: commits[0].seq,
-          occurredAt: seal.occurredAt,
-        }),
-        topic,
-        partition,
-        scope.runId,
-        scope.writerId,
-        scope.fencingToken,
-      ],
+    const template = commits[0].writes.find(
+      (w) => w.type === "document.create" && w.record.kind === "pi.live",
     );
-    assert.equal(inserted.rowCount, 1);
-    await publish(scope, nativeCommit(scope, commits[1]));
-    const lateSeal = {
-      kind: "work_finished",
-      factId: randomUUID(),
-      scope,
-      agentId: "root",
-      nativeSequence: commits[0].seq,
-      baseSequence: 0,
-      terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
-      occurredAt: new Date().toISOString(),
+    const commit = {
+      seq: 1,
+      nextId: commits.at(-1).nextId,
+      writes: [
+        { type: "conversation", value: { id: 1 } },
+        { ...template, content: { ...template.content, value: live } },
+      ],
     };
-    await publish(scope, lateSeal);
-    await publish(scope, seal);
+    const presentation = new FamilyPresentation();
+    presentation.bind(1, scope);
+    const draft = { ...nativeCommit(scope, commit), display: presentation.prepare(commit).display };
+    await publish(scope, draft);
+    await publish(other, nativeCommit(other, commits[0]));
+    await until(() => a.counts.has(partition + "/1"));
+    const inspect = () =>
+      a.rt.store.pool.query(
+        `select retained_projection_next($1,$2)::int as head,
+      (select count(*)::int from messages where run_id=$3) as draft_rows`,
+        [topic, partition, scope.runId],
+      );
+    assert.deepEqual((await inspect()).rows[0], { head: 2, draft_rows: 0 });
+    const expected = a.displayed.get(scope.sessionId);
+    assert(expected);
+    await a.reader.close();
     const b = await member("projector-b");
     await b.reader.waitForAssignedReplay();
-    await until(() => b.counts.has(partition + "/5"));
-    assert(
-      !b.rt.projection.view.sessions.has(scope.runId),
-      "A cold Projector reopened a writer whose effective seal is already in history",
-    );
-    const {
-      rows: [evidence],
-    } = await pool.query(
-      `select
-      (select count(*)::int from messages where run_id=$1 and sealed_writer_id=$2 and source_offset=2) effective,
-      (select count(*)::int from messages where run_id=$1 and source_offset in (3,5)) obsolete_writes,
-      (select count(*)::int from messages where run_id=$1 and source_offset=4 and role='pma.late-seal' and content::jsonb->>'sealId'=$3) late,
-      (select count(*)::int from turns t join session_leases l on t.lease_id=l.lease_id where t.id=$1 and
-        t.lease_id=$2 and l.released_at is null and t.state='running') still_leased`,
-      [scope.runId, scope.writerId, lateSeal.factId],
-    );
-    assert.deepEqual(evidence, { effective: 1, obsolete_writes: 0, late: 1, still_leased: 1 });
-    // A fresh Projector must reject ordinary output using only messages,
-    // including while the old control lease remains valid.
-    await pool.query(
-      "create role seal_history_reader; grant usage on schema pma_segments to seal_history_reader; grant select on messages to seal_history_reader",
-    );
-    const auditPool = new pg.Pool({
-      connectionString: dbFixture.url,
-      options: "-c role=seal_history_reader -c search_path=pma_segments,public",
-    });
-    const audit = new IndependentSessionRuntime({ pool: auditPool, topic, partitions: 4 });
-    try {
-      const check = async (s) =>
-        audit.consume(
-          { topic, partition, offset: 7n, fact: nativeCommit(s, commits[1]) },
-          () => true,
-          () => assert.fail("an obsolete or unopened generation requested dispatch"),
-        );
-      assert.equal(await check(scope), false);
-      await pool.query("revoke select on messages from seal_history_reader");
-      assert.equal(await check(scope), false);
-    } finally {
-      await audit.store.db.destroy();
-    }
-    console.log(JSON.stringify({ scenario: order, ...evidence }));
-  } else if (race) {
-    await race.run({ a, member, producer, jobs });
-  } else {
-    const before = a.resets.length,
-      bootstrap = a.recoveries.length;
-    const b = await member("projector-b");
-    const turnByPartition = new Map(
-      jobs.map(({ scope }) => [kafkaProducerLane(scope.sessionId, 4), scope.runId]),
-    );
-    const restored = (member) =>
-      member.owned().length === 2 &&
-      member.owned().every((p) => member.rt.projection.view.sessions.has(turnByPartition.get(p)));
-    await until(() => restored(a) && restored(b));
-    const retained = a.owned(),
-      moved = b.owned();
-    assert.equal(new Set([...retained, ...moved]).size, 4);
-    const oldReads = retained.map((p) => a.counts.get(p + "/1"));
-    assert.deepEqual(oldReads, [1, 1], "Retained partitions must keep their live views");
-    await b.reader.close();
-    await until(() => a.owned().length === 4 && moved.every((p) => a.counts.get(p + "/1") === 2));
-    assert.deepEqual(
-      retained.map((p) => a.counts.get(p + "/1")),
-      [1, 1],
-    );
-    for (const { scope } of jobs) await publish(scope, nativeCommit(scope, commits[1]));
-    await until(() => partitions.every((p) => a.counts.get(p + "/2") === 1));
-    const startRows = (
-      await a.rt.store.pool.query(
-        "select count(*)::int as n from messages where opening_writer_id is not null",
-      )
-    ).rows[0].n;
-    assert.equal(startRows, 4);
+    assert.equal(b.displayed.get(scope.sessionId), expected);
+    assert.deepEqual((await inspect()).rows[0], { head: 2, draft_rows: 0 });
     console.log(
       JSON.stringify({
-        partitions: 4,
-        retained,
-        moved,
-        oldOwnerClearedViews: a.resets.slice(before).map((ids) => ids.length),
-        oldOwnerRecovered: a.recoveries.slice(bootstrap),
-        oldOwnerNativeReads: retained.map((p) => a.counts.get(p + "/1")),
-        newOwnerNativeReads: moved.map((p) => b.counts.get(p + "/1")),
-        startRows,
-        freshReadsAfterReturn: partitions.map((p) => a.counts.get(p + "/2")),
+        scenario: order,
+        pgNext: 2,
+        draftSource: 0,
+        pgDraftRows: 0,
+        recoveredBytes: Buffer.byteLength(expected),
       }),
     );
+  } else {
+    for (const { scope } of jobs) {
+      await publish(scope, nativeCommit(scope, commits[0]));
+    }
+    await until(
+      () =>
+        a.rt.projection.view.sessions.size === 4 &&
+        partitions.every((p) => a.counts.get(p + "/0") === 1),
+    );
+    if (order === "observed-seal-window") {
+      // Stage precisely the new intermediate state in the real serving schema:
+      // history has the effective seal, control has not released this lease yet.
+      // Nothing in this fixture decides that a replacement may claim it.
+      const { scope } = jobs[0];
+      const partition = kafkaProducerLane(scope.sessionId, partitions.length);
+      await a.reader.close();
+      const seal = {
+        kind: "execution_seal",
+        factId: randomUUID(),
+        scope,
+        agentId: "root",
+        baseSequence: 0,
+        recover: true,
+        occurredAt: new Date().toISOString(),
+      };
+      const sealOffset = (await admin.fetchTopicOffsets(topic)).find(
+        (row) => row.partition === partition,
+      ).offset;
+      await publish(scope, seal);
+      const pool = a.rt.store.pool;
+      const inserted = await pool.query(
+        `insert into messages(tenant_id,pi_session_id,run_id,role,content,
+        sealed_writer_id,source_topic,source_partition,source_offset)
+      select t.tenant_id,t.session_id,t.id,'pma.writer-seal',$1,t.lease_id,$2,$3,$7
+      from turns t where t.id=$4 and t.lease_id=$5 and t.fencing_token=$6 and t.state='running'`,
+        [
+          JSON.stringify({
+            sealId: seal.factId,
+            sessionId: scope.sessionId,
+            fencingToken: scope.fencingToken,
+            outcome: "worker_lost",
+            nativeSequence: commits[0].seq,
+            occurredAt: seal.occurredAt,
+          }),
+          topic,
+          partition,
+          scope.runId,
+          scope.writerId,
+          scope.fencingToken,
+          sealOffset,
+        ],
+      );
+      assert.equal(inserted.rowCount, 1);
+      await publish(scope, nativeCommit(scope, commits[1]));
+      const lateSeal = {
+        kind: "work_finished",
+        factId: randomUUID(),
+        scope,
+        agentId: "root",
+        nativeSequence: commits[0].seq,
+        baseSequence: 0,
+        terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
+        occurredAt: new Date().toISOString(),
+      };
+      await publish(scope, lateSeal);
+      await publish(scope, seal);
+      const b = await member("projector-b");
+      await b.reader.waitForAssignedReplay();
+      await until(() => b.counts.has(partition + "/4"));
+      assert(
+        !b.rt.projection.view.sessions.has(scope.runId),
+        "A cold Projector reopened a writer whose effective seal is already in history",
+      );
+      const {
+        rows: [evidence],
+      } = await pool.query(
+        `select
+      (select count(*)::int from messages where run_id=$1 and sealed_writer_id=$2 and source_offset=1) effective,
+      (select count(*)::int from messages where run_id=$1 and source_offset in (2,4)) obsolete_writes,
+      (select count(*)::int from messages where run_id=$1 and source_offset=3 and role='pma.late-seal' and content::jsonb->>'sealId'=$3) late,
+      (select count(*)::int from turns t join session_leases l on t.lease_id=l.lease_id where t.id=$1 and
+        t.lease_id=$2 and l.released_at is null and t.state='running') still_leased`,
+        [scope.runId, scope.writerId, lateSeal.factId],
+      );
+      assert.deepEqual(evidence, { effective: 1, obsolete_writes: 0, late: 1, still_leased: 1 });
+      // A fresh Projector must reject ordinary output using only messages,
+      // including while the old control lease remains valid.
+      await pool.query(
+        "create role seal_history_reader; grant usage on schema pma_segments to seal_history_reader; grant select on messages to seal_history_reader",
+      );
+      const auditPool = new pg.Pool({
+        connectionString: dbFixture.url,
+        options: "-c role=seal_history_reader -c search_path=pma_segments,public",
+      });
+      const audit = new IndependentSessionRuntime({ pool: auditPool, topic, partitions: 4 });
+      try {
+        const check = async (s) =>
+          audit.consume(
+            { topic, partition, offset: 7n, fact: nativeCommit(s, commits[1]) },
+            () => true,
+            () => assert.fail("an obsolete or unopened generation requested dispatch"),
+          );
+        assert.equal(await check(scope), false);
+        await pool.query("revoke select on messages from seal_history_reader");
+        assert.equal(await check(scope), false);
+      } finally {
+        await audit.store.db.destroy();
+      }
+      console.log(JSON.stringify({ scenario: order, ...evidence }));
+    } else if (race) {
+      await race.run({ a, member, producer, jobs, admin, topic });
+    } else {
+      const before = a.resets.length,
+        bootstrap = a.recoveries.length;
+      const b = await member("projector-b");
+      const turnByPartition = new Map(
+        jobs.map(({ scope }) => [kafkaProducerLane(scope.sessionId, 4), scope.runId]),
+      );
+      const restored = (member) =>
+        member.owned().length === 2 &&
+        member.owned().every((p) => member.rt.projection.view.sessions.has(turnByPartition.get(p)));
+      await until(() => restored(a) && restored(b));
+      const retained = a.owned(),
+        moved = b.owned();
+      assert.equal(new Set([...retained, ...moved]).size, 4);
+      const oldReads = retained.map((p) => a.counts.get(p + "/0"));
+      assert.deepEqual(oldReads, [1, 1], "Retained partitions must keep their live views");
+      await b.reader.close();
+      await until(() => a.owned().length === 4 && moved.every((p) => a.counts.get(p + "/0") === 2));
+      assert.deepEqual(
+        retained.map((p) => a.counts.get(p + "/0")),
+        [1, 1],
+      );
+      for (const { scope } of jobs) await publish(scope, nativeCommit(scope, commits[1]));
+      await until(() => partitions.every((p) => a.counts.get(p + "/1") === 1));
+      const writersWithHistory = (
+        await a.rt.store.pool.query(
+          "select count(distinct source_writer_id)::int as n from messages where source_writer_id is not null",
+        )
+      ).rows[0].n;
+      assert.equal(writersWithHistory, 4);
+      console.log(
+        JSON.stringify({
+          partitions: 4,
+          retained,
+          moved,
+          oldOwnerClearedViews: a.resets.slice(before).map((ids) => ids.length),
+          oldOwnerRecovered: a.recoveries.slice(bootstrap),
+          oldOwnerNativeReads: retained.map((p) => a.counts.get(p + "/0")),
+          newOwnerNativeReads: moved.map((p) => b.counts.get(p + "/0")),
+          writersWithHistory,
+          freshReadsAfterReturn: partitions.map((p) => a.counts.get(p + "/1")),
+        }),
+      );
+    }
   }
 } finally {
   await race?.release();

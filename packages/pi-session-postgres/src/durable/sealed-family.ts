@@ -516,7 +516,10 @@ export async function saveSealedFamily(
   position: { topic: string; partition: number; offset: bigint },
   sealId: string,
   state: SealedNativeState,
-  { bashIntentLog = false } = {},
+  {
+    bashIntentLog = false,
+    firstSourceOffset,
+  }: { bashIntentLog?: boolean; firstSourceOffset?: bigint } = {},
 ): Promise<void> {
   // Keeping the encoded native values as text inside the envelope preserves
   // NUL and lone surrogates across PostgreSQL jsonb conversion.
@@ -546,9 +549,7 @@ export async function saveSealedFamily(
           and (prior.history_head->>'nextId')::bigint between 2 and ${state.nextId}))
       and (${
         scope.leaseSessionId
-          ? sql`exists (select from messages start_row where start_row.run_id=target.id
-            and start_row.opening_writer_id=target.lease_id and start_row.source_topic=${position.topic}
-            and start_row.source_partition=${position.partition} and start_row.source_offset<${String(position.offset)}::bigint)`
+          ? sql`${firstSourceOffset === undefined ? null : String(firstSourceOffset)}::bigint between 0 and ${String(position.offset)}::bigint-1`
           : sql`(output_first_topic=${position.topic} and output_first_partition=${position.partition} and output_first_offset<=${String(position.offset)}::bigint)`
       }
         or (${scope.leaseSessionId ? sql`target.projection_first is null` : sql`output_first_offset is null and output_first_topic is null and output_first_partition is null`}

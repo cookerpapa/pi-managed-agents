@@ -17,6 +17,8 @@ export const SESSION_EVENT_PENDING_BYTES = 16 * 1024 * 1024;
 
 export type SessionEventWake = {
   historyFlow?: string;
+  cursor?: string;
+  ready?: boolean;
   throughSequence: number | null;
   event?: PiCloudEvent;
   progress?: ToolProgress;
@@ -67,7 +69,12 @@ export class SessionEventSubscription {
     return this.#closed;
   }
 
-  notifyEvent(event: PiCloudEvent, encodedBytes: () => number, historyFlow?: string): void {
+  notifyEvent(
+    event: PiCloudEvent,
+    encodedBytes: () => number,
+    historyFlow?: string,
+    cursor?: string,
+  ): void {
     if (this.#closed || this.#resync) return;
     if (event.sessionId !== this.#sessionId) {
       throw new TypeError("Session event wake belongs to a different Session");
@@ -84,7 +91,12 @@ export class SessionEventSubscription {
         )
           this.#progress.delete(id);
     this.#push(
-      { throughSequence: event.seq, event, ...(historyFlow ? { historyFlow } : {}) },
+      {
+        throughSequence: event.seq,
+        event,
+        ...(cursor ? { cursor } : {}),
+        ...(historyFlow ? { historyFlow } : {}),
+      },
       encodedBytes,
     );
   }
@@ -147,6 +159,9 @@ export class SessionEventSubscription {
     this.#observations.set(key, observation);
   }
 
+  ready(): void {
+    if (!this.#closed && !this.#resync) this.#push({ throughSequence: null, ready: true }, () => 0);
+  }
   resync(): void {
     if (this.#closed || this.#resync) return;
     this.#resync = true;
@@ -320,7 +335,7 @@ export class SessionEventHub {
     return subscription;
   }
 
-  publish(tenantId: string, event: PiCloudEvent, historyFlow?: string): void {
+  publish(tenantId: string, event: PiCloudEvent, historyFlow?: string, cursor?: string): void {
     const current = this.#subscriptions.get(this.#key(tenantId, event.sessionId));
     if (current === undefined) return;
     // Count only when a reader actually queues this event, once for this broadcast.
@@ -339,7 +354,7 @@ export class SessionEventHub {
       return bytes;
     };
     for (const subscription of [...current])
-      subscription.notifyEvent(event, encodedBytes, historyFlow);
+      subscription.notifyEvent(event, encodedBytes, historyFlow, cursor);
   }
 
   publishProgress(tenantId: string, progress: ToolProgress): void {
@@ -364,6 +379,9 @@ export class SessionEventHub {
   publishInputQueue(tenant: string, queue: InputQueueResource): void {
     for (const subscriber of this.#subscriptions.get(this.#key(tenant, queue.sessionId)) ?? [])
       subscriber.notifyInputQueue(queue);
+  }
+  resumeSession(tenant: string, session: string): void {
+    for (const s of this.#subscriptions.get(this.#key(tenant, session)) ?? []) s.ready();
   }
   resyncSession(tenant: string, session: string): void {
     for (const subscriber of this.#subscriptions.get(this.#key(tenant, session)) ?? [])

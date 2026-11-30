@@ -60,12 +60,11 @@ export function rootInputStudy(db, pool, topic, mode) {
       });
       const token = randomUUID(),
         server = Fastify();
+      server.register((await import("@fastify/websocket")).default);
       new SessionLiveService({
-        database: db,
         stream: projector.eventStore,
         token,
         inputConfirmations: projector.eventHub,
-        rootMessageHistory: true,
       }).install(server);
       const client = new HttpInputConfirmations({
         baseUrl: await server.listen({ host: "127.0.0.1", port: 0 }),

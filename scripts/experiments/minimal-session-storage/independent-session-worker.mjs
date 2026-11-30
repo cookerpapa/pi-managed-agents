@@ -13,7 +13,7 @@ import { segmentWorkerTools, segmentControlReferences } from "./segment-worker-t
 import { ToolCatalogReader } from "@pi-cloud/runtime-core/tool-catalog-reader";
 import { configuredImageAttachments } from "@pi-cloud/session-attachments";
 
-import { encodeWorkspaceFact, writerStarted } from "./workspace-operations.mjs";
+import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 import { turnBinding } from "./turn-binding.mjs";
 import { openSegmentNative } from "./independent-session-runtime.mjs";
 import { SegmentInputs } from "./segment-inputs.mjs";
@@ -102,7 +102,7 @@ process.on("message", async (msg) => {
       process.send({ kind: "claimed", scope: job.scope });
     } else if (msg.op === "execute") {
       const scope = job.scope;
-      await publish(writerStarted(scope));
+
       let sequence = 0;
       tools = undefined;
       replies ??= await bootMailbox();

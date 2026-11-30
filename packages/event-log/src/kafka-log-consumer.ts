@@ -752,11 +752,15 @@ export class KafkaLogConsumer<T> {
       (this.#processedOffsets.get(partition) ?? 0n) >= target
     );
   }
-  async waitForPartition(partition: number, timeoutMs = 120_000): Promise<void> {
+  async waitForPartition(partition: number, timeoutMs = 120_000, through?: bigint): Promise<void> {
     const end = Date.now() + timeoutMs;
     while (!this.#closing && Date.now() < end) {
       if (this.#blocked.has(partition)) throw this.#blocked.get(partition)!;
-      if (this.initialReplayComplete(partition)) return;
+      if (
+        this.initialReplayComplete(partition) &&
+        (through === undefined || (this.#processedOffsets.get(partition) ?? 0n) > through)
+      )
+        return;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     throw new Error("Session partition replay is unavailable");

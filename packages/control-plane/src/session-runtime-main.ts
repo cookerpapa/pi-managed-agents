@@ -91,7 +91,6 @@ export async function startSessionRuntime(): Promise<void> {
   let toolHost: ToolHostClient | undefined;
   let catalogConsumer: KafkaToolCatalogConsumer | undefined;
   let queueDatabase: ReturnType<typeof createDatabase> | undefined;
-  let conversationDatabase: ReturnType<typeof createDatabase> | undefined;
   let executorTransport: HttpExecutorTransport | undefined;
   let executorCleanupTimer: ReturnType<typeof setInterval> | undefined;
   let executorCleanup: Promise<void> | undefined;
@@ -112,7 +111,6 @@ export async function startSessionRuntime(): Promise<void> {
         await executorCleanup;
         await executorTransport?.close();
       },
-      () => conversationDatabase?.destroy(),
       () => operationalMetrics?.close(),
       () => sandboxControl?.close(),
       () => unattachedSubagents?.close(),
@@ -483,11 +481,7 @@ export async function startSessionRuntime(): Promise<void> {
       onPublicEgress: (publicEgress) =>
         runtime?.gateway.publishRuntimeConfiguration({ publicEgress }),
     });
-    conversationDatabase = createDatabase({
-      connectionString: config.databaseUrl,
-      maxConnections: 4,
-      readTimeoutMs: 5000,
-    });
+
     runtime = new SupervisorControlRuntime({
       database,
       maintenanceDatabase,
@@ -533,7 +527,6 @@ export async function startSessionRuntime(): Promise<void> {
       ({ tenantId, progress }) => activeAgentEvents.eventHub.publishProgress(tenantId, progress),
     ).install(runtime.server);
     new SessionLiveService({
-      database: conversationDatabase,
       stream: new SessionEventStream(activeAgentEvents.eventStore, activeAgentEvents.eventHub),
       token: config.supervisorManagementToken,
       inputConfirmations: activeAgentEvents.eventHub,

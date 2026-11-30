@@ -26,6 +26,7 @@ export type SessionStreamStatus = {
 };
 
 export type SseFrame = {
+  id?: string;
   event?: string;
   data: string;
   retry?: number;
@@ -71,6 +72,7 @@ export class SseFrameParser {
 
 function parseFrame(raw: string): SseFrame | undefined {
   const data: string[] = [];
+  let id: string | undefined;
   let event: string | undefined;
   let retry: number | undefined;
   for (const line of raw.split(/\r?\n/)) {
@@ -79,6 +81,7 @@ function parseFrame(raw: string): SseFrame | undefined {
     const field = separator < 0 ? line : line.slice(0, separator);
     let value = separator < 0 ? "" : line.slice(separator + 1);
     if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "id" && value.length <= 512 && !value.includes("\0")) id = value;
     if (field === "data") data.push(value);
     if (field === "event") event = value;
     if (field === "retry" && /^\d+$/.test(value)) {
@@ -89,6 +92,7 @@ function parseFrame(raw: string): SseFrame | undefined {
   if (data.length === 0) return undefined;
   return {
     data: data.join("\n"),
+    ...(id !== undefined ? { id } : {}),
     ...(event === undefined ? {} : { event }),
     ...(retry === undefined ? {} : { retry }),
   };
@@ -132,6 +136,7 @@ async function wait(delayMs: number, signal: AbortSignal): Promise<void> {
 async function consumeResponse(
   response: Response,
   options: StreamSessionEventsOptions,
+  applied: { cursor: string | undefined },
 ): Promise<{ retryMs?: number }> {
   if (response.body === null) {
     throw new SessionStreamError("SSE response did not include a body", true);
@@ -159,6 +164,17 @@ async function consumeResponse(
   try {
     for await (const frame of frames) {
       if (frame.retry !== undefined) serverRetryMs = frame.retry;
+      if (frame.event === "stream.resume") {
+        if (!applied.cursor)
+          throw new SessionStreamError("Resume without a retained Session", false);
+        snapshotReceived = true;
+        continue;
+      }
+      if (frame.event === "stream.ready" && snapshotReceived) {
+        options.onStatus({ phase: "live", attempt: 0 });
+        continue;
+      }
+      let id = frame.id;
       let value: unknown = json(frame.data);
       let kind: "snapshot" | "event" = "event";
       let framed = false;
@@ -173,7 +189,10 @@ async function consumeResponse(
             const next = await frames.next();
             if (next.done)
               throw new SessionStreamError("Session value interrupted before stream.end", true);
-            if (next.value.event === "stream.end") return;
+            if (next.value.event === "stream.end") {
+              id = next.value.id;
+              return;
+            }
             if (next.value.event !== "stream.part")
               throw new SessionStreamError("Unexpected frame within Session value", false);
             const part = json(next.value.data);
@@ -191,6 +210,7 @@ async function consumeResponse(
           throw new SessionStreamError("SSE snapshot belongs to a different Session", false);
         }
         options.onSnapshot(snapshot);
+        applied.cursor = id;
         snapshotReceived = true;
         options.onStatus({ phase: "live", attempt: 0 });
         continue;
@@ -242,6 +262,7 @@ async function consumeResponse(
         throw new SessionStreamError("SSE event identity is invalid", false);
       }
       options.onEvent(event);
+      applied.cursor = id;
     }
   } finally {
     await reader.cancel().catch(() => undefined);
@@ -255,6 +276,7 @@ export async function streamSessionEvents(options: StreamSessionEventsOptions): 
   if (!Number.isSafeInteger(baseRetryDelay) || baseRetryDelay < 0) {
     throw new TypeError("retryDelayMs must be a non-negative safe integer");
   }
+  const applied: { cursor: string | undefined } = { cursor: undefined };
   let attempt = 0;
   let serverRetryMs: number | undefined;
 
@@ -268,6 +290,7 @@ export async function streamSessionEvents(options: StreamSessionEventsOptions): 
           credentials: "same-origin",
           headers: {
             accept: "text/event-stream",
+            ...(applied.cursor ? { "last-event-id": applied.cursor } : {}),
             ...(options.authorizationToken === undefined
               ? {}
               : { authorization: `Bearer ${options.authorizationToken}` }),
@@ -285,7 +308,7 @@ export async function streamSessionEvents(options: StreamSessionEventsOptions): 
       }
       let result: Awaited<ReturnType<typeof consumeResponse>>;
       try {
-        result = await consumeResponse(response, options);
+        result = await consumeResponse(response, options, applied);
       } catch (error: unknown) {
         if (error instanceof SessionStreamError) throw error;
         const message =

@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import Fastify from "fastify";
-import { writerStarted } from "./workspace-operations.mjs";
 import { it } from "vitest";
 import pg from "pg";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
@@ -236,11 +235,6 @@ it.skipIf(!endpoint)(
           job = claimed;
           const presenter = new FamilyPresentation();
           presenter.bind(1, job.scope);
-          await rt.consume(
-            { fact: writerStarted(job.scope), topic: "mail", partition: 0, offset: offset++ },
-            () => true,
-            async () => true,
-          );
           const opened = await openSegmentNative(rt.store, job, "mail", async (commit) => {
             commits.push(commit);
             const presented = presenter.prepare(commit);

@@ -3,6 +3,8 @@
 Start with the current behavior, then follow the relevant decision or evidence.
 Release names and historical measurements belong to reports, not the component map.
 
+For the #52 serving candidate, start with the [current cutover contracts](reports/independent-session-cutover-plan-20261128.zh.md) and [first output and Session streams](adr/0384-first-output-and-session-stream-multiplexing.md). Dated prototype reports describe their measured revisions.
+
 ## Understand the system
 
 | Document | Purpose |

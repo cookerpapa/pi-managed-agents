@@ -165,9 +165,10 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     await until(
       async () =>
         (
-          await pool.query("select 1 from messages where run_id=$1 and role='pma.writer-start'", [
-            t17,
-          ])
+          await pool.query(
+            "select 1 from messages where run_id=$1 and source_writer_id is not null",
+            [t17],
+          )
         ).rowCount,
     );
     await old.kill();

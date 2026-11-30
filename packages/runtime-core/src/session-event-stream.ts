@@ -1,7 +1,12 @@
+import { compareSessionCursors } from "./session-source-tail.ts";
 import type { ConversationDetailResource, SessionViewSnapshotResource } from "@pi-cloud/protocol";
 import type { ServerResponse } from "node:http";
 import type { LiveSessionTailSnapshot } from "./session-live-view.ts";
-import { SessionEventHub, type SessionEventSubscription } from "./session-event-hub.ts";
+import {
+  SessionEventHub,
+  type SessionEventSubscription,
+  type SessionEventWake,
+} from "./session-event-hub.ts";
 import { SESSION_STREAM_SEND_TIMEOUT_MS } from "@pi-cloud/protocol";
 import { sessionJsonFrames } from "./session-stream-framing.ts";
 import { projectConversationTurnTranscript } from "./conversation-turn-projection.ts";
@@ -14,14 +19,26 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 export type SessionEventStreamOptions = Readonly<{
   heartbeatIntervalMs?: number;
   sendTimeoutMs?: number;
-  remote?: Readonly<{ baseUrl: string; token: string }>;
 }>;
 
-export const INTERNAL_SESSION_EVENTS_PATH = "/internal/v1/session-events";
+export type { LiveSessionTailSnapshot };
 
 export interface LiveSessionTailSource {
+  waitForCursor?(tenant: string, session: string, cursor: string): Promise<void>;
   owner?(tenantId: string, sessionId: string): Promise<string | undefined>;
   waitForSession?(tenantId: string, sessionId: string): Promise<void>;
+  capture?(
+    tenantId: string,
+    sessionId: string,
+    after: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<{
+    tail: LiveSessionTailSnapshot;
+    replay?: SessionEventWake[];
+    cursor?: string;
+    release(): void;
+  }>;
+  sourceTail?: import("./session-source-tail.ts").SessionSourceTail;
   snapshot(tenantId: string, sessionId: string): LiveSessionTailSnapshot;
 }
 
@@ -62,6 +79,11 @@ async function writeChunk(
 
 export class OpenSessionEventStream {
   readonly #subscription: SessionEventSubscription;
+  readonly #release: (() => void) | undefined;
+  readonly #prefix: SessionEventWake[];
+  readonly #resume: boolean;
+  readonly #resumeCursor: string | undefined;
+  readonly #snapshotCursor: string | undefined;
   #snapshot: SessionViewSnapshotResource | undefined;
   readonly #highWaterMark: number;
   readonly #historyFlow: string | undefined;
@@ -73,6 +95,10 @@ export class OpenSessionEventStream {
   constructor(options: {
     historyFlow?: string;
     subscription: SessionEventSubscription;
+    release?: () => void;
+    replay?: SessionEventWake[];
+    snapshotCursor?: string;
+    resumeCursor?: string;
     snapshot: SessionViewSnapshotResource;
     highWaterMark: number;
     heartbeatIntervalMs: number;
@@ -80,6 +106,11 @@ export class OpenSessionEventStream {
   }) {
     this.#historyFlow = options.historyFlow;
     this.#subscription = options.subscription;
+    this.#release = options.release;
+    this.#prefix = options.replay ?? [];
+    this.#resume = options.replay !== undefined;
+    this.#snapshotCursor = options.snapshotCursor;
+    this.#resumeCursor = options.resumeCursor;
     this.#snapshot = options.snapshot;
     this.#progress = new ToolProgressView(options.snapshot.conversation);
     this.#observations = new RunObservationView(options.snapshot.conversation);
@@ -93,9 +124,10 @@ export class OpenSessionEventStream {
     value: unknown,
     kind: "snapshot" | "event",
     eventType?: string,
+    cursor?: string,
   ) {
     let parts = 0;
-    for (const frame of sessionJsonFrames(value, kind, eventType)) {
+    for (const frame of sessionJsonFrames(value, kind, eventType, cursor)) {
       if (!(await writeChunk(response, frame, this.#sendTimeoutMs))) return false;
       if (++parts % 16 === 0) await yieldToIo();
     }
@@ -104,23 +136,49 @@ export class OpenSessionEventStream {
   async #sendSnapshot(response: ServerResponse) {
     const snapshot = this.#snapshot;
     this.#snapshot = undefined;
-    return this.#sendValue(response, snapshot, "snapshot");
+    return this.#sendValue(response, snapshot, "snapshot", undefined, this.#snapshotCursor);
   }
 
   async pipe(response: ServerResponse): Promise<void> {
     let lastSentSequence = this.#highWaterMark;
+    let deliveredCursor = this.#resumeCursor ?? this.#snapshotCursor;
     let lastQueueVersion = -1n;
     const close = (): void => this.#subscription.close();
     response.once("close", close);
     try {
-      if (!(await this.#sendSnapshot(response))) return;
+      if (this.#resume) {
+        this.#snapshot = undefined;
+        if (
+          !(await writeChunk(response, "event: stream.resume\ndata: {}\n\n", this.#sendTimeoutMs))
+        )
+          return;
+      } else if (!(await this.#sendSnapshot(response))) return;
+      let pendingIndex = 0,
+        signalReady = this.#resume;
       while (!response.destroyed && !response.writableEnded) {
-        const item = await this.#subscription.next(this.#heartbeatIntervalMs);
+        if (signalReady && pendingIndex === this.#prefix.length) {
+          signalReady = false;
+          if (
+            !(await writeChunk(response, "event: stream.ready\ndata: {}\n\n", this.#sendTimeoutMs))
+          )
+            return;
+        }
+        const item =
+          pendingIndex < this.#prefix.length
+            ? this.#prefix[pendingIndex++]
+            : await this.#subscription.next(this.#heartbeatIntervalMs);
         if (item === "heartbeat") {
           if (!(await writeChunk(response, ": keepalive\n\n", this.#sendTimeoutMs))) return;
           continue;
         }
         if (item === undefined) return;
+        if (item.ready) {
+          if (
+            !(await writeChunk(response, "event: stream.ready\ndata: {}\n\n", this.#sendTimeoutMs))
+          )
+            return;
+          continue;
+        }
         if (item.historyFlow !== undefined && item.historyFlow !== this.#historyFlow) return;
         if (item.placement) {
           if (!(await this.#sendValue(response, item.placement, "event", "input.placed"))) return;
@@ -172,41 +230,40 @@ export class OpenSessionEventStream {
         // one replacement snapshot instead of pinning shared Gateway memory.
         if (item.throughSequence === null || item.event === undefined) return;
         const event = item.event;
+        if (item.cursor && deliveredCursor) {
+          const order = compareSessionCursors(item.cursor, deliveredCursor);
+          if (order === undefined) return;
+          if (order <= 0) continue;
+        }
         if (event.seq <= lastSentSequence) continue;
         if (event.seq !== lastSentSequence + 1) return;
         this.#progress.event(event);
         this.#observations.event(event);
-        if (!(await this.#sendValue(response, event, "event", event.type))) return;
+        if (!(await this.#sendValue(response, event, "event", event.type, item.cursor))) return;
         lastSentSequence = event.seq;
+        deliveredCursor = item.cursor;
       }
     } finally {
       response.off("close", close);
-      this.#subscription.close();
+      this.close();
     }
   }
 
   close(): void {
     this.#subscription.close();
+    this.#release?.();
   }
 }
 
 export class SessionEventStream {
-  readonly #remote: SessionEventStreamOptions["remote"];
-  remoteTarget(
-    tenantId: string,
-    sessionId: string,
-  ): { url: URL; headers: Record<string, string> } | undefined {
-    if (!this.#remote) return;
-    return {
-      url: new URL(
-        `${INTERNAL_SESSION_EVENTS_PATH}/${encodeURIComponent(tenantId)}/${encodeURIComponent(sessionId)}`,
-        this.#remote.baseUrl,
-      ),
-      headers: { authorization: `Bearer ${this.#remote.token}` },
-    };
+  get tails() {
+    return this.#tails;
   }
-  owner(tenantId: string, sessionId: string): Promise<string | undefined> {
-    return this.#tails.owner?.(tenantId, sessionId) ?? Promise.resolve(undefined);
+  get hub() {
+    return this.#hub;
+  }
+  async owner(tenant: string, session: string) {
+    return this.#tails.owner?.(tenant, session);
   }
   readonly #tails: LiveSessionTailSource;
   readonly #hub: SessionEventHub;
@@ -220,7 +277,7 @@ export class SessionEventStream {
   ) {
     this.#tails = tails;
     this.#hub = hub;
-    this.#remote = options.remote;
+
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.#sendTimeoutMs = options.sendTimeoutMs ?? SESSION_STREAM_SEND_TIMEOUT_MS;
     if (!Number.isSafeInteger(this.#heartbeatIntervalMs) || this.#heartbeatIntervalMs < 1) {
@@ -234,13 +291,23 @@ export class SessionEventStream {
     tenantId: string;
     sessionId: string;
     loadCanonical(): Promise<CanonicalSessionView>;
+    after?: string;
+    signal?: AbortSignal;
   }): Promise<OpenSessionEventStream> {
     await this.#tails.waitForSession?.(options.tenantId, options.sessionId);
     const subscription = this.#hub.subscribe(options.tenantId, options.sessionId);
+    let release: (() => void) | undefined;
     try {
       // Capture before reading primary PG. The database cannot precede a
       // coverage position already committed and observed in this tail.
-      const captured = this.#tails.snapshot(options.tenantId, options.sessionId);
+      const lease = await this.#tails.capture?.(
+        options.tenantId,
+        options.sessionId,
+        options.after,
+        options.signal,
+      );
+      release = lease?.release;
+      const captured = lease?.tail ?? this.#tails.snapshot(options.tenantId, options.sessionId);
       const canonical = await options.loadCanonical();
       // A prune can replace the writable Flow without changing the public
       // Session. Its old high-water mark cannot cover the new Flow.
@@ -250,7 +317,28 @@ export class SessionEventStream {
       const liveEvents = (tail?.events ?? []).filter(
         (event) => event.seq > canonical.canonicalThroughSequence,
       );
+      const through = Math.max(canonical.canonicalThroughSequence, tail?.highWaterMark ?? 0);
+      const after = options.after?.split("/");
+      const sameHistory =
+        after?.length === 8 &&
+        after[0] === options.tenantId &&
+        after[1] === options.sessionId &&
+        after[2] === canonical.historyFlow;
+      const last = after ? Number(after.at(-1)) : 0;
+      if (sameHistory && Number.isSafeInteger(last) && through < last)
+        throw Error("Session projection is catching up");
+      const replay =
+        sameHistory &&
+        captured.historyFlow === canonical.historyFlow &&
+        captured.highWaterMark === through
+          ? lease?.replay
+          : undefined;
       return new OpenSessionEventStream({
+        ...(release ? { release } : {}),
+        ...(replay && options.after ? { replay, resumeCursor: options.after } : {}),
+        ...(lease?.cursor && captured.highWaterMark === through && tail
+          ? { snapshotCursor: lease.cursor }
+          : {}),
         ...(canonical.historyFlow ? { historyFlow: canonical.historyFlow } : {}),
         subscription,
         snapshot: {
@@ -272,14 +360,13 @@ export class SessionEventStream {
             }),
           },
         },
-        highWaterMark:
-          liveEvents.at(-1)?.seq ??
-          Math.max(canonical.canonicalThroughSequence, tail?.canonicalThroughSequence ?? 0),
+        highWaterMark: replay ? last : through,
         heartbeatIntervalMs: this.#heartbeatIntervalMs,
         sendTimeoutMs: this.#sendTimeoutMs,
       });
     } catch (error: unknown) {
       subscription.close();
+      release?.();
       throw error;
     }
   }

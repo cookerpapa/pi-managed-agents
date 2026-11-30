@@ -1,10 +1,9 @@
+import fastifyWebsocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { afterEach, expect, it } from "vitest";
 import type { NativeInputConfirmation } from "@pi-cloud/protocol";
 import { SessionEventHub } from "@pi-cloud/runtime-core/session-event-hub";
 import type { SessionEventStream } from "@pi-cloud/runtime-core/session-event-stream";
-import type { Database } from "@pi-cloud/database";
-import type { Kysely } from "kysely";
 import {
   HttpInputConfirmations,
   INPUT_CONFIRMATIONS_PATH,
@@ -27,9 +26,9 @@ afterEach(async () => {
 
 async function fixture(owner?: string) {
   const server = Fastify();
+  server.register(fastifyWebsocket);
   const hub = new SessionEventHub();
   new SessionLiveService({
-    database: {} as Kysely<Database>,
     token,
     stream: { owner: async () => owner } as unknown as SessionEventStream,
     inputConfirmations: hub,

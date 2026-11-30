@@ -44,6 +44,10 @@ async function installProjectionFunctions(
                 then jsonb_set(projection_tools,array[a->>4],a->5) else projection_tools-(a->>4) end,
                 cancel_positions=case when op->>'kind'='tool-settled' and a->6 is null then cancel_positions-(a#>>'{5,operationId}') else cancel_positions end`;
   const independent = relation === "turns";
+  const stampColumns = "source_session_id,source_generation,source_writer_id,source_first_offset";
+  const stampValues =
+    "(op#>>'{source,0}')::uuid,(op#>>'{source,1}')::bigint,(op#>>'{source,2}')::uuid,(op#>>'{source,3}')::bigint";
+
   const advance = independent
     ? ""
     : "update accepted_fact_projection_offsets set next_offset=p_next where topic=p_topic and partition=p_partition;";
@@ -102,9 +106,9 @@ async function installProjectionFunctions(
           ${
             independent
               ? `when 'model-retry' then
-            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,retry_task_id,retry_attempt,content,role,source_topic,source_partition,source_offset)
+            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,retry_task_id,retry_attempt,content,role,source_topic,source_partition,source_offset,${stampColumns})
               values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,(a->>6)::bigint,(a->>7)::int,
-                a->>8,'pma.model-retry',p_topic,p_partition,(frame->>'offset')::bigint)
+                a->>8,'pma.model-retry',p_topic,p_partition,(frame->>'offset')::bigint,${stampValues})
               on conflict(run_id,retry_task_id,retry_attempt) where retry_task_id is not null do nothing;
             if not found and not exists(select from messages m where m.run_id=(a->>2)::uuid and m.retry_task_id=(a->>6)::bigint and m.retry_attempt=(a->>7)::int
               and m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid and m.conversation_id=(a->>3)::bigint and m.content=a->>8
@@ -112,9 +116,9 @@ async function installProjectionFunctions(
               then raise exception 'Conflicting model retry deadline' using errcode='PZ002'; end if;
             ok:=true; n:=1;
           when 'compact-range' then
-            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_range_task_id,content,role,source_topic,source_partition,source_offset)
+            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_range_task_id,content,role,source_topic,source_partition,source_offset,${stampColumns})
             values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,(a->>6)::bigint,a->>7,
-              'pma.compact-range',p_topic,p_partition,(frame->>'offset')::bigint)
+              'pma.compact-range',p_topic,p_partition,(frame->>'offset')::bigint,${stampValues})
             on conflict(run_id,compact_range_task_id) where compact_range_task_id is not null do nothing;
             if not found and not exists(select from messages m where m.run_id=(a->>2)::uuid and m.compact_range_task_id=(a->>6)::bigint
               and m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid and m.conversation_id=(a->>3)::bigint
@@ -122,9 +126,9 @@ async function installProjectionFunctions(
               then raise exception 'Selected compaction range changed' using errcode='PZ002'; end if;
             ok:=true; n:=1;
           when 'compact-command' then
-            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_request_id,content,role,source_topic,source_partition,source_offset)
+            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_request_id,content,role,source_topic,source_partition,source_offset,${stampColumns})
             values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,(a->>6)::uuid,a->>7,
-              'pma.compact-request',p_topic,p_partition,(frame->>'offset')::bigint)
+              'pma.compact-request',p_topic,p_partition,(frame->>'offset')::bigint,${stampValues})
             on conflict(run_id,compact_request_id) where compact_request_id is not null do nothing;
             if not found and not exists(select from messages m where m.run_id=(a->>2)::uuid and m.compact_request_id=(a->>6)::uuid
               and m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid and m.conversation_id=(a->>3)::bigint
@@ -132,14 +136,14 @@ async function installProjectionFunctions(
               then raise exception 'Conflicting manual compaction receipt' using errcode='PZ002'; end if;
             ok:=true; n:=1;
           when 'delegation-intent' then
-            insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id,display_through)
+            insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id,display_through,${stampColumns})
             values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,'pma.delegation',(a->4)::text,p_topic,p_partition,(frame->>'offset')::bigint,
-              (a#>>'{4,sequence}')::bigint,(a->>3)::int,(a#>>'{4,conversationId}')::bigint,(a#>>'{4,taskId}')::bigint,(a#>>'{4,assistantEntry}')::bigint,(a->>5)::bigint)
+              (a#>>'{4,sequence}')::bigint,(a->>3)::int,(a#>>'{4,conversationId}')::bigint,(a#>>'{4,taskId}')::bigint,(a#>>'{4,assistantEntry}')::bigint,(a->>5)::bigint,${stampValues})
             on conflict(tenant_id,pi_session_id,commit_seq,ordinal) do nothing;
             ok:=true; n:=1;
           when 'catalog-selection' then
-            insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset)
-            values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,'pma.tool-catalog',(a->3)::text,p_topic,p_partition,(frame->>'offset')::bigint)
+            insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,${stampColumns})
+            values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,'pma.tool-catalog',(a->3)::text,p_topic,p_partition,(frame->>'offset')::bigint,${stampValues})
             on conflict(source_topic,source_partition,source_offset) where role='pma.tool-catalog' do nothing;
             ok:=true; n:=1;`
               : ""

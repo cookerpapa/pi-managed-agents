@@ -28,7 +28,7 @@ import { testKafka } from "../../lib/test-kafka.mjs";
 import { migrate } from "../../serving/independent-session/migrate.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
 import { IndependentSessionRuntime, openSegmentNative } from "./independent-session-runtime.mjs";
-import { encodeWorkspaceFact, writerStarted } from "./workspace-operations.mjs";
+import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
 
@@ -116,7 +116,6 @@ try {
   const send = (f) =>
     producer.append(0, { factId: f.factId, sessionId: session, value: encodeWorkspaceFact(f) });
   async function startStorage(claim) {
-    await send(writerStarted(claim.scope));
     const presenter = new FamilyPresentation();
     presenter.bind(1, claim.scope);
     presenter.sequences.set(session, Number(claim.display_base));

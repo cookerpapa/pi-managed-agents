@@ -47,10 +47,7 @@ import { SegmentMailReader } from "../../experiments/minimal-session-storage/seg
 import { openSegmentNative } from "../../experiments/minimal-session-storage/open-segment-native.mjs";
 import { connectSessionInputs } from "../../experiments/minimal-session-storage/segment-input-worker.mjs";
 import { FamilyPresentation } from "../../experiments/minimal-session-storage/family-presentation.mjs";
-import {
-  encodeWorkspaceFact,
-  writerStarted,
-} from "../../experiments/minimal-session-storage/workspace-operations.mjs";
+import { encodeWorkspaceFact } from "../../experiments/minimal-session-storage/workspace-operations.mjs";
 import { turnBinding } from "../../experiments/minimal-session-storage/turn-binding.mjs";
 import { installation, openStore, secret, integer, required } from "./config.mjs";
 
@@ -164,7 +161,6 @@ export async function startIndependentWorker() {
       sequence = 0;
     active.set(executionReference, job);
     try {
-      await emit(writerStarted(scope));
       lease = modelGateway.issue(command, signal);
       const modelConfig = { ...lease.runtime, apiKey: lease.runtime.capability, transport: "sse" };
       const registry = new CloudModelRegistry(),

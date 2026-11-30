@@ -234,9 +234,12 @@ export class ReadyProjection {
     const draft = new Draft(this.sessions, this.templates, covered ? undefined : witness, covered);
     const effects = new Set();
     this.effects.delete(partition);
-    // Only a rewind needs a cold Run lookup. Never reconstruct a superseded
-    // owner's in-memory state or publish its external intent.
-    const owners = covered ? await this.activeRuns(partition, candidates) : undefined;
+    // The independent consumer already admitted the generation from source history.
+    // The older shared-Run study resolves its own owners on rewind.
+    const owners =
+      covered && !this.independentSessions
+        ? await this.activeRuns(partition, candidates)
+        : undefined;
     const kept = [];
     for (const r of candidates) {
       if (r.offset < expected !== covered) break;
@@ -253,7 +256,7 @@ export class ReadyProjection {
       const previous = draft.views.get(f.scope.runId);
       const owner = owners?.get(f.scope.runId);
       if (
-        covered &&
+        owners &&
         (!owner ||
           owner.tenant_id !== f.scope.tenantId ||
           owner.session_id !== f.scope.piSessionId ||
@@ -265,7 +268,7 @@ export class ReadyProjection {
         if (f.commit.seq === previous.seq) assert.equal(f.factId, previous.lastFact);
         if (
           hasEffect &&
-          (!f.tools?.length || owner.state === "running") &&
+          (!f.tools?.length || owner?.state === "running") &&
           f.commit.seq === previous.seq &&
           previous.lastOffset === r.offset
         ) {
@@ -546,12 +549,38 @@ export class ReadyProjection {
         );
         draft.frame.intentPrefix = true;
       }
+      if (
+        this.independentSessions &&
+        view &&
+        !view.sourceRecorded &&
+        (r.stampedAt == null || r.stampedAt === r.offset)
+      ) {
+        const first = draft.frame.ops.find((op) =>
+          [
+            "compact-request",
+            "compact-range",
+            "catalog-selection",
+            "delegation-intent",
+            "model-retry",
+          ].includes(op.kind),
+        );
+        if (first) {
+          first.source = [
+            r.partitionKey ?? f.scope.sessionId,
+            f.scope.fencingToken,
+            f.scope.writerId,
+            String(r.firstSourceOffset ?? r.offset),
+          ];
+          view.sourceRecorded = true;
+          draft.views.set(f.scope.runId, view);
+        }
+      }
       if (hasEffect && !draft.frame.rejected) {
         assert(
           draft.frame.ops.some((op) => op.kind !== "anchor" && op.kind !== "pin"),
           "Tool requires stable native intent",
         );
-        if (!covered || !f.tools?.length || owner.state === "running") effects.add(r.offset);
+        if (!covered || !f.tools?.length || owner?.state === "running") effects.add(r.offset);
       }
       if (
         draft.barrier ||
@@ -663,16 +692,6 @@ export class ReadyProjection {
   }
   async activeRuns(partition, records) {
     const ids = [...new Set(records.map((r) => r.fact.scope.runId))];
-    if (this.independentSessions) {
-      const { rows } = await this.db.query(
-        `select r.id,r.tenant_id,r.session_id,r.lease_id,r.state,m.source_offset as projection_first
-         from turns r join messages m on m.run_id=r.id and m.opening_writer_id=r.lease_id
-         where r.id=any($1::uuid[]) and r.state in ('running','cancel_requested')
-           and m.source_topic=$2 and m.source_partition=$3`,
-        [ids, this.topic, partition],
-      );
-      return new Map(rows.map((row) => [row.id, row]));
-    }
     const { rows } = await this.db.query(
       `select id,tenant_id,session_id,lease_id,state,projection_first,projection_pin from runs
       where state in ('running','cancel_requested') and projection_partition=$1 and projection_first is not null and id=any($2::uuid[])`,

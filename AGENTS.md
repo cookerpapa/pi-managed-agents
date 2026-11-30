@@ -11,6 +11,17 @@ Build a portfolio-quality, cloud-oriented coding-agent runtime around Pi's
 public embedded SDK. The project must demonstrate reliable agent
 infrastructure, not merely a chat UI or a collection of framework integrations.
 
+## Independent Session cutover (#52)
+
+For #52, use the current decision index and the integrated cutover plan on
+`integrate/independent-session-runtime`. ADR-0379/0380/0383/0384 supersede
+earlier experiments on independent Session ownership, retained history,
+observed seals, first real output and multiplexed Session streams. When
+replacing a protocol, retire its producers, readers, schema dependencies and
+fixture assumptions together before measuring the replacement. Keep dated
+evidence labeled with its actual layout. A standalone writer-start publication
+and an upstream SSE per viewer are retired designs.
+
 ## Current development stage
 
 The owner permits destructive matched upgrades and removal of obsolete PiCloud
