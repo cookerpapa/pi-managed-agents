@@ -39,6 +39,12 @@ Projector 在现有私有管理端口提供 `GET /internal/session/seal-bounds`�
 
 [处理和恢复入口](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs) · [PG 故障和换主验收](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs) · [角色联调](../../scripts/run-independent-session-serving-check.mjs)
 
+### 留存边界的复现
+
+同一个 Turn 在 Kafka 的 14 是最终回答，15 是已生效的封口，16 是完全相同的封口再次投递。旧、新 Projector 都已经处理完；PG 只有一份回答、一个有效封口，工具只执行了一次。在隔离 Kafka 中将这个分区的可读下界推进到 17，模拟时间轮转的结果，然后从空内存再启动一个 Projector。此时 PG 可推导的下一位置是 16，Kafka 最早可读位置是 17，服务拒绝放行该分区。这个现场没有丢失正文，也无需假设 PG 积压了一周。实验通过 Kafka 的删除记录接口推进下界，未等待真实的七天。
+
+当前行为保护了无法解释的空档。需评审的协议选择是让已有草稿 changelog 的完整批次同时证明「源已处理到 16，最后一笔必要 PG 投影在 15」。恢复时须核对对应的持久 PG 事实、当前日志身份和完整草稿覆盖；若检查失败，继续从仍可读的源补或暂停受影响分区。该补充目前尚未实施。[与真实换主共用的复现](../../scripts/experiments/minimal-session-storage/projector-record-race.mjs)
+
 ## #52 已选定的 Projector 取数方式
 
 采用同一 librdkafka 消费者的原生分区队列。每个 Kafka 分区仍由消费组的一个成员负责，处理和派发按分区顺序进行。JS 预算用完时停止读取对应队列。协作式移交保留未移交分区的队列，撤销旧分区的异步工作，重新领取时按已验证的起点恢复。资格确认、事务发布与分区读取共用原 group member。[集成实验](projector-native-queues-20261130.md)

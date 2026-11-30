@@ -351,6 +351,41 @@ export async function openRecordRace(url, order) {
       order !== "before-read" && !oldError ? 1 : 0,
     );
     assert(order === "before-read" ? headAtRecovery === offset + 1 : headAtRecovery <= offset);
+    if (order === "after-seal") {
+      // Both source records are accounted for while Kafka still retains them.
+      // Advance only this disposable partition's low watermark, then cold-start
+      // with no further publications. This models the result of time rotation.
+      const next = offset + 3;
+      assert.equal(
+        Number(
+          (await c.query("select retained_projection_next($1,$2) n", [topic, partition])).rows[0].n,
+        ),
+        next - 1,
+      );
+      await a.reader.close();
+      await b.reader.close();
+      await admin.deleteTopicRecords({ topic, partitions: [{ partition, offset: String(next) }] });
+      await wait("rotated duplicate boundary", async () => {
+        const p = (await admin.fetchTopicOffsets(topic)).find((o) => o.partition === partition);
+        return Number(p.low) === next && Number(p.high) === next;
+      });
+      const cold = await member("projector-c");
+      await assert.rejects(
+        cold.reader.waitForPartition(partition, 45000),
+        /outside retained partition bounds/,
+      );
+      assert(!(await cold.rt.sealBounds()).partitions.some((p) => p.partition === partition));
+      console.log(
+        JSON.stringify({
+          scenario: "retired-duplicate-suffix",
+          effectiveSeal: offset + 1,
+          duplicate: offset + 2,
+          pgNext: next - 1,
+          kafkaLow: next,
+          coldReady: false,
+        }),
+      );
+    }
     console.log(
       JSON.stringify({
         order,
