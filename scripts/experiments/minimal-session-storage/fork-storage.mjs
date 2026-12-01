@@ -25,7 +25,12 @@ export async function installForkMaintenance(db) {
 }
 
 export async function installForkTables(pool) {
-  for (const file of ["flow-segments.sql", "fork-layout.sql", "fork-pin.sql", "flow-transcript-points.sql"])
+  for (const file of [
+    "flow-segments.sql",
+    "fork-layout.sql",
+    "fork-pin.sql",
+    "flow-transcript-points.sql",
+  ])
     await pool.query(await readFile(new URL(file, import.meta.url), "utf8"));
   await installForkMaintenance(pool);
   const paging = await readFile(new URL("flow-page-turns.sql", import.meta.url), "utf8");
