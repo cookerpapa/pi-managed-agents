@@ -69,5 +69,7 @@ export {
   resumeFamilyCheckpoint,
   saveSealedFamily,
   hydrateSealedFamily,
+  hydrateNativeHistory,
+  pendingReferences,
 } from "./sealed-family.ts";
 export { AcceptedFamilyCheckpoint, type SealedNativeState } from "./accepted-family-checkpoint.ts";

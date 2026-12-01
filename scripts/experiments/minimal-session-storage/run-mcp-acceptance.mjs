@@ -447,7 +447,7 @@ async function run() {
       async () =>
         (
           await pool.query(
-            "select 1 from turns where id=$1 and state='queued' and native_work_handoff is not null",
+            "select 1 from turns where id=$1 and state='queued' and segment_fault_cutoff(tenant_id,id)>0",
             [crashed.runId],
           )
         ).rowCount,
@@ -622,7 +622,7 @@ async function run() {
       async () =>
         (
           await pool.query(
-            "select 1 from turns where id=$1 and state='queued' and native_work_handoff is not null",
+            "select 1 from turns where id=$1 and state='queued' and segment_fault_cutoff(tenant_id,id)>0",
             [crashedModel.runId],
           )
         ).rowCount,

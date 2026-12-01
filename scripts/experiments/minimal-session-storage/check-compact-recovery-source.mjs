@@ -155,6 +155,7 @@ async function exercise() {
   models.setProvider(mock.provider);
   const model = { ...mock.getModel(), contextWindow: 1000000, maxTokens: 1024 };
   const options = {
+    independentSession: true,
     models,
     remoteTools: [],
     settings: {
@@ -289,8 +290,7 @@ async function exercise() {
       exists(select from messages m where m.run_id=t.id and strpos(to_jsonb(m)::text,$3)>0) as history,
       exists(select from user_or_agent_messages u where u.turn_id=t.id and strpos(to_jsonb(u)::text,$3)>0) as mail,
       exists(select from public.turn_control_requests u where u.target_run_id=t.id and strpos(to_jsonb(u)::text,$3)>0) as control,
-      strpos((to_jsonb(t)-'native_work_handoff')::text,$3)>0 as turn,
-      strpos(t.native_work_handoff->>'nativeText',$3)>0 as envelope
+      strpos(to_jsonb(t)::text,$3)>0 as turn,to_jsonb(t) ? 'native_work_handoff' as legacy_column
       from turns t where t.id=$1 and t.state='queued' and exists(select from messages b where b.run_id=t.id and b.sealed_writer_id=$5)`,
         [job.id, requestId, marker, String(receipt.taskId), scope.writerId],
       )
@@ -305,7 +305,7 @@ async function exercise() {
   assert.equal(Number(result.task), receipt.taskId);
   assert.equal(result.status, "running");
   assert.deepEqual(
-    [result.history, result.mail, result.control, result.turn, result.envelope],
+    [result.history, result.mail, result.control, result.turn, result.legacy_column],
     [true, false, false, false, false],
   );
   const commands = () =>
@@ -332,15 +332,6 @@ async function exercise() {
     assert.deepEqual({ firstKept: cp.firstKept, tail: cp.tail }, { firstKept, tail });
     assert.equal(rangeRows[0].entry_id, null);
   }
-  const sealed = (
-    await pool.query("select native_work_handoff->>'nativeText' as state from turns where id=$1", [
-      job.id,
-    ])
-  ).rows[0];
-  const saved = JSON.parse(sealed.state).records.filter(
-    ({ write: w }) => w.type === "task" && w.value.id === receipt.taskId,
-  );
-  assert.equal(saved.length, 0);
   releaseRead.resolve();
   await harness.close();
   harness = undefined;
@@ -350,57 +341,43 @@ async function exercise() {
   assert.equal(replacement.scope.runId, scope.runId);
   assert.equal(replacement.scope.fencingToken, scope.fencingToken + 1);
   assert(replacement.recovering);
-  // A committed selection declares a usable range. Check malformed contents.
-  // Arbitrary deletion of just the newest row is outside the crash model.
+  // The canonical task is now present in native object history. The recovery
+  // reader validates its selected range even if the presentation copy is intact.
   if (!beforeSelection) {
-    const fault = await pool.connect();
-    const scopeArgs = [job.id, receipt.taskId];
+    const c = await pool.connect();
     try {
-      await fault.query(
-        `create temporary table selected_transition as select * from messages where run_id=$1 and compact_task_id=$2
-        and role='pma.compact-task' order by commit_seq desc,ordinal desc limit 1`,
-        scopeArgs,
+      const {
+        rows: [r],
+      } = await c.query(
+        `select commit_seq,content from messages where run_id=$1 and role='pi.native'
+        and exists(select from json_to_recordset(content::json->'writes') o(write json) where o.write->>'type'='task' and o.write#>>'{value,id}'=$2)
+        order by commit_seq desc limit 1`,
+        [job.id, String(receipt.taskId)],
       );
-      const broken =
-        await fault.query(`update messages m set content=(m.content::jsonb #- '{record,state,checkpoint,firstKept}')::text
-        from selected_transition x where m.run_id=x.run_id and m.commit_seq=x.commit_seq and m.ordinal=x.ordinal`);
-      assert.equal(broken.rowCount, 1);
-      await assert.rejects(
-        openSegmentNative(rt.store, replacement, topic, async () =>
-          assert.fail("Cold read published a new commit"),
-        ),
-        /Missing selected manual compaction range/,
+      const broken = JSON.parse(r.content);
+      delete broken.writes.find(
+        (o) => o.write.type === "task" && o.write.value.id === receipt.taskId,
+      ).write.value.state.checkpoint.firstKept;
+      await c.query(
+        "update messages set content=$3 where run_id=$1 and commit_seq=$2 and role='pi.native'",
+        [job.id, r.commit_seq, JSON.stringify(broken)],
       );
+      try {
+        await assert.rejects(
+          openSegmentNative(rt.store, replacement, topic, async () =>
+            assert.fail("Cold read published a commit"),
+          ),
+          /Missing selected manual compaction range/,
+        );
+      } finally {
+        await c.query(
+          "update messages set content=$3 where run_id=$1 and commit_seq=$2 and role='pi.native'",
+          [job.id, r.commit_seq, r.content],
+        );
+      }
     } finally {
-      await fault.query(
-        "update messages m set content=x.content from selected_transition x where m.run_id=x.run_id and m.commit_seq=x.commit_seq and m.ordinal=x.ordinal",
-      );
-      fault.release(true);
+      c.release();
     }
-  }
-  const missing = await pool.connect();
-  try {
-    await missing.query(
-      "create temporary table withheld_task as select * from messages where run_id=$1 and compact_task_id=$2 and role='pma.compact-task'",
-      [job.id, receipt.taskId],
-    );
-    assert(
-      (
-        await missing.query(
-          "delete from messages where run_id=$1 and compact_task_id=$2 and role='pma.compact-task'",
-          [job.id, receipt.taskId],
-        )
-      ).rowCount > 0,
-    );
-    await assert.rejects(
-      openSegmentNative(rt.store, replacement, topic, async () =>
-        assert.fail("Cold read published a new commit"),
-      ),
-      /Missing manual compaction transition/,
-    );
-  } finally {
-    await missing.query("insert into messages select * from withheld_task");
-    missing.release(true);
   }
   if (duringBackoff) {
     const {
@@ -582,7 +559,7 @@ async function exercise() {
       tail,
       lateEntry: late.id,
       identicalSummaryPrompt: beforeSelection ? undefined : true,
-      oldEnvelopeContainsInstructions: result.envelope,
+      handoffColumnPresent: result.legacy_column,
       retryReusedTask: retried.replayed,
       final: final.state,
     }),

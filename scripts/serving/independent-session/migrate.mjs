@@ -522,6 +522,14 @@ export async function migrate(config) {
         await c.query("update installation set version=29");
         await c.query("commit");
       }
+      if (row.version < 30) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installPhysicalTurnProjection(c);
+        await c.query("alter table turns drop column native_work_handoff");
+        await c.query("update installation set version=30");
+        await c.query("commit");
+      }
       const {
         rows: [append],
       } = await c.query(`select l.lanname from pg_proc p join pg_language l on l.oid=p.prolang

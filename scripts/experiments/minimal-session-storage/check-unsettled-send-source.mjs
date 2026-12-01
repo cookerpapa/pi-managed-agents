@@ -1,3 +1,5 @@
+import { DurableRemoteTools } from "../../../packages/sandbox-supervisor/src/durable/remote-tools.ts";
+import { fixedRemoteToolDefinitions } from "../../../packages/sandbox-supervisor/src/fixed-remote-tool-definitions.ts";
 // Compare two legal admission orders for the same parallel send_message proposal.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -30,11 +32,15 @@ import { FamilyPresentation } from "./family-presentation.mjs";
 import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
 import { toolReplyTopic } from "@pi-cloud/event-log";
 const stamp = 1700000000000;
-const ordinary = process.argv.includes("--ordinary-host");
-const definition = {
-  ...infrastructureToolDefinitions(true, true).find((t) => t.name === "send_message"),
-  name: ordinary ? "fixture_host_tool" : "send_message",
-};
+const bash = process.argv.includes("--bash");
+const hasResult = bash && process.argv.includes("--known-result");
+const ordinary = bash || process.argv.includes("--ordinary-host");
+const definition = bash
+  ? fixedRemoteToolDefinitions().find((t) => t.name === "bash")
+  : {
+      ...infrastructureToolDefinitions(true, true).find((t) => t.name === "send_message"),
+      name: ordinary ? "fixture_host_tool" : "send_message",
+    };
 
 async function capture(first, input) {
   const models = createModels(),
@@ -58,7 +64,9 @@ async function capture(first, input) {
         {
           ...definition,
           execute: async (args) => {
-            if (args.text === first) waiting.resolve(frames.slice());
+            if (bash && hasResult && args.command === first)
+              return { content: [{ type: "text", text: "ORIGINAL_BASH_RESULT" }] };
+            if ((bash ? args.command : args.text) === first) waiting.resolve(frames.slice());
             await release.promise;
             return { content: [{ type: "text", text: "delivered" }] };
           },
@@ -67,14 +75,21 @@ async function capture(first, input) {
       hooks: [
         hook(ToolTask, {
           beforeTool: async (call) => {
-            if (call.arguments.text !== first) await release.promise;
+            if ((bash ? call.arguments.command : call.arguments.text) !== first) {
+              if (hasResult) waiting.resolve(frames.slice());
+              await release.promise;
+            }
           },
         }),
       ],
     }),
   );
   const calls = ["red", "blue"].map((text) =>
-    fauxToolCall(definition.name, { to: "root", text, priority: "normal" }, { id: text }),
+    fauxToolCall(
+      definition.name,
+      bash ? { command: text, timeout: 10 } : { to: "root", text, priority: "normal" },
+      { id: text },
+    ),
   );
   fake.setResponses([
     fauxAssistantMessage(calls, { stopReason: "toolUse", timestamp: stamp }),
@@ -128,10 +143,11 @@ async function resume(rt) {
         [job.id],
       );
       await c.query("delete from messages where role='pma.tool-intent' and run_id=$1", [job.id]);
-      await assert.rejects(
-        openSegmentNative(rt.store, job, topic, async () => {}),
-        /Missing original tool admission/,
-      );
+      if (!hasResult)
+        await assert.rejects(
+          openSegmentNative(rt.store, job, topic, async () => {}),
+          /Missing original tool admission/,
+        );
       await c.query("insert into messages select * from withheld_admission");
     } finally {
       c.release(true);
@@ -140,7 +156,21 @@ async function resume(rt) {
     const models = createModels(),
       fake = fauxProvider({ api: "admission-check", tokensPerSecond: 0 });
     models.setProvider(fake.provider);
-    fake.setResponses([fauxAssistantMessage("done", { timestamp: stamp })]);
+    let nextInput;
+    fake.setResponses([
+      (context) => {
+        nextInput = context.messages;
+        return fauxAssistantMessage("done", { timestamp: stamp });
+      },
+    ]);
+    const restoredBash =
+      bash &&
+      new DurableRemoteTools({
+        definitions: [definition],
+        isInterruptedBash: opened.isInterruptedBash,
+        prepare: () => assert.fail("An already admitted Bash cannot be dispatched twice"),
+        recover: () => assert.fail("Bash recovery must not reopen the predecessor mailbox"),
+      }).definitions[0];
     const registry = createRegistry(),
       sent = [];
     registry.install(
@@ -149,8 +179,10 @@ async function resume(rt) {
         tools: [
           {
             ...definition,
-            execute: async (args) => {
-              sent.push(args.text);
+            execute: async (args, api, context) => {
+              if (bash && opened.isInterruptedBash(api.taskId, api.conversationId, api.callId))
+                return restoredBash.execute(args, api, context);
+              sent.push(bash ? args.command : args.text);
               return { content: [{ type: "text", text: "delivered" }] };
             },
           },
@@ -170,6 +202,12 @@ async function resume(rt) {
     const root = await h.root(ctx);
     h.resume();
     await root.waitForIdle(withAbortSignal(AbortSignal.timeout(10000), ctx));
+    if (bash) {
+      const result = nextInput.filter((m) => m.role === "toolResult" && m.toolCallId === "red");
+      assert.equal(result.length, 1);
+      if (hasResult) assert(JSON.stringify(result[0].content).includes("ORIGINAL_BASH_RESULT"));
+      else assert(JSON.stringify(result[0].content).includes("may have run"));
+    }
     return sent;
   } finally {
     await h?.close(ctx);
@@ -253,7 +291,7 @@ try {
   const arms = [];
   const ids = Array.from({ length: 100 }, () => randomUUID()),
     ops = { red: randomUUID(), blue: randomUUID() };
-  for (const first of ["red", "blue"]) {
+  for (const first of bash ? ["red"] : ["red", "blue"]) {
     await admin.query("create database " + first + " template postgres");
     const rt = runtime(dbUrl(first));
     try {
@@ -345,15 +383,15 @@ try {
       const history = await query(
         "select to_jsonb(m)-'created_at' as message from messages m order by source_offset,ordinal",
       );
-      const [turn] = await query(
-        "select to_jsonb(t)-'native_work_handoff' as material,t.native_work_handoff->>'nativeText' as native from turns t",
-      );
-      const tasks = JSON.parse(turn.native).records.flatMap(({ write: w }) =>
-        w.type === "task" && w.value.kind === "pi.tool"
-          ? [{ id: w.value.input.callId, phase: w.value.state.checkpoint.phase }]
-          : [],
-      );
-      delete turn.native;
+      const [turn] = await query("select to_jsonb(t) as material from turns t");
+      assert(!Object.hasOwn(turn.material, "native_work_handoff"));
+      const latest = new Map();
+      for (const row of history.filter((r) => r.message.role === "pi.native")) {
+        for (const { write: w } of JSON.parse(row.message.content).writes)
+          if (w.type === "task" && w.value.kind === "pi.tool")
+            latest.set(w.value.input.callId, w.value.state.checkpoint?.phase);
+      }
+      const tasks = [...latest].map(([id, phase]) => ({ id, phase }));
       const mail = await query(
         "select id,turn_id,state,body,source from user_or_agent_messages order by id",
       );
@@ -366,33 +404,47 @@ try {
       await rt.store.db.destroy();
     }
   }
-  const [red, blue] = arms;
-  for (const key of ["tasks", "turn", "mail", "receipts", "queues"])
-    assert.deepEqual(red[key], blue[key]);
-  const other = (arm) => arm.history.filter((r) => r.message.role !== "pma.tool-intent");
-  assert.deepEqual(other(red), other(blue));
-  for (const [arm, first] of [
-    [red, "red"],
-    [blue, "blue"],
-  ]) {
-    const admissions = arm.history.filter((r) => r.message.role === "pma.tool-intent");
-    assert.equal(admissions.length, 1);
-    const row = admissions[0].message,
-      source = JSON.parse(row.content);
-    assert.equal(source.nativeCallId, first);
-    assert.equal(source.operationId, ops[first]);
-    assert.equal(row.commit_seq, 8);
-    assert(arm.tasks.every((t) => t.phase === "call"));
-    assert.deepEqual(arm.resent, [first === "red" ? "blue" : "red"]);
+  if (bash) {
+    assert.deepEqual(arms[0].resent, ["blue"]);
+    console.log(
+      JSON.stringify({
+        tool: "bash",
+        source: hasResult ? "settled" : "unknown",
+        originalCalls: 1,
+        newCalls: ["blue"],
+        matchedOriginalResultInNextModel: true,
+      }),
+    );
+  } else {
+    const [red, blue] = arms;
+    for (const key of ["turn", "mail", "receipts", "queues"]) assert.deepEqual(red[key], blue[key]);
+    const other = (arm) =>
+      arm.history.filter((r) => !["pi.native", "pma.tool-intent"].includes(r.message.role));
+    assert.deepEqual(other(red), other(blue));
+    for (const [arm, first] of [
+      [red, "red"],
+      [blue, "blue"],
+    ]) {
+      const admissions = arm.history.filter((r) => r.message.role === "pma.tool-intent");
+      assert.equal(admissions.length, 1);
+      const row = admissions[0].message,
+        source = JSON.parse(row.content);
+      assert.equal(source.nativeCallId, first);
+      assert.equal(source.operationId, ops[first]);
+      assert.equal(row.commit_seq, 8);
+      assert.equal(arm.tasks.length, 2);
+      for (const t of arm.tasks) assert.equal(t.phase, t.id === first ? "execute" : "call");
+      assert.deepEqual(arm.resent, [first === "red" ? "blue" : "red"]);
+    }
+    console.log(
+      JSON.stringify({
+        tool: definition.name,
+        admitted: ["red", "blue"],
+        sentOnTakeover: arms.map((a) => a.resent),
+        intentRowsPerRun: 1,
+      }),
+    );
   }
-  console.log(
-    JSON.stringify({
-      tool: definition.name,
-      admitted: ["red", "blue"],
-      sentOnTakeover: arms.map((a) => a.resent),
-      intentRowsPerRun: 1,
-    }),
-  );
 } finally {
   await admin.end();
   await fixture.close();

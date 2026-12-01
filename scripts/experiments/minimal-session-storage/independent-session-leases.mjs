@@ -47,6 +47,7 @@ export async function installIndependentSessionLeases(db) {
   await installWebHistory(db);
   await installSettledHistoryBoundary(db);
   await retireTurnHistoryHead(db);
+  await db.query("alter table turns drop column native_work_handoff");
 }
 
 /** A drained predecessor only exposes the last observed status of old commands.
@@ -684,13 +685,7 @@ export class SegmentLeaseProjection {
       if (!outcome) throw Error("Invalid terminal outcome");
       if (!recover && !r.tools_settled) throw Error("Terminal still has an outstanding tool");
       const head = await projectHistory(tx, r, terminal, outcome, through);
-      if (recover && nativeCutoff > 0) {
-        const { rows } =
-          await sql`select from turns where id=${s.runId}::uuid and native_work_handoff->>'sealId'=${fact.factId}
-            and native_work_handoff->>'offset'=${String(offset)} and native_work_handoff->>'topic'=${topic}
-            and native_work_handoff#>>'{scope,writerId}'=${s.writerId}`.execute(tx);
-        if (!rows.length) throw Error("No native checkpoint for this writer seal");
-      } else if (
+      if (
         !recover &&
         fact.nativeSequence > 0 &&
         (head?.version !== fact.factId || head.seq !== fact.nativeSequence)
@@ -732,9 +727,7 @@ export class SegmentLeaseProjection {
         await sql`update turns set state=${outcome},stop_reason=case when operation_kind='compact' then ${terminal?.payload.stopReason ?? null} else stop_reason end,settled_at=clock_timestamp(),output_seal_id=${fact.factId}::uuid,
           output_sealed_at=clock_timestamp(),output_seal_offset=${String(offset)}::bigint,recovery_requested_at=null,seal_offer_after=null,
           projection_first=null,projection_partition=null,projection_pin=null,
-          projection_state=null,native_work_handoff=null,cancel_positions='{}'::jsonb where id=${s.runId}::uuid`.execute(
-          tx,
-        );
+          projection_state=null,cancel_positions='{}'::jsonb where id=${s.runId}::uuid`.execute(tx);
       }
       return true;
     });

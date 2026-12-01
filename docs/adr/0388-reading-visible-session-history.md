@@ -56,3 +56,15 @@ functions address the physical Turn when they need execution state. Readers
 obtain display coverage from history and configuration from the frozen Turn
 snapshot. Preserve original public command IDs and HTTP contracts. A matched
 installation must operate with no candidate relation named `runs`.
+
+An independent successor opens its predecessor at the effective fault seal from
+the original Turn's accepted object and entry records. The native task supplies
+its execution phase, tool order, selected compact range and retry deadline.
+Adopted submissions identify the inputs still owned by a generation. The
+original intent and the tool-specific reply contract determine what can be
+resumed. A sealed fragment contributes only its visible text to recovery.
+Both the Worker and Projector obtain the same structural live document at
+this cut. Writer closure appends the boundary and any uncovered text. Remove
+the per-Turn native handoff column and the in-process family snapshot builder
+from the independent serving path. The existing control settlement transaction
+and shared draft changelog work have separate acceptance gates.

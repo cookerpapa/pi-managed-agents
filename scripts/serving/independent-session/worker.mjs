@@ -207,6 +207,7 @@ export async function startIndependentWorker() {
           trackModelTasks(commit);
         },
         {
+          modelApi: binding.model.api,
           onRestoreCommit(commit) {
             trackModelTasks(commit);
             presentation.restore({ commit });
@@ -227,6 +228,7 @@ export async function startIndependentWorker() {
       });
       runtime = await DurableAgentSession.open(opened.storage, {
         independentSession: true,
+        isInterruptedBash: opened.isInterruptedBash,
         models: registry.models,
         remoteTools: tools.definitions.current(),
         remoteToolUpdates: tools.definitions,

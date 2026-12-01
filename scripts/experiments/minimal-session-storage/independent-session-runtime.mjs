@@ -1,6 +1,6 @@
 import { readSessionCompaction } from "../../../packages/control-plane/src/session-compaction-read.ts";
 import { isSessionCommandTool } from "@pi-cloud/protocol";
-import { reopenRootProjection } from "./root-projection-handoff.mjs";
+import { reopenIndependentProjection } from "./native-recovery.mjs";
 import { WriterText, readWriterText } from "./writer-text.mjs";
 import { serveSegmentDelegations } from "./segment-delegation-service.mjs";
 // Compose the segmented candidate with the ordinary native projection and the
@@ -10,11 +10,6 @@ import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 
 import { NamedSubagentClient } from "../../../packages/control-plane/src/named-subagent-client.ts";
-import {
-  AcceptedFamilyCheckpoint,
-  resumeFamilyCheckpoint,
-  saveSealedFamily,
-} from "@pi-cloud/pi-session-postgres/durable";
 import {
   KafkaLogConsumer,
   KafkaToolCatalogConsumer,
@@ -38,7 +33,6 @@ import { serveSegmentScheduler } from "./segment-wake.mjs";
 import { SegmentLeaseProjection, SegmentWorker } from "./independent-session-leases.mjs";
 import { recoveryConnectionError } from "./ready-projection.mjs";
 import { normalRootProjection } from "./normal-root-projection.mjs";
-import { settledFamilyBase } from "./settled-family-base.mjs";
 
 import { historyScope } from "./open-segment-native.mjs";
 // Compare on the same primary/WAL history; keep microseconds out of JS Number.
@@ -236,7 +230,7 @@ export class IndependentSessionRuntime {
         offset < view.next.get(partition) ||
         s.sessionId !== s.piSessionId ||
         s.turnId !== s.runId ||
-        !owner?.witness ||
+        !owner?.nativeSequence ||
         !matches(s, owner) ||
         view.sessions.get(s.runId)?.writer !== s.writerId ||
         fact.tools.length ||
@@ -510,15 +504,6 @@ export class IndependentSessionRuntime {
     );
     return rows.length === 1;
   }
-  async #base(owner, local, record) {
-    if (Number(owner.predecessor_cutoff) > 0)
-      return resumeFamilyCheckpoint(this.store.db, local, record);
-    const seq = record.fact.commit.seq;
-    return (
-      (seq > 1 && (await settledFamilyBase(this.store.pool, local, seq))) ||
-      new AcceptedFamilyCheckpoint()
-    );
-  }
   // Call once per record in the assigned partition, with the group's existing
   // dispatch grant. Revocation must call reset before another assignment.
   async consume(record, current, grant) {
@@ -547,16 +532,11 @@ export class IndependentSessionRuntime {
     const sourceRecord = record;
     record = { ...record, firstSourceOffset: owner.firstOffset, stampedAt: owner.stampedAt };
     if (!owner.restored && fact.kind !== "execution_seal" && Number(owner.predecessor_cutoff) > 0) {
-      const restored = await reopenRootProjection(
-        this.store.pool,
+      const restored = await reopenIndependentProjection(
+        this.store.db,
         historyScope(s, owner.flow_id),
         record,
         Number(owner.predecessor_cutoff),
-        false,
-        false,
-        this.bashLog,
-        s.sessionId,
-        true,
       );
       if (!current()) return false;
       this.projection.view.sessions.set(s.runId, restored);
@@ -583,20 +563,7 @@ export class IndependentSessionRuntime {
         record,
         async (tx, r, terminal, state, through) => {
           let head;
-          if (fact.kind === "execution_seal") {
-            let state = owner.witness?.snapshot();
-            if (!state && Number(owner.predecessor_cutoff) > 0) {
-              // The successor died before its first native commit. saveSealedFamily
-              // requires the previous seal and identical contents in this transaction.
-              state = (await resumeFamilyCheckpoint(tx, local, record, true)).snapshot();
-            }
-            if (state?.seq) {
-              await saveSealedFamily(tx, local, record, fact.factId, state, {
-                bashIntentLog: !!this.bashLog,
-                firstSourceOffset: owner.firstOffset,
-              });
-            }
-          } else {
+          if (fact.kind === "work_finished") {
             await this.projection.nativeStore.projection.checkpointLiveIn(
               tx,
               local,
@@ -660,7 +627,7 @@ export class IndependentSessionRuntime {
           return head;
         },
         owner.displayThrough,
-        owner.witness?.seq ?? Number(owner.predecessor_cutoff),
+        owner.nativeSequence ?? Number(owner.predecessor_cutoff),
       );
       if (!current()) return false;
       if (!changed) {
@@ -698,7 +665,6 @@ export class IndependentSessionRuntime {
     const mapped = this.#mapFact(fact, owner);
     // Embedded tool and origin scopes stay on the original trusted Session.
     const covered = offset < (this.projection.view.next.get(partition) ?? 0n);
-    owner.witness ??= await this.#base(owner, local, record);
     const prepared = this.#prepared.get(sourceRecord);
     this.#prepared.delete(sourceRecord);
     const result =
@@ -713,7 +679,7 @@ export class IndependentSessionRuntime {
     if (!current()) return false;
     if (result.admitted || (!prepared && covered)) {
       owner.text.accept(mapped, offset);
-      owner.witness.observe(mapped, false);
+      owner.nativeSequence = Math.max(owner.nativeSequence ?? 0, fact.commit.seq);
       for (const d of mapped.display) {
         owner.displayThrough = Math.max(
           owner.displayThrough,

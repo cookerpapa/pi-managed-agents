@@ -107,6 +107,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \
   scripts/experiments/minimal-session-storage/mailbox-claims.mjs \
   scripts/experiments/minimal-session-storage/moving-checkpoint.mjs \
+  scripts/experiments/minimal-session-storage/native-recovery.mjs \
   scripts/experiments/minimal-session-storage/open-segment-native.mjs \
   scripts/experiments/minimal-session-storage/projection-statements.mjs \
   scripts/experiments/minimal-session-storage/ready-projection-sql.mjs \

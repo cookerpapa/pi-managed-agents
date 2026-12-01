@@ -18,6 +18,7 @@ import {
 } from "@pi-cloud/event-log";
 import {
   hydrateSealedFamily,
+  hydrateNativeHistory,
   PostgresDurableSessionHost,
 } from "@pi-cloud/pi-session-postgres/durable";
 import { createExecutionReference, infrastructureToolDefinitions } from "@pi-cloud/protocol";
@@ -109,7 +110,13 @@ export async function bootMailbox() {
   return { replyTopic, mailbox, publish: (topic, r) => publisher.publish(topic, r), close };
 }
 
-export async function waitingDelegation(scope, mode, name, requestId = scope.runId) {
+export async function waitingDelegation(
+  scope,
+  mode,
+  name,
+  requestId = scope.runId,
+  independentSession = false,
+) {
   const facts = [],
     handles = [];
   const boot = await bootMailbox(),
@@ -180,6 +187,7 @@ export async function waitingDelegation(scope, mode, name, requestId = scope.run
     }
   }
   runtime = await DurableAgentSession.open(new Store(), {
+    independentSession,
     models,
     remoteTools: [definition],
     settings: { compaction: { enabled: false } },
@@ -480,17 +488,11 @@ export async function resumeParent(
     const original = independent
       ? {
           originalControlIntent: (_ref, lane, task) =>
-            readDelegationIntent(
-              pool,
-              historyScope(scope, family.handoff.scope.piSessionId),
-              topic,
-              lane,
-              task,
-            ),
+            readDelegationIntent(pool, historyScope(scope, family.flowId), topic, lane, task),
         }
       : sessionHost;
     const tool = await workerDelegationTool(scope, mailbox, original, Boolean(independent));
-    if (independent) await hydrateSealedFamily(family, store);
+    if (independent) await hydrateNativeHistory(family, store);
     const open = () =>
       DurableAgentSession.open(handle?.storage ?? store, {
         independentSession: Boolean(independent),

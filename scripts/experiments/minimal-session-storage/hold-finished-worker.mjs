@@ -1,8 +1,18 @@
 // Fault injection mounted only into Worker A by the serving acceptance driver.
-import { KafkaWorkerProducer } from "@pi-cloud/event-log";
+import { writeFileSync } from "node:fs";
+import { KafkaToolReplyMailbox, KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { writeFile, access } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { SegmentMailReader } from "./segment-mail-reader.mjs";
+const observeWait = process.env.PMA_FIXTURE_OBSERVE_WAITER === "1";
+if (observeWait) {
+  const resume = KafkaToolReplyMailbox.prototype.resumeWait;
+  KafkaToolReplyMailbox.prototype.resumeWait = function (operation, reference, signal) {
+    const waiter = resume.call(this, operation, reference, signal);
+    writeFileSync("/tmp/original-wait.json", JSON.stringify({ operation, reference }));
+    return waiter;
+  };
+}
 const holdInput = process.env.PMA_FIXTURE_STOP_BEFORE_INPUT === "1";
 if (holdInput) {
   const select = SegmentMailReader.prototype.selectAt;
@@ -25,6 +35,7 @@ if (holdInput) {
 
 const append = KafkaWorkerProducer.prototype.append;
 KafkaWorkerProducer.prototype.append = async function (partition, record) {
+  if (observeWait) return append.call(this, partition, record);
   const fact = JSON.parse(record.value);
   if (process.env.PMA_FIXTURE_STOP_AT_PLACEMENT === "1") {
     const result = await append.call(this, partition, record);

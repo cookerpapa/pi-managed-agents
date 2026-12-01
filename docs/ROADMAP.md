@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-The v29 independent Session candidate reads committed Pi object allocations and settled history directly. The terminal history head and the candidate SQL `runs` view have been removed. Qualify active native handoff retirement, shared draft recovery and independent seal observation before the matched release. [Integrated checks](reports/independent-session-cutover-plan-20261128.zh.md#v29-原生记录与-turns).
+The v29 independent Session candidate reads committed Pi object allocations and settled history directly. The terminal history head and the candidate SQL `runs` view have been removed. The v30 Worker recovers active native work from accepted records and the effective seal. Shared draft recovery and independent seal observation still need matched acceptance. [Integrated checks](reports/independent-session-cutover-plan-20261128.zh.md#v30-从封口前的历史接手).
 
 Integrate message-based Web paging, marker-indexed model context and exact-version continuation caching with the v19 reader migration. Qualify normal completion, user Stop, lost writers, Fork and prune before retiring the Turn history head. [Shared implementation and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#网页分页上下文与热缓存的配套切换).
 

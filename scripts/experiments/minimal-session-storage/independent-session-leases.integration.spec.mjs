@@ -7,7 +7,7 @@ import nativeKafka from "@confluentinc/kafka-javascript";
 import { KafkaWorkerProducer, KafkaToolReplyPublisher } from "@pi-cloud/event-log";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
-import { readSealedFamily } from "@pi-cloud/pi-session-postgres/durable";
+import { readIndependentRecovery } from "./native-recovery.mjs";
 import { verifyTurnSettings } from "./turn-settings-acceptance.mjs";
 import { waitingDelegation, resumeParent } from "./direct-delegation-worker.mjs";
 import { encodeWorkspaceFact } from "./workspace-operations.mjs";
@@ -493,6 +493,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         mode === "parent-handoff" ? "branch" : mode,
         "review",
         parentInput,
+        true,
       );
       scheduler = await rt.serveScheduler({ connectionString: url.href, token, tickMs: 60000 });
       const directed = { topic, brokers, scheduler: { url: scheduler.url, token } };
@@ -542,7 +543,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           scope = replacement.scope;
         assert.equal(scope.runId, parentRun);
         assert.equal(scope.fencingToken, job.scope.fencingToken + 1);
-        const family = await readSealedFamily(
+        const family = await readIndependentRecovery(
           rt.store.db,
           historyScope(scope, replacement.flow_id),
           topic,

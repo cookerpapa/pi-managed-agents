@@ -212,7 +212,7 @@ export function normalRootProjection(
                 scope.piSessionId,
               ])
             ).rows[0] ?? null;
-          if (openingRow?.has_handoff)
+          if (!independentSessions && openingRow?.has_handoff)
             previous = await reopenRootProjection(
               pool,
               scope,
@@ -222,7 +222,6 @@ export function normalRootProjection(
               delegatedRuns,
               bashLog,
               physicalOwner,
-              independentSessions,
             );
           if (!current()) return { admitted: false, events: [], covers: [] };
           if (previous) view.sessions.set(scope.runId, previous);

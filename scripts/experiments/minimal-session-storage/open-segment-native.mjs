@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable";
-import { readSealedFamily, hydrateSealedFamily } from "@pi-cloud/pi-session-postgres/durable";
+import { hydrateNativeHistory } from "@pi-cloud/pi-session-postgres/durable";
+import { readIndependentRecovery } from "./native-recovery.mjs";
 import { loadPriorRoot } from "./retained-family-read.mjs";
 export const historyScope = (s, flow) => ({
   ...s,
@@ -39,7 +40,7 @@ export async function openSegmentNative(
   job,
   topic,
   publish,
-  { bashIntentLog = false, onRestoreCommit } = {},
+  { onRestoreCommit, modelApi } = {},
 ) {
   const s = historyScope(job.scope, job.flow_id);
   const capture =
@@ -88,46 +89,23 @@ export async function openSegmentNative(
       },
     };
     if (job.recovering) {
-      importEntries(await store.contextPrefix(s.tenantId, job.logical_id, true));
-      const {
-        rows: [boundary],
-      } = await store.pool.query(
-        `select b.content::jsonb->>'sealId' as seal_id,b.sealed_writer_id,b.source_offset,b.source_partition,
-          (b.content::jsonb->>'nativeSequence')::bigint as native_cutoff,
-          (select m.content::jsonb from messages m where m.tenant_id=b.tenant_id and m.pi_session_id=b.pi_session_id
-          and m.run_id=b.run_id and m.role='pma.tool-catalog' and m.source_topic=b.source_topic
-          and m.source_partition=b.source_partition and m.source_offset<b.source_offset
-          order by m.source_offset desc limit 1) as selection
-        from messages b join session_leases l on l.tenant_id=b.tenant_id and l.lease_id=b.sealed_writer_id
-        where b.run_id=$3 and b.tenant_id=$1 and b.pi_session_id=$2 and b.role='pma.writer-seal' and b.source_topic=$4
-          and l.pi_session_id=$5 and l.fencing_token=$6 and l.writer_seal_offset=b.source_offset and l.released_at is not null
-          and b.content::jsonb->>'outcome'='worker_lost'`,
-        [
-          s.tenantId,
-          s.piSessionId,
-          s.runId,
-          topic,
-          job.scope.sessionId,
-          job.scope.fencingToken - 1,
-        ],
-      );
-      if (!boundary) throw Error("Missing ordered predecessor boundary");
-      const family = await readSealedFamily(store.db, s, topic, { bashIntentLog });
-      const h = family.handoff;
-      if (
-        h.sealId !== boundary.seal_id ||
-        h.scope.writerId !== boundary.sealed_writer_id ||
-        h.offset !== boundary.source_offset ||
-        h.partition !== boundary.source_partition ||
-        h.state.seq !== Number(boundary.native_cutoff)
-      )
-        throw Error("Native state differs from the accepted writer seal");
-      await hydrateSealedFamily(family, restored);
+      const family = await readIndependentRecovery(store.db, s, topic, {
+        modelApi,
+        readInherited: (tx, floor) =>
+          store.coldRecords(tx, s.tenantId, { flow_id: job.flow_id }, true, undefined, floor),
+      });
+      importEntries(family.inherited);
+      await hydrateNativeHistory(family, restored);
+      const interruptedBash = new Map(family.bash.map((t) => [t.taskId, t]));
       return {
         storage: mem,
         resumed: true,
-        catalogSelection: boundary.selection,
-        sealedSequence: Number(boundary.native_cutoff),
+        catalogSelection: family.catalogSelection,
+        sealedSequence: family.seq,
+        isInterruptedBash: (id, lane, call) => {
+          const original = interruptedBash.get(id);
+          return original?.conversationId === lane && original.callId === call;
+        },
         originalToolIntents: family.intents.flatMap((item) =>
           item.original ? [item.original] : [],
         ),

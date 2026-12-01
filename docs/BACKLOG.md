@@ -53,7 +53,7 @@
 - [x] Exercise the 4 MiB independent Session log transport through the shared Session API and the projection database. Verify warm and transferred SSE ownership using two Projectors.
 
 - [x] Remove the serving partition cursor and retain proof of physically collected offsets on the existing Flow retirement records. Rebuild only reassigned partitions during cooperative Kafka handoff.
-- [ ] Verify durable interrupted text and PG-only cold execution without the native handoff package on the same serving schema before the matched production cutover.
+- [x] Retire the native handoff package in v30. Verify the actual next model request after a fault, interrupted text and Stop, original compact range and backoff, exact MCP reply waits and Bash unknown without shell replay. [Serving and native checks](reports/independent-session-cutover-plan-20261128.zh.md#v30-从封口前的历史接手).
 
 - [x] Move stable display coverage and the accepted writer cutoff to their source facts on the #52 serving path. Remove the physical Turn display counters and verify the late-transaction case after closure. [Cutover and pending recovery evidence](reports/independent-session-cutover-plan-20261128.zh.md).
 - [x] Restore a previously selected manual summary range from its ordered history record. Verify a later chat answer, a provider retry and a crash before selection.
@@ -67,7 +67,7 @@
 
 - [x] Package the candidate serving entrypoints in the matched Dockerfiles and rehearse inventory-bound legacy retirement with transactional rollback and reference-checked attachment cleanup. Production traffic still uses its prior deployment. [Cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
 
-- [ ] Integrate versioned `subagent` and `send_message` declarations into the existing platform catalog and route them to the Session command executor. Record the first and changed catalog selections in internal history. Replace the embedded declarations, ordinary-message Turn updates and the separate native_work_handoff writer and readers together. Verify same-Turn cold takeover before any tool intent exists, in-flight versioned dispatch and idempotent creation and mail. [Integrated acceptance order](reports/independent-session-cutover-plan-20261128.zh.md).
+- [ ] Integrate versioned `subagent` and `send_message` declarations into the existing platform catalog and route them to the Session command executor. Record the first and changed catalog selections in internal history. Verify ordinary-message Turn writes on the final release; v30 has retired the independent handoff writer and readers. Verify same-Turn cold takeover before any tool intent exists, in-flight versioned dispatch and idempotent creation and mail. [Integrated acceptance order](reports/independent-session-cutover-plan-20261128.zh.md).
 
 - [ ] Share scoped Skill and MCP refresh notices over Worker management connections. Verify per-tool MCP admission and refresh hints, immutable Skill reads, personal uninstall and cold takeover on the integrated candidate. [Cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
 

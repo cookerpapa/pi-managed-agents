@@ -1,5 +1,7 @@
 # Architecture
 
+In v30 the independent Session Worker cold-opens the same Turn from the accepted Pi records up to the effective predecessor seal. The Projector freezes uncovered text and stops the old writer; it retains no family snapshot for the replacement. The winning seal is the native sequence boundary. External effects use their original tool contracts. [PG-only recovery](reports/independent-session-cutover-plan-20261128.zh.md#v30-从封口前的历史接手).
+
 In the v29 #52 candidate, accepted task and submission writes share their source commit with entries in PG. Internal rows retain Pi object IDs, including a generation cancelled before its first model request. Continuation uses the effective seal, visible compaction marker and indexed native IDs. The Worker, Projector, scheduler and Fork functions use the physical Turn table. The candidate has neither a Turn history-head column nor a `runs` SQL view. [Storage and read contract](adr/0388-reading-visible-session-history.md).
 
 The #52 independent Worker takes its runtime binding from the claimed Turn. A pending child proposal retains its source assistant identity through Pi. Once admitted, the command has its original request cut, and the registered child reads its own Flow. [Worker binding and original proposal](adr/0388-reading-visible-session-history.md).

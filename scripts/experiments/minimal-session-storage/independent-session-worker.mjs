@@ -106,25 +106,31 @@ process.on("message", async (msg) => {
       let sequence = 0;
       tools = undefined;
       replies ??= await bootMailbox();
-      const opened = await openSegmentNative(storage, job, cfg.topic, async (commit) => {
-        sequence = commit.seq;
-        const effects = runtime?.preparePublication(commit);
-        const selection = tools?.selectionChange();
-        await publish({
-          kind: "durable_commit",
-          scope,
-          commit,
-          factId: randomUUID(),
-          occurredAt: new Date().toISOString(),
-          origins: [],
-          ...(selection ? { catalogSelection: selection.selection } : {}),
-          display: [],
-          tools: await segmentControlReferences(commit, effects, scope, replies),
-          cancellations: [],
-        });
-        selection?.confirmed();
-        effects?.confirmed();
-      });
+      const opened = await openSegmentNative(
+        storage,
+        job,
+        cfg.topic,
+        async (commit) => {
+          sequence = commit.seq;
+          const effects = runtime?.preparePublication(commit);
+          const selection = tools?.selectionChange();
+          await publish({
+            kind: "durable_commit",
+            scope,
+            commit,
+            factId: randomUUID(),
+            occurredAt: new Date().toISOString(),
+            origins: [],
+            ...(selection ? { catalogSelection: selection.selection } : {}),
+            display: [],
+            tools: await segmentControlReferences(commit, effects, scope, replies),
+            cancellations: [],
+          });
+          selection?.confirmed();
+          effects?.confirmed();
+        },
+        { modelApi: job.model_snapshot.runtime?.api ?? "independent-child-fixture" },
+      );
       if (opened.resumed) sequence = opened.sealedSequence;
       const models = createModels(),
         fake = fauxProvider({
@@ -244,6 +250,7 @@ process.on("message", async (msg) => {
       });
       runtime = await DurableAgentSession.open(opened.storage, {
         independentSession: true,
+        isInterruptedBash: opened.isInterruptedBash,
         models,
         remoteTools: tools.definitions.current(),
         remoteToolUpdates: tools.definitions,

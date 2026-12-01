@@ -32,7 +32,7 @@ export const finishStatement = (
   head,
   releaseRecovery = false,
   physicalTurns = false,
-) => `update ${physicalTurns ? "turns" : "runs"} set state='completed',settled_at=clock_timestamp()${head ? ",history_head=" + settledHead : ""}${releaseRecovery ? ",native_work_handoff=null,projection_state=null,projection_partition=null,projection_first=null,projection_pin=null,cancel_positions='{}'::jsonb" : ""}
+) => `update ${physicalTurns ? "turns" : "runs"} set state='completed',settled_at=clock_timestamp()${head ? ",history_head=" + settledHead : ""}${releaseRecovery ? (physicalTurns ? "" : ",native_work_handoff=null") + ",projection_state=null,projection_partition=null,projection_first=null,projection_pin=null,cancel_positions='{}'::jsonb" : ""}
      where tenant_id=$1 and session_id=$2 and id=$3 and lease_id=$4 and state='running'${releaseRecovery ? " and projection_tools='{}'::jsonb" : ""} returning id`;
 
 export function projectionTemplatesFor(physicalTurns) {

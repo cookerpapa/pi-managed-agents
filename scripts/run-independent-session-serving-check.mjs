@@ -133,7 +133,9 @@ try {
     const key = randomBytes(32).toString("hex");
     fake = await servingLoadFixture(
       key,
-      process.argv.includes("--scoped-directories") || process.argv.includes("--stop-after-loss")
+      process.argv.includes("--scoped-directories") ||
+        process.argv.includes("--stop-after-loss") ||
+        process.argv.includes("--mcp-inflight-handoff")
         ? (body) => {
             // Retain only the fixture's tool names and whether its synthetic Skill was shown.
             offeredDirectories.push({
@@ -141,6 +143,7 @@ try {
               skill: JSON.stringify(body).includes("SCOPED_SKILL_CHECK"),
               sawInterrupted: JSON.stringify(body.input).includes("PMA_DONE handoff_text"),
               incremental: !!body.previous_response_id,
+              sawOriginalMcp: JSON.stringify(body.input).includes("RECOVER_ORIGINAL_MCP"),
             });
           }
         : undefined,
@@ -300,7 +303,7 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if ([27, 28].includes(before) && process.argv.includes("--binding-upgrade")) {
+      if ([27, 28, 29].includes(before) && process.argv.includes("--binding-upgrade")) {
         // Keep a v28 allocation which never produced an entry. Verify only
         // the known allocation floor crosses the upgrade on this old Flow.
         await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
@@ -311,10 +314,11 @@ try {
           "insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model) values($1,$2,$2,$2,'root','{}')",
           [identity.tenantId, logical],
         );
-        await c.query(
-          "insert into turns(tenant_id,session_id,id,mailbox_position,idempotency_key,initial_input,state,history_head) values($1,$2,$3,1,$3,'legacy','completed',$4)",
-          [identity.tenantId, logical, first, { version: first, seq: 6, nextId: 91 }],
-        );
+        if (before < 29)
+          await c.query(
+            "insert into turns(tenant_id,session_id,id,mailbox_position,idempotency_key,initial_input,state,history_head) values($1,$2,$3,1,$3,'legacy','completed',$4)",
+            [identity.tenantId, logical, first, { version: first, seq: 6, nextId: 91 }],
+          );
         await c.query(
           "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
           [owner],
@@ -347,7 +351,7 @@ try {
               [identity.tenantId, logical],
             )
           ).rows,
-          [{ floor: 91, retired: true, header: false, invented: false }],
+          [{ floor: before < 29 ? 91 : 2, retired: true, header: false, invented: false }],
         );
         console.log(
           JSON.stringify({
@@ -491,6 +495,16 @@ try {
       c.release();
     }
   }
+  if (process.argv.includes("--audit-handoff")) {
+    assert.equal(
+      (
+        await pool.query(
+          "select from pg_attribute where attrelid='pma_segments.turns'::regclass and attname='native_work_handoff' and not attisdropped",
+        )
+      ).rowCount,
+      0,
+    );
+  }
   if (process.argv.includes("--audit-turns")) {
     const { rows } =
       await pool.query(`select p.proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace
@@ -564,7 +578,10 @@ try {
   let external;
   if (load) {
     const remote = await httpMcpFixture(
-      process.argv.includes("--schedule-history-only") ? { holdCallNumber: 1 } : {},
+      process.argv.includes("--schedule-history-only") ||
+        process.argv.includes("--mcp-inflight-handoff")
+        ? { holdCallNumber: 1 }
+        : {},
     );
     clean.push(() => remote.close());
     const connections = new McpConnectionService(db, new McpCredentialVault(toolKey));
@@ -830,12 +847,14 @@ try {
         process.argv.includes("--stop-before-adoption") ||
         process.argv.includes("--stop-at-placement")) &&
       i === 0;
+    const observeWait = process.argv.includes("--mcp-inflight-handoff") && i === 1;
     const label = role(
       "worker-" + i,
       "worker",
       {
         ...mgEnv,
         ...enEnv,
+        ...(observeWait ? { PMA_FIXTURE_OBSERVE_WAITER: "1" } : {}),
         HOST: "127.0.0.1",
         PI_CLOUD_SUPERVISOR_ID: "pma-segment-" + suffix + "-" + i,
         PI_CLOUD_SEGMENT_MANAGEMENT_URL:
@@ -877,7 +896,7 @@ try {
         ...mount(management, "management"),
         ...mount(enroll, "enroll"),
         ...mount(keyFile, "provider"),
-        ...(holdFinish
+        ...(holdFinish || observeWait
           ? [
               "--mount",
               "type=bind,src=" +
@@ -909,7 +928,7 @@ try {
             ]
           : []),
       ],
-      holdFinish
+      holdFinish || observeWait
         ? ["/app/" + finishProbe]
         : mixed
           ? ["/app/" + mixedEntry]
@@ -1001,6 +1020,89 @@ try {
       until,
       offeredDirectories,
     });
+  } else if (load && process.argv.includes("--mcp-inflight-handoff")) {
+    const first = await startWorker(0);
+    const { turnId } = await claimedInput(
+      session,
+      fake.prompt("mcp_loss", { kind: "mcp", rounds: 1, toolName: external.name }),
+      "turn:" + randomUUID(),
+    );
+    const original = await until("original remote MCP invocation and reply reference", async () => {
+      const {
+        rows: [t],
+      } = await pool.query("select lease_id,projection_tools from pma_segments.turns where id=$1", [
+        turnId,
+      ]);
+      const op = Object.values(t.projection_tools)[0];
+      return external.remote.state.calls.length === 1 && op?.reply && { writer: t.lease_id, ...op };
+    });
+    docker(["kill", first]);
+    await pool.query(
+      "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
+      [original.writer],
+    );
+    await until(
+      "ordered fault before replacement",
+      async () =>
+        (
+          await pool.query(
+            "select from pma_segments.messages where run_id=$1 and sealed_writer_id=$2",
+            [turnId, original.writer],
+          )
+        ).rowCount,
+    );
+    const early = process.argv.includes("--early-reply");
+    if (early) {
+      external.remote.release("RECOVER_ORIGINAL_MCP");
+      await until(
+        "original reply already in Kafka",
+        async () =>
+          BigInt((await admin.fetchTopicOffsets(original.reply.topic))[0].high) >
+          BigInt(original.reply.offset),
+      );
+    }
+    const second = await startWorker(1);
+    const observed = await until("replacement waiting for original operation", () => {
+      const s = docker([
+        "exec",
+        second,
+        "sh",
+        "-c",
+        "if test -s /tmp/original-wait.json; then cat /tmp/original-wait.json; fi",
+      ]);
+      return s && JSON.parse(s);
+    });
+    assert.equal(observed.operation, original.operationId);
+    assert.deepEqual(observed.reference, original.reply);
+    if (!early) external.remote.release("RECOVER_ORIGINAL_MCP");
+    await until(
+      "replacement saw the tool result and settled",
+      async () =>
+        offeredDirectories.some((o) => o.sawOriginalMcp) &&
+        (
+          await pool.query("select from pma_segments.turns where id=$1 and state='completed'", [
+            turnId,
+          ])
+        ).rowCount,
+      60000,
+    );
+    const { rows: results } = await pool.query(
+      "select content from pma_segments.message_entries where run_id=$1 and role='toolResult'",
+      [turnId],
+    );
+    assert.equal(results.length, 1);
+    assert(results[0].content.includes("RECOVER_ORIGINAL_MCP"));
+    assert.deepEqual(external.remote.state.calls, ["echo"]);
+    console.log(
+      JSON.stringify({
+        event: "mcp.inflight_takeover",
+        early,
+        physicalCalls: 1,
+        toolResults: 1,
+        originalWaitAndDeadline: true,
+        nextModelSawResult: true,
+      }),
+    );
   } else if (load && process.argv.includes("--mcp-selection")) {
     const first = await startWorker(0);
     const to = await httpMcpFixture();
@@ -1592,7 +1694,7 @@ try {
     } catch (error) {
       clearInterval(timer);
       const states = await pool.query(
-        `select state,(native_work_handoff is not null) as recovering,count(*)::int as turns
+        `select state,(pma_segments.segment_fault_cutoff(tenant_id,id)>0) as recovering,count(*)::int as turns
         from pma_segments.turns where tenant_id=$2 and session_id=any($1::uuid[]) group by 1,2 order by 1,2`,
         [windows, identity.tenantId],
       );
