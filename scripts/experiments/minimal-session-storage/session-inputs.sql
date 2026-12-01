@@ -147,24 +147,7 @@ create function segment_input_receipts(t uuid,r uuid,receipts jsonb) returns voi
  where m.tenant_id=t and m.turn_id=r and m.id=v.id and m.state='sending' and v.state='placed'
 $$;
 
--- Pi creates a root document identity even when there has never been any mail.
--- Existing cold readers see the native shape. Only nonempty maintenance writes
--- occupy inbox payload storage. Every independently leased Session has one lane.
+-- One empty native Inbox identity is retained per independently scheduled Flow.
 alter table flows add native_inbox_id bigint, add native_inbox_created bigint,
   add native_inbox_seq bigint, add native_inbox_ordinal int;
-alter table inboxes rename to native_inbox_payloads;
-alter table native_inbox_payloads add check(items <> '[]'::jsonb);
-create view inboxes as
- select f.tenant_id,f.flow_id as pi_session_id,1::bigint as conversation_id,
-   f.native_inbox_id as doc_id,f.native_inbox_seq as commit_seq,f.native_inbox_ordinal as ordinal,
-   coalesce(p.items,'[]'::jsonb) as items,f.native_inbox_created as created_seq
- from flows f left join native_inbox_payloads p on p.tenant_id=f.tenant_id and p.pi_session_id=f.flow_id and p.conversation_id=1
- where f.native_inbox_id is not null;
-create function retire_segment_inbox() returns trigger language plpgsql set search_path from current as $$
-begin
-  delete from native_inbox_payloads where tenant_id=old.tenant_id and pi_session_id=old.pi_session_id;
-  update flows set native_inbox_id=null,native_inbox_created=null,native_inbox_seq=null,native_inbox_ordinal=null
-    where tenant_id=old.tenant_id and flow_id=old.pi_session_id;
-  return old;
-end $$;
-create trigger retire_segment_inbox instead of delete on inboxes for each row execute function retire_segment_inbox();
+drop table inboxes;

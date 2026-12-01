@@ -516,25 +516,12 @@ it.skipIf(!endpoint)(
       assert.equal(commits.length, before, "PG queue edits triggered native publication");
       assert.equal((await native.snapshot(InboxDoc, source.id, ctx)).items.length, 0);
       assert.equal(
-        (await pool.query("select count(*)::int n from native_inbox_payloads")).rows[0].n,
-        0,
-      );
-      assert.equal(scheduler.snapshot().waiting, 0);
-      const passive = await source.submit(
-        {
-          type: "write",
-          requestId: "passive",
-          entry: {
-            kind: "test.maintenance",
-            model: [{ role: "user", content: "maintenance-before-steer", timestamp: 1 }],
-          },
-        },
-        ctx,
-      );
-      assert.equal(
-        (await pool.query("select jsonb_array_length(items) as n from native_inbox_payloads"))
-          .rows[0].n,
-        1,
+        (
+          await pool.query(
+            "select to_regclass(current_schema() || '.native_inbox_payloads') as payload",
+          )
+        ).rows[0].payload,
+        null,
       );
       modelGate.resolve();
       await pump.finish();
@@ -548,11 +535,6 @@ it.skipIf(!endpoint)(
       assert(contexts[2].includes("follow-after-answer"));
       assert.equal(toolReads, 3, "one withdrawn hint and both acknowledged steers queried PG");
       assert.equal(job.steerHint.ticket, null, "last steer should clear the hint");
-      assert.equal((await passive.wait(ctx)).status, "done");
-      assert(
-        contexts[0].indexOf("maintenance-before-steer") >= 0 &&
-          contexts[0].indexOf("maintenance-before-steer") < contexts[0].indexOf("two"),
-      );
       for (const id of [two.inputId, keep.inputId]) {
         const matching = commits.flatMap((c) =>
           c.writes
@@ -572,7 +554,8 @@ it.skipIf(!endpoint)(
       }
       assert(!JSON.stringify(commits).includes("withdraw-before-boundary-"));
       assert.equal(
-        (await pool.query("select count(*)::int n from native_inbox_payloads")).rows[0].n,
+        (await pool.query("select count(*)::int n from inboxes where items <> '[]'::jsonb")).rows[0]
+          .n,
         0,
       );
       await wait(() =>

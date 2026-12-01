@@ -18,9 +18,11 @@ import {
   hook,
   GenerationTask,
   InboxDoc,
+  LiveDoc,
 } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { SteerHint } from "./steer-hint.mjs";
+import { connectSessionCompaction } from "./segment-compact-worker.mjs";
 import { connectSessionInputs } from "./segment-input-worker.mjs";
 
 it.each(["ordinary", "terminate", "handoff", "reset"])(
@@ -250,4 +252,140 @@ it("keeps a new hint received while the previous last steer is being prepared", 
   proceed.resolve();
   await applying;
   assert.notEqual(hint.ticket, null);
+});
+
+it("defers a manual compact through a tool round and places its summary while chat is idle", async () => {
+  const entered = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const models = createModels(),
+    fake = fauxProvider({ tokensPerSecond: 0 });
+  models.setProvider(fake.provider);
+  const registry = createRegistry(),
+    store = new MemoryStorage();
+  let compacts,
+    signalMail,
+    pending,
+    selections = 0;
+  registry.install(
+    defineExtension({
+      name: "compact-tool-boundary",
+      hooks: [
+        hook(GenerationTask, { afterTools: (_a, _r, api) => compacts.postTools(api.taskId) }),
+      ],
+      tools: [
+        defineTool({
+          name: "gate",
+          description: "Finish on demand",
+          parameters: Type.Object({}),
+          execute: async () => {
+            entered.resolve();
+            await release.promise;
+            return { content: [{ type: "text", text: "settled tool result" }] };
+          },
+        }),
+      ],
+    }),
+  );
+  const h = await Harness.open(
+    store,
+    {
+      registry,
+      models,
+      settings: {
+        compaction: { enabled: false, keepRecentTokens: 64 },
+      },
+    },
+    ctx,
+  );
+  try {
+    const model = fake.getModel();
+    const root = await h.root(ctx, {
+      agent: { model: { provider: model.provider, modelId: model.id } },
+    });
+    await root.commit(async (tx) => {
+      for (let i = 0; i < 4; i++) {
+        await tx.appendEntry(root.id, {
+          kind: "pi.user",
+          model: [{ role: "user", content: "old context ".repeat(450), timestamp: i }],
+        });
+        await tx.appendEntry(root.id, {
+          kind: "pi.assistant",
+          model: [fauxAssistantMessage("old response")],
+        });
+      }
+    }, ctx);
+    const fresh = async () => (await root.context(ctx)).entries;
+    fake.setResponses([
+      fauxAssistantMessage(
+        [
+          { type: "text", text: "I will check the payment log." },
+          fauxToolCall("gate", {}, { id: "current-tool" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      async () => {
+        assert.equal((await h.snapshot(LiveDoc, root.id, ctx)).run, undefined);
+        return fauxAssistantMessage("serial summary");
+      },
+    ]);
+    compacts = connectSessionCompaction(
+      {
+        id: "chat-turn",
+        scope: {},
+        authority: { assertCurrent() {} },
+        stopSignal: new AbortController().signal,
+        watchCompact(f) {
+          signalMail = f;
+          return () => {};
+        },
+      },
+      {
+        async selectAt(_scope, at) {
+          assert.equal(at, "compact");
+          selections++;
+          const mail = pending;
+          pending = undefined;
+          return mail;
+        },
+      },
+      { harness: h },
+      root,
+      store,
+    );
+    const first = await root.submit(
+      { type: "input", requestId: "chat", content: "run the tool" },
+      ctx,
+    );
+    await entered.promise;
+    assert(
+      (await fresh()).some((e) =>
+        e.model.some(
+          (m) =>
+            m.role === "assistant" &&
+            m.content.some((c) => c.type === "text" && c.text === "I will check the payment log."),
+        ),
+      ),
+    );
+    pending = {
+      id: "compact-request",
+      fingerprint: "hash",
+      accepted_at: new Date(),
+      body: "Keep only criteria",
+    };
+    signalMail();
+    assert.equal(selections, 0);
+    release.resolve();
+    await root.waitForIdle(ctx);
+    assert.equal((await first.status(ctx)).reason, "aborted");
+    assert((await fresh()).some((e) => e.model.some((m) => m.role === "toolResult")));
+    assert.equal(await compacts.finishAtIdle(), "applied");
+    assert.equal(selections, 1);
+    const history = await fresh();
+    assert.equal(history.filter((e) => e.kind === "pi.compaction").length, 1);
+    assert.deepEqual((await h.snapshot(InboxDoc, root.id, ctx)).items, []);
+  } finally {
+    release.resolve();
+    compacts?.close();
+    await h.close(ctx);
+  }
 });

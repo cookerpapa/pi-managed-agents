@@ -227,18 +227,8 @@ async function exerciseCompactMail(
   assert.equal(inTurn.turnId, running.id);
   assert.equal(inTurn.initialOperation, false);
   assert.equal((await api.withdrawUnclaimedCompact(session, inTurn.commandId)).turnId, running.id);
-  await until(
-    "native command adopted by the current chat Turn",
-    async () => {
-      const c = await api.getCompaction(session, inTurn.commandId);
-      return c?.turnId === running.id && c.nativeSequence > 0;
-    },
-    30000,
-  );
-  assert(
-    fake.metrics().inflight > 0,
-    "The running Session waited until the model finished to adopt the command",
-  );
+  assert.equal((await api.getCompaction(session, inTurn.commandId)).state, "queued");
+  assert(fake.metrics().inflight > 0, "Fixture chat must still be awaiting its text response");
   await until(
     "chat and compact settled",
     async () =>
@@ -253,6 +243,13 @@ async function exerciseCompactMail(
     (await pool.query("select from pma_segments.turns where session_id=$1", [session])).rowCount,
     2,
   );
+  assert.equal((await api.getCompaction(session, inTurn.commandId)).state, "no_op");
+  const order = await pool.query(
+    `select (select max(commit_seq) from pma_segments.messages where run_id=$1 and role='assistant') <
+      (select min(commit_seq) from pma_segments.messages where run_id=$1 and compact_request_id=$2) as after_answer`,
+    [running.id, inTurn.commandId],
+  );
+  assert.equal(order.rows[0].after_answer, true);
   if (process.argv.includes("--with-summary")) {
     await api.acceptTurn(
       session,

@@ -16,6 +16,7 @@ export function connectSessionInputs({
   harness,
   storage,
   prepare = describeFiles,
+  atIdle,
 }) {
   let closed = false,
     failure,
@@ -54,7 +55,7 @@ export function connectSessionInputs({
         const inbox = await tx.doc(InboxDoc, conversation.id);
         // Reset, handoff and tool-requested termination close the native Run.
         // The next idle submission then belongs to the new Run.
-        if (inbox.items.some((i) => i.mode !== "write" || i.entry.head === "self")) return;
+        if (inbox.items.length) return;
         const controls = await Promise.all(
           live.tools.map(async (slot) => {
             if (!slot.taskId) return;
@@ -69,22 +70,6 @@ export function connectSessionInputs({
         if (job.stopSignal?.aborted) return;
         context.abortSignal?.throwIfAborted();
         job.authority.assertActive();
-        // Pi normally places passive writes (e.g. compaction) before steers.
-        // Keep that ordering in the same public transaction as the new entry.
-        if (inbox.items.length) {
-          let head = (await tx.latestHeadMarker(conversation.id))?.head;
-          for (const item of inbox.items) {
-            const draft = item.entry;
-            if (typeof draft.head === "number" && head !== undefined && draft.head < head) {
-              tx.settleSubmission(item.id, { status: "unanswered", reason: "stale" });
-            } else {
-              const entry = await tx.appendEntry(conversation.id, draft);
-              tx.placeSubmission(item.id, entry.id);
-              if (draft.head !== undefined) head = draft.head === "self" ? entry.id : draft.head;
-            }
-          }
-          inbox.items.splice(0, inbox.items.length);
-        }
         const entry = await tx.appendEntry(UserEntry, conversation.id, {
           model: [{ role: "user", content: value, timestamp: Date.now() }],
         });
@@ -159,6 +144,7 @@ export function connectSessionInputs({
         await conversation.waitForIdle(ctx);
         if (failure) throw failure;
         receipt = await lastSubmission?.status(ctx);
+        if (await atIdle?.(receipt)) break;
         if (receipt?.status === "unanswered" && receipt.reason !== "reset") break;
       } while (await admitIdle("idle"));
       return receipt;

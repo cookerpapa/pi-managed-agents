@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0390](0390-serial-manual-compaction.md) places manual compaction at a settled tool or text boundary in the #52 serving candidate.
+
 [ADR-0389](0389-retire-gitlab-and-interactive-workspace-access.md) retires the built-in GitLab and interactive workspace integrations and scopes navigation paging.
 
 [ADR-0388](0388-reading-visible-session-history.md) defines branch-based Web paging, indexed Worker context reads and exact-version cache reuse after completion or user Stop.

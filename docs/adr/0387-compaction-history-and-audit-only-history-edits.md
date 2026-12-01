@@ -1,5 +1,8 @@
 # ADR-0387. Observe manual compaction through Session history and retain history edits for audit
 
+[ADR-0390](0390-serial-manual-compaction.md) supersedes the concurrent manual-summary placement behavior described below for the #52 serving candidate.
+
+
 Accepted for the integrated #52 candidate. This revises command status reads in [ADR-0386](0386-queued-session-compaction.md) and the use of physical collection evidence in [ADR-0380](0380-session-history-retirement.md). The deployed behavior and the acceptance gates are tracked in the [cutover plan](../reports/independent-session-cutover-plan-20261128.zh.md).
 
 ## Manual compaction

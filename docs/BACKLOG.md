@@ -7,6 +7,7 @@
 
 - [ ] Switch transcript paging, indexed model-context reads, Fork bounds, cache locality and Stop cache eligibility together. Retire the terminal history head after verifying Pi numbering, cached versus cold context equivalence and branch visibility. [History reader contract](adr/0388-reading-visible-session-history.md).
 
+- [x] Serialize manual compaction at the tool or answer boundary and retire native Inbox payload storage on the #52 candidate. [ADR-0390](adr/0390-serial-manual-compaction.md).
 - [x] Switch manual compaction projection, admission, Worker recovery, maintenance completion and Web observation in candidate v22. Drop the Turn aggregate, keep original selection and backoff on takeover, and observe command outcomes over the snapshot and SSE. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#v22-手动压缩).
 - [ ] Remove `session_history_edits` from ordinary Projector bootstrap and retire the collection progress trigger. Test physical collection with both an expired and a still-readable Kafka suffix, shared Forks, needed drafts and duplicate external effects. [Integrated plan](reports/independent-session-cutover-plan-20261128.zh.md#手动压缩和删除记录的配套切换).
 

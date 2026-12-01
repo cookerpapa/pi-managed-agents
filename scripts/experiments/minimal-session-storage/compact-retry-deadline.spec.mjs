@@ -105,14 +105,30 @@ async function trial(latency) {
 it("distinguishes the native retry deadline from a compaction's selected history", async () => {
   const a = await trial(0),
     b = await trial(1600);
-  const stable = (facts) =>
-    facts.map((f) => ({ ...f, ops: f.ops.filter((op) => op.kind !== "model-retry") }));
-  assert.deepEqual(stable(a.facts), stable(b.facts));
+  const withoutRetryTime = (trial) =>
+    trial.facts.map((f) => ({
+      ...f,
+      ops: f.ops.map((op) => {
+        if (op.kind !== "compact-transition") return op;
+        const fact = JSON.parse(op.args[8]);
+        const checkpoint = fact.record.state?.checkpoint;
+        if (checkpoint?.phase !== "retry") return op;
+        assert.equal(checkpoint.until, trial.retry.until);
+        delete checkpoint.until;
+        return { ...op, args: [...op.args.slice(0, 8), fact] };
+      }),
+    }));
+  assert.deepEqual(withoutRetryTime(a), withoutRetryTime(b));
   for (const x of [a, b]) {
-    const retry = x.facts.flatMap((f) => f.ops.filter((op) => op.kind === "model-retry"));
+    const retry = x.facts.flatMap((f) =>
+      f.ops
+        .filter((op) => op.kind === "compact-transition")
+        .map((op) => JSON.parse(op.args[8]).record.state?.checkpoint)
+        .filter((cp) => cp?.phase === "retry"),
+    );
     assert.equal(retry.length, 1);
-    assert.equal(retry[0].args[7], 1);
-    assert.equal(retry[0].args[8], x.retry.until);
+    assert.equal(retry[0].attempt, 1);
+    assert.equal(retry[0].until, x.retry.until);
   }
   assert.equal(a.records.at(-1).seq, b.records.at(-1).seq);
   assert.equal(a.records.at(-1).nextId, b.records.at(-1).nextId);

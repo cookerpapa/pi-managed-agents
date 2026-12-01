@@ -1,5 +1,7 @@
 # ADR-0366. Adopt Session mail at execution boundaries
 
+[ADR-0390](0390-serial-manual-compaction.md) retires the physical native Inbox payload in the serving candidate.
+
 [ADR-0367](0367-worker-steer-hints.md) supersedes the unconditional PG check at ordinary tool boundaries.
 
 The #52 candidate keeps pending human and agent input exclusively in PostgreSQL. Editing, promotion, withdrawal and ordering are Session transactions. A boundary selects at most one eligible message in queue order. Native initialization or idle continuation admits the first input directly. A normal completed tool round may place a steer. After Pi settles the current native run, an idle continuation may adopt either kind of pending mail. Stop, reset, terminal tool controls and ordered writer closure retain their existing semantics.

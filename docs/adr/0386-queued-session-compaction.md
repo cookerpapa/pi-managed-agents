@@ -1,5 +1,8 @@
 # ADR-0386. Accept manual compaction before Turn allocation
 
+[ADR-0390](0390-serial-manual-compaction.md) specifies when a running Session may adopt the queued request.
+
+
 [ADR-0387](0387-compaction-history-and-audit-only-history-edits.md) defines how the mailbox receipt, native transitions and applied summary reach Web, takeover and completion readers in the matched revision after v19.
 
 The independent Session API commits a manual compaction command synchronously in the existing Session mailbox. Its tenant, logical Session and idempotency key determine a stable command ID. An idle command returns queued with null Run and Turn IDs. Claiming the mailbox head allocates its maintenance Turn. An active Session takes the command as a native manual compaction in its current Turn. A command arriving behind a writer that has already finished can be carried forward by the existing late-mail settlement.

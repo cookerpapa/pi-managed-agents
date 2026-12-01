@@ -1,12 +1,14 @@
 # Architecture
 
+In #52 v23 a manual compact waits for the current tool round or final text response. The Worker settles foreground chat before native compaction. A successful summary enters the Session log directly. [Serial manual compaction](adr/0390-serial-manual-compaction.md).
+
 The matched #52 release retires the built-in GitLab, SSH and Web terminal entry points. [ADR-0389](adr/0389-retire-gitlab-and-interactive-workspace-access.md).
 
 The #52 target resolves visible history from the current Flow and frozen source ranges. Web pages may reach the start of that history. Worker cold reads locate a visible compaction or reset marker first, and a warm read can reuse an exact accepted history version. [ADR-0388](adr/0388-reading-visible-session-history.md).
 
 The #52 v22 candidate records manual compaction transitions in Session history. Web observes the durable receipt and application through the existing stream. Administrative history edits preserve prune and deletion evidence for operators. Ordinary Projector recovery uses the retained source and Kafka lower bound. [ADR-0387](adr/0387-compaction-history-and-audit-only-history-edits.md).
 
-In the #52 v19 candidate, manual compaction enters the Session mailbox under a command ID. A Worker claim supplies a maintenance Turn to idle work; an active chat receives its compaction through the existing management wake path. [Compaction admission](adr/0386-queued-session-compaction.md).
+In the #52 v19 candidate, manual compaction enters the Session mailbox under a command ID. A Worker claim supplies a maintenance Turn to idle work; a management hint marks the command pending for the next boundary under ADR-0390. [Compaction admission](adr/0386-queued-session-compaction.md).
 
 The #52 Session command executor owns schedule commands and due mailbox delivery. Candidate v18 projects the original call and operation before dispatch, using the existing pending reference or delegation fact where available. [Sender admission and command ownership](adr/0385-sender-tool-admission-and-schedule-execution.md).
 

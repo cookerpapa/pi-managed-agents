@@ -1,6 +1,6 @@
 import { ConversationCompactService } from "../../../packages/control-plane/src/conversation-compact-service.ts";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
-// Interrupt an accepted manual compaction during chat, then complete it on a cold Worker.
+// Interrupt manual compaction after the chat boundary, then complete it on a cold Worker.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -166,16 +166,16 @@ async function exercise() {
   const entered = new Set(),
     waiting = Promise.withResolvers(),
     releaseAnswer = Promise.withResolvers(),
-    lateMarker = "Result arrived after selection " + randomUUID(),
+    lateMarker = "Last chat result before compaction " + randomUUID(),
     marker = randomUUID(),
     instructions = "只保留验收标准 “quote”\nPreserve marker " + marker;
   let summarySawInstructions = false,
     originalSummaryPrompt;
   mock.setResponses([
+    fauxAssistantMessage(lateMarker + " new information".repeat(180)),
     ...(duringBackoff
       ? [fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" })]
       : []),
-    fauxAssistantMessage(lateMarker + " new information".repeat(180)),
   ]);
   const binding = {
     runId: job.id,
@@ -224,6 +224,12 @@ async function exercise() {
     ctx,
   );
   while (!entered.has("agent")) await delay(20, undefined, { signal: stop });
+  releaseAnswer.resolve();
+  assert.equal((await chat.wait(withAbortSignal(stop, ctx))).status, "done");
+  const late = (
+    await opened.storage.scanEntries({ conversationId: 1 }, 128, undefined, ctx)
+  ).items.find((e) => JSON.stringify(e.model).includes(lateMarker));
+  assert(late);
   const selecting = Promise.withResolvers();
   if (beforeSelection) {
     const scan = opened.storage.scanEntries.bind(opened.storage);
@@ -252,100 +258,6 @@ async function exercise() {
     while (!entered.has("context_maintenance")) await delay(20, undefined, { signal: stop });
     assert(summarySawInstructions);
   }
-  if (process.argv.includes("--awaiting-placement")) {
-    // The ordinary model request is still blocked. Let only the summary finish.
-    waiting.resolve();
-    await harness.harness.waitForTask(receipt.taskId, withAbortSignal(stop, ctx));
-    while ((await report.get(tenantId, session, requestId))?.state !== "awaiting_placement")
-      await delay(20, undefined, { signal: stop });
-    const summaries = () =>
-      pool.query(
-        "select content from messages where run_id=$1 and entry_id is not null and (content::jsonb->>'kind')='pi.compaction'",
-        [job.id],
-      );
-    assert.equal((await summaries()).rowCount, 0);
-    const internalQueue = () =>
-      pool.query(
-        "select items from native_inbox_payloads where tenant_id=$1 and pi_session_id=$2",
-        [tenantId, session],
-      );
-    const queued = await internalQueue();
-    assert.equal(queued.rowCount, 1);
-    assert(
-      queued.rows[0].items.some(
-        (item) => item.mode === "write" && JSON.stringify(item.entry).includes(lateMarker),
-      ),
-    );
-    assert.equal(
-      (
-        await pool.query(
-          "select from user_or_agent_messages where tenant_id=$1 and session_id=$2 and strpos(body,$3)>0",
-          [tenantId, session, lateMarker],
-        )
-      ).rowCount,
-      0,
-    );
-    await pool.query(
-      "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
-      [scope.writerId],
-    );
-    const [seal] = await rt.leases.expired();
-    assert(seal);
-    await send(seal);
-    while (
-      !(
-        await pool.query("select from turns where id=$1 and state='queued' and lease_id is null", [
-          job.id,
-        ])
-      ).rowCount
-    )
-      await delay(20, undefined, { signal: stop });
-    await harness.close();
-    harness = undefined;
-    await worker.close();
-    worker = await newWorker();
-    const replacement = await worker.claimNext();
-    assert.equal(replacement.id, job.id);
-    assert(replacement.recovering);
-    const restored = await startStorage(replacement);
-    harness = await DurableAgentSession.open(restored.opened.storage, options);
-    mock.setResponses([fauxAssistantMessage("continued chat")]);
-    const purposes = [];
-    const resumed = await harness.bind(
-      {
-        ...binding,
-        assertCurrent: () => replacement.authority.assertCurrent(),
-        openModel: async (request, task) => {
-          purposes.push(task.purpose);
-          assert.equal(task.purpose, "agent");
-          return { model, options: request.options, release() {} };
-        },
-      },
-      "reattach",
-    );
-    harness.harness.resume();
-    await resumed.waitForIdle(withAbortSignal(stop, ctx));
-    while ((await report.get(tenantId, session, requestId))?.state !== "applied")
-      await delay(20, undefined, { signal: stop });
-    const result = await summaries();
-    assert.equal(result.rowCount, 1);
-    assert(result.rows[0].content.includes(lateMarker));
-    assert.deepEqual(purposes, ["agent"]);
-    assert.equal((await internalQueue()).rowCount, 0);
-    console.log(
-      JSON.stringify({
-        sameTurn: true,
-        task: receipt.taskId,
-        atSeal: "awaiting_placement",
-        afterTakeover: "applied",
-        summaryCallsOnReplacement: 0,
-        internalPayloadRowsAfterPlacement: 0,
-        externalMailWithSummary: 0,
-        summaryEntries: 1,
-      }),
-    );
-    return;
-  }
   let selectedTask = await harness.harness.getTask(receipt.taskId, ctx);
   if (duringBackoff) {
     while (selectedTask.state.checkpoint.phase !== "retry") {
@@ -359,12 +271,6 @@ async function exercise() {
     selectedTask.state.checkpoint.phase,
     beforeSelection ? "select" : duringBackoff ? "retry" : "summarize",
   );
-  releaseAnswer.resolve();
-  assert.equal((await chat.wait(withAbortSignal(stop, ctx))).status, "done");
-  const late = (
-    await opened.storage.scanEntries({ conversationId: 1 }, 128, undefined, ctx)
-  ).items.find((e) => JSON.stringify(e.model).includes(lateMarker));
-  assert(late && (beforeSelection || late.id > tail));
   assert.equal((await harness.harness.getTask(receipt.taskId, ctx)).state.status, "running");
   await pool.query(
     "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
@@ -509,7 +415,7 @@ async function exercise() {
   }
   const restored = await startStorage(replacement);
   harness = await DurableAgentSession.open(restored.opened.storage, options);
-  const generation = Promise.withResolvers();
+
   const resumedTasks = [];
   mock.setResponses([
     ...(duringBackoff
@@ -521,7 +427,6 @@ async function exercise() {
           }),
         ]),
     fauxAssistantMessage("summary kept the acceptance criterion"),
-    fauxAssistantMessage("continued chat"),
   ]);
   const resumed = await harness.bind(
     {
@@ -540,11 +445,7 @@ async function exercise() {
             assert(Date.now() >= deadline, "Replacement retried before the original deadline");
           resumedTasks.push(task.taskId);
         } else {
-          assert(
-            !JSON.stringify(request.input).includes(marker),
-            "Compact instructions entered ordinary chat",
-          );
-          await awaitWithContext(generation.promise, withAbortSignal(request.options.signal, ctx));
+          assert.fail("Reattachment restarted the settled chat");
         }
         return { model, options: request.options, release() {} };
       },
@@ -562,7 +463,6 @@ async function exercise() {
   assert.equal(retried.taskId, receipt.taskId);
   assert(retried.replayed);
   await harness.harness.waitForTask(receipt.taskId, withAbortSignal(stop, ctx));
-  generation.resolve();
   await resumed.waitForIdle(withAbortSignal(stop, ctx));
   assert.deepEqual(
     resumedTasks,

@@ -35,6 +35,7 @@ export async function installIndependentSessionLeases(db) {
   await installDisplayReadLayout(db);
   await installCatalogHistory(db);
   await db.query(await readFile(new URL("session-inputs.sql", import.meta.url), "utf8"));
+  await installSerialInbox(db);
   await createUnsettledTurnIndex(db);
   await installTurnQueue(db);
   await installMailboxClaims(db);
@@ -67,6 +68,10 @@ export async function retireCompactAggregate(db) {
   await db.query("drop view runs");
   await db.query("alter table turns drop column root_compacts");
   await db.query(await readFile(new URL("turn-read-view.sql", import.meta.url), "utf8"));
+}
+
+export async function installSerialInbox(db) {
+  await db.query(await readFile(new URL("serial-compact-inbox.sql", import.meta.url), "utf8"));
 }
 
 export async function installRetainedProjection(db) {

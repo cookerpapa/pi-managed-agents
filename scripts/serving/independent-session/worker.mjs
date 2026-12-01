@@ -269,6 +269,7 @@ export async function startIndependentWorker() {
               await runtime.refreshRemoteTools(tools.definitions.current());
           },
           afterToolRound: async (task, context) => {
+            if (await compacts.postTools(task)) return;
             await pump.postTools(task, context);
             if (await tools.refresh())
               await runtime.refreshRemoteTools(tools.definitions.current());
@@ -355,18 +356,23 @@ export async function startIndependentWorker() {
         },
         attached ? "reattach" : previousCommand ? "reattach-compact" : "initialize",
       );
+      compacts = connectSessionCompaction(job, inputs, runtime, root, opened.storage);
+      let compactState;
       pump = connectSessionInputs({
         job,
         inputs,
         conversation: root,
+        atIdle: async (receipt) => {
+          if (receipt?.status === "unanswered" && receipt.reason !== "aborted") return false;
+          compactState = await compacts.finishAtIdle();
+          return compactState !== undefined;
+        },
         harness: runtime.harness,
         storage: opened.storage,
       });
       if (!attached && job.has_inputs) await pump.start();
       if (opened.resumed) runtime.harness.resume();
-      compacts = connectSessionCompaction(job, inputs, runtime, root, opened.storage);
       const receipt = await pump.finish();
-      const compactState = await compacts.finish();
       if (job.stopSignal.aborted) {
         await preserveInterruptedText({
           conversation: root,
@@ -375,7 +381,7 @@ export async function startIndependentWorker() {
         });
       }
       const ok =
-        job.operation_kind === "compact"
+        compactState !== undefined || job.operation_kind === "compact"
           ? ["applied", "no_op", "stale"].includes(compactState)
           : receipt?.status === "done";
       const terminal = job.stopSignal.aborted

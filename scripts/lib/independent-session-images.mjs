@@ -20,6 +20,7 @@ const sqlAssets = [
   "retained-projection",
   "turn-read-view",
   "session-inputs",
+  "serial-compact-inbox",
   "turn-ready",
   "mailbox-claims",
   "compact-mail",

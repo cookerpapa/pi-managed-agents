@@ -230,6 +230,9 @@ try {
         // and API are exercised separately with their real Worker registry.
         const ddl = await readFile(new URL("./session-inputs.sql", import.meta.url), "utf8");
         await pool.query(ddl);
+        await pool.query(
+          await readFile(new URL("./serial-compact-inbox.sql", import.meta.url), "utf8"),
+        );
         if (compareInputHistory && !layout) {
           // Keep receipt confirmation, Turn layout, Kafka tape and synchronous
           // boundaries identical. Vary only the new canonical input metadata.

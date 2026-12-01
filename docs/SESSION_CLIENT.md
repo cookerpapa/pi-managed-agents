@@ -2,7 +2,7 @@
 
 ## Compaction receipts in the independent Session candidate
 
-Submit a manual compact command at `POST /v1/conversations/{session}/compact` with an idempotency key. An idle Session immediately returns a durable `commandId`, `queued`, a native sequence of zero, and null Turn and Run IDs. A running chat receives the command in its current Turn. A maintenance Turn can finish with `no_op` on short history or `applied` after its summary enters the context.
+Submit a manual compact command at `POST /v1/conversations/{session}/compact` with an idempotency key. An idle Session immediately returns a durable `commandId`, `queued`, a native sequence of zero, and null Turn and Run IDs. During an active chat the command stays queued through the current tool round or text response. At the tool boundary the Worker ends foreground generation before summarizing. A final text response also allows command adoption. Intermediate text blocks and progress events do not acknowledge adoption. A maintenance Turn can finish with `no_op` on short history or `applied` after its summary enters the context.
 
 The v22 Session stream includes the latest command in the opening snapshot's `compact` field, or null for an empty command history. The SSE event `compact.updated` carries `{type: "compact.updated", command}`. SDK consumers use `onCompact`. Cursor resume also delivers the latest known outcome even if the transcript has no new events. A mailbox position distinguishes adjacent commands. Within a command the native sequence orders task and summary placement observations. The exact lookup at `GET /v1/conversations/{session}/compact/{commandId}` remains available for an explicit read or an uncertain request.
 

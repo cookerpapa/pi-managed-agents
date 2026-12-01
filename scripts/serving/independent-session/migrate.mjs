@@ -27,6 +27,7 @@ import {
   createUnsettledTurnIndex,
   installIndependentSessionLeases,
   retireCompactAggregate,
+  installSerialInbox,
   installMailboxClaims,
   installCompactMail,
   installWriterHistory,
@@ -433,6 +434,17 @@ export async function migrate(config) {
         await installRetainedProjection(c);
         await retireCompactAggregate(c);
         await c.query("update installation set version=22");
+        await c.query("commit");
+      }
+      if (row.version < 23) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        if ((await c.query("select 1 from native_inbox_payloads limit 1")).rowCount)
+          throw Error("Settle outstanding native Inbox writes before serial compaction cutover");
+        await installSerialInbox(c);
+        await installRetainedProjection(c);
+        await c.query("drop table native_inbox_payloads");
+        await c.query("update installation set version=23");
         await c.query("commit");
       }
       const {
