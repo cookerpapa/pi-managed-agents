@@ -34,6 +34,20 @@ export async function checkScheduleBehavior({
   let now = new Date("2099-01-01T00:00:00Z");
   const configured = segmentSchedules(db, new SegmentInputs(db));
   const timers = new SessionScheduleService({ ...configured.options, clock: () => now });
+  if (process.argv.includes("--schedule-history-only"))
+    return checkScheduledForkHistory({
+      api,
+      pool,
+      project,
+      identity,
+      fake,
+      startWorker,
+      until,
+      timers,
+      advance: () => {
+        now = new Date("2099-01-01T00:01:00Z");
+      },
+    });
   const plans = [];
   for (const behavior of ["steer", "non_overlapping"]) {
     const { sessionId } = await api.createSession(
@@ -321,5 +335,88 @@ export async function checkScheduleBehavior({
   }
   console.log(
     "Schedule execution, canonical replies, idempotent pause, receipt rollback, and both timed mailbox behaviors verified.",
+  );
+}
+
+async function checkScheduledForkHistory({
+  api,
+  pool,
+  project,
+  identity,
+  fake,
+  startWorker,
+  until,
+  timers,
+  advance,
+}) {
+  const { sessionId } = await api.createSession(
+    project.projectId,
+    project.workspaceId,
+    "schedule history",
+    "elastic",
+  );
+  const planId = randomUUID(),
+    scope = { tenantId: identity.tenantId, sessionId };
+  await timers.create(scope, planId, {
+    name: "Daily review",
+    prompt: fake.prompt("scheduled_history"),
+    timing: { kind: "cron", expression: "* * * * *", timezone: "Asia/Shanghai" },
+    behavior: "non_overlapping",
+  });
+  advance();
+  assert.equal((await timers.dispatchDue()).admitted, 1);
+  await startWorker(0);
+  const row = await until(
+    "settled scheduled opening",
+    async () =>
+      (
+        await pool.query(
+          `select t.id,m.entry_id,t.scheduled_origin from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id
+        where t.session_id=$1 and t.state='completed' and m.role='assistant' and m.entry_id is not null`,
+          [sessionId],
+        )
+      ).rows[0],
+    45000,
+  );
+  const fork = (
+    await api.forkConversation(
+      sessionId,
+      row.id,
+      String(row.entry_id),
+      undefined,
+      "fork:" + randomUUID(),
+    )
+  ).session.sessionId;
+  const before = await api.getConversation(fork);
+  assert.deepEqual(
+    before.turns.find((t) => t.turnId === row.id)?.scheduledOrigin,
+    row.scheduled_origin,
+  );
+  await api.deleteConversation(sessionId);
+  const after = await api.getConversation(fork);
+  assert.deepEqual(
+    after.turns.find((t) => t.turnId === row.id)?.scheduledOrigin,
+    row.scheduled_origin,
+  );
+  const {
+    rows: [source],
+  } = await pool.query(
+    `select m.input_display, m.content,m.source_input_id,
+      (select count(*)::int from pma_segments.user_or_agent_messages u where u.turn_id=m.run_id) as mail,
+      (select count(*)::int from public.session_schedules p where p.id=$2) as plans
+      from pma_segments.messages m where m.run_id=$1 and m.input_display ? 'initial'`,
+    [row.id, planId],
+  );
+  assert.equal(source.mail, 0);
+  console.log(
+    JSON.stringify({
+      event: "session.schedule_fork",
+      originFields: Object.keys(row.scheduled_origin),
+      bodyDisplayFields: Object.keys(source.input_display),
+      mailAfterDelete: source.mail,
+      plansAfterDelete: source.plans,
+      openingContainsPlanId: JSON.stringify(source).includes(planId),
+      forkShowsOrigin: true,
+    }),
   );
 }
