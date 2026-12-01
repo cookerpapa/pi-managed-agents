@@ -10,6 +10,8 @@ An observer reports application only after the summary has entered the conversat
 
 Switch the duplicate-command check, maintenance completion, Worker recovery, command reads and Web together. Remove `turns.root_compacts` and the Web status polling when those paths consume the replacement facts. Independent control settlement observes the effective seal. Compaction adds no fields to the seal. The other consumers of `history_head`, including Fork and warm continuation, have their own migration and verification.
 
+Recovery assumes the ordered committed history survives ordinary failures and legal collection. Reject an adopted command with no retained task and a selected checkpoint with malformed range or retry fields. An operator independently deleting the entire newest transition can expose an earlier, valid-looking state. The owner accepts this corruption boundary. No second copy of task progress is required to detect this intervention.
+
 ## Physical collection and Projector recovery
 
 The edit transaction keeps its independent administrative record, changes the visible Flow and queues unreferenced data for collection after the existing grace period. Session reads use their visible segments. The Projector calculates ordinary recovery from the surviving projection and recoverable draft state and the broker's actual lower bound. It does not query `session_history_edits`. Remove the collector's maintenance of Kafka progress solely for that query. This accepts the operational assumption that loss or backlog lasting beyond Kafka retention is detected and addressed within the retention window.

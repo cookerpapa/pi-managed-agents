@@ -1,3 +1,7 @@
+import {
+  newerCompactObservation,
+  type ConversationCompactResource,
+} from "../src/conversation-commands.ts";
 import { describe, expect, it } from "vitest";
 import {
   ControlPlaneApiValidationError,
@@ -609,4 +613,39 @@ describe("control-plane public API schemas", () => {
       ControlPlaneApiValidationError,
     );
   });
+});
+
+it("orders compact observations across adjacent commands and delayed receipts", () => {
+  const command: ConversationCompactResource = {
+    commandId: "cmd-a",
+    sessionId: "s",
+    turnId: "t",
+    runId: "t",
+    initialOperation: true,
+    state: "awaiting_placement",
+    nativeSequence: 5,
+    replayed: false,
+    acceptedAt: new Date(0).toISOString(),
+    mailboxPosition: "1",
+  };
+  expect(
+    newerCompactObservation(command, { ...command, state: "summarizing", nativeSequence: 4 }),
+  ).toBe(false);
+  expect(
+    newerCompactObservation(command, { ...command, state: "applied", nativeSequence: 6 }),
+  ).toBe(true);
+  expect(
+    newerCompactObservation({ ...command, state: "applied" }, { ...command, state: "queued" }),
+  ).toBe(false);
+  const next = {
+    ...command,
+    commandId: "cmd-b",
+    state: "queued" as const,
+    nativeSequence: 0,
+    turnId: null,
+    runId: null,
+    mailboxPosition: "2",
+  };
+  expect(newerCompactObservation(command, next)).toBe(true);
+  expect(newerCompactObservation(next, command)).toBe(false);
 });

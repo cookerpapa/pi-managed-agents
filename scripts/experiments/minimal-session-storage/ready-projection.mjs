@@ -427,6 +427,17 @@ export class ReadyProjection {
               !hasEffect) ||
             replayableMetadata(draft.frame, f) ||
             (registered && !draft.frame.strict && !draft.frame.anchor);
+          if (
+            this.independentSessions &&
+            !hasEffect &&
+            !draft.barrier &&
+            !draft.frame.anchor &&
+            draft.frame.ops.some((op) => op.kind === "compact-transition") &&
+            draft.frame.ops.every((op) => op.kind === "compact-transition" || op.kind === "message")
+          ) {
+            draft.frame.strict = false;
+            draft.frame.history = true;
+          }
         }
       }
       if (
@@ -579,7 +590,7 @@ export class ReadyProjection {
         const first = draft.frame.ops.find((op) =>
           [
             "compact-request",
-            "compact-range",
+            "compact-transition",
             "catalog-selection",
             "delegation-intent",
             "tool-admission",

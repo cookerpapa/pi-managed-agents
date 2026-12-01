@@ -1,5 +1,9 @@
 import { compareSessionCursors } from "./session-source-tail.ts";
-import type { ConversationDetailResource, SessionViewSnapshotResource } from "@pi-cloud/protocol";
+import type {
+  ConversationCompactResource,
+  ConversationDetailResource,
+  SessionViewSnapshotResource,
+} from "@pi-cloud/protocol";
 import type { ServerResponse } from "node:http";
 import type { LiveSessionTailSnapshot } from "./session-live-view.ts";
 import {
@@ -44,6 +48,7 @@ export interface LiveSessionTailSource {
 
 export type CanonicalSessionView = Readonly<{
   historyFlow?: string;
+  compact?: ConversationCompactResource | null;
   conversation: ConversationDetailResource;
   canonicalThroughSequence: number;
 }>;
@@ -147,9 +152,20 @@ export class OpenSessionEventStream {
     response.once("close", close);
     try {
       if (this.#resume) {
+        const compact = this.#snapshot?.compact;
         this.#snapshot = undefined;
         if (
           !(await writeChunk(response, "event: stream.resume\ndata: {}\n\n", this.#sendTimeoutMs))
+        )
+          return;
+        if (
+          compact &&
+          !(await this.#sendValue(
+            response,
+            { type: "compact.updated", command: compact },
+            "event",
+            "compact.updated",
+          ))
         )
           return;
       } else if (!(await this.#sendSnapshot(response))) return;
@@ -180,6 +196,18 @@ export class OpenSessionEventStream {
           continue;
         }
         if (item.historyFlow !== undefined && item.historyFlow !== this.#historyFlow) return;
+        if (item.compact) {
+          if (
+            !(await this.#sendValue(
+              response,
+              { type: "compact.updated", command: item.compact },
+              "event",
+              "compact.updated",
+            ))
+          )
+            return;
+          continue;
+        }
         if (item.placement) {
           if (!(await this.#sendValue(response, item.placement, "event", "input.placed"))) return;
           continue;
@@ -343,6 +371,7 @@ export class SessionEventStream {
         subscription,
         snapshot: {
           schemaVersion: 3,
+          ...(canonical.compact === undefined ? {} : { compact: canonical.compact }),
           conversation: {
             ...canonical.conversation,
             turns: canonical.conversation.turns.map((turn) => {

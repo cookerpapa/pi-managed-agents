@@ -224,77 +224,20 @@ function manualReceipts(state: SealedNativeState, runId: string) {
   }
   return result;
 }
-type CompactRange = { firstKept: number; tail: number };
-type CompactSource = { instructions: string | undefined; range: CompactRange | undefined };
-function compactRange(firstKept: unknown, tail: unknown, nextId: number): CompactRange {
-  if (
-    typeof firstKept !== "number" ||
-    typeof tail !== "number" ||
-    !Number.isSafeInteger(firstKept) ||
-    !Number.isSafeInteger(tail) ||
-    firstKept < 1 ||
-    firstKept > tail ||
-    tail >= nextId
-  )
-    throw Error("Invalid selected manual compaction range");
-  return { firstKept, tail };
-}
-function withCompactSources(
-  state: SealedNativeState,
-  receipts: Map<number, NativeCompactReceipt>,
-  sources?: Map<string, CompactSource>,
-): SealedNativeState {
+function withoutManualTransitions(state: SealedNativeState, runId: string): SealedNativeState {
+  const receipts = manualReceipts(state, runId);
   if (!receipts.size) return state;
   return {
     ...state,
-    records: state.records.map((row) => {
-      const w = row.write;
-      if (w.type !== "task" || w.value.kind !== "pi.compaction") return row;
-      const receipt = receipts.get(w.value.id);
-      if (!receipt) return row;
-      const input = w.value.input as Record<string, JsonValue>;
-      if (input.reason !== "manual") throw Error("Compact receipt refers to a different task");
-      const source = sources?.get(receipt.requestId);
-      if (sources && !source) throw Error("Missing manual compact source");
-      const { instructions: prior, ...args } = input;
-      let task = w.value;
-      if (prior !== source?.instructions)
-        task = {
-          ...task,
-          input:
-            source?.instructions === undefined
-              ? args
-              : { ...args, instructions: source.instructions },
-        };
-      const status = task.state;
-      if (
-        status.status === "running" ||
-        status.status === "waiting" ||
-        status.status === "pending"
-      ) {
-        const cp = status.checkpoint as Record<string, JsonValue>;
-        if (cp?.phase === "summarize" || cp?.phase === "retry") {
-          const { firstKept, tail, ...remaining } = cp;
-          if (sources && !source?.range)
-            throw Error("Missing selected manual compaction range before writer seal");
-          const range = source?.range ?? compactRange(firstKept, tail, state.nextId);
-          task = {
-            ...task,
-            state: {
-              ...status,
-              checkpoint: sources
-                ? { ...remaining, firstKept: range.firstKept, tail: range.tail }
-                : remaining,
-            },
-          };
-        } else if (cp?.phase === "select" && source?.range) {
-          throw Error("Manual compaction already selected a range");
-        }
-      }
-      return task === w.value ? row : { ...row, write: { ...w, value: task } };
+    records: state.records.filter(({ write }) => {
+      if (write.type === "task") return !receipts.has(write.value.id);
+      if (write.type === "submission" && write.value.requestId?.startsWith("compaction:"))
+        return !receipts.has(Number(write.value.requestId.slice("compaction:".length)));
+      return true;
     }),
   };
 }
+
 type RetryFact = { attempt: number; until: number };
 function modelRetryFacts(
   state: SealedNativeState,
@@ -307,6 +250,8 @@ function modelRetryFacts(
       if (
         w.type !== "task" ||
         !["pi.generation", "pi.compaction"].includes(w.value.kind) ||
+        (w.value.kind === "pi.compaction" &&
+          (w.value.input as { reason?: string }).reason === "manual") ||
         w.value.state.status !== "running"
       )
         return row;
@@ -334,6 +279,9 @@ async function restoreModelRetries(db: Kysely<Database>, h: Handoff) {
   const ids = h.state.records.flatMap(({ write: w }) =>
     w.type === "task" &&
     ["pi.generation", "pi.compaction"].includes(w.value.kind) &&
+    !(
+      w.value.kind === "pi.compaction" && (w.value.input as { reason?: string }).reason === "manual"
+    ) &&
     w.value.state.status === "running" &&
     (w.value.state.checkpoint as Record<string, JsonValue>)?.phase === "retry"
       ? [w.value.id]
@@ -369,45 +317,128 @@ async function restoreCompactSources(db: Kysely<Database>, h: Handoff) {
   if (!h.scope.leaseSessionId) return;
   const receipts = manualReceipts(h.state, h.scope.runId);
   if (!receipts.size) return;
-  const tasks = [...receipts.keys()];
-  const ids = tasks.map((task) => receipts.get(task)!.requestId);
+  const wanted = [...receipts.values()];
   const { rows } = await sql<{
+    task_id: string;
+    command: string;
+    role: string;
     content: string;
-    compact_request_id: string;
-    selection: string | null;
+    commit_seq: string;
+    conversation_id: string;
   }>`
-    select m.content,m.compact_request_id,b.content as selection from unnest(${ids}::uuid[],${tasks}::bigint[]) as wanted(request,task)
-    join messages m on m.compact_request_id=wanted.request and m.tenant_id=${h.scope.tenantId}::uuid
-      and m.pi_session_id=${h.scope.piSessionId}::uuid and m.run_id=${h.scope.runId}::uuid
-    left join messages b on b.run_id=m.run_id and b.compact_range_task_id=wanted.task
-      and b.tenant_id=m.tenant_id and b.pi_session_id=m.pi_session_id and b.conversation_id=m.conversation_id
-      and b.source_topic=m.source_topic and b.source_partition=m.source_partition
-      and b.source_offset>m.source_offset and b.source_offset<${h.offset}::bigint and b.commit_seq<=${h.state.seq}::bigint
-    where m.source_topic=${h.topic} and m.source_partition=${h.partition}
-      and m.source_offset<${h.offset}::bigint and m.commit_seq<=${h.state.seq}::bigint`.execute(db);
-  if (rows.length !== receipts.size)
-    throw Error("Missing accepted manual compact command before writer seal");
-  const sources = new Map<string, CompactSource>();
+    select wanted.task_id, m.content as command, z.role,z.content,z.commit_seq,z.conversation_id
+    from unnest(${wanted.map((r) => r.requestId)}::uuid[], ${wanted.map((r) => r.taskId)}::bigint[]) wanted(request,task_id)
+    join messages m on m.compact_request_id=wanted.request and m.run_id=${h.scope.runId}::uuid
+      and m.tenant_id=${h.scope.tenantId}::uuid and m.pi_session_id=${h.scope.piSessionId}::uuid
+      and m.source_topic=${h.topic} and m.source_partition=${h.partition} and m.source_offset<${h.offset}::bigint
+      and m.commit_seq<=${h.state.seq}
+    cross join lateral (select distinct on(z.role) z.role,z.content,z.commit_seq,z.conversation_id from messages z
+      where z.run_id=m.run_id and z.tenant_id=m.tenant_id and z.pi_session_id=m.pi_session_id and z.compact_task_id=wanted.task_id
+        and z.source_topic=${h.topic} and z.source_partition=${h.partition} and z.source_offset<${h.offset}::bigint
+        and z.commit_seq<=${h.state.seq} order by z.role,z.commit_seq desc nulls last,z.ordinal desc nulls last) z`.execute(
+    db,
+  );
+  const records = [...h.state.records];
+  const restored = new Set<number>();
+  const expectedSubmissions = new Map<number, number>();
+  const foundSubmissions = new Map<number, number>();
   for (const row of rows) {
-    const cmd = JSON.parse(row.content) as NativeCompactReceipt & { instructions?: string };
-    const receipt = receipts.get(cmd.taskId);
+    const taskId = Number(row.task_id),
+      receipt = receipts.get(taskId)!;
+    const cmd = JSON.parse(row.command) as NativeCompactReceipt & { instructions?: string };
     if (
-      !receipt ||
-      cmd.requestId !== row.compact_request_id ||
+      cmd.taskId !== taskId ||
       cmd.requestId !== receipt.requestId ||
       cmd.runId !== receipt.runId ||
-      cmd.fingerprint !== receipt.fingerprint ||
       cmd.requestedAt !== receipt.requestedAt ||
-      (cmd.instructions !== undefined && typeof cmd.instructions !== "string") ||
+      cmd.fingerprint !== receipt.fingerprint ||
       compactFingerprint(cmd.instructions) !== receipt.fingerprint
     )
       throw Error("Manual compact command differs from its native receipt");
-    const saved = row.selection === null ? undefined : JSON.parse(row.selection);
-    const range =
-      saved === undefined ? undefined : compactRange(saved?.firstKept, saved?.tail, h.state.nextId);
-    sources.set(cmd.requestId, { instructions: cmd.instructions, range });
+    const value = JSON.parse(row.content) as { seq: number; nextId: number; record: unknown };
+    if (
+      value.seq !== Number(row.commit_seq) ||
+      !Number.isSafeInteger(value.nextId) ||
+      value.nextId > h.state.nextId ||
+      value.nextId <= taskId
+    )
+      throw Error("Compaction transition outside sealed native history");
+    if (row.role === "pma.compact-task") {
+      const task = value.record as Extract<StorageWrite, { type: "task" }>["value"];
+      if (
+        task.id !== taskId ||
+        task.conversationId !== Number(row.conversation_id) ||
+        task.kind !== "pi.compaction"
+      )
+        throw Error("Invalid sealed manual compaction task");
+      if (
+        task.state.status === "pending" ||
+        task.state.status === "running" ||
+        task.state.status === "waiting"
+      ) {
+        const cp = task.state.checkpoint as Record<string, JsonValue>;
+        if (!cp || !["select", "summarize", "retry"].includes(String(cp.phase)))
+          throw Error("Invalid manual compaction phase");
+        if (cp.phase === "summarize" || cp.phase === "retry") {
+          if (
+            typeof cp.firstKept !== "number" ||
+            typeof cp.tail !== "number" ||
+            !Number.isSafeInteger(cp.firstKept) ||
+            !Number.isSafeInteger(cp.tail) ||
+            cp.firstKept < 1 ||
+            cp.tail < cp.firstKept ||
+            cp.tail >= value.nextId
+          )
+            throw Error("Missing selected manual compaction range");
+        }
+        if (
+          cp.phase === "retry" &&
+          (typeof cp.until !== "number" ||
+            !Number.isSafeInteger(cp.until) ||
+            cp.until < 0 ||
+            typeof cp.attempt !== "number" ||
+            !Number.isSafeInteger(cp.attempt) ||
+            cp.attempt < 1)
+        )
+          throw Error("Missing manual compaction retry decision");
+      }
+      records.push({
+        seq: value.seq,
+        write: {
+          type: "task",
+          value: {
+            ...task,
+            input: {
+              reason: "manual",
+              ...(cmd.instructions !== undefined ? { instructions: cmd.instructions } : {}),
+            },
+          },
+        },
+      });
+      if (task.state.status === "terminal" && task.state.outcome.status === "completed") {
+        const result = task.state.outcome.result as { submissionId?: number };
+        if (result.submissionId !== undefined) expectedSubmissions.set(taskId, result.submissionId);
+      }
+      restored.add(taskId);
+    } else {
+      const submission = value.record as Extract<StorageWrite, { type: "submission" }>["value"];
+      if (
+        row.role !== "pma.compact-submission" ||
+        submission.id >= value.nextId ||
+        submission.conversationId !== Number(row.conversation_id) ||
+        submission.type !== "write" ||
+        submission.requestId !== "compaction:" + taskId
+      )
+        throw Error("Invalid sealed manual compaction submission");
+      foundSubmissions.set(taskId, submission.id);
+      records.push({ seq: value.seq, write: { type: "submission", value: submission } });
+    }
   }
-  h.state = withCompactSources(h.state, receipts, sources);
+  if (restored.size !== receipts.size)
+    throw Error("Missing manual compaction transition before writer seal");
+  for (const [task, id] of expectedSubmissions)
+    if (foundSubmissions.get(task) !== id) throw Error("Missing original manual summary placement");
+  h.state = { ...h.state, records };
 }
 
 /** Validate one recovered control task using the immutable predecessor and its
@@ -601,7 +632,7 @@ export async function saveSealedFamily(
     nativeText: JSON.stringify(
       scope.leaseSessionId
         ? modelRetryFacts(
-            withCompactSources(
+            withoutManualTransitions(
               await hostAdmissionPhases(
                 tx,
                 scope,
@@ -611,7 +642,7 @@ export async function saveSealedFamily(
                 state,
                 false,
               ),
-              manualReceipts(state, scope.runId),
+              scope.runId,
             ),
           )
         : state,

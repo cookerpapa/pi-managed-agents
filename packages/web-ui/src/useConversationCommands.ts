@@ -1,7 +1,8 @@
+import { newerCompactObservation } from "@pi-cloud/protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConversationStatusResource, ConversationCompactResource } from "@pi-cloud/protocol";
 import type { PiCloudApi } from "./api.ts";
-import { compactionPending, type ReportCommand } from "./composer-commands.ts";
+import { type ReportCommand } from "./composer-commands.ts";
 
 /** Status follows stable context changes while open. */
 export function useConversationCommands(api: PiCloudApi, sessionId: string | undefined) {
@@ -16,10 +17,7 @@ export function useConversationCommands(api: PiCloudApi, sessionId: string | und
     compactRef = useRef(compact);
   compactRef.current = compact;
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const refreshFlags = useRef({ compact: false, status: false });
-  const revision = useRef(0),
-    reportRequest = useRef<AbortController | null>(null),
-    compactRequest = useRef<AbortController | null>(null);
+  const reportRequest = useRef<AbortController | null>(null);
   const refreshReport = useCallback(async () => {
     const request = opened.current;
     if (!sessionId || !request || request.sessionId !== sessionId) return false;
@@ -41,56 +39,28 @@ export function useConversationCommands(api: PiCloudApi, sessionId: string | und
       if (!abort.signal.aborted && current.current === sessionId) setLoading(false);
     }
   }, [api, sessionId]);
-  const refreshCompact = useCallback(async () => {
-    if (!sessionId) return;
-    compactRequest.current?.abort();
-    const abort = new AbortController();
-    compactRequest.current = abort;
-    const version = revision.current;
-    try {
-      const tracking = compactRef.current;
-      const command =
-        tracking?.sessionId === sessionId && compactionPending(tracking.state)
-          ? tracking.commandId
-          : undefined;
-      const value = await api.getCompaction(sessionId, command, abort.signal);
-      if (abort.signal.aborted || current.current !== sessionId || version !== revision.current)
-        return;
-      setCompact((old) => {
-        if (
-          old &&
-          compactionPending(old.state) &&
-          (!value || value.nativeSequence < old.nativeSequence)
-        )
-          return old;
-        return value;
-      });
-    } catch {
-      /* SSE reconnect and the active-command reconciliation retry this read. */
-    }
-  }, [api, sessionId]);
+  const acceptedCompact = useCallback((value: ConversationCompactResource) => {
+    if (current.current !== value.sessionId) return;
+    setCompact((old) =>
+      !old || old.sessionId !== value.sessionId || newerCompactObservation(old, value)
+        ? value
+        : old,
+    );
+  }, []);
+  const clearCompact = useCallback(() => setCompact(null), []);
   useEffect(() => {
-    revision.current++;
     opened.current = null;
     setPanel(null);
     setReport(null);
     setError(false);
     setLoading(false);
     setCompact(null);
-    void refreshCompact();
     return () => {
       reportRequest.current?.abort();
-      compactRequest.current?.abort();
       clearTimeout(refreshTimer.current);
       refreshTimer.current = undefined;
-      refreshFlags.current = { compact: false, status: false };
     };
-  }, [refreshCompact]);
-  useEffect(() => {
-    if (!compact || !compactionPending(compact.state)) return;
-    const timer = setInterval(() => void refreshCompact(), 10000);
-    return () => clearInterval(timer);
-  }, [compact?.commandId, compact?.state, refreshCompact]);
+  }, [sessionId]);
   const notify = useCallback(
     (type: string) => {
       if (
@@ -107,26 +77,17 @@ export function useConversationCommands(api: PiCloudApi, sessionId: string | und
       )
         return;
       if (
-        type === "snapshot" ||
-        type.startsWith("context.compaction") ||
-        (compactRef.current && compactionPending(compactRef.current.state))
+        opened.current?.kind !== "status" ||
+        (type === "model.sampling.started" && compactRef.current?.state !== "awaiting_placement")
       )
-        refreshFlags.current.compact = true;
-      if (
-        opened.current?.kind === "status" &&
-        (type !== "model.sampling.started" || compactRef.current?.state === "awaiting_placement")
-      )
-        refreshFlags.current.status = true;
+        return;
       if (refreshTimer.current === undefined)
         refreshTimer.current = setTimeout(() => {
-          const flags = refreshFlags.current;
-          refreshFlags.current = { compact: false, status: false };
           refreshTimer.current = undefined;
-          if (flags.compact) void refreshCompact();
-          if (flags.status && opened.current?.kind === "status") void refreshReport();
+          if (opened.current?.kind === "status") void refreshReport();
         }, 100);
     },
-    [refreshCompact, refreshReport],
+    [refreshReport],
   );
   return {
     panel: opened.current?.sessionId === sessionId ? panel : null,
@@ -148,11 +109,7 @@ export function useConversationCommands(api: PiCloudApi, sessionId: string | und
       setReport(null);
       return refreshReport();
     },
-    acceptedCompact(value: ConversationCompactResource) {
-      if (current.current !== value.sessionId) return;
-      revision.current++;
-      compactRequest.current?.abort();
-      setCompact(value);
-    },
+    acceptedCompact,
+    clearCompact,
   };
 }

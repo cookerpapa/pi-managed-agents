@@ -1,3 +1,5 @@
+import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
+import { readSessionCompaction } from "../../../packages/control-plane/src/session-compaction-read.ts";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { createDatabase } from "@pi-cloud/database";
@@ -27,15 +29,26 @@ it.skipIf(!endpoint)(
     const pool = new pg.Pool({ connectionString: paths(url.href).write }),
       store = new ForkStorage(pool);
     const db = createDatabase({ connectionString: url.href }),
-      session = randomUUID(),
       turn = randomUUID();
     try {
       const config = { url: url.href, topic, partitions: 1 };
       await migrate(config);
-      const { tenantId: tenant } = await createPrivateTenant(db, {
+      const account = await createPrivateTenant(db, {
         slug: "append-upgrade",
         ownerDisplayName: "Fixture",
       });
+      const { tenantId: tenant } = account,
+        control = new ControlPlaneStore({ database: db, ...account });
+      const project = await control.createProject({
+        name: "Compact upgrade",
+        source: { kind: "empty" },
+      });
+      const { sessionId: session } = await control.createSession(
+        project.projectId,
+        project.workspaceId,
+        "Receipt",
+        "elastic",
+      );
       await store.register(tenant, [session]);
       await pool.query(
         "update sessions set desired_model='{}'::jsonb where tenant_id=$1 and id=$2",
@@ -128,6 +141,73 @@ it.skipIf(!endpoint)(
           )
         ).rows,
       ).toEqual([{ id: 12, head: 11 }]);
+      const command = randomUUID();
+      await pool.query("alter table turns add column root_compacts jsonb");
+      await pool.query(
+        `insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_request_id,role,content,source_topic,source_partition,source_offset)
+        values ($1,$2,$3,1,3,0,$4,'pma.compact-request',$5,$6,0,19)`,
+        [
+          tenant,
+          session,
+          turn,
+          command,
+          JSON.stringify({
+            requestId: command,
+            runId: turn,
+            taskId: 20,
+            requestedAt: new Date(0).toISOString(),
+            fingerprint: "fixture",
+          }),
+          topic,
+        ],
+      );
+      await pool.query("update turns set root_compacts=$2::jsonb where id=$1", [
+        turn,
+        JSON.stringify({
+          seq: 6,
+          tasks: {
+            20: {
+              kind: "pi.compaction",
+              state: {
+                status: "terminal",
+                outcome: { status: "completed", result: { submissionId: 23 } },
+              },
+            },
+          },
+          submissions: { 23: { status: "done", entry: 24 } },
+        }),
+      ]);
+      await pool.query("update installation set version=21");
+      await migrate(config);
+      await migrate(config);
+      const retired = await pool.query(
+        "select from pg_attribute where attrelid='turns'::regclass and attname='root_compacts' and not attisdropped",
+      );
+      expect(retired.rowCount).toBe(0);
+      const observed = await pool.query(
+        "select role,source_offset,commit_seq,content from messages where compact_task_id=20 and run_id=$1 order by role",
+        [turn],
+      );
+      expect(
+        observed.rows.map((r) => [
+          r.role,
+          r.source_offset,
+          r.commit_seq,
+          JSON.parse(r.content).seq,
+          JSON.parse(r.content).record.state?.outcome?.result?.submissionId ??
+            JSON.parse(r.content).record.entry,
+        ]),
+      ).toEqual([
+        ["pma.compact-submission", null, null, 6, 24],
+        ["pma.compact-task", null, null, 6, 23],
+      ]);
+      expect(await readSessionCompaction(store.db, tenant, session, command)).toMatchObject({
+        commandId: command,
+        turnId: turn,
+        runId: turn,
+        state: "applied",
+        nativeSequence: 6,
+      });
     } finally {
       await db.destroy();
       await store.db.destroy();

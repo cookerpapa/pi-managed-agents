@@ -34,3 +34,14 @@ begin
   end if;
   return null;
 end $$;
+
+-- Command submission, assignment and withdrawal can happen with no Worker. Wake
+-- only interested Session viewers through the existing role management listener.
+create or replace function signal_compact_observers() returns trigger language plpgsql set search_path from current as $$
+begin
+  perform pg_notify('pma_segment_ready_'||md5(tg_table_schema),'compact-view:'||new.tenant_id||':'||new.session_id);
+  return null;
+end $$;
+create or replace trigger compact_observer_mail after insert or update of state,turn_id on user_or_agent_messages
+for each row when(new.mode='compact' and new.state in ('pending','withdrawn'))
+execute function signal_compact_observers();

@@ -1226,8 +1226,12 @@ export class ControlPlaneStore {
   completedHistoryPages(sessionId: string) {
     return this.#conversations.completedHistoryPages(sessionId);
   }
-  getConversationView(sessionId: string, query?: ConversationHistoryQuery) {
-    return this.#conversations.getConversationView(sessionId, query);
+  getConversationView(
+    sessionId: string,
+    query?: ConversationHistoryQuery,
+    options?: { includeCompact?: boolean },
+  ) {
+    return this.#conversations.getConversationView(sessionId, query, options);
   }
 
   async getRun(runId: string): Promise<RunResource> {

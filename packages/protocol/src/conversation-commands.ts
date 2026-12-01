@@ -90,6 +90,7 @@ export const ConversationCompactResourceSchema = Type.Object(
     runId: Type.Union([UuidSchema, Type.Null()]),
     turnId: Type.Union([UuidSchema, Type.Null()]),
     state: CompactStateSchema,
+    mailboxPosition: Type.Optional(Type.String({ pattern: "^[1-9][0-9]*$" })),
     acceptedAt: UtcTimestampSchema,
     nativeSequence: Count,
     replayed: Type.Boolean(),
@@ -108,6 +109,25 @@ export const parseConversationCompactResource = (value: unknown): ConversationCo
     throw new TypeError("Invalid compaction resource");
   return value;
 };
+/** Command receipts, history snapshots and live observations may arrive out of order. */
+export function newerCompactObservation(
+  previous: ConversationCompactResource,
+  next: ConversationCompactResource,
+): boolean {
+  if (previous.sessionId !== next.sessionId) return false;
+  if (previous.commandId !== next.commandId) {
+    if (previous.mailboxPosition && next.mailboxPosition)
+      return BigInt(next.mailboxPosition) > BigInt(previous.mailboxPosition);
+    return Date.parse(next.acceptedAt) >= Date.parse(previous.acceptedAt);
+  }
+  const final = ["applied", "no_op", "stale", "cancelled", "failed"].includes(previous.state);
+  if (final && next.state !== previous.state) return false;
+  if (next.nativeSequence !== previous.nativeSequence)
+    return next.nativeSequence > previous.nativeSequence;
+  if (previous.state === "awaiting_placement" && next.state === "summarizing") return false;
+  if (previous.state !== "queued" && next.state === "queued") return false;
+  return previous.turnId === null || next.turnId !== null;
+}
 export const NativeCompactCommandSchema = Type.Object(
   {
     tenantId: UuidSchema,

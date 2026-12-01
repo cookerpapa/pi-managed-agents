@@ -100,7 +100,7 @@ async function installProjectionFunctions(
         }
         for op in select value from jsonb_array_elements(frame->'ops') loop
           a:=op->'args';
-          if p_relaxed and ((op->>'kind' not in ('message','tool','logged-entry','bash-intent','inbox','pin','world'${independent ? ",'tool-admission'" : ""}) and not (op->>'kind' in ('finish','log-finish') and p_allow_finish)) or
+          if p_relaxed and ((op->>'kind' not in ('message','tool','logged-entry','bash-intent','inbox','pin','world'${independent ? ",'tool-admission','compact-transition'" : ""}) and not (op->>'kind' in ('finish','log-finish') and p_allow_finish)) or
             (op->>'kind'='inbox' and (a->>6)::jsonb <> '[]'::jsonb)) then raise exception 'Control operation in asynchronous transaction'; end if;
           case op->>'kind'
           ${
@@ -115,15 +115,19 @@ async function installProjectionFunctions(
               and m.source_topic=p_topic and m.source_partition=p_partition and m.source_offset<=(frame->>'offset')::bigint)
               then raise exception 'Conflicting model retry deadline' using errcode='PZ002'; end if;
             ok:=true; n:=1;
-          when 'compact-range' then
-            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_range_task_id,content,role,source_topic,source_partition,source_offset,${stampColumns})
-            values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,(a->>6)::bigint,a->>7,
-              'pma.compact-range',p_topic,p_partition,(frame->>'offset')::bigint,${stampValues})
-            on conflict(run_id,compact_range_task_id) where compact_range_task_id is not null do nothing;
-            if not found and not exists(select from messages m where m.run_id=(a->>2)::uuid and m.compact_range_task_id=(a->>6)::bigint
-              and m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid and m.conversation_id=(a->>3)::bigint
-              and m.content=a->>7 and m.source_topic=p_topic and m.source_partition=p_partition and m.source_offset<=(frame->>'offset')::bigint)
-              then raise exception 'Selected compaction range changed' using errcode='PZ002'; end if;
+          when 'compact-transition' then
+            if a->>7='pma.compact-submission' and not exists(
+              select from messages m where m.run_id=(a->>2)::uuid and m.compact_task_id=(a->>6)::bigint and m.role='pma.compact-task') then
+              continue;
+            end if;
+            insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_task_id,role,content,source_topic,source_partition,source_offset,${stampColumns})
+              values((a->>0)::uuid,(a->>1)::uuid,(a->>2)::uuid,(a->>3)::bigint,(a->>4)::bigint,(a->>5)::int,
+                (a->>6)::bigint,a->>7,a->>8,p_topic,p_partition,(frame->>'offset')::bigint,${stampValues})
+              on conflict(tenant_id,pi_session_id,commit_seq,ordinal) do nothing;
+            if not found and not exists(select from messages m where m.tenant_id=(a->>0)::uuid and m.pi_session_id=(a->>1)::uuid
+              and m.commit_seq=(a->>4)::bigint and m.ordinal=(a->>5)::int and m.run_id=(a->>2)::uuid and m.conversation_id=(a->>3)::bigint
+              and m.compact_task_id=(a->>6)::bigint and m.role=a->>7 and m.content=a->>8 and m.source_topic=p_topic and m.source_partition=p_partition)
+              then raise exception 'Conflicting manual compaction transition' using errcode='PZ002'; end if;
             ok:=true; n:=1;
           when 'compact-command' then
             insert into messages(tenant_id,pi_session_id,run_id,conversation_id,commit_seq,ordinal,compact_request_id,content,role,source_topic,source_partition,source_offset,${stampColumns})
@@ -192,12 +196,17 @@ async function installProjectionFunctions(
               on conflict(tenant_id,pi_session_id,conversation_id) do update set state=excluded.state,seen_offset=excluded.seen_offset
                 where (w.seen_offset is null or w.seen_offset<=excluded.seen_offset) and w.state is distinct from excluded.state;
             end if;
-          when 'root-compact' then
+${
+  independent
+    ? ""
+    : `          when 'root-compact' then
             update ${relation} set root_compacts=jsonb_build_object('requests',coalesce(root_compacts->'requests','{}'::jsonb)||(op->'requests'),
               'tasks',coalesce(root_compacts->'tasks','{}'::jsonb)||(op->'tasks'),'submissions',coalesce(root_compacts->'submissions','{}'::jsonb)||(op->'submissions'),
               'latest',coalesce(op->>'latest',root_compacts->>'latest'),'seq',frame->'nativeSeq')
               where id=(a->>2)::uuid and tenant_id=(a->>0)::uuid and session_id=(a->>1)::uuid and lease_id=(a->>3)::uuid and state in ('running','cancel_requested');
             ok:=found;n:=1;
+`
+}
           when 'session-input' then
             perform segment_input_receipts((a->>0)::uuid,(a->>1)::uuid,op->'receipts');
             ok:=true; n:=1;

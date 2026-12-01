@@ -5064,3 +5064,13 @@ body.product-panel-resizing {
 .message-nav-preview[hidden] {
   display: none;
 }
+
+@media (max-width: 900px) {
+  .message-nav-rail {
+    position: fixed;
+    inset-inline-start: env(safe-area-inset-left, 0px);
+    top: 50%;
+    transform: translateY(-50%);
+    width: 24px;
+  }
+}

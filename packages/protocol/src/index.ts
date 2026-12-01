@@ -715,6 +715,7 @@ export {
   CompactStateSchema,
   ConversationCompactResourceSchema,
   parseConversationCompactResource,
+  newerCompactObservation,
   NativeCompactCommandSchema,
   NativeCompactResultSchema,
   emptyUsageTokens,

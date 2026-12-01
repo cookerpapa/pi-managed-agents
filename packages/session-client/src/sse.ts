@@ -5,6 +5,8 @@ import {
   type SessionViewSnapshotResource,
   parseInputQueueObservation,
   parseInputPlaced,
+  parseConversationCompactResource,
+  type ConversationCompactResource,
   type InputPlaced,
   type InputQueueResource,
 } from "@pi-cloud/protocol";
@@ -107,6 +109,7 @@ export type StreamSessionEventsOptions = {
   onEvent(event: PiCloudEvent): void;
   onToolProgress?(progress: ToolProgress): void;
   onRunObservation?(observation: RunObservation): void;
+  onCompact?(command: ConversationCompactResource): void;
   onInputPlaced?(placement: InputPlaced): void;
   onInputQueue?(queue: InputQueueResource): void;
   onStatus(status: SessionStreamStatus): void;
@@ -209,6 +212,8 @@ async function consumeResponse(
         if (snapshot.conversation.session.sessionId !== options.sessionId) {
           throw new SessionStreamError("SSE snapshot belongs to a different Session", false);
         }
+        if (snapshot.compact && snapshot.compact.sessionId !== options.sessionId)
+          throw new SessionStreamError("Compaction snapshot belongs to another Session", false);
         options.onSnapshot(snapshot);
         applied.cursor = id;
         snapshotReceived = true;
@@ -217,6 +222,16 @@ async function consumeResponse(
       }
       if (!snapshotReceived) {
         throw new SessionStreamError("SSE live event arrived before its Session snapshot", false);
+      }
+      if (
+        frame.event === "compact.updated" ||
+        (framed && (value as { type?: unknown })?.type === "compact.updated")
+      ) {
+        const cmd = parseConversationCompactResource((value as { command?: unknown }).command);
+        if (cmd.sessionId !== options.sessionId)
+          throw new SessionStreamError("Compaction belongs to another Session", false);
+        options.onCompact?.(cmd);
+        continue;
       }
       if (
         frame.event === "input.placed" ||

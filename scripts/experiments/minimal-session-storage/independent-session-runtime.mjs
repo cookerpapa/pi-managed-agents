@@ -86,6 +86,9 @@ export class IndependentSessionRuntime {
       independentSessions: true,
     });
   }
+  partitionAssignment(partition) {
+    return this.#assignments.get(partition)?.controller.signal;
+  }
   async replayOffsets(bounds) {
     const view = this.projection.view;
     const terms = bounds.map(({ partition, low }) => {

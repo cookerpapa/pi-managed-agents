@@ -1,6 +1,37 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-export async function checkCompactMail({ api, pool, session, fake, startWorker, until, docker }) {
+export async function checkCompactMail(options) {
+  const { api, session, until } = options;
+  const viewer = new AbortController();
+  const observed = [];
+  let connected = false;
+  const stream = api.streamSession({
+    sessionId: session,
+    signal: viewer.signal,
+    onSnapshot(snapshot) {
+      if (!connected) assert.equal(snapshot.compact, null);
+      if (snapshot.compact) observed.push(snapshot.compact);
+      connected = true;
+    },
+    onCompact(command) {
+      observed.push(command);
+    },
+    onEvent() {},
+    onStatus() {},
+  });
+  try {
+    await until("web viewer observed initial compact snapshot", () => connected, 30000);
+    await exerciseCompactMail(options, observed);
+  } finally {
+    viewer.abort();
+    await stream;
+  }
+}
+
+async function exerciseCompactMail(
+  { api, pool, session, fake, startWorker, until, docker },
+  observed,
+) {
   const key = "compact:" + randomUUID(),
     instructions = "Keep the validation criteria.";
   const send = () => api.compactConversation(session, instructions, key);
@@ -12,8 +43,21 @@ export async function checkCompactMail({ api, pool, session, fake, startWorker, 
     contended.filter((v) => v.status === "rejected" && v.reason.status === 409).length,
     1,
   );
+  await until(
+    "watching tab received queued command",
+    () =>
+      observed.some(
+        (c) => c.commandId === winner.commandId && c.state === "queued" && c.turnId === null,
+      ),
+    15000,
+  );
   const cancelled = await api.withdrawUnclaimedCompact(session, winner.commandId);
   assert.equal(cancelled.state, "cancelled");
+  await until(
+    "watching tab received withdrawal with no Worker",
+    () => observed.some((c) => c.commandId === winner.commandId && c.state === "cancelled"),
+    15000,
+  );
   assert.equal(cancelled.turnId, null);
   assert.deepEqual(await api.withdrawUnclaimedCompact(session, winner.commandId), cancelled);
   const [first, duplicate] = await Promise.all([send(), send()]);
@@ -81,18 +125,52 @@ export async function checkCompactMail({ api, pool, session, fake, startWorker, 
     },
     45000,
   );
+  await until(
+    "web observed no-op without a status request",
+    () => observed.some((c) => c.commandId === first.commandId && c.state === "no_op"),
+    15000,
+  );
   const {
     rows: [head],
   } = await pool.query(
     `select (t.history_head->>'nextId')::int as next_id,(t.history_head->>'seq')::int as native_seq,
-    (select max(m.entry_id)::int from pma_segments.messages m where m.run_id=t.id) as last_entry,
-    (select max(m.document_id)::int from pma_segments.messages m where m.run_id=t.id) as last_document,
-    (select (m.content::jsonb->>'taskId')::int from pma_segments.messages m where m.compact_request_id=$2 and m.run_id=t.id) as summary_task,
-    (select f.native_inbox_id::int from pma_segments.flows f where f.tenant_id=t.tenant_id and f.flow_id=t.session_id) as inbox_id
-    from pma_segments.turns t where t.id=$1`,
+  (select max(m.entry_id)::int from pma_segments.messages m where m.run_id=t.id) as last_entry,
+  (select max(m.document_id)::int from pma_segments.messages m where m.run_id=t.id) as last_document,
+  (select (m.content::jsonb->>'taskId')::int from pma_segments.messages m where m.compact_request_id=$2 and m.run_id=t.id) as summary_task,
+  (select f.native_inbox_id::int from pma_segments.flows f where f.tenant_id=t.tenant_id and f.flow_id=t.session_id) as inbox_id
+  from pma_segments.turns t where t.id=$1`,
     [settled.turnId, first.commandId],
   );
   assert(head.next_id > head.summary_task);
+  const transitions = (
+    await pool.query(
+      `select entry_id,commit_seq,ordinal,source_offset,content from pma_segments.messages
+    where run_id=$1 and role='pma.compact-task' order by commit_seq,ordinal`,
+      [settled.turnId],
+    )
+  ).rows;
+  assert.deepEqual(
+    transitions.map((r) => JSON.parse(r.content).record.state.status),
+    ["pending", "running", "terminal"],
+  );
+  assert(
+    transitions.every(
+      (r) =>
+        r.entry_id === null &&
+        r.source_offset !== null &&
+        JSON.parse(r.content).nextId === head.next_id,
+    ),
+  );
+  assert.equal(Number(transitions.at(-1).commit_seq), head.native_seq);
+  assert.equal(
+    (
+      await pool.query(
+        "select from pg_attribute where attrelid='pma_segments.turns'::regclass and attname='root_compacts' and not attisdropped",
+      )
+    ).rowCount,
+    0,
+  );
+
   assert(settled.initialOperation && settled.turnId === settled.runId);
   assert.equal(
     fake.metrics().completed,
@@ -219,7 +297,7 @@ export async function checkCompactMail({ api, pool, session, fake, startWorker, 
     assert.equal(
       (
         await pool.query(
-          "select from pma_segments.messages where run_id=$1 and compact_range_task_id is not null",
+          "select from pma_segments.messages where run_id=$1 and role='pma.compact-task' and content::jsonb#>>'{record,state,checkpoint,phase}'='summarize' and content::jsonb#>>'{record,state,status}'='running' ",
           [result.turnId],
         )
       ).rowCount,
@@ -242,6 +320,30 @@ export async function checkCompactMail({ api, pool, session, fake, startWorker, 
       ).rowCount,
       0,
     );
+    await until(
+      "applied summary observed",
+      () => observed.some((c) => c.commandId === result.commandId && c.state === "applied"),
+      15000,
+    );
+    const repeat = await api.compactConversation(session, instructions, "repeat:" + randomUUID());
+    await until(
+      "second compact observed without another model request",
+      async () => {
+        const observation = observed.find(
+          (c) => c.commandId === repeat.commandId && c.state === "no_op",
+        );
+        return (
+          observation &&
+          (
+            await pool.query("select from pma_segments.turns where id=$1 and state='completed'", [
+              observation.turnId,
+            ])
+          ).rowCount
+        );
+      },
+      45000,
+    );
+    assert.equal(fake.metrics().completed, requestsBeforeSummary + 1);
     await api.acceptTurn(
       session,
       fake.prompt("chat_after_summary"),
@@ -255,7 +357,7 @@ export async function checkCompactMail({ api, pool, session, fake, startWorker, 
             "select from pma_segments.turns where session_id=$1 and state='completed'",
             [session],
           )
-        ).rowCount === 5,
+        ).rowCount === 6,
       45000,
     );
     console.log(
@@ -264,6 +366,8 @@ export async function checkCompactMail({ api, pool, session, fake, startWorker, 
         summaryRequests: 1,
         compactionEntries: 1,
         followup: true,
+        repeat: "no_op",
+        observation: "snapshot+sse",
       }),
     );
   }

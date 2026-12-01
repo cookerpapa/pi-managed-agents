@@ -40,6 +40,33 @@ export async function installIndependentSessionLeases(db) {
   await installMailboxClaims(db);
   await installCompactMail(db);
   await installRetainedProjection(db);
+  await retireCompactAggregate(db);
+}
+
+/** A drained predecessor only exposes the last observed status of old commands.
+ * Preserve that status without inventing native or Kafka positions for the import. */
+export async function retireCompactAggregate(db) {
+  const old = await db.query(
+    "select from pg_attribute where attrelid='turns'::regclass and attname='root_compacts' and not attisdropped",
+  );
+  if (!old.rowCount) return;
+  await db.query(`insert into messages(tenant_id,pi_session_id,run_id,conversation_id,compact_task_id,role,content)
+    select m.tenant_id,m.pi_session_id,m.run_id,m.conversation_id,(m.content::jsonb->>'taskId')::bigint,
+      fact.role,jsonb_build_object('seq',t.root_compacts->'seq','record',fact.record)::text
+    from messages m join turns t on t.tenant_id=m.tenant_id and t.id=m.run_id and t.session_id=m.pi_session_id
+    cross join lateral(select t.root_compacts->'tasks'->(m.content::jsonb->>'taskId') as task) j
+    cross join lateral(values ('pma.compact-task',j.task),
+      ('pma.compact-submission',t.root_compacts->'submissions'->(j.task#>>'{state,outcome,result,submissionId}'))) as fact(role,record)
+    where m.compact_request_id is not null and jsonb_typeof(fact.record)='object'`);
+  await db.query(`do $$ begin
+    if exists(select from messages m where m.compact_request_id is not null and not exists(
+      select from messages z where z.tenant_id=m.tenant_id and z.pi_session_id=m.pi_session_id
+        and z.run_id=m.run_id and z.compact_task_id=(m.content::jsonb->>'taskId')::bigint and z.role='pma.compact-task'))
+    then raise exception 'Missing task for an adopted compaction during migration'; end if;
+  end $$`);
+  await db.query("drop view runs");
+  await db.query("alter table turns drop column root_compacts");
+  await db.query(await readFile(new URL("turn-read-view.sql", import.meta.url), "utf8"));
 }
 
 export async function installRetainedProjection(db) {

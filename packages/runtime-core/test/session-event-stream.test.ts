@@ -303,3 +303,63 @@ it("withholds a regressed snapshot for the same history and replaces a pruned hi
   fresh.close();
   expect(release).toHaveBeenCalledTimes(2);
 });
+
+it("restores the latest compact outcome on cursor resume without replaying transcript rows", async () => {
+  vi.useFakeTimers();
+  const hub = new SessionEventHub();
+  const command = {
+    sessionId: "session",
+    commandId: "cmd",
+    turnId: "turn",
+    runId: "turn",
+    state: "no_op" as const,
+    acceptedAt: new Date().toISOString(),
+    nativeSequence: 5,
+    initialOperation: true,
+    replayed: false,
+    mailboxPosition: "2",
+  };
+  const cursor = "tenant/session/flow/topic/0/10/0/3";
+  const tail = { historyFlow: "flow", canonicalThroughSequence: 3, highWaterMark: 3, events: [] };
+  const stream = new SessionEventStream(
+    { snapshot: () => tail, capture: async () => ({ tail, cursor, replay: [], release() {} }) },
+    hub,
+  );
+  const opened = await stream.open({
+    tenantId: "tenant",
+    sessionId: "session",
+    after: cursor,
+    loadCanonical: async () => ({
+      historyFlow: "flow",
+      canonicalThroughSequence: 3,
+      compact: command,
+      conversation: { turns: [] } as unknown as ConversationDetailResource,
+    }),
+  });
+  const output = response(),
+    running = opened.pipe(output as unknown as ServerResponse);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(output.frames.filter((f) => f.includes("event: compact.updated"))).toHaveLength(1);
+    expect(output.frames.join("")).toContain('"state":"no_op"');
+    expect(output.frames.join("")).not.toContain("event: snapshot");
+    hub.publishCompact(
+      "tenant",
+      {
+        ...command,
+        commandId: "later",
+        state: "queued",
+        turnId: null,
+        runId: null,
+        nativeSequence: 0,
+        mailboxPosition: "3",
+      },
+      "flow",
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(output.frames.filter((f) => f.includes("event: compact.updated"))).toHaveLength(2);
+  } finally {
+    output.close();
+    await running;
+  }
+});

@@ -40,7 +40,7 @@ const pgFixture = await testPostgres({});
 let kafka, db, rt, admin, reader, producer, worker, harness;
 const topic = "pma.segment.compact-" + randomUUID(),
   stop = AbortSignal.timeout(90000);
-try {
+async function exercise() {
   kafka = await testKafka({});
   await migrate({ url: pgFixture.url, topic, partitions: 1 });
   db = createDatabase({ connectionString: pgFixture.url });
@@ -252,6 +252,100 @@ try {
     while (!entered.has("context_maintenance")) await delay(20, undefined, { signal: stop });
     assert(summarySawInstructions);
   }
+  if (process.argv.includes("--awaiting-placement")) {
+    // The ordinary model request is still blocked. Let only the summary finish.
+    waiting.resolve();
+    await harness.harness.waitForTask(receipt.taskId, withAbortSignal(stop, ctx));
+    while ((await report.get(tenantId, session, requestId))?.state !== "awaiting_placement")
+      await delay(20, undefined, { signal: stop });
+    const summaries = () =>
+      pool.query(
+        "select content from messages where run_id=$1 and entry_id is not null and (content::jsonb->>'kind')='pi.compaction'",
+        [job.id],
+      );
+    assert.equal((await summaries()).rowCount, 0);
+    const internalQueue = () =>
+      pool.query(
+        "select items from native_inbox_payloads where tenant_id=$1 and pi_session_id=$2",
+        [tenantId, session],
+      );
+    const queued = await internalQueue();
+    assert.equal(queued.rowCount, 1);
+    assert(
+      queued.rows[0].items.some(
+        (item) => item.mode === "write" && JSON.stringify(item.entry).includes(lateMarker),
+      ),
+    );
+    assert.equal(
+      (
+        await pool.query(
+          "select from user_or_agent_messages where tenant_id=$1 and session_id=$2 and strpos(body,$3)>0",
+          [tenantId, session, lateMarker],
+        )
+      ).rowCount,
+      0,
+    );
+    await pool.query(
+      "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
+      [scope.writerId],
+    );
+    const [seal] = await rt.leases.expired();
+    assert(seal);
+    await send(seal);
+    while (
+      !(
+        await pool.query("select from turns where id=$1 and state='queued' and lease_id is null", [
+          job.id,
+        ])
+      ).rowCount
+    )
+      await delay(20, undefined, { signal: stop });
+    await harness.close();
+    harness = undefined;
+    await worker.close();
+    worker = await newWorker();
+    const replacement = await worker.claimNext();
+    assert.equal(replacement.id, job.id);
+    assert(replacement.recovering);
+    const restored = await startStorage(replacement);
+    harness = await DurableAgentSession.open(restored.opened.storage, options);
+    mock.setResponses([fauxAssistantMessage("continued chat")]);
+    const purposes = [];
+    const resumed = await harness.bind(
+      {
+        ...binding,
+        assertCurrent: () => replacement.authority.assertCurrent(),
+        openModel: async (request, task) => {
+          purposes.push(task.purpose);
+          assert.equal(task.purpose, "agent");
+          return { model, options: request.options, release() {} };
+        },
+      },
+      "reattach",
+    );
+    harness.harness.resume();
+    await resumed.waitForIdle(withAbortSignal(stop, ctx));
+    while ((await report.get(tenantId, session, requestId))?.state !== "applied")
+      await delay(20, undefined, { signal: stop });
+    const result = await summaries();
+    assert.equal(result.rowCount, 1);
+    assert(result.rows[0].content.includes(lateMarker));
+    assert.deepEqual(purposes, ["agent"]);
+    assert.equal((await internalQueue()).rowCount, 0);
+    console.log(
+      JSON.stringify({
+        sameTurn: true,
+        task: receipt.taskId,
+        atSeal: "awaiting_placement",
+        afterTakeover: "applied",
+        summaryCallsOnReplacement: 0,
+        internalPayloadRowsAfterPlacement: 0,
+        externalMailWithSummary: 0,
+        summaryEntries: 1,
+      }),
+    );
+    return;
+  }
   let selectedTask = await harness.harness.getTask(receipt.taskId, ctx);
   if (duringBackoff) {
     while (selectedTask.state.checkpoint.phase !== "retry") {
@@ -283,9 +377,9 @@ try {
   do {
     result = (
       await pool.query(
-        `select t.root_compacts#>>array['requests',$2,'fingerprint'] as fingerprint,
-      t.root_compacts#>>array['requests',$2,'taskId'] as task,
-      t.root_compacts#>>array['tasks',$4,'state','status'] as status,
+        `select (select content::jsonb->>'fingerprint' from messages where run_id=t.id and compact_request_id=$2::uuid) as fingerprint,
+      (select content::jsonb->>'taskId' from messages where run_id=t.id and compact_request_id=$2::uuid) as task,
+      (select content::jsonb#>>'{record,state,status}' from messages where run_id=t.id and compact_task_id=$4::bigint and role='pma.compact-task' order by commit_seq desc limit 1) as status,
       exists(select from messages m where m.run_id=t.id and strpos(to_jsonb(m)::text,$3)>0) as history,
       exists(select from user_or_agent_messages u where u.turn_id=t.id and strpos(to_jsonb(u)::text,$3)>0) as mail,
       exists(select from public.turn_control_requests u where u.target_run_id=t.id and strpos(to_jsonb(u)::text,$3)>0) as control,
@@ -318,15 +412,18 @@ try {
   assert.equal(JSON.parse(stored[0].content).instructions, instructions);
   assert.equal(stored[0].entry_id, null);
   assert.equal(stored[0].source_input_id, null);
+  const selection =
+    "run_id=$1 and compact_task_id=$2 and role='pma.compact-task' and content::jsonb#>>'{record,state,checkpoint,phase}'='summarize' and content::jsonb#>>'{record,state,checkpoint,attempt}'='1'";
   const selectionRows = () =>
     pool.query(
-      `select content,source_offset,entry_id from messages where run_id=$1 and compact_range_task_id=$2`,
+      `select content,source_offset,entry_id from messages where ${selection} order by commit_seq limit 1`,
       [job.id, receipt.taskId],
     );
   const rangeRows = (await selectionRows()).rows;
   assert.equal(rangeRows.length, beforeSelection ? 0 : 1);
   if (!beforeSelection) {
-    assert.deepEqual(JSON.parse(rangeRows[0].content), { firstKept, tail });
+    const cp = JSON.parse(rangeRows[0].content).record.state.checkpoint;
+    assert.deepEqual({ firstKept: cp.firstKept, tail: cp.tail }, { firstKept, tail });
     assert.equal(rangeRows[0].entry_id, null);
   }
   const sealed = (
@@ -334,17 +431,10 @@ try {
       job.id,
     ])
   ).rows[0];
-  const saved = JSON.parse(sealed.state).records.find(
+  const saved = JSON.parse(sealed.state).records.filter(
     ({ write: w }) => w.type === "task" && w.value.id === receipt.taskId,
-  ).write.value;
-  assert.equal(
-    saved.state.checkpoint.phase,
-    beforeSelection ? "select" : duringBackoff ? "retry" : "summarize",
   );
-  assert(
-    !Object.hasOwn(saved.state.checkpoint, "tail") &&
-      !Object.hasOwn(saved.state.checkpoint, "firstKept"),
-  );
+  assert.equal(saved.length, 0);
   releaseRead.resolve();
   await harness.close();
   harness = undefined;
@@ -354,23 +444,21 @@ try {
   assert.equal(replacement.scope.runId, scope.runId);
   assert.equal(replacement.scope.fencingToken, scope.fencingToken + 1);
   assert(replacement.recovering);
-  // A lost range must fail before opening Pi or issuing a model request.
+  // A committed selection declares a usable range. Check malformed contents.
+  // Arbitrary deletion of just the newest row is outside the crash model.
   if (!beforeSelection) {
     const fault = await pool.connect();
+    const scopeArgs = [job.id, receipt.taskId];
     try {
       await fault.query(
-        "create temporary table withheld_range as select * from messages where run_id=$1 and compact_range_task_id=$2",
-        [job.id, receipt.taskId],
+        `create temporary table selected_transition as select * from messages where run_id=$1 and compact_task_id=$2
+        and role='pma.compact-task' order by commit_seq desc,ordinal desc limit 1`,
+        scopeArgs,
       );
-      assert.equal(
-        (
-          await fault.query("delete from messages where run_id=$1 and compact_range_task_id=$2", [
-            job.id,
-            receipt.taskId,
-          ])
-        ).rowCount,
-        1,
-      );
+      const broken =
+        await fault.query(`update messages m set content=(m.content::jsonb #- '{record,state,checkpoint,firstKept}')::text
+        from selected_transition x where m.run_id=x.run_id and m.commit_seq=x.commit_seq and m.ordinal=x.ordinal`);
+      assert.equal(broken.rowCount, 1);
       await assert.rejects(
         openSegmentNative(rt.store, replacement, topic, async () =>
           assert.fail("Cold read published a new commit"),
@@ -378,29 +466,46 @@ try {
         /Missing selected manual compaction range/,
       );
     } finally {
-      await fault.query("insert into messages select * from withheld_range");
+      await fault.query(
+        "update messages m set content=x.content from selected_transition x where m.run_id=x.run_id and m.commit_seq=x.commit_seq and m.ordinal=x.ordinal",
+      );
       fault.release(true);
     }
+  }
+  const missing = await pool.connect();
+  try {
+    await missing.query(
+      "create temporary table withheld_task as select * from messages where run_id=$1 and compact_task_id=$2 and role='pma.compact-task'",
+      [job.id, receipt.taskId],
+    );
+    assert(
+      (
+        await missing.query(
+          "delete from messages where run_id=$1 and compact_task_id=$2 and role='pma.compact-task'",
+          [job.id, receipt.taskId],
+        )
+      ).rowCount > 0,
+    );
+    await assert.rejects(
+      openSegmentNative(rt.store, replacement, topic, async () =>
+        assert.fail("Cold read published a new commit"),
+      ),
+      /Missing manual compaction transition/,
+    );
+  } finally {
+    await missing.query("insert into messages select * from withheld_task");
+    missing.release(true);
   }
   if (duringBackoff) {
     const {
       rows: [r],
     } = await pool.query(
-      "select content,retry_attempt from messages where run_id=$1 and retry_task_id=$2",
+      "select content from messages where run_id=$1 and compact_task_id=$2 and role='pma.compact-task' and content::jsonb#>>'{record,state,checkpoint,phase}'='retry' order by commit_seq desc limit 1",
       [job.id, receipt.taskId],
     );
-    assert.equal(Number(r.content), deadline);
-    assert.equal(r.retry_attempt, 1);
-    const {
-      rows: [t],
-    } = await pool.query(
-      "select native_work_handoff->>'nativeText' as body from turns where id=$1",
-      [job.id],
-    );
-    const stored = JSON.parse(t.body).records.find(
-      (r) => r.write.type === "task" && r.write.value.id === receipt.taskId,
-    ).write.value.state.checkpoint;
-    assert(!Object.hasOwn(stored, "until") && !Object.hasOwn(stored, "attempt"));
+    const retry = JSON.parse(r.content).record.state.checkpoint;
+    assert.equal(retry.until, deadline);
+    assert.equal(retry.attempt, 1);
   }
   const restored = await startStorage(replacement);
   harness = await DurableAgentSession.open(restored.opened.storage, options);
@@ -468,7 +573,7 @@ try {
   const finalRange = (await selectionRows()).rows;
   assert.equal(finalRange.length, 1);
   if (beforeSelection) {
-    ({ firstKept, tail } = JSON.parse(finalRange[0].content));
+    ({ firstKept, tail } = JSON.parse(finalRange[0].content).record.state.checkpoint);
     assert.equal(tail, late.id);
   } else assert.deepEqual(finalRange, rangeRows);
   const context = await resumed.context(ctx);
@@ -497,9 +602,9 @@ try {
   try {
     await replay.query("begin");
     const row = (
-      await replay.query("select * from messages where compact_range_task_id=$1 and run_id=$2", [
-        receipt.taskId,
+      await replay.query(`select * from messages where ${selection} order by commit_seq limit 1`, [
         job.id,
+        receipt.taskId,
       ])
     ).rows[0];
     const n = BigInt(
@@ -515,21 +620,33 @@ try {
         row.commit_seq,
         row.ordinal,
         receipt.taskId,
-        JSON.stringify(bounds),
+        "pma.compact-task",
+        JSON.stringify({
+          ...JSON.parse(row.content),
+          record: {
+            ...JSON.parse(row.content).record,
+            state: {
+              ...JSON.parse(row.content).record.state,
+              checkpoint: { ...JSON.parse(row.content).record.state.checkpoint, ...bounds },
+            },
+          },
+        }),
       ];
       return replay.query("select project_ready($1,0,$2,$3,$4) as result", [
         topic,
         String(pos),
         String(pos + 1n),
-        JSON.stringify([{ offset: String(pos), ops: [{ kind: "compact-range", args, count: 1 }] }]),
+        JSON.stringify([
+          { offset: String(pos), ops: [{ kind: "compact-transition", args, count: 1 }] },
+        ]),
       ]);
     }
     assert.equal((await projectRange(n, { firstKept, tail })).rows[0].result, "applied");
     assert.equal(
       (
         await replay.query(
-          "select source_offset from messages where compact_range_task_id=$1 and run_id=$2",
-          [receipt.taskId, job.id],
+          `select source_offset from messages where ${selection} order by commit_seq limit 1`,
+          [job.id, receipt.taskId],
         )
       ).rows[0].source_offset,
       row.source_offset,
@@ -570,6 +687,9 @@ try {
       final: final.state,
     }),
   );
+}
+try {
+  await exercise();
 } finally {
   releaseRead.resolve();
   await harness?.close();

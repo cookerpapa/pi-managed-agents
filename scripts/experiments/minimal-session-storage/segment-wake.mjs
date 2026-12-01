@@ -58,7 +58,15 @@ function steerReceipts(pool) {
 
 export async function serveSegmentScheduler(
   pool,
-  { connectionString, token, host = "127.0.0.1", port = 0, tickMs = 1000, onDatabaseLost },
+  {
+    connectionString,
+    token,
+    host = "127.0.0.1",
+    port = 0,
+    tickMs = 1000,
+    onDatabaseLost,
+    onCompactView,
+  },
 ) {
   checkToken(token);
   if (!Number.isSafeInteger(tickMs) || tickMs < 1) throw Error("Invalid reconciliation interval");
@@ -92,6 +100,11 @@ export async function serveSegmentScheduler(
       if (payload.startsWith("[")) {
         const hint = JSON.parse(payload);
         router.notifySegment(hint);
+        return true;
+      }
+      if (payload.startsWith("compact-view:")) {
+        const [, tenant, session] = payload.split(":");
+        onCompactView?.(tenant, session);
         return true;
       }
       if (payload.startsWith("compact:")) {

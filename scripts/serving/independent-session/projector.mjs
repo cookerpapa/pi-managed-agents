@@ -1,3 +1,6 @@
+import { WatchedSessionView } from "../../../packages/control-plane/src/input-queue-view.ts";
+import { readSessionCompactionView } from "../../../packages/control-plane/src/session-compaction-read.ts";
+import { newerCompactObservation } from "@pi-cloud/protocol";
 import {
   projectorAddress,
   projectorClientId,
@@ -129,13 +132,45 @@ export async function startIndependentProjector() {
     if (!target || target === advertised) throw Error("Session partition assignment is settling");
     return target;
   };
+  const compacts = new WatchedSessionView({
+    read: async (tenant, session) => {
+      const { historyFlow, command } = await readSessionCompactionView(
+        rt.store.db,
+        tenant,
+        session,
+      );
+      return command ? { sessionId: session, historyFlow, command } : null;
+    },
+    watched: (tenant, session) => live.eventHub.hasSubscribers(tenant, session),
+    publish: (tenant, view) => live.eventHub.publishCompact(tenant, view.command, view.historyFlow),
+    unavailable: (tenant, session) => live.eventHub.resyncSession(tenant, session),
+    newer: (old, next) =>
+      old.historyFlow !== next.historyFlow || newerCompactObservation(old.command, next.command),
+  });
+  const compactChanged = (tenant, session) => {
+    const assignment = rt.partitionAssignment(kafkaProducerLane(session, config.partitions));
+    if (assignment) compacts.notify(tenant, session, () => !assignment.aborted);
+  };
   rt.browser = {
     accept: (t, e, flow, at) => live.accept(t, e, flow, at),
     cover: (t, s, n, flow) => live.cover(t, s, n, flow),
-    reset: () => live.reset(),
+    reset: () => {
+      compacts.reset();
+      live.reset();
+    },
     revokeSessions: (matches) => live.revokeSessions(matches),
     async placements(scope, flow, commit) {
       if (!live.eventHub.hasSubscribers(scope.tenantId, scope.sessionId)) return;
+      if (
+        commit.writes.some(
+          (w) =>
+            (w.type === "task" &&
+              w.value.kind === "pi.compaction" &&
+              w.value.input?.reason === "manual") ||
+            (w.type === "submission" && w.value.requestId?.startsWith("compaction:")),
+        )
+      )
+        compactChanged(scope.tenantId, scope.sessionId);
       const ids = commit.writes
         .filter(
           (w) =>
@@ -231,6 +266,7 @@ export async function startIndependentProjector() {
       await control.close();
       await writer.close();
       await logTopic.close();
+      await compacts.close();
       live.close();
       await Promise.all([...clients.values()].map((c) => c.close?.()));
       await Promise.all([db.destroy(), rt.store.db.destroy()]);
@@ -248,6 +284,7 @@ export async function startIndependentProjector() {
     await reader.start();
     await reader.waitForAssignedReplay();
     scheduler = await rt.serveScheduler({
+      onCompactView: compactChanged,
       connectionString: config.write,
       host: process.env.HOST ?? "127.0.0.1",
       port: integer("PI_CLOUD_SEGMENT_WAKE_PORT", 4301),

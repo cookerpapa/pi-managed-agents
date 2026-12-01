@@ -202,15 +202,29 @@ console.log(
     })),
   ),
 );
+const selected = (op) =>
+  op.kind === "compact-transition" &&
+  op.args[7] === "pma.compact-task" &&
+  JSON.parse(op.args[8]).record.state.checkpoint?.phase === "summarize";
 for (const r of [a, b]) {
-  const facts = r.visible.flatMap((c) => c.ops.filter((op) => op.kind === "compact-range"));
+  const facts = r.visible.flatMap((c) => c.ops.filter(selected));
   assert.equal(facts.length, 1);
-  assert.deepEqual(JSON.parse(facts[0].args[7]), { firstKept: r.firstKept, tail: r.tail });
+  const cp = JSON.parse(facts[0].args[8]).record.state.checkpoint;
+  assert.deepEqual(
+    { firstKept: cp.firstKept, tail: cp.tail },
+    { firstKept: r.firstKept, tail: r.tail },
+  );
 }
 const withoutRange = (v) =>
   v.visible.map((frame) => ({
     ...frame,
-    ops: frame.ops.filter((op) => op.kind !== "compact-range"),
+    ops: frame.ops.map((op) => {
+      if (!selected(op)) return op;
+      const val = JSON.parse(op.args[8]);
+      delete val.record.state.checkpoint.firstKept;
+      delete val.record.state.checkpoint.tail;
+      return { ...op, args: [...op.args.slice(0, 8), JSON.stringify(val)] };
+    }),
   }));
 assert.deepEqual(withoutRange(a), withoutRange(b));
 assert.deepEqual(a.ledger, b.ledger);

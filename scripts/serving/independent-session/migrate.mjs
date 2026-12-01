@@ -26,6 +26,7 @@ import {
 import {
   createUnsettledTurnIndex,
   installIndependentSessionLeases,
+  retireCompactAggregate,
   installMailboxClaims,
   installCompactMail,
   installWriterHistory,
@@ -421,6 +422,17 @@ export async function migrate(config) {
           where context_head is not null`);
         await installPhysicalTurnProjection(c);
         await c.query("update installation set version=21");
+        await c.query("commit");
+      }
+      if (row.version < 22) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installCatalogHistory(c);
+        await installForkMaintenance(c);
+        await installCompactMail(c);
+        await installRetainedProjection(c);
+        await retireCompactAggregate(c);
+        await c.query("update installation set version=22");
         await c.query("commit");
       }
       const {

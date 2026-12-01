@@ -1,3 +1,4 @@
+import { readSessionCompaction } from "./session-compaction-read.ts";
 import {
   rootMessageHeaders,
   rootMessagePosition,
@@ -247,16 +248,17 @@ export class ConversationReader {
   async getConversationView(
     sessionId: string,
     query: ConversationHistoryQuery = {},
-    filters: { completedOnly?: boolean; stopAtTurnId?: string } = {},
+    filters: { completedOnly?: boolean; stopAtTurnId?: string; includeCompact?: boolean } = {},
   ): Promise<{
     conversation: ConversationDetailResource;
     canonicalThroughSequence: number;
     historyFlow?: string;
+    compact?: import("@pi-cloud/protocol").ConversationCompactResource | null;
   }> {
     return this.#database
       .transaction()
       .setIsolationLevel("repeatable read")
-      .execute((transaction) => {
+      .execute(async (transaction) => {
         const reader = new ConversationReader(
           transaction,
           this.#tenantId,
@@ -264,7 +266,13 @@ export class ConversationReader {
           this.flowRootHistory,
           this.placedInputHistory,
         );
-        return reader.#readConversation(sessionId, query, filters);
+        const canonical = await reader.#readConversation(sessionId, query, filters);
+        if (!filters.includeCompact || !this.flowRootHistory || !this.placedInputHistory)
+          return canonical;
+        return {
+          ...canonical,
+          compact: await readSessionCompaction(transaction, this.#tenantId, sessionId),
+        };
       });
   }
 

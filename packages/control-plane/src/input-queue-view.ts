@@ -1,7 +1,7 @@
 import type { InputQueueResource, SessionControlChange } from "@pi-cloud/protocol";
 
 const key = (tenant: string, session: string) => `${tenant}:${session}`;
-type Cached = { tenant: string; value: InputQueueResource; bytes: number };
+type Cached<T> = { tenant: string; value: T; bytes: number };
 type Refresh = {
   tenant: string;
   session: string;
@@ -10,27 +10,27 @@ type Refresh = {
   generation: number;
 };
 
+type WatchedViewOptions<T> = {
+  read(tenant: string, session: string): Promise<T | null>;
+  watched(tenant: string, session: string): boolean;
+  publish(tenant: string, value: T): void;
+  unavailable(tenant: string, session: string): void;
+  onError?(): void;
+  maximumBytes?: number;
+  maximumQueues?: number;
+  concurrency?: number;
+  newer?(old: T, next: T): boolean;
+};
 /** Disposable watched pages; native/control wakes never own an execution or block projection. */
-export class InputQueueView {
-  readonly #queues = new Map<string, Cached>();
+export class WatchedSessionView<T extends { sessionId: string }> {
+  readonly #queues = new Map<string, Cached<T>>();
   readonly #pending = new Map<string, Refresh>();
   readonly #active = new Map<string, Promise<void>>();
   #bytes = 0;
   #generation = 0;
   #version = 0;
   #closed = false;
-  constructor(
-    readonly options: {
-      read(tenant: string, session: string): Promise<InputQueueResource>;
-      watched(tenant: string, session: string): boolean;
-      publish(tenant: string, queue: InputQueueResource): void;
-      unavailable(tenant: string, session: string): void;
-      onError?(): void;
-      maximumBytes?: number;
-      maximumQueues?: number;
-      concurrency?: number;
-    },
-  ) {}
+  constructor(readonly options: WatchedViewOptions<T>) {}
   reset(): void {
     this.#generation++;
     this.#queues.clear();
@@ -42,12 +42,8 @@ export class InputQueueView {
     if (old) this.#bytes -= old.bytes;
     this.#queues.delete(id);
   }
-  current(tenant: string, session: string): InputQueueResource | undefined {
+  current(tenant: string, session: string): T | undefined {
     return this.#queues.get(key(tenant, session))?.value;
-  }
-  consume(change: SessionControlChange, current: () => boolean): void {
-    if (change.entity === "input_queue")
-      this.notify(change.scope.tenantId, change.entityId, current);
   }
   notify(tenant: string, session: string, current: () => boolean): void {
     if (this.#closed || !current()) return;
@@ -100,13 +96,17 @@ export class InputQueueView {
     try {
       const value = await this.options.read(tenant, session);
       if (!this.#valid(refresh) || !this.options.watched(tenant, session)) return;
-      if (value.sessionId !== session) throw new Error("Queue snapshot scope changed");
+      if (!value) {
+        this.#remove(id);
+        return;
+      }
+      if (value.sessionId !== session) throw new Error("Watched Session scope changed");
       // Control-reference versions and native commit sequences are different
       // namespaces. Compare snapshots only with snapshots, and coalesce wakes locally.
       const pending = this.#pending.get(id);
       if (pending && pending.version > refresh.version) return;
       const old = this.#queues.get(id)?.value;
-      if (old && BigInt(old.viewVersion) > BigInt(value.viewVersion)) return;
+      if (old && this.options.newer && !this.options.newer(old, value)) return;
       const bytes = Buffer.byteLength(JSON.stringify(value)),
         maximum = this.options.maximumBytes ?? 64 * 1024 * 1024;
       this.#remove(id);
@@ -138,5 +138,18 @@ export class InputQueueView {
     this.#closed = true;
     this.reset();
     await this.settle();
+  }
+}
+
+export class InputQueueView extends WatchedSessionView<InputQueueResource> {
+  constructor(options: WatchedViewOptions<InputQueueResource>) {
+    super({
+      ...options,
+      newer: (old, next) => BigInt(next.viewVersion) >= BigInt(old.viewVersion),
+    });
+  }
+  consume(change: SessionControlChange, current: () => boolean): void {
+    if (change.entity === "input_queue")
+      this.notify(change.scope.tenantId, change.entityId, current);
   }
 }

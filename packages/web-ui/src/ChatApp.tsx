@@ -894,6 +894,8 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             setReconnectGeneration((v) => v + 1);
             return;
           }
+          if (snapshot.compact) commands.acceptedCompact(snapshot.compact);
+          else if (snapshot.compact === null) commands.clearCompact();
           update({
             type: "conversation.loaded",
             conversation: snapshot.conversation,
@@ -983,6 +985,10 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
               }
             }
           }
+        },
+        onCompact(command) {
+          if (!controller.signal.aborted && currentStreamSession.current === sessionId)
+            commands.acceptedCompact(command);
         },
         onInputPlaced(placement) {
           if (controller.signal.aborted || currentStreamSession.current !== sessionId) return;
@@ -1766,6 +1772,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           (key) => api.compactConversation(sessionId, command.instructions, key),
         );
         if (renderedState.current.session?.sessionId !== sessionId) return;
+        inputRevision.current++;
         commands.acceptedCompact(accepted);
         update({ type: "compact.accepted", compact: accepted });
       }

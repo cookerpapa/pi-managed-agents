@@ -311,7 +311,7 @@ window.renderChat = (sessionState='idle', history=false, childViews=false, peerF
   const fixtureTurnId='50000000-0000-4000-8000-000000000011';
   window.fixtureQueue={sessionId:sid,revision:0,activeTurnId:sessionState==='running'?fixtureTurnId:null,items:[]};
   window.steerRequests=[];window.steerReceipts=new Map();
-  window.statusReads=0;window.compactRequests=[];window.compactReceipts=new Map();window.compactValue=null;window.loseCompactReply=false;window.deferCompactReply=false;
+  window.statusReads=0;window.compactReads=0;window.compactRequests=[];window.compactReceipts=new Map();window.compactValue=null;window.loseCompactReply=false;window.deferCompactReply=false;
   window.turnReceipts=new Map();
   window.turnStates=new Map();window.returnedInputs=null;window.returnInputsReady=true;
   const delegates=['branch','fresh'].map((contextMode,index)=>({sessionId:'10000000-0000-4000-8000-00000000000'+(index+2),
@@ -454,9 +454,9 @@ window.renderChat = (sessionState='idle', history=false, childViews=false, peerF
       if(window.compactValue?.turnId===null) window.compactValue={...window.compactValue,state:'cancelled'};
       return Response.json(window.compactValue);
     }
-    if(String(url).includes('/compact/') && (init.method??'GET')==='GET')return Response.json(String(url).endsWith('/'+window.compactValue?.commandId)?window.compactValue:null);
+    if(String(url).includes('/compact/') && (init.method??'GET')==='GET'){window.compactReads++;return Response.json(String(url).endsWith('/'+window.compactValue?.commandId)?window.compactValue:null);}
     if(String(url).endsWith('/compact')){
-      if((init.method??'GET')==='GET')return Response.json(window.compactValue);
+      if((init.method??'GET')==='GET'){window.compactReads++;return Response.json(window.compactValue);}
       const key=new Headers(init.headers).get('idempotency-key'),body=JSON.parse(init.body);
       window.compactRequests.push({key,body});
       let value=window.compactReceipts.get(key);
@@ -473,9 +473,10 @@ window.renderChat = (sessionState='idle', history=false, childViews=false, peerF
       : Response.json({loggedOut:true});
     if(String(url).endsWith("/events")) return new Response(new ReadableStream({start(controller){
       if(childViews) {
-        const snapshot={schemaVersion:3,conversation:conversation(String(url).split('/').at(-2))};
+        const snapshot={schemaVersion:3,conversation:conversation(String(url).split('/').at(-2)),compact:window.compactValue};
         const frame=(event,data)=>'event: '+event+'\\n'+'data: '+JSON.stringify(data)+'\\n\\n';
         window.emitFixtureEvent=event=>controller.enqueue(new TextEncoder().encode(frame(event.type,event)));
+        window.emitFixtureCompact=value=>controller.enqueue(new TextEncoder().encode(frame('compact.updated',{type:'compact.updated',command:value??window.compactValue})));
         window.finishFixtureTurn=(emit=true)=>{ sessionState='idle';session={...session,state:'idle'};window.fixtureQueue.activeTurnId=null;window.fixtureQueue.revision++;if(emit) controller.enqueue(new TextEncoder().encode(frame('turn.completed',{
           schemaVersion:1,eventId:'90000000-0000-4000-8000-000000000001',sessionId:snapshot.conversation.session.sessionId,
           turnId:fixtureTurnId,agentId:'root',seq:3,occurredAt:new Date().toISOString(),type:'turn.completed',payload:{stopReason:'stop'}
@@ -2921,7 +2922,7 @@ try {
       "compactValue?.turnId===null && document.querySelector('.product-compact-status.queued')",
     );
     await page.evaluate(
-      "window.newMaintenanceTurn=crypto.randomUUID();window.compactValue={...compactValue,turnId:newMaintenanceTurn,runId:newMaintenanceTurn,state:'no_op',nativeSequence:3}",
+      "window.newMaintenanceTurn=crypto.randomUUID();window.compactValue={...compactValue,turnId:newMaintenanceTurn,runId:newMaintenanceTurn,state:'no_op',nativeSequence:3};window.emitFixtureCompact()",
     );
     await page.waitFor(
       "document.querySelector('[data-conversation-turn-id=\"'+newMaintenanceTurn+'\"] .product-compact-status.no_op')",
@@ -2992,7 +2993,7 @@ try {
     assert.deepEqual(await page.evaluate("[turnRequests.length,steerRequests.length]"), [0, 0]);
     await page.waitFor("document.querySelector('.product-compact-status.summarizing')");
     await page.evaluate(
-      "window.compactValue={...window.compactValue,state:'awaiting_placement',nativeSequence:8};emitFixtureEvent({schemaVersion:1,eventId:crypto.randomUUID(),sessionId:compactValue.sessionId,turnId:compactValue.turnId,agentId:'root',occurredAt:new Date().toISOString(),seq:3,type:'model.sampling.started',payload:{stepSequence:1,stepSha256:'a'.repeat(64),samplingAttempt:1}})",
+      "window.compactValue={...window.compactValue,state:'awaiting_placement',nativeSequence:8};emitFixtureCompact();emitFixtureEvent({schemaVersion:1,eventId:crypto.randomUUID(),sessionId:compactValue.sessionId,turnId:compactValue.turnId,agentId:'root',occurredAt:new Date().toISOString(),seq:3,type:'model.sampling.started',payload:{stepSequence:1,stepSha256:'a'.repeat(64),samplingAttempt:1}})",
     );
     await page.waitFor("document.querySelector('.product-compact-status.awaiting_placement')");
     assert.equal(
@@ -3000,9 +3001,22 @@ try {
       false,
     );
     await page.evaluate(
-      "window.compactValue={...window.compactValue,state:'applied',nativeSequence:9};emitFixtureEvent({schemaVersion:1,eventId:crypto.randomUUID(),sessionId:compactValue.sessionId,turnId:compactValue.turnId,agentId:'root',occurredAt:new Date().toISOString(),seq:4,type:'model.sampling.completed',payload:{stepSequence:1,stepSha256:'a'.repeat(64),samplingAttempt:1,outcome:'completed',stopReason:'stop'}})",
+      "window.compactValue={...window.compactValue,state:'applied',nativeSequence:9};emitFixtureCompact();emitFixtureEvent({schemaVersion:1,eventId:crypto.randomUUID(),sessionId:compactValue.sessionId,turnId:compactValue.turnId,agentId:'root',occurredAt:new Date().toISOString(),seq:4,type:'model.sampling.completed',payload:{stepSequence:1,stepSha256:'a'.repeat(64),samplingAttempt:1,outcome:'completed',stopReason:'stop'}})",
     );
     await page.waitFor("document.querySelector('.product-compact-status.applied')");
+    await page.evaluate(
+      "emitFixtureCompact({...compactValue,state:'summarizing',nativeSequence:7})",
+    );
+    assert.equal(
+      await page.evaluate("!!document.querySelector('.product-compact-status.applied')"),
+      true,
+    );
+    assert.equal(
+      await page.evaluate("compactReads"),
+      0,
+      "Web observes the command through its Session stream",
+    );
+
     await fill("/compact keep decisions");
     await page.evaluate("window.deferCompactReply=true");
     await key("Enter");

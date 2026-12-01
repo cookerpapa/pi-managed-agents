@@ -4,6 +4,7 @@ import type {
   RunObservation,
   InputQueueResource,
   InputPlaced,
+  ConversationCompactResource,
   NativeInputConfirmation,
 } from "@pi-cloud/protocol";
 import {
@@ -25,6 +26,7 @@ export type SessionEventWake = {
   observation?: RunObservation;
   inputQueue?: InputQueueResource;
   placement?: InputPlaced;
+  compact?: ConversationCompactResource;
 };
 
 type PendingRead = {
@@ -180,6 +182,12 @@ export class SessionEventSubscription {
     this.#inputQueue = undefined;
   }
 
+  notifyCompact(compact: ConversationCompactResource, historyFlow?: string): void {
+    if (this.#closed || this.#resync) return;
+    this.#push({ throughSequence: null, compact, ...(historyFlow ? { historyFlow } : {}) }, () =>
+      Buffer.byteLength(JSON.stringify(compact)),
+    );
+  }
   notifyPlacement(placement: InputPlaced, historyFlow?: string): void {
     if (this.#closed || this.#resync) return;
     this.#push({ throughSequence: null, placement, ...(historyFlow ? { historyFlow } : {}) }, () =>
@@ -371,6 +379,10 @@ export class SessionEventHub {
   }
   hasSubscribers(tenant: string, session: string): boolean {
     return (this.#subscriptions.get(this.#key(tenant, session))?.size ?? 0) > 0;
+  }
+  publishCompact(tenant: string, compact: ConversationCompactResource, historyFlow?: string): void {
+    for (const sub of this.#subscriptions.get(this.#key(tenant, compact.sessionId)) ?? [])
+      sub.notifyCompact(compact, historyFlow);
   }
   publishPlacement(tenant: string, placement: InputPlaced, historyFlow?: string): void {
     for (const sub of this.#subscriptions.get(this.#key(tenant, placement.sessionId)) ?? [])

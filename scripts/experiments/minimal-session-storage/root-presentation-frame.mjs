@@ -17,6 +17,25 @@ export function stableDisplayCoverage(fact) {
   return through;
 }
 
+function compactTransition(fact, frame, ordinal, task, record, role) {
+  assert(Number.isSafeInteger(task) && task > 0 && Number.isSafeInteger(fact.commit.nextId));
+  frame.ops.push({
+    kind: "compact-transition",
+    args: [
+      fact.scope.tenantId,
+      fact.scope.piSessionId,
+      fact.scope.runId,
+      record.conversationId,
+      fact.commit.seq,
+      ordinal,
+      task,
+      role,
+      JSON.stringify({ seq: fact.commit.seq, nextId: fact.commit.nextId, record }),
+    ],
+    count: 1,
+  });
+}
+
 export function foldRootPresentation(view, f, frame, commandHistory = false) {
   const receipts = {},
     requests = {},
@@ -27,7 +46,8 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
     if (
       commandHistory &&
       w.type === "task" &&
-      ["pi.generation", "pi.compaction"].includes(w.value.kind) &&
+      (w.value.kind === "pi.generation" ||
+        (w.value.kind === "pi.compaction" && w.value.input.reason !== "manual")) &&
       w.value.state.status === "running" &&
       w.value.state.checkpoint?.phase === "retry"
     ) {
@@ -95,36 +115,37 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
       w.value.kind === "pi.compaction" &&
       w.value.input.reason === "manual"
     ) {
-      const { status, outcome, checkpoint } = w.value.state;
-      if (
-        commandHistory &&
-        status === "running" &&
-        checkpoint?.phase === "summarize" &&
-        checkpoint.attempt === 1
-      ) {
-        const { firstKept, tail } = checkpoint;
-        assert(
-          Number.isSafeInteger(firstKept) &&
-            firstKept > 0 &&
-            Number.isSafeInteger(tail) &&
-            firstKept <= tail,
-          "Invalid selected native compaction range",
+      if (commandHistory) {
+        const task = w.value;
+        const checkpoint = task.state.checkpoint;
+        if (checkpoint?.phase === "summarize" || checkpoint?.phase === "retry") {
+          assert(
+            Number.isSafeInteger(checkpoint.firstKept) &&
+              checkpoint.firstKept > 0 &&
+              Number.isSafeInteger(checkpoint.tail) &&
+              checkpoint.tail >= checkpoint.firstKept,
+            "Invalid selected native compaction range",
+          );
+          if (checkpoint.phase === "retry")
+            assert(
+              Number.isSafeInteger(checkpoint.attempt) &&
+                checkpoint.attempt > 0 &&
+                Number.isSafeInteger(checkpoint.until) &&
+                checkpoint.until >= 0,
+            );
+        }
+        // The command receipt already owns the original instructions.
+        compactTransition(
+          f,
+          frame,
+          ordinal,
+          task.id,
+          { ...task, input: { reason: "manual" } },
+          "pma.compact-task",
         );
-        frame.ops.push({
-          kind: "compact-range",
-          args: [
-            f.scope.tenantId,
-            f.scope.piSessionId,
-            f.scope.runId,
-            w.value.conversationId,
-            f.commit.seq,
-            ordinal,
-            w.value.id,
-            JSON.stringify({ firstKept, tail }),
-          ],
-          count: 1,
-        });
+        continue;
       }
+      const { status, outcome } = w.value.state;
       const result = outcome?.result;
       tasks[w.value.id] = {
         kind: "pi.compaction",
@@ -142,6 +163,12 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
       };
     }
     if (w.type === "submission" && w.value.requestId?.startsWith("compaction:")) {
+      if (commandHistory) {
+        const id = w.value.requestId.slice("compaction:".length);
+        assert(/^[1-9][0-9]*$/.test(id));
+        compactTransition(f, frame, ordinal, Number(id), w.value, "pma.compact-submission");
+        continue;
+      }
       const { status, entry, reason } = w.value;
       submissions[w.value.id] = { status, entry, reason };
     }
@@ -166,7 +193,7 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
       view.rootInputDoc = { id: w.id, value: doc };
     }
   }
-  if (latest || Object.keys(tasks).length || Object.keys(submissions).length) {
+  if (!commandHistory && (latest || Object.keys(tasks).length || Object.keys(submissions).length)) {
     frame.nativeSeq = f.commit.seq;
     frame.ops.push({
       kind: "root-compact",

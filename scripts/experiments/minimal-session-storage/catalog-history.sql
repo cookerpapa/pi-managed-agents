@@ -1,13 +1,17 @@
+alter table messages add column if not exists compact_task_id bigint;
 alter table messages add column if not exists source_session_id uuid, add column if not exists source_generation bigint, add column if not exists source_writer_id uuid, add column if not exists source_first_offset bigint, add column if not exists display_through bigint, add column if not exists compact_request_id uuid, add column if not exists compact_range_task_id bigint, add column if not exists retry_task_id bigint, add column if not exists retry_attempt int;
 alter table messages drop constraint if exists message_source_identity;
 alter table messages add constraint message_source_identity check
   (num_nonnulls(source_session_id,source_generation,source_writer_id,source_first_offset) in (0,4)
    and (source_generation is null or (source_offset is not null and source_generation>0 and source_first_offset between 0 and source_offset)));
 alter table messages drop constraint if exists message_record_shape,
-  add constraint message_record_shape check ((num_nonnulls(retry_task_id,retry_attempt)=case when role='pma.model-retry' then 2 else 0 end) and (compact_range_task_id is null) = (role<>'pma.compact-range') and (compact_request_id is null) = (role<>'pma.compact-request') and (
+  add constraint message_record_shape check (((compact_task_id is not null) = (role in ('pma.compact-task','pma.compact-submission'))) and (num_nonnulls(retry_task_id,retry_attempt)=case when role='pma.model-retry' then 2 else 0 end) and (compact_range_task_id is null) = (role<>'pma.compact-range') and (compact_request_id is null) = (role<>'pma.compact-request') and (
     (role='pma.model-retry' and retry_task_id>0 and retry_attempt>0 and source_offset is not null
       and num_nonnulls(commit_seq,ordinal,conversation_id)=3 and num_nonnulls(sealed_writer_id,entry_id,document_id,
         assistant_entry_id,tool_task_id,source_input_id,navigation_caption,attachment_refs)=0)
+    or (role in ('pma.compact-task','pma.compact-submission') and compact_task_id>0 and conversation_id is not null
+      and num_nonnulls(source_offset,commit_seq,ordinal) in (0,3)
+      and num_nonnulls(sealed_writer_id,entry_id,document_id,assistant_entry_id,tool_task_id,source_input_id,navigation_caption,attachment_refs)=0)
     or (role='pma.compact-range' and compact_range_task_id>0 and source_offset is not null
       and num_nonnulls(commit_seq,ordinal,conversation_id)=3
       and num_nonnulls(sealed_writer_id,entry_id,document_id,assistant_entry_id,tool_task_id,source_input_id,navigation_caption,attachment_refs)=0)
@@ -22,7 +26,7 @@ alter table messages drop constraint if exists message_record_shape,
         source_input_id,navigation_caption,attachment_refs)=0)
     or (role in ('pma.delegation','pma.tool-intent') and num_nonnulls(commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id,source_offset)=6
       and num_nonnulls(sealed_writer_id,entry_id,document_id,source_input_id,navigation_caption)=0)
-    or (role not in ('pma.model-retry','pma.compact-range','pma.compact-request','pma.writer-seal','pma.tool-catalog','pma.delegation','pma.tool-intent','pma.late-seal','pma.interrupted-text') and sealed_writer_id is null and commit_seq is not null and ordinal is not null
+    or (role not in ('pma.compact-task','pma.compact-submission','pma.model-retry','pma.compact-range','pma.compact-request','pma.writer-seal','pma.tool-catalog','pma.delegation','pma.tool-intent','pma.late-seal','pma.interrupted-text') and sealed_writer_id is null and commit_seq is not null and ordinal is not null
       and conversation_id is not null and ((entry_id is not null and document_id is null) or
         (entry_id is null and document_id is not null and role='pi.agent' and source_input_id is null
           and navigation_caption is null and assistant_entry_id is null and tool_task_id is null)))));
@@ -30,6 +34,10 @@ create unique index if not exists catalog_selection_source on messages(source_to
 create index if not exists catalog_selection_for_turn on messages(run_id,source_offset desc) where role='pma.tool-catalog';
 create unique index if not exists admitted_host_task on messages(run_id,tool_task_id) where role='pma.tool-intent';
 create unique index if not exists delegation_original_task on messages(run_id,tool_task_id) where role='pma.delegation';
+create index if not exists latest_compact_receipt on messages(tenant_id,pi_session_id,commit_seq desc,ordinal desc)
+  where compact_request_id is not null;
+create index if not exists compact_transition_for_task on messages(run_id,compact_task_id,role,commit_seq desc nulls last,ordinal desc nulls last)
+  where compact_task_id is not null;
 create unique index if not exists compact_request_for_turn on messages(run_id,compact_request_id) where compact_request_id is not null;
 create unique index if not exists compact_range_for_task on messages(run_id,compact_range_task_id) where compact_range_task_id is not null;
 

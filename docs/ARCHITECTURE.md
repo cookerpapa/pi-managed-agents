@@ -4,7 +4,7 @@ The matched #52 release retires the built-in GitLab, SSH and Web terminal entry 
 
 The #52 target resolves visible history from the current Flow and frozen source ranges. Web pages may reach the start of that history. Worker cold reads locate a visible compaction or reset marker first, and a warm read can reuse an exact accepted history version. [ADR-0388](adr/0388-reading-visible-session-history.md).
 
-The next #52 matched revision records manual compaction transitions in Session history. Web observes the durable receipt and application through the existing stream. Administrative history edits preserve prune and deletion evidence for operators. Ordinary Projector recovery uses the retained source and Kafka lower bound. [ADR-0387](adr/0387-compaction-history-and-audit-only-history-edits.md).
+The #52 v22 candidate records manual compaction transitions in Session history. Web observes the durable receipt and application through the existing stream. Administrative history edits preserve prune and deletion evidence for operators. Ordinary Projector recovery uses the retained source and Kafka lower bound. [ADR-0387](adr/0387-compaction-history-and-audit-only-history-edits.md).
 
 In the #52 v19 candidate, manual compaction enters the Session mailbox under a command ID. A Worker claim supplies a maintenance Turn to idle work; an active chat receives its compaction through the existing management wake path. [Compaction admission](adr/0386-queued-session-compaction.md).
 

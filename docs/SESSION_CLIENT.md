@@ -2,7 +2,9 @@
 
 ## Compaction receipts in the independent Session candidate
 
-Submit a manual compact command at `POST /v1/conversations/{session}/compact` with an idempotency key. An idle Session immediately returns a durable `commandId`, `state: "queued"`, `nativeSequence: 0`, and null `turnId` and `runId`. Fetch `GET /v1/conversations/{session}/compact/{commandId}` to resolve that same command after a Worker claims it. A running chat receives a native compaction in its current Turn. A standalone maintenance Turn can finish with `no_op` on short history or `applied` after its summary enters the context.
+Submit a manual compact command at `POST /v1/conversations/{session}/compact` with an idempotency key. An idle Session immediately returns a durable `commandId`, `queued`, a native sequence of zero, and null Turn and Run IDs. A running chat receives the command in its current Turn. A maintenance Turn can finish with `no_op` on short history or `applied` after its summary enters the context.
+
+The v22 Session stream includes the latest command in the opening snapshot's `compact` field, or null for an empty command history. The SSE event `compact.updated` carries `{type: "compact.updated", command}`. SDK consumers use `onCompact`. Cursor resume also delivers the latest known outcome even if the transcript has no new events. A mailbox position distinguishes adjacent commands. Within a command the native sequence orders task and summary placement observations. The exact lookup at `GET /v1/conversations/{session}/compact/{commandId}` remains available for an explicit read or an uncertain request.
 
 A client can withdraw a pending command with `POST /v1/conversations/{session}/compact/{commandId}/withdrawal`. This returns the current command resource. If claim won the race, only stop its returned Turn as a dedicated command when `initialOperation` is true. Retries of a submission use the same idempotency key and instructions. [ADR-0386](adr/0386-queued-session-compaction.md).
 

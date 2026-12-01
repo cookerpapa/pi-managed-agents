@@ -1,7 +1,7 @@
 import { ResourceBackendSelectionSchema } from "./resource-backend.ts";
 import { WorkspaceCapacityGiBSchema } from "./workspace-capacity.ts";
 import { ScheduledOriginSchema } from "./scheduled-origin.ts";
-import { CompactStateSchema } from "./conversation-commands.ts";
+import { CompactStateSchema, ConversationCompactResourceSchema } from "./conversation-commands.ts";
 import { MAX_AGENT_INPUT_CHARACTERS, assertUserInputBudget } from "./agent-input-budget.ts";
 import { NativeInputAcceptedSchema } from "./native-inputs.ts";
 import {
@@ -941,6 +941,7 @@ export const ConversationDetailResourceSchema = Type.Object(
 export const SessionViewSnapshotResourceSchema = Type.Object(
   {
     schemaVersion: Type.Literal(3),
+    compact: Type.Optional(Type.Union([ConversationCompactResourceSchema, Type.Null()])),
     conversation: ConversationDetailResourceSchema,
   },
   { additionalProperties: false },

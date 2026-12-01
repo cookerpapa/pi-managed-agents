@@ -2,7 +2,7 @@
 
 Integrate message-based Web paging, marker-indexed model context and exact-version continuation caching with the v19 reader migration. Qualify normal completion, user Stop, lost writers, Fork and prune before retiring the Turn history head. [Shared implementation and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#网页分页上下文与热缓存的配套切换).
 
-Candidate v19 connects the accepted compact command to mailbox claim, native maintenance, recovery and Web status. The next matched revision switches compact readers and writers together, removes recovery reads of the history edit audit and verifies the retaining and expired Kafka suffixes. Normal continuation and Fork still depend on the current terminal history head. [Cutover order and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#手动压缩和删除记录的配套切换).
+Candidate v22 reads manual compaction and summary placement from immutable task history. Session snapshots and multiplexed updates supply command progress. Existing receipts survive a drained upgrade and the Turn aggregate is removed. The broader native handoff and terminal history head still have other readers. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#v22-手动压缩).
 
 Continue the #52 cutover on the integrated candidate. Sender admission and the schedule executor share the v18 cutover. Retire the remaining native handoff state and switch control settlement with its readers and collection. Performance tuning follows functional integration. [ADR-0385](adr/0385-sender-tool-admission-and-schedule-execution.md).
 
