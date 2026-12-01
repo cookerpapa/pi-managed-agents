@@ -12,7 +12,8 @@
 
 - [x] Serialize manual compaction at the tool or answer boundary and retire native Inbox payload storage on the #52 candidate. [ADR-0390](adr/0390-serial-manual-compaction.md).
 - [x] Switch manual compaction projection, admission, Worker recovery, maintenance completion and Web observation in candidate v22. Drop the Turn aggregate, keep original selection and backoff on takeover, and observe command outcomes over the snapshot and SSE. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#v22-手动压缩).
-- [ ] Remove `session_history_edits` from ordinary Projector bootstrap and retire the collection progress trigger. Test physical collection with both an expired and a still-readable Kafka suffix, shared Forks, needed drafts and duplicate external effects. [Integrated plan](reports/independent-session-cutover-plan-20261128.zh.md#手动压缩和删除记录的配套切换).
+- [x] Remove the history-edit audit and GC offset trigger from ordinary Projector recovery. Repeat the retained-Kafka overlap, shared Fork, source deletion and rotated-prefix checks on the v26 serving images. [GC and cold-start evidence](reports/independent-session-cutover-plan-20261128.zh.md#v20-候选进展).
+- [ ] Combine retention-floor recovery with the shared draft changelog on the final installation and verify active draft coverage and external-effect deduplication.
 
 - [x] Accept a public independent Session compact command before idle Turn allocation. Connect claim, active Worker wake and repair, Pi placement, Stop, command-ID lookup and the Web pending status; exercise a maintenance-only takeover. [v19 contract](adr/0386-queued-session-compaction.md).
 

@@ -31,7 +31,7 @@ Session API 从逻辑会话定位当前 Flow，按祖先段的原生条目范围
 | 最新页 | 411 ms | 18 ms | 0.32 ms | 0.50 ms |
 | 中间页 | 451 ms | 22 ms | 0.55 ms | 0.55 ms |
 
-每种位置预热一次、连续测 12 次。整页指读端函数返回，包括数据库连接往返和构造客户端响应，不含浏览器渲染。SQL 执行时间取自另一次 `EXPLAIN ANALYZE`。回归检查每个实际消息扫描节点的行数；未测生产高峰容量。[执行计划验收](../../scripts/experiments/minimal-session-storage/check-visible-message-plan.mjs)。
+每种位置预热一次、连续测 12 次。整页指读端函数返回，包括数据库连接往返和构造客户端响应，不含浏览器渲染。SQL 执行时间取自另一次 `EXPLAIN ANALYZE`。回归检查每个实际消息扫描节点的行数；未测生产高峰容量。配套镜像也复验了物理回收与 Kafka 轮转：同分区保留的 PG 位置从 26 经 18 回到 9，Kafka 下界为 23，冷启动从 23 读取余下的 3 条、4,037 字节。[执行计划验收](../../scripts/experiments/minimal-session-storage/check-visible-message-plan.mjs)。
 
 ### v24 用户 Stop 后的续聊
 
