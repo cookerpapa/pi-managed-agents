@@ -412,7 +412,7 @@ export async function startIndependentWorker() {
         terminal,
       };
       await emit(fact);
-      if (ok) opened.rememberCompletion?.(fact);
+      opened.rememberCompletion?.(fact);
     } finally {
       job.stopSignal.removeEventListener("abort", cancel);
       pump?.close();

@@ -35,28 +35,6 @@ create constraint trigger turn_promote_successor after update of state,output_se
     and (old.state is distinct from new.state or old.output_sealed_at is distinct from new.output_sealed_at))
   execute function promote_ready_turn();
 
-create function signal_ready_turn() returns trigger language plpgsql set search_path from current as $$
-declare target uuid; src uuid; version text; payload text;
-begin
-  select s.id into target from sessions s join turns r on r.tenant_id=s.tenant_id and r.session_id=s.flow_id
-    where r.id=new.id and r.ready_at is not null and r.state='queued';
-  if target is null then return null; end if;
-  if new.started_at is null then
-    src:=new.session_id;
-    if new.mailbox_position=1 then
-      select source_flow into src from flow_segments where tenant_id=new.tenant_id and destination_flow=new.session_id
-        order by segment_no desc limit 1;
-      select history_head->>'version' into version from turns where tenant_id=new.tenant_id and session_id=src
-        and state='completed' and history_head is not null order by mailbox_position desc limit 1;
-    else
-      select history_head->>'version' into version from turns where tenant_id=new.tenant_id and session_id=src
-        and mailbox_position=new.mailbox_position-1 and state='completed';
-    end if;
-  end if;
-  payload:=case when version is null then target::text else json_build_array(new.tenant_id,target,new.id,version,new.session_id,src)::text end;
-  perform pg_notify('pma_segment_ready_'||md5(tg_table_schema),payload);
-  return null;
-end $$;
 create constraint trigger turn_signal_insert after insert on turns deferrable initially deferred for each row
   when(new.ready_at is not null) execute function signal_ready_turn();
 create constraint trigger turn_signal_update after update on turns deferrable initially deferred for each row

@@ -11,6 +11,7 @@ KafkaWorkerProducer.prototype.append = async function (partition, record) {
       JSON.stringify({
         turn: fact.scope.turnId,
         writer: fact.scope.writerId,
+        seal: fact.factId,
         sequence: fact.nativeSequence,
         terminal: fact.terminal.type,
       }),

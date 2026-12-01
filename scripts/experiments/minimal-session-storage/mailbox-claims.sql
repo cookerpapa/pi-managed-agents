@@ -12,27 +12,6 @@ create index pending_mail_heads on user_or_agent_messages(position)
 create index pending_mail_in_session on user_or_agent_messages(tenant_id,session_id,position)
   where turn_id is null and state='pending';
 
-create function signal_mail_head() returns trigger language plpgsql set search_path from current as $$
-declare flow uuid; src uuid; version text; payload text;
-begin
-  if exists(select from user_or_agent_messages where tenant_id=new.tenant_id and session_id=new.session_id
-    and turn_id is null and state='pending' and position<new.position) then return null; end if;
-  select flow_id into flow from sessions where tenant_id=new.tenant_id and id=new.session_id;
-  if flow is null then return null; end if;
-  select t.session_id,t.history_head->>'version' into src,version from turns t
-    where t.tenant_id=new.tenant_id and t.session_id=flow order by t.mailbox_position desc limit 1;
-  if not found then
-    select f.source_flow,t.history_head->>'version' into src,version
-      from (select source_flow from flow_segments where tenant_id=new.tenant_id and destination_flow=flow
-        order by segment_no desc limit 1) f cross join lateral (select history_head from turns
-        where tenant_id=new.tenant_id and session_id=f.source_flow and state='completed' and history_head is not null
-        order by mailbox_position desc limit 1) t;
-  end if;
-  payload:=case when version is null then new.session_id::text
-    else json_build_array(new.tenant_id,new.session_id,new.id,version,flow,src)::text end;
-  perform pg_notify('pma_segment_ready_'||md5(tg_table_schema),payload);
-  return null;
-end $$;
 create trigger wake_new_mail after insert on user_or_agent_messages for each row
   when(new.turn_id is null and new.state='pending') execute function signal_mail_head();
 create trigger wake_released_mail after update of turn_id,state on user_or_agent_messages for each row

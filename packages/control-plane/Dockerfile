@@ -122,6 +122,8 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/segment-wake.mjs \
   scripts/experiments/minimal-session-storage/segment-warm-history.mjs \
   scripts/experiments/minimal-session-storage/session-defaults.mjs \
+  scripts/experiments/minimal-session-storage/cache-seal.sql \
+  scripts/experiments/minimal-session-storage/locality-wakes.sql \
   scripts/experiments/minimal-session-storage/serial-compact-inbox.sql \
   scripts/experiments/minimal-session-storage/session-inputs.sql \
   scripts/experiments/minimal-session-storage/session-prefix.mjs \

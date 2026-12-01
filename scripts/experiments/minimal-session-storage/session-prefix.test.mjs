@@ -175,7 +175,14 @@ test("a segmented image snapshot requires its exact authority and does not retai
     writerId: "writer",
     fencingToken: 2,
   };
-  const job = { id: "turn", tenant_id: "tenant", logical_id: "session", flow_id: "flow", scope };
+  const job = {
+    id: "turn",
+    tenant_id: "tenant",
+    logical_id: "session",
+    flow_id: "flow",
+    previous_cache_version: "seal",
+    scope,
+  };
   const terminal = {
     scope,
     factId: "seal",
@@ -196,6 +203,11 @@ test("a segmented image snapshot requires its exact authority and does not retai
     builder.finish({ ...terminal, scope: { ...scope, writerId: "retired" } });
     builder.finish({ ...terminal, terminal: { type: "turn.cancelled" } });
     assert.equal(builder.get(null, "seal"), undefined);
+    builder.finish({
+      ...terminal,
+      terminal: { type: "turn.cancelled", payload: { reason: "user_request", forced: true } },
+    });
+    assert.equal(builder.get(null, "seal"), undefined);
     builder.finish(terminal);
     builder.append({ seq: 6, writes: [{ type: "entry", value: entry(9, "late") }] });
     assert.deepEqual(
@@ -205,6 +217,10 @@ test("a segmented image snapshot requires its exact authority and does not retai
     for (const other of [{ tenant_id: "other" }, { logical_id: "other" }, { flow_id: "new" }])
       assert.equal(warm.capture({ ...job, ...other }).get(null, "seal"), undefined);
     assert.equal(builder.get(null, "old"), undefined);
+    for (const accepted of [null, "winning-fault-seal"]) {
+      const next = warm.capture({ ...job, previous_cache_version: accepted });
+      assert.equal(next.get(null, "seal"), undefined);
+    }
     now += 1001;
     warm.cache.expire();
     assert.equal(builder.get(null, "seal"), undefined);

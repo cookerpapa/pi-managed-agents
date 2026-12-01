@@ -37,6 +37,8 @@ import {
   installDisplayReadLayout,
   installRetainedProjection,
   installTurnQueue,
+  installCacheLocality,
+  installLocalityWakes,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installWorkspaceRoutes } from "../../experiments/minimal-session-storage/workspace-route-spans.mjs";
 import { pathToFileURL } from "node:url";
@@ -153,6 +155,7 @@ export async function migrate(config) {
           drop trigger independent_successor_ready on pma_segments.turns;
           drop function pma_segments.notify_segment_work();
           drop trigger finish_agent_session_inputs on pma_segments.turns`);
+        await installLocalityWakes(c);
         await installTurnQueue(c);
         const mismatch = await c.query(`select 1 from prior_ready_heads p full join
           (select id from turns where ready_at is not null) n using(id) where p.id is null or n.id is null limit 1`);
@@ -192,6 +195,7 @@ export async function migrate(config) {
           ).rowCount
         )
           throw Error("Drain writers before switching mailbox admission");
+        await installLocalityWakes(c);
         await installMailboxClaims(c);
         await c.query("update installation set version=4");
         await c.query("commit");
@@ -445,6 +449,12 @@ export async function migrate(config) {
         await installRetainedProjection(c);
         await c.query("drop table native_inbox_payloads");
         await c.query("update installation set version=23");
+        await c.query("commit");
+      }
+      if (row.version < 24) {
+        await c.query("begin");
+        await installCacheLocality(c);
+        await c.query("update installation set version=24");
         await c.query("commit");
       }
       const {

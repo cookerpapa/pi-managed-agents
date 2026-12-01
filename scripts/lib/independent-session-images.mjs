@@ -21,6 +21,8 @@ const sqlAssets = [
   "turn-read-view",
   "session-inputs",
   "serial-compact-inbox",
+  "cache-seal",
+  "locality-wakes",
   "turn-ready",
   "mailbox-claims",
   "compact-mail",

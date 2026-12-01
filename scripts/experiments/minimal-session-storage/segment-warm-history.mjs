@@ -148,6 +148,7 @@ export class SegmentWarmHistory {
     };
     return {
       get: (_, version, head) => {
+        if (!version || job.previous_cache_version !== version) return;
         base = version;
         const item = this.cache.get(key, version);
         if (item?.session === job.logical_id) return item;
@@ -197,7 +198,12 @@ export class SegmentWarmHistory {
           finished ||
           this.closed ||
           fact.kind !== "work_finished" ||
-          fact.terminal.type !== "turn.completed" ||
+          (fact.terminal.type !== "turn.completed" &&
+            !(
+              fact.terminal.type === "turn.cancelled" &&
+              fact.terminal.payload?.reason === "user_request" &&
+              fact.terminal.payload.forced === false
+            )) ||
           fact.scope.tenantId !== job.tenant_id ||
           fact.scope.sessionId !== job.logical_id ||
           fact.scope.fencingToken !== job.scope.fencingToken ||

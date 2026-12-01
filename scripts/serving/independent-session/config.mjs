@@ -2,7 +2,7 @@
 // and the segmented history use distinct search paths on that database.
 import { readFile } from "node:fs/promises";
 import pg from "pg";
-export const installationVersion = 23;
+export const installationVersion = 24;
 export const schema = "pma_segments",
   readSchema = "pma_session_reads";
 export function required(name) {

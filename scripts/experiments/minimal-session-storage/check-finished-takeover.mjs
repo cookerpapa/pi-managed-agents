@@ -90,6 +90,19 @@ export async function checkFinishedTakeover({
     ["worker_lost", action === "stop" ? "cancelled" : "completed"],
   );
   assert.equal(both[1].seal.fencingToken, both[0].seal.fencingToken + 1);
+  const {
+    rows: [cache],
+  } = await pool.query(
+    `select pma_segments.segment_cache_version(t.tenant_id,t.id,t.state::text,t.output_seal_id,t.output_seal_offset) as version
+    from pma_segments.turns t where t.id=$1`,
+    [turnId],
+  );
+  assert.notEqual(
+    cache.version,
+    terminal.seal,
+    "The lost Worker's finish cannot validate its cache",
+  );
+  assert.equal(cache.version, both[1].seal.sealId);
   const requests = action === "follow-up" ? 2 : 1;
   assert.equal(fake.metrics().completed, requests);
   if (followUp) {

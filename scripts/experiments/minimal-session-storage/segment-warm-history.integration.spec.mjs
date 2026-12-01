@@ -11,7 +11,7 @@ import pg from "pg";
 import { it } from "vitest";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { Harness, createRegistry } from "@earendil-works/pi-durable";
+import { Harness, LiveDoc, createRegistry } from "@earendil-works/pi-durable";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxProvider,
@@ -25,6 +25,9 @@ import { installIndependentSessionLeases } from "./independent-session-leases.mj
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installWorkspaceRoutes } from "./workspace-route-spans.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
+
+import { FamilyPresentation } from "./family-presentation.mjs";
+import { preserveInterruptedText } from "../../../packages/sandbox-supervisor/src/durable/interrupted-text.ts";
 
 function png() {
   const chunk = (name, data) => {
@@ -53,9 +56,11 @@ function png() {
 }
 
 const endpoint = process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL;
-it.skipIf(!endpoint).each(["memory", "ssd"])(
+it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
   "uses verified %s image history and bounds Worker affinity",
-  async (tier) => {
+  async (scenario) => {
+    const stopCase = scenario.startsWith("stop-");
+    const tier = scenario.replace(/^stop-/, "");
     const directory = await mkdtemp(join(tmpdir(), "segment-disk-integration-"));
     let clockOffset = 0;
     const now = () => Date.now() + clockOffset;
@@ -162,7 +167,13 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
     }
     async function run(
       job,
-      { coldCopy = false, sample = false, compact = false, addImage = false } = {},
+      {
+        coldCopy = false,
+        sample = false,
+        compact = false,
+        addImage = false,
+        userStop = false,
+      } = {},
     ) {
       let seq = 0,
         modelContext,
@@ -177,6 +188,9 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
         );
       };
 
+      const presenter = new FamilyPresentation();
+      presenter.bind(1, job.scope);
+      presenter.sequences.set(job.scope.sessionId, Number(job.display_base));
       const priorBytes = observedBytes,
         started = performance.now();
       const opened = await openSegmentNative(
@@ -189,21 +203,27 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
             return;
           }
           seq = commit.seq;
+          const display = userStop && presenter.prepare(commit);
           await publish({
             kind: "durable_commit",
             scope: job.scope,
             commit,
             factId: randomUUID(),
             occurredAt: new Date().toISOString(),
-            display: [],
+            display: display ? display.display : [],
             tools: [],
             cancellations: [],
             origins: [],
           });
+          if (display) display.confirmed();
         },
       );
       const models = createModels(),
-        fake = fauxProvider({ tokensPerSecond: 0 });
+        fake = fauxProvider(
+          userStop
+            ? { tokensPerSecond: 100, tokenSize: { min: 4, max: 4 } }
+            : { tokensPerSecond: 0 },
+        );
       models.setProvider(fake.provider);
       const harness = await Harness.open(
         opened.storage,
@@ -272,7 +292,7 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
           }
           const m = fake.getModel();
           await convo.configure({ model: { provider: m.provider, modelId: m.id } }, ctx);
-          const answer = fauxAssistantMessage("Done");
+          const answer = fauxAssistantMessage(userStop ? "partial answer ".repeat(120) : "Done");
           fake.setResponses([answer]);
           const mail = job.has_inputs ? await rt.inputs.selectAt(job.scope, "start") : null;
           const sub = await convo.submit(
@@ -283,11 +303,25 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
             },
             ctx,
           );
+          if (userStop) {
+            await until(async () =>
+              (await harness.snapshot(LiveDoc, convo.id, ctx))?.generation?.message?.content?.some(
+                (b) => b.type === "text" && b.text.length >= 12,
+              ),
+            );
+            await rt.inputs.stop({ tenant, session: job.logical_id }, job.id, randomUUID(), 30000);
+            await convo.abort(ctx);
+            await preserveInterruptedText({
+              conversation: convo,
+              context: ctx,
+              assertCurrent: () => job.authority.assertCurrent(),
+            });
+          }
           await convo.waitForIdle(ctx);
           const settled = await sub.wait(ctx);
           assert.equal(
             settled.status,
-            "done",
+            userStop ? "unanswered" : "done",
             settled.reason + ": " + String(settled.detail ?? "").slice(0, 300),
           );
           if (job.initial_input === "X") {
@@ -300,19 +334,25 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
               .filter((text) => ["1", "2", "3", "4", "5", "6", "X"].includes(text));
             assert.deepEqual(labels, ["1", "2", "3", "X"]);
           }
+          if (userStop) assert.equal(settled.reason, "aborted");
           const fact = {
             kind: "work_finished",
             scope: job.scope,
             factId: randomUUID(),
             agentId: "root",
             nativeSequence: seq,
-            baseSequence: 0,
-            terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
+            baseSequence: userStop
+              ? presenter.sequences.get(job.scope.sessionId)
+              : Number(job.display_base),
+            terminal: userStop
+              ? { type: "turn.cancelled", payload: { reason: "user_request", forced: false } }
+              : { type: "turn.completed", payload: { stopReason: "stop" } },
             occurredAt: new Date().toISOString(),
           };
           const writing = opened.rememberCompletion(fact);
           await publish(fact);
           result.diskWrite = await writing;
+          result.seal = fact.factId;
         }
         return result;
       } finally {
@@ -402,7 +442,82 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
       await until(() => scheduler.snapshot().waiting === 1);
       const second = await enqueue(root, 2),
         two = await until(() => gates.get(second));
-      const initial = await run(two.job, { sample: true, addImage: true });
+      const initial = await run(two.job, { sample: true, addImage: true, userStop: stopCase });
+      if (stopCase) {
+        const proof = (
+          await pool.query(
+            `select r.state,segment_cache_version(r.tenant_id,r.id,r.state::text,r.output_seal_id,r.output_seal_offset) as version,
+          (select count(*)::int from messages where run_id=r.id and role='pma.interrupted-text') as uncovered,
+          (select count(*)::int from messages where run_id=r.id and entry_id is not null and content like '%[Reply interrupted]%') as preserved
+          from turns r where r.id=$1`,
+            [second],
+          )
+        ).rows[0];
+        assert.deepEqual(proof, {
+          state: "cancelled",
+          version: initial.seal,
+          uncovered: 0,
+          preserved: 1,
+        });
+        const verification = await pool.connect();
+        try {
+          await verification.query("begin");
+          await verification.query(
+            `insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset)
+            select tenant_id,pi_session_id,run_id,'pma.interrupted-text','{}',source_topic,source_partition,source_offset
+            from messages where run_id=$1 and sealed_writer_id is not null`,
+            [second],
+          );
+          const accepted = () =>
+            verification.query(
+              `select segment_cache_version(tenant_id,id,state::text,output_seal_id,output_seal_offset) as version from turns where id=$1`,
+              [second],
+            );
+          assert.equal((await accepted()).rows[0].version, null);
+          await verification.query(
+            "delete from messages where run_id=$1 and role='pma.interrupted-text'",
+            [second],
+          );
+          await verification.query(
+            `update messages set content=jsonb_set(content::jsonb,'{nativeTerminal}','"turn.completed"')::text where run_id=$1 and sealed_writer_id is not null`,
+            [second],
+          );
+          assert.equal((await accepted()).rows[0].version, null);
+        } finally {
+          await verification.query("rollback");
+          verification.release();
+        }
+        two.gate.resolve();
+        await until(() => scheduler.snapshot().waiting === 1);
+        if (tier === "ssd") {
+          clockOffset += 31 * 60000;
+          a.warmHistory.cache.expire();
+        }
+        const next = await enqueue(root, 3);
+        const holder = await until(() => gates.get(next));
+        assert.equal(holder.job.previous_cache_version, initial.seal);
+        const cold = await run(holder.job, { coldCopy: true });
+        const hit = await run(holder.job, { sample: true });
+        assert.equal(hit.path, tier === "ssd" ? "disk" : "warm");
+        assert.equal(hit.bytes, 0);
+        assert(cold.bytes >= totalBytes);
+        assert.equal(hit.digest, cold.digest);
+        assert.equal(hit.images, count);
+        holder.gate.resolve();
+        process.stdout.write(
+          "stop-image-continuation " +
+            JSON.stringify({
+              tier,
+              count,
+              pgColdBytes: cold.bytes,
+              pgHitBytes: hit.bytes,
+              diskBytes: hit.diskReadBytes,
+              ...proof,
+            }) +
+            "\n",
+        );
+        return;
+      }
       assert.equal(initial.bytes, totalBytes);
       assert.equal(initial.images, count - 1);
       const b = await worker();
