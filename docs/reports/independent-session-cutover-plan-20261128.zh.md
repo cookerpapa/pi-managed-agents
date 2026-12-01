@@ -2,6 +2,15 @@
 
 2026-11-28 · #52 候选实施中，目标存储尚待整体验收 · 分支 `integrate/independent-session-runtime` · [GitHub #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)。早期运行基线为 `fcae7dee`。11 月 29 日修订了分区恢复、封口与流式输出的实施顺序，以及第 5 节的个人目录规则。
 
+## 网页分页、上下文与热缓存的配套切换
+
+[ADR-0388](../adr/0388-reading-visible-session-history.md) 与下节的 compact、删除记录改造在同一 #52 候选上实施。v19 普通续聊仍读前一轮 `history_head`，Fork 冷读按 64 条倒取，网页按 Turn 选页，Worker 目前只为正常完成生成缓存。
+
+1. 先确定每个读端使用的权威坐标。用多次 Fork、裁剪和源会话删除的同一组数据核对可见段、条目范围和提交上界。对照 Pi 的提交序号、对象分配、压缩选区和中断输出，覆盖空压缩与故障接手。逐项迁移 Fork、裁剪、唤醒和缓存对 `history_head` 的依赖。
+2. 网页沿可见段按正文分页。已采用的首条输入、steer、follow-up 及附件随历史可读，长 Turn 可以跨页，压缩之前的历史仍可上翻。分别计数正文查询和状态、导航查询。Worker 先用索引定位当前分支可见的压缩或重置标记，再取实际需要的正文。用摘要前保留的原文、Fork 截止后才出现的摘要，以及读取边界外的大图核对结果和传输字节。
+3. 调度继续按来源 Flow 和版本定向唤醒，Worker 只复用完整匹配的内存或 SSD 缓存。覆盖普通领取、缓存淘汰、Fork 命中及缺页、用户 Stop 后续聊、故障封口与本地结束竞争。新 Worker 必须得到与权威冷读相同的模型上下文。待读写双方和旧数据处置配套完成后删除 `turns.history_head`。
+4. 统一验收覆盖 Web、Session API、Projector、调度器、Worker 和 PG。对比可见消息吞吐、长尾、翻页查询、冷读传输字节和热缓存命中时的正文读取次数。下节 20 次工具调用的组件测试只验证订阅交付。
+
 ## 手动压缩和删除记录的配套切换
 
 [ADR-0387](../adr/0387-compaction-history-and-audit-only-history-edits.md) 是 v19 之后的实施口径。旧版本的实测数据保留其版本含义。

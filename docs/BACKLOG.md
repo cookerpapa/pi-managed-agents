@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [ ] Switch transcript paging, indexed model-context reads, Fork bounds, cache locality and Stop cache eligibility together. Retire the terminal history head after verifying Pi numbering, cached versus cold context equivalence and branch visibility. [History reader contract](adr/0388-reading-visible-session-history.md).
+
 - [ ] Switch manual compaction projection, admission, Worker recovery, maintenance completion and Web observation together. Exercise interruption before and after a no-op, summary placement, duplicate commands, Stop and reconnect. Verify zero compact-driven Turn updates and zero periodic Web compact status reads. [Cutover contract](adr/0387-compaction-history-and-audit-only-history-edits.md).
 - [ ] Remove `session_history_edits` from ordinary Projector bootstrap and retire the collection progress trigger. Test physical collection with both an expired and a still-readable Kafka suffix, shared Forks, needed drafts and duplicate external effects. [Integrated plan](reports/independent-session-cutover-plan-20261128.zh.md#手动压缩和删除记录的配套切换).
 

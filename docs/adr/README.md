@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0388](0388-reading-visible-session-history.md) defines branch-based Web paging, indexed Worker context reads and exact-version cache reuse after completion or user Stop.
+
 [ADR-0387](0387-compaction-history-and-audit-only-history-edits.md) places manual compaction outcomes in Session history and removes the history edit audit from ordinary Projector recovery.
 
 [ADR-0386](0386-queued-session-compaction.md) returns the durable compaction command ID before the Session is claimed.
