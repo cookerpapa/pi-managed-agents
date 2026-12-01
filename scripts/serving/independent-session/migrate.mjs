@@ -39,6 +39,7 @@ import {
   installTurnQueue,
   installCacheLocality,
   installWebHistory,
+  createFrozenTextIndex,
   installLocalityWakes,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installWorkspaceRoutes } from "../../experiments/minimal-session-storage/workspace-route-spans.mjs";
@@ -476,6 +477,25 @@ export async function migrate(config) {
           from user_or_agent_messages u where m.tenant_id=u.tenant_id and m.run_id=u.turn_id and m.source_input_id=u.id::text
           and u.source='schedule' and m.input_display->>'source'='schedule' and not(m.input_display ? 'scheduledOrigin')`);
         await c.query("update installation set version=25");
+        await c.query("commit");
+      }
+      if (row.version < 26) {
+        const {
+          rows: [index],
+        } = await c.query(`select i.indisvalid,i.indrelid='messages'::regclass as on_messages
+          from pg_class c left join pg_index i on i.indexrelid=c.oid where c.oid=to_regclass('pma_segments.frozen_text_by_flow')`);
+        if (index && !index.on_messages) throw Error("Unexpected frozen text index target");
+        if (index && !index.indisvalid)
+          await c.query("drop index concurrently pma_segments.frozen_text_by_flow");
+        if (!index?.indisvalid) await createFrozenTextIndex(c, true);
+        await c.query("begin");
+        await c.query(
+          await readFile(
+            new URL("../../experiments/minimal-session-storage/web-history.sql", import.meta.url),
+            "utf8",
+          ),
+        );
+        await c.query("update installation set version=26");
         await c.query("commit");
       }
       const {

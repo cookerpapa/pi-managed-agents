@@ -6,6 +6,7 @@
 - [ ] Repeat these acceptance checks on the final matched release with the revised transcript paging, Worker recovery and compaction readers. [ADR-0389](adr/0389-retire-gitlab-and-interactive-workspace-access.md).
 
 - [x] Use the effective predecessor seal for cache locality on the #52 serving Worker, including a settled user Stop. Verify cold, memory and SSD context equality, Fork range checks, expired snapshots and fault-winning closure. [Candidate results](reports/independent-session-cutover-plan-20261128.zh.md#v24-用户-stop-后的续聊).
+- [x] Bound transcript selection and proposal reads on long Turns. Exercise the actual latest and mid-history query plans with unrelated seals and a sparse frozen-text index. [Read measurements](reports/independent-session-cutover-plan-20261128.zh.md#v26-长-turn-的分页代价).
 - [x] Page #52 Web transcripts by visible committed message coordinates, preserve adopted input and schedule provenance across Fork/source deletion, and qualify reads with no access to Turn control relations. [v25 checks](reports/independent-session-cutover-plan-20261128.zh.md#v25-网页读取会话历史).
 - [ ] Retire the remaining terminal history head after verifying Pi numbering, ordinary continuation, Fork admission and cold takeover. [History reader contract](adr/0388-reading-visible-session-history.md).
 

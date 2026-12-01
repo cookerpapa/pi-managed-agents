@@ -500,6 +500,27 @@ async function checkScheduledForkHistory({
   assert.deepEqual(source.input_display.scheduledOrigin, row.scheduled_origin);
   assert.equal(source.plans, 0);
   await verifyRestrictedHistoryReader(pool, identity.tenantId, fork, afterPages, row.id);
+  const added = await api.acceptTurn(fork, fake.prompt("nested_history"), "nested:" + randomUUID());
+  const last = await until(
+    "original source and branch-local Turn are both visible",
+    async () =>
+      (
+        await pool.query(
+          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.role='assistant'
+    where t.idempotency_key=$1 and t.state='completed' order by m.commit_seq desc limit 1`,
+          [added.inputId],
+        )
+      ).rows[0],
+  );
+  const nested = (
+    await api.forkConversation(
+      fork,
+      last.id,
+      String(last.entry_id),
+      undefined,
+      "fork:" + randomUUID(),
+    )
+  ).session.sessionId;
   const oldCursor = after.history.after;
   await api.pruneConversation(fork, prior.id, String(prior.entry_id), "prune:" + randomUUID());
   await assert.rejects(api.getConversation(fork, { after: oldCursor }), (e) => e.status === 404);
@@ -509,6 +530,11 @@ async function checkScheduledForkHistory({
     [prior.id],
   );
   assert.equal(pruned.turns[0].uploads[0].id, upload);
+  const nestedPages = await joined(nested);
+  const nestedTurns = nestedPages.flatMap((p) => p.turns);
+  assert(nestedTurns.some((t) => t.turnId === row.id && t.scheduledOrigin?.scheduleId === planId));
+  assert(nestedTurns.some((t) => t.turnId === last.id && t.prompt));
+  await verifyRestrictedHistoryReader(pool, identity.tenantId, nested, nestedPages, row.id);
   console.log(
     JSON.stringify({
       event: "session.schedule_fork",
@@ -544,7 +570,7 @@ async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn)
   try {
     await pool.query("grant usage on schema pma_session_reads,pma_segments to " + name);
     await pool.query(
-      "grant select on pma_session_reads.sessions,public.sessions,public.projects,public.workspaces,public.environment_versions,public.environment_validations,pma_segments.messages,pma_segments.sessions,pma_segments.flow_segments,pma_segments.chat_history_windows,pma_segments.chat_history_records,pma_segments.session_terminal_events,pma_segments.user_or_agent_messages to " +
+      "grant select on pma_session_reads.sessions,public.sessions,public.projects,public.workspaces,public.environment_versions,public.environment_validations,pma_segments.messages,pma_segments.sessions,pma_segments.flow_segments,pma_segments.chat_history_windows,pma_segments.chat_history_records,pma_segments.chat_frozen_history,pma_segments.session_terminal_events,pma_segments.user_or_agent_messages to " +
         name,
     );
     const url = new URL(pool.options.connectionString);

@@ -18,16 +18,21 @@ $$;
 
 -- A frozen draft has a Kafka identity, but intentionally has no Pi entry
 -- or commit ordinal. Its cursor sorts after every write at the sealed cutoff.
+create or replace view chat_frozen_history(tenant_id,pi_session_id,run_id,conversation_id,entry_id,commit_seq,ordinal,role,content,
+ input_display,tool_task_id,assistant_entry_id,source_input_id,created_at,display_through) as
+ select i.tenant_id,i.pi_session_id,i.run_id,1::bigint,null::bigint,(b.content::jsonb->>'nativeSequence')::bigint,2147483647,
+   i.role,i.content,null::jsonb,null::bigint,null::bigint,null::text,i.created_at,i.display_through
+ from messages i cross join lateral (
+   select b.content from messages b where b.run_id=i.run_id and b.tenant_id=i.tenant_id and b.pi_session_id=i.pi_session_id
+     and b.sealed_writer_id is not null and (b.source_topic,b.source_partition,b.source_offset)=(i.source_topic,i.source_partition,i.source_offset)
+   limit 1
+ ) b where i.role='pma.interrupted-text';
+
 create or replace view chat_history_records as
  select m.tenant_id,m.pi_session_id,m.run_id,m.conversation_id,m.entry_id,m.commit_seq,m.ordinal,m.role,m.content,
    m.input_display,m.tool_task_id,m.assistant_entry_id,m.source_input_id,m.created_at,m.display_through
  from messages m where m.commit_seq is not null
- union all
- select i.tenant_id,i.pi_session_id,i.run_id,1::bigint,null::bigint,(b.content::jsonb->>'nativeSequence')::bigint,2147483647,
-   i.role,i.content,null::jsonb,null::bigint,null::bigint,null::text,i.created_at,i.display_through
- from messages i join messages b on b.run_id=i.run_id and b.tenant_id=i.tenant_id and b.pi_session_id=i.pi_session_id
-   and b.sealed_writer_id is not null and (b.source_topic,b.source_partition,b.source_offset)=(i.source_topic,i.source_partition,i.source_offset)
- where i.role='pma.interrupted-text';
+ union all select * from chat_frozen_history;
 
 -- Once a replacement has committed Pi's aborted entry, that entry presents
 -- the same block. Respect the viewer's original range and publication ceiling.

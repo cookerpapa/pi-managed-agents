@@ -98,52 +98,70 @@ export async function visibleMessagePage(
   const inclusive = Boolean(query.at || query.turnId) && !query.direction;
   // All native coordinates are local to the original Flow. A branch orders its
   // frozen ranges first and the writable suffix last.
-  function bounds(r: Range, keepSettledIntent = false) {
-    return sql`m.tenant_id=${tenant}::uuid and m.pi_session_id=${r.physical}::uuid
-      and m.conversation_id=${r.source_lane}::bigint and m.commit_seq<=${r.cut_seq}::bigint
-      and ((m.entry_id between ${r.entry_lo}::bigint and ${r.entry_hi}::bigint and m.role not in ('system','pi.system'))
+  function bounds(
+    r: Range,
+    keepSettledIntent = false,
+    stream: "both" | "native" | "frozen" = "both",
+  ) {
+    const ordinary = sql`((m.entry_id between ${r.entry_lo}::bigint and ${r.entry_hi}::bigint and m.role not in ('system','pi.system'))
         or (m.role='pma.compact-request' and m.input_display ? 'initial')
-        or (m.role='pma.interrupted-text' and (m.commit_seq<${r.cut_seq}::bigint or ${r.tail_coverage}::bigint is null or m.display_through<=${r.tail_coverage}::bigint))
         or (${r.through_position === null} and m.role in ('pma.tool-intent','pma.delegation','pma.bash-intent')
           and ${
             keepSettledIntent
               ? sql`true`
-              : sql`not exists(select from messages z where z.tenant_id=m.tenant_id and z.run_id=m.run_id
-            and z.tool_task_id=m.tool_task_id and z.role='toolResult')`
+              : sql`(select true from messages z where z.tenant_id=m.tenant_id and z.run_id=m.run_id
+            and z.tool_task_id=m.tool_task_id and z.role='toolResult' limit 1) is null`
           }))`;
+    const frozen = sql`(m.role='pma.interrupted-text' and (m.commit_seq<${r.cut_seq}::bigint or ${r.tail_coverage}::bigint is null or m.display_through<=${r.tail_coverage}::bigint))`;
+    const eligible =
+      stream === "frozen"
+        ? frozen
+        : stream === "native"
+          ? ordinary
+          : sql`(${ordinary} or ${frozen})`;
+    return sql`m.tenant_id=${tenant}::uuid and m.pi_session_id=${r.physical}::uuid and m.conversation_id=${r.source_lane}::bigint and m.commit_seq<=${r.cut_seq}::bigint and ${eligible}`;
   }
   async function locate(
     turn: string,
     mode: "first" | "last" | "anchor",
     physical?: string,
   ): Promise<Mark> {
-    for (const range of ranges) {
-      if (physical && range.physical !== physical) continue;
-      let target = sql``;
-      if (mode === "anchor") {
-        if (query.entryId) target = sql`and m.entry_id=${query.entryId}::bigint`;
-        else if (query.toolCallId) {
-          const [kind, id] = query.toolCallId.split(":");
-          target =
-            kind === "task"
-              ? sql`and m.tool_task_id=${id}::bigint`
-              : sql`and m.entry_id=${id}::bigint`;
-        } else if (cursor)
-          target = sql`and (m.commit_seq,m.ordinal)=(${cursor.sequence}::bigint,${cursor.ordinal}::int)`;
-      }
-      const order = mode === "last" || query.toolCallId ? sql`desc` : sql`asc`;
+    // Turn IDs are unique across Flows. Jump directly to the source and then
+    // validate that the requested native coordinate is visible in this branch.
+    if (!physical && ranges.length > 1) {
       const {
-        rows: [row],
-      } = await sql<{
-        turn_id: string;
-        seq: string;
-        ordinal: number;
-      }>`select m.run_id as turn_id,m.commit_seq as seq,m.ordinal
+        rows: [source],
+      } = await sql<{ flow: string }>`select pi_session_id as flow from messages where
+        tenant_id=${tenant}::uuid and run_id=${turn}::uuid limit 1`.execute(db);
+      if (!source) throw gone();
+      physical = source.flow;
+    }
+    const range = physical ? ranges.find((r) => r.physical === physical) : ranges[0];
+    if (!range) throw gone();
+    let target = sql``;
+    if (mode === "anchor") {
+      if (query.entryId) target = sql`and m.entry_id=${query.entryId}::bigint`;
+      else if (query.toolCallId) {
+        const [kind, id] = query.toolCallId.split(":");
+        target =
+          kind === "task"
+            ? sql`and m.tool_task_id=${id}::bigint`
+            : sql`and m.entry_id=${id}::bigint`;
+      } else if (cursor)
+        target = sql`and (m.commit_seq,m.ordinal)=(${cursor.sequence}::bigint,${cursor.ordinal}::int)`;
+    }
+    const order = mode === "last" || query.toolCallId ? sql`desc` : sql`asc`;
+    const {
+      rows: [row],
+    } = await sql<{
+      turn_id: string;
+      seq: string;
+      ordinal: number;
+    }>`select m.run_id as turn_id,m.commit_seq as seq,m.ordinal
         from chat_history_records m where m.run_id=${turn}::uuid and ${bounds(range, !!cursor && mode === "anchor")} ${target}
         order by m.commit_seq ${order},m.ordinal ${order} limit 1`.execute(db);
-      if (row) return { ...row, range };
-    }
-    throw gone();
+    if (!row) throw gone();
+    return { ...row, range };
   }
   let anchor: Mark | undefined;
   if (cursor) anchor = await locate(cursor.turnId, "anchor", cursor.storageId);
@@ -180,17 +198,24 @@ export async function visibleMessagePage(
       ? sql`and m.run_id is distinct from ${range.tail_turn}::uuid and exists(select from messages b
         where b.tenant_id=m.tenant_id and b.run_id=m.run_id and b.sealed_writer_id is not null and b.content::jsonb->>'outcome' in ('completed','failed','cancelled','timed_out'))`
       : sql``;
+    const limit = HISTORY_PAGE_RECORDS + 1 - points.length;
+    // Limit each seek before combining it with the sparse frozen-draft stream.
+    // Applying LIMIT only above the union can sort an entire long conversation.
+    const candidates = (
+      frozen: boolean,
+    ) => sql`select m.run_id as turn_id,coalesce(m.entry_id,m.tool_task_id,0)::text as id,m.commit_seq as seq,m.ordinal,m.role,
+        m.assistant_entry_id::text as assistant,(case when m.role='user' and m.input_display ? 'text' then 0 else octet_length(m.content) end)
+          +coalesce(octet_length(m.input_display::text),0) as bytes,
+        coalesce(m.input_display ? 'initial',false) as initial from ${frozen ? sql`chat_frozen_history` : sql`messages`} m where ${bounds(range, false, frozen ? "frozen" : "native")} ${seek} ${end} ${settled}
+      order by m.commit_seq ${order},m.ordinal ${order} limit ${limit}`;
     const { rows } = await sql<
       Omit<Point, "range"> & { visible_assistant: string | null }
     >`select p.*,a.entry_id::text as visible_assistant,coalesce(octet_length(a.content),0) as proposal_bytes from (
-      select m.run_id as turn_id,coalesce(m.entry_id,m.tool_task_id,0)::text as id,m.commit_seq as seq,m.ordinal,m.role,
-        m.assistant_entry_id::text as assistant,(case when m.role='user' and m.input_display ? 'text' then 0 else octet_length(m.content) end)
-          +coalesce(octet_length(m.input_display::text),0) as bytes,
-        coalesce(m.input_display ? 'initial',false) as initial from chat_history_records m where ${bounds(range)} ${seek} ${end} ${settled}
-      order by m.commit_seq ${order},m.ordinal ${order} limit ${HISTORY_PAGE_RECORDS + 1 - points.length}
-      ) p left join messages a on a.tenant_id=${tenant}::uuid and a.pi_session_id=${range.physical}::uuid
-        and a.conversation_id=${range.source_lane}::bigint and a.run_id=p.turn_id and a.entry_id=p.assistant::bigint
-        and a.entry_id between ${range.entry_lo}::bigint and ${range.entry_hi}::bigint and a.commit_seq<=${range.cut_seq}::bigint
+      select * from ((${candidates(false)}) union all (${candidates(true)})) bounded
+      order by bounded.seq ${order},bounded.ordinal ${order} limit ${limit}
+      ) p left join lateral(select a.run_id,a.entry_id,a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.pi_session_id=${range.physical}::uuid
+        and a.conversation_id=${range.source_lane}::bigint and a.entry_id=p.assistant::bigint
+        and a.entry_id between ${range.entry_lo}::bigint and ${range.entry_hi}::bigint and a.commit_seq<=${range.cut_seq}::bigint limit 1) a on a.run_id=p.turn_id
       order by p.seq ${order},p.ordinal ${order}`.execute(db);
     for (const row of rows) {
       const cost = row.bytes + row.proposal_bytes + 1024;
@@ -275,9 +300,12 @@ async function renderVisibleMessages(
       when m.role='pma.interrupted-text' then chat_frozen_text(m.tenant_id,m.pi_session_id,m.run_id,m.commit_seq,p.lo,p.hi,p.ceiling,m.content)
       else m.content end as body,a.content as proposal,m.input_display as display,m.source_input_id as input,m.created_at as created,m.tool_task_id as task
     from unnest(${points.map((p) => p.range.physical)}::uuid[],${points.map((p) => p.seq)}::bigint[],${points.map((p) => p.ordinal)}::int[],${points.map((p) => p.assistant)}::bigint[],${points.map((p) => p.turn_id)}::uuid[],${points.map((p) => p.range.entry_lo)}::bigint[],${points.map((p) => p.range.entry_hi)}::bigint[],${points.map((p) => p.range.cut_seq)}::bigint[]) with ordinality p(flow,seq,ord,assistant,turn_key,lo,hi,ceiling,n)
-    join chat_history_records m on m.tenant_id=${tenant}::uuid and m.pi_session_id=p.flow and m.run_id=p.turn_key and (m.commit_seq,m.ordinal)=(p.seq,p.ord)
-    left join messages a on a.tenant_id=m.tenant_id and a.pi_session_id=m.pi_session_id and a.conversation_id=m.conversation_id
-      and a.run_id=m.run_id and a.entry_id=p.assistant order by n`.execute(db)
+    cross join lateral (select row.* from chat_history_records row where row.tenant_id=${tenant}::uuid and row.pi_session_id=p.flow
+      and row.run_id=p.turn_key and (row.commit_seq,row.ordinal)=(p.seq,p.ord) limit 1) m
+    left join lateral(select a.run_id,a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.pi_session_id=p.flow
+      and a.conversation_id=m.conversation_id and a.entry_id=p.assistant limit 1) a on a.run_id=p.turn_key order by n`.execute(
+          db,
+        )
       ).rows
     : [];
   const turns = new Map<
