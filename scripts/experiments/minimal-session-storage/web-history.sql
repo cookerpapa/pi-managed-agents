@@ -31,7 +31,7 @@ create or replace view chat_frozen_history(tenant_id,pi_session_id,run_id,conver
 create or replace view chat_history_records as
  select m.tenant_id,m.pi_session_id,m.run_id,m.conversation_id,m.entry_id,m.commit_seq,m.ordinal,m.role,m.content,
    m.input_display,m.tool_task_id,m.assistant_entry_id,m.source_input_id,m.created_at,m.display_through
- from messages m where m.commit_seq is not null
+ from messages m where m.commit_seq is not null and m.role<>'pi.native'
  union all select * from chat_frozen_history;
 
 -- Once a replacement has committed Pi's aborted entry, that entry presents

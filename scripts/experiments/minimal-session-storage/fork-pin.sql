@@ -14,8 +14,8 @@ begin
       and m.entry_id=anchor and m.entry_id between path.lo and path.hi and m.commit_seq<=path.visible;
   end if;
   select m.pi_session_id,m.entry_id,m.commit_seq,r.mailbox_position,r.state,settled.native_seq,settled.next_open_id,m.role,
-    g.segment_no,g.through_seq,g.last_entry,g.tail_coverage,g.through_position,r.output_display_seq into target
-    from runs r join messages m on m.tenant_id=r.tenant_id and m.pi_session_id=r.session_id and m.run_id=r.id
+    g.segment_no,g.through_seq,g.last_entry,g.tail_coverage,g.through_position,TURN_DISPLAY as output_display_seq into target
+    from TURN_RELATION r join messages m on m.tenant_id=r.tenant_id and m.pi_session_id=r.session_id and m.run_id=r.id
     left join settled_history_turns settled on kind<>'request' and settled.id=r.id and settled.tenant_id=t and settled.session_id=r.session_id
     left join flow_segments g on g.tenant_id=t and g.destination_flow=src and g.source_flow=m.pi_session_id
       and g.conversation_id=lane and m.entry_id between g.first_entry and g.last_entry and m.commit_seq<=g.through_seq

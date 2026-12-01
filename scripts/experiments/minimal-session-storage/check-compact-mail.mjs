@@ -133,12 +133,12 @@ async function exerciseCompactMail(
   const {
     rows: [head],
   } = await pool.query(
-    `select (t.history_head->>'nextId')::int as next_id,(t.history_head->>'seq')::int as native_seq,
+    `select pma_segments.segment_next_native_id(t.tenant_id,t.session_id,b.native_seq)::int as next_id,b.native_seq::int as native_seq,
   (select max(m.entry_id)::int from pma_segments.messages m where m.run_id=t.id) as last_entry,
   (select max(m.document_id)::int from pma_segments.messages m where m.run_id=t.id) as last_document,
   (select (m.content::jsonb->>'taskId')::int from pma_segments.messages m where m.compact_request_id=$2 and m.run_id=t.id) as summary_task,
   (select f.native_inbox_id::int from pma_segments.flows f where f.tenant_id=t.tenant_id and f.flow_id=t.session_id) as inbox_id
-  from pma_segments.turns t where t.id=$1`,
+  from pma_segments.turns t join pma_segments.settled_history_turns b on b.id=t.id where t.id=$1`,
     [settled.turnId, first.commandId],
   );
   assert(head.next_id > head.summary_task);

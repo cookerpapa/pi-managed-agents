@@ -92,6 +92,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/fork-maintenance.sql \
   scripts/experiments/minimal-session-storage/fork-pin.sql \
   scripts/experiments/minimal-session-storage/fork-storage.mjs \
+  scripts/experiments/minimal-session-storage/fork-sql.mjs \
   scripts/experiments/minimal-session-storage/independent-session-leases.mjs \
   scripts/experiments/minimal-session-storage/independent-session-leases.sql \
   scripts/experiments/minimal-session-storage/writer-text.mjs \
@@ -123,6 +124,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/segment-warm-history.mjs \
   scripts/experiments/minimal-session-storage/session-defaults.mjs \
   scripts/experiments/minimal-session-storage/history-input-display.sql \
+  scripts/experiments/minimal-session-storage/native-object-history.sql \
   scripts/experiments/minimal-session-storage/settled-history-boundary.sql \
   scripts/experiments/minimal-session-storage/web-history.sql \
   scripts/experiments/minimal-session-storage/cache-seal.sql \
@@ -136,7 +138,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/tool-grant-prefix.mjs \
   scripts/experiments/minimal-session-storage/turn-ready.sql \
   scripts/experiments/minimal-session-storage/turn-snapshots.sql \
-  scripts/experiments/minimal-session-storage/turn-read-view.sql \
+  scripts/experiments/minimal-session-storage/fork-ranges.sql \
   scripts/experiments/minimal-session-storage/turn-history-layout.sql \
   scripts/experiments/minimal-session-storage/retire-turn-display.sql \
   scripts/experiments/minimal-session-storage/display-history.sql \

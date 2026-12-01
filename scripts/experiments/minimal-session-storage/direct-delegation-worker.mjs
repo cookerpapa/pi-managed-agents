@@ -356,7 +356,7 @@ export async function resumeParent(
   previousTopic,
   childId,
   interruptAtWait = false,
-  independentPublish,
+  independent,
   initialRequestId = scope.runId,
 ) {
   let runtime, dispatcher;
@@ -368,7 +368,7 @@ export async function resumeParent(
     models = createModels();
   models.setProvider(provider.provider);
   provider.setResponses([
-    ...(independentPublish ? [] : [fauxAssistantMessage("Child checked the tests")]),
+    ...(independent ? [] : [fauxAssistantMessage("Child checked the tests")]),
     fauxAssistantMessage("Parent finished"),
   ]);
   const boot = await bootMailbox(),
@@ -412,37 +412,38 @@ export async function resumeParent(
           }),
         ),
       ).fact;
-      if (independentPublish) await independentPublish(fact);
+      if (independent) await independent.publish(fact);
       const seq = p.apply();
       ready?.confirmed();
       if (interruptAtWait) accepted.push(fact);
-      if (!independentPublish)
+      if (!independent)
         await dispatcher.consume({ topic, partition: 0, offset: BigInt(seq), fact }, () => true);
       return seq;
     }
   }
   const store = new Store();
-  const sessionHost = new PostgresDurableSessionHost({
-    database,
-    sealedRecovery: {
-      topic,
-      delegatedRuns: !independentPublish,
-      independentSessions: Boolean(independentPublish),
-      hydrate: async (rows) => {
-        assert.equal(rows.handoff.sealId, family.handoff.sealId);
-        const positions = await hydrateSealedFamily(rows, store);
-        store.recordSequence = async (id) => positions.get(id);
-        return store;
-      },
-    },
-  });
+  const sessionHost = independent
+    ? undefined
+    : new PostgresDurableSessionHost({
+        database,
+        sealedRecovery: {
+          topic,
+          delegatedRuns: true,
+          hydrate: async (rows) => {
+            assert.equal(rows.handoff.sealId, family.handoff.sealId);
+            const positions = await hydrateSealedFamily(rows, store);
+            store.recordSequence = async (id) => positions.get(id);
+            return store;
+          },
+        },
+      });
   const { directDelegations } = delegationPorts({
     pool,
     database,
     topic,
     initialReplayComplete: () => true,
   });
-  if (!independentPublish)
+  if (!independent)
     dispatcher = new ControlToolDispatcher({
       database,
       partitions: 1,
@@ -463,7 +464,7 @@ export async function resumeParent(
       },
     });
   try {
-    const handle = await sessionHost.open({
+    const handle = await sessionHost?.open({
       binding: {
         ...scope,
         conversationId: 1,
@@ -476,7 +477,7 @@ export async function resumeParent(
       publish: () =>
         assert.fail("The candidate Store publishes through its matched test transport"),
     });
-    const original = independentPublish
+    const original = independent
       ? {
           originalControlIntent: (_ref, lane, task) =>
             readDelegationIntent(
@@ -488,18 +489,18 @@ export async function resumeParent(
             ),
         }
       : sessionHost;
-    const tool = await workerDelegationTool(scope, mailbox, original, Boolean(independentPublish));
-    runtime = await handle.runtime(() =>
-      DurableAgentSession.open(handle.storage, {
+    const tool = await workerDelegationTool(scope, mailbox, original, Boolean(independent));
+    if (independent) await hydrateSealedFamily(family, store);
+    const open = () =>
+      DurableAgentSession.open(handle?.storage ?? store, {
+        independentSession: Boolean(independent),
         models,
         remoteTools: [
-          infrastructureToolDefinitions(Boolean(independentPublish)).find(
-            (d) => d.name === "subagent",
-          ),
+          infrastructureToolDefinitions(Boolean(independent)).find((d) => d.name === "subagent"),
         ],
         settings: { compaction: { enabled: false } },
-      }),
-    );
+      });
+    runtime = handle ? await handle.runtime(open) : await open();
     const root = await runtime.bind(
       {
         runId: scope.runId,
@@ -510,7 +511,9 @@ export async function resumeParent(
         context: {},
         remoteTools: () => ["subagent"],
         tools: [],
-        assertCurrent: handle.authority.assertCurrent,
+        assertCurrent: handle
+          ? handle.authority.assertCurrent
+          : () => independent.authority.assertCurrent(),
         openModel: async (r) => ({ model: provider.getModel(), options: r.options, release() {} }),
         prepareRemote: (v) => {
           assert(v.recovery);
@@ -540,7 +543,7 @@ export async function resumeParent(
     assert.equal(results.length, 1);
     assert(JSON.stringify(results).includes(childId), JSON.stringify(results));
     assert(JSON.stringify(messages.at(-1)).includes("Parent finished"));
-    if (independentPublish) return { results, sequence: store.nextSeq - 1 };
+    if (independent) return { results, sequence: store.nextSeq - 1 };
     assert.equal(calls.length, 1);
     assert.equal(replies.length, 1);
     assert.equal(replies[0].operationId, calls[0].operationId);
@@ -548,7 +551,8 @@ export async function resumeParent(
   } finally {
     await dispatcher?.close();
     try {
-      await sessionHost.close();
+      if (sessionHost) await sessionHost.close();
+      else await runtime?.close();
     } finally {
       await boot.close();
     }

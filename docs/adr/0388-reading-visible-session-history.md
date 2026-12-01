@@ -30,3 +30,29 @@ command identify what Pi has already accepted. Do not allocate a native
 ranges own its context. A proposed delegation must still refer to the model
 request that produced it, including when the Worker exits before tool admission.
 Qualify this cut separately from recovery of an already admitted tool.
+
+The owner selected native storage records for allocator continuity. At the
+original Kafka commit, project Pi's task and submission writes, including
+pending and terminal states, as private history in the same transaction as
+the entry and its mailbox receipt. Keep their source sequence, write ordinals
+and native object IDs. Record conversation and document allocations so an
+object with no subsequent chat entry still occupies its ID. Stream deltas,
+native usage updates and Inbox payloads retain their existing policies.
+These private records stay outside Web transcripts, navigation and forked
+model context. Source-flow collection owns their lifetime.
+
+A settled continuation reads the effective seal's native sequence, the
+visible compaction marker and the greatest accepted object ID within this
+Flow's publication cut. The Flow's inherited allocation floor still applies.
+Use the sealed cache version, its native cut and the cache's own coverage and
+integrity checks. Drop the terminal Turn history head. A drained upgrade
+carries forward the old allocator lower bound for pre-upgrade objects whose
+original writes were never projected. Never manufacture historical task data
+during this conversion.
+
+Remove the candidate's SQL `runs` view along with the Turn history head.
+Worker, Projector, command execution, public reads and stored Fork/collection
+functions address the physical Turn when they need execution state. Readers
+obtain display coverage from history and configuration from the frozen Turn
+snapshot. Preserve original public command IDs and HTTP contracts. A matched
+installation must operate with no candidate relation named `runs`.

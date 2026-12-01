@@ -188,7 +188,7 @@ function predecessor(scope: FamilyScope) {
     : sql`join session_leases old on old.tenant_id=r.tenant_id and old.pi_session_id=active.pi_session_id
           and old.lease_id=(r.native_work_handoff#>>'{scope,writerId}')::uuid
           and old.writer_seal_offset=(r.native_work_handoff->>'offset')::bigint`;
-  return sql`from runs r join session_leases active on active.tenant_id=r.tenant_id and active.lease_id=r.lease_id
+  return sql`from ${scope.leaseSessionId ? sql`turns` : sql`runs`} r join session_leases active on active.tenant_id=r.tenant_id and active.lease_id=r.lease_id
       ${source} and old.fencing_token+1=active.fencing_token and old.writer_sealed_at is not null and old.released_at is not null
       where r.id=${scope.runId}::uuid and r.tenant_id=${scope.tenantId}::uuid and r.session_id=${scope.sessionId}::uuid
         and r.turn_id=${scope.turnId}::uuid
@@ -461,7 +461,7 @@ export function readSealedDelegationIntent(
         handoff: StoredHandoff;
         session: string;
         turn: string;
-      }>`select native_work_handoff as handoff,session_id as session,turn_id as turn from runs
+      }>`select native_work_handoff as handoff,session_id as session,turn_id as turn from ${scope.leaseSessionId ? sql`turns` : sql`runs`}
         where tenant_id=${scope.tenantId}::uuid and session_id=${scope.piSessionId}::uuid
           and id=${scope.runId}::uuid and native_work_handoff is not null`.execute(tx);
       if (!row) throw Error("Sealed native delegation source is unavailable");
@@ -651,7 +651,7 @@ export async function saveSealedFamily(
   const result = await sql<{
     refs: Record<string, PendingNativeTool>;
   }>`with durable as materialized (select set_config('synchronous_commit','on',true), ${JSON.stringify(handoff)}::jsonb as handoff)
-      update runs as target set native_work_handoff=durable.handoff from durable
+      update ${scope.leaseSessionId ? sql`turns` : sql`runs`} as target set native_work_handoff=durable.handoff from durable
     where id=${scope.runId}::uuid and tenant_id=${scope.tenantId}::uuid and session_id=${scope.sessionId}::uuid
       and turn_id=${scope.turnId}::uuid and lease_id=${scope.writerId}::uuid and fencing_token=${scope.fencingToken}
       and output_seal_id=${sealId}::uuid and recovery_requested_at is not null

@@ -1,3 +1,4 @@
+import { historyScope } from "./open-segment-native.mjs";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -296,7 +297,7 @@ it.skipIf(!endpoint)(
       ]);
       assert.equal(await consume(finish(second)), true);
       assert.deepEqual(
-        (await pool.query("select state from runs order by id")).rows.map((r) => r.state),
+        (await pool.query("select state from turns order by id")).rows.map((r) => r.state),
         ["completed", "completed"],
       );
       assert.equal(
@@ -503,7 +504,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         async () =>
           (
             await pool.query(
-              "select s.id,r.id as turn from sessions s join runs r on r.session_id=s.flow_id and r.tenant_id=s.tenant_id where s.parent_session_id=$1",
+              "select s.id,r.id as turn from sessions s join turns r on r.session_id=s.flow_id and r.tenant_id=s.tenant_id where s.parent_session_id=$1",
               [parentSession],
             )
           ).rows[0],
@@ -520,7 +521,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         await until(() => publishedSeals.get(job.scope.writerId));
         await until(
           async () =>
-            (await pool.query("select 1 from runs where id=$1 and state='queued'", [parentRun]))
+            (await pool.query("select 1 from turns where id=$1 and state='queued'", [parentRun]))
               .rowCount,
         );
         const id = randomUUID(),
@@ -541,7 +542,11 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           scope = replacement.scope;
         assert.equal(scope.runId, parentRun);
         assert.equal(scope.fencingToken, job.scope.fencingToken + 1);
-        const family = await readSealedFamily(rt.store.db, scope, topic);
+        const family = await readSealedFamily(
+          rt.store.db,
+          historyScope(scope, replacement.flow_id),
+          topic,
+        );
 
         const restored = resumeParent(
           pool,
@@ -552,7 +557,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           oldTopic,
           child.id,
           false,
-          send,
+          { publish: send, authority: replacement.authority },
           parentInput,
         );
         restored.catch((e) => {
@@ -582,7 +587,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         });
         await until(
           async () =>
-            (await pool.query("select 1 from runs where id=$1 and state='completed'", [parentRun]))
+            (await pool.query("select 1 from turns where id=$1 and state='completed'", [parentRun]))
               .rowCount,
         );
         const answer = await one.ask({ op: "execute" });
@@ -591,7 +596,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           async () =>
             (
               await pool.query(
-                "select count(*)::int n from runs where tenant_id=$1 and state='completed'",
+                "select count(*)::int n from turns where tenant_id=$1 and state='completed'",
                 [t],
               )
             ).rows[0].n === 2,
@@ -708,7 +713,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         await until(() => publishedSeals.get(second.writerId));
         await until(
           async () =>
-            (await pool.query("select 1 from runs where id=$1 and state='queued'", [child.turn]))
+            (await pool.query("select 1 from turns where id=$1 and state='queued'", [child.turn]))
               .rowCount,
         );
         successor = await actor(db, url.href, 1, directed);
@@ -757,7 +762,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         await until(() => publishedSeals.get(second.writerId));
         await until(
           async () =>
-            (await pool.query("select 1 from runs where id=$1 and state='queued'", [child.turn]))
+            (await pool.query("select 1 from turns where id=$1 and state='queued'", [child.turn]))
               .rowCount,
         );
         const lateAck = () =>
@@ -885,7 +890,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         async () =>
           (
             await pool.query(
-              "select count(*)::int n from runs where tenant_id=$1 and state='completed'",
+              "select count(*)::int n from turns where tenant_id=$1 and state='completed'",
               [t],
             )
           ).rows[0].n === 2,

@@ -100,6 +100,22 @@ export async function checkCommandReleases({
       90000,
     );
     assert.equal(children.length, 1);
+    await until(
+      "parent and child received the original command replies",
+      async () => {
+        const { rows } = await pool.query(
+          `select distinct m.content::json#>>'{model,0,toolName}' as tool
+        from pma_segments.messages m join pma_segments.turns t on t.id=m.run_id
+        join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
+        where m.role='toolResult' and (t.id=$1 or s.id=$2)
+          and m.content::json#>>'{model,0,toolName}' in ('subagent','send_message')
+          and (m.content::json#>>'{model,0,isError}')::boolean is not true`,
+          [turn, children[0].id],
+        );
+        return rows.length === 2;
+      },
+      45000,
+    );
     const {
       rows: [original],
     } = await pool.query(

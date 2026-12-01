@@ -20,8 +20,9 @@ function atOffset(spans, offset) {
 export class WorkspaceRouteSpans {
   #cache = new Map();
   #generation = 0;
-  constructor(db) {
+  constructor(db, independent = false) {
     this.db = db;
+    this.turnRelation = independent ? "turns" : "runs";
   }
   #forRun(id) {
     let routes = this.#cache.get(id);
@@ -74,7 +75,7 @@ export class WorkspaceRouteSpans {
       // A resource transition uses the existing Run as a serialization point.
       // Ordinary bound tool dispatch/lookup never takes this lock.
       const owner = await c.query(
-        "select id from runs where tenant_id=$1 and session_id=$2 and id=$3 and lease_id=$4 and state in ('running','cancel_requested') for no key update",
+        `select id from ${this.turnRelation} where tenant_id=$1 and session_id=$2 and id=$3 and lease_id=$4 and state in ('running','cancel_requested') for no key update`,
         [s.tenantId, s.piSessionId, s.runId, s.writerId],
       );
       assert(owner.rowCount === 1 && current(), "Workspace resource selection no longer admitted");

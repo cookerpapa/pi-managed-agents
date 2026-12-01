@@ -12,7 +12,7 @@ import { projectRecord } from "./project-record.mjs";
 export class WorkspaceOperationRouter {
   constructor({ pool, view, env, select, resolve, onToolStart }) {
     Object.assign(this, { pool, view, env, select, resolve, onToolStart });
-    this.spans = new WorkspaceRouteSpans(pool);
+    this.spans = new WorkspaceRouteSpans(pool, view.independentSessions);
   }
   #cachedCancellation(scope, op, position) {
     const next = this.view.next.get(position.partition);
@@ -65,7 +65,7 @@ export class WorkspaceOperationRouter {
       rows: [r],
     } = await this.pool.query(
       `select ${waiter} as waiter, cancel_positions->$4 as cancelled
-      from runs where tenant_id=$1 and session_id=$2 and id=$3`,
+      from ${this.view.independentSessions ? "turns" : "runs"} where tenant_id=$1 and session_id=$2 and id=$3`,
       [scope.tenantId, scope.piSessionId, scope.runId, op.operationId, String(op.taskId)],
     );
     const locator = r?.waiter ?? (op.action === "execute" ? undefined : r?.cancelled);

@@ -1,3 +1,4 @@
+import { installForkSql } from "./fork-sql.mjs";
 import { lockMailboxHeads, openMailboxTurns } from "./mailbox-claims.mjs";
 import { installPhysicalTurnProjection } from "./ready-projection-sql.mjs";
 // Ownership adapter for the #52 segmented Run queue. Public Worker identities,
@@ -45,6 +46,7 @@ export async function installIndependentSessionLeases(db) {
   await retireCompactAggregate(db);
   await installWebHistory(db);
   await installSettledHistoryBoundary(db);
+  await retireTurnHistoryHead(db);
 }
 
 /** A drained predecessor only exposes the last observed status of old commands.
@@ -68,9 +70,8 @@ export async function retireCompactAggregate(db) {
         and z.run_id=m.run_id and z.compact_task_id=(m.content::jsonb->>'taskId')::bigint and z.role='pma.compact-task'))
     then raise exception 'Missing task for an adopted compaction during migration'; end if;
   end $$`);
-  await db.query("drop view runs");
+  await dropTurnReadView(db);
   await db.query("alter table turns drop column root_compacts");
-  await installTurnReadView(db);
 }
 
 export function createFrozenTextIndex(db, concurrently = false) {
@@ -78,10 +79,30 @@ export function createFrozenTextIndex(db, concurrently = false) {
     `create index ${concurrently ? "concurrently " : ""}if not exists frozen_text_by_flow on messages(tenant_id,pi_session_id,source_offset) where role='pma.interrupted-text'`,
   );
 }
+export async function retireTurnHistoryHead(db) {
+  await db.query(await readFile(new URL("native-object-history.sql", import.meta.url), "utf8"));
+  // Older candidates did not retain the original task writes. Preserve the
+  // issued IDs once, at the drained cutover. New Turn seals never update this floor.
+  await db.query(`update flows f set native_id_floor=p.n from (
+    select tenant_id,session_id,max((history_head->>'nextId')::bigint) n from turns
+    where history_head is not null group by tenant_id,session_id) p
+    where f.tenant_id=p.tenant_id and f.flow_id=p.session_id and f.native_id_floor<p.n`);
+  await dropTurnReadView(db);
+  await db.query("alter table turns drop column history_head");
+  await db.query("drop function if exists segment_display_native_seq(uuid,uuid,jsonb)");
+  await db.query(
+    "drop function if exists prefix_presented_message(uuid,uuid,uuid,bigint,text,uuid,text,int,bigint,bigint)",
+  );
+}
+export function dropTurnReadView(db) {
+  return db.query(
+    `do $$ begin execute format('drop view if exists %I.runs', current_schema()); end $$`,
+  );
+}
 export async function installSettledHistoryBoundary(db) {
   await db.query(await readFile(new URL("settled-history-boundary.sql", import.meta.url), "utf8"));
-  await db.query(await readFile(new URL("fork-pin.sql", import.meta.url), "utf8"));
-  await db.query(await readFile(new URL("fork-maintenance.sql", import.meta.url), "utf8"));
+  for (const file of ["fork-ranges.sql", "fork-pin.sql", "fork-maintenance.sql"])
+    await installForkSql(db, file, true);
 }
 export async function installWebHistory(db) {
   await createFrozenTextIndex(db);
@@ -105,20 +126,8 @@ export async function installRetainedProjection(db) {
 export async function installDisplayHistory(db) {
   await db.query(await readFile(new URL("display-history.sql", import.meta.url), "utf8"));
 }
-// Column order and grants are part of the existing read view's contract.
-// Later migrations can append private columns to the physical turns table.
-export async function installTurnReadView(db) {
-  const body = await readFile(new URL("turn-read-view.sql", import.meta.url), "utf8");
-  const {
-    rows: [view],
-  } = await db.query(`select string_agg(quote_ident(attname),',' order by attnum) as columns
-    from pg_attribute where attrelid=to_regclass(format('%I.runs',current_schema())) and attnum>0 and not attisdropped`);
-  const select = view.columns ? "select " + view.columns + " from (" + body + ") rebuilt" : body;
-  await db.query("create or replace view runs as " + select);
-}
 export async function installDisplayReadLayout(db) {
   await db.query(await readFile(new URL("retire-turn-display.sql", import.meta.url), "utf8"));
-  await installTurnReadView(db);
 }
 
 export async function installWriterHistory(db) {
@@ -722,7 +731,7 @@ export class SegmentLeaseProjection {
       } else {
         await sql`update turns set state=${outcome},stop_reason=case when operation_kind='compact' then ${terminal?.payload.stopReason ?? null} else stop_reason end,settled_at=clock_timestamp(),output_seal_id=${fact.factId}::uuid,
           output_sealed_at=clock_timestamp(),output_seal_offset=${String(offset)}::bigint,recovery_requested_at=null,seal_offer_after=null,
-          history_head=${head ? JSON.stringify(head) : null}::jsonb,projection_first=null,projection_partition=null,projection_pin=null,
+          projection_first=null,projection_partition=null,projection_pin=null,
           projection_state=null,native_work_handoff=null,cancel_positions='{}'::jsonb where id=${s.runId}::uuid`.execute(
           tx,
         );

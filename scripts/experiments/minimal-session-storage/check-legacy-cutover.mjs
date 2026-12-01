@@ -58,7 +58,7 @@ try {
   };
   await assert.rejects(migrate({ ...config, retirementPlanFile: undefined }), /inventory/);
   await assert.rejects(migrate(config), /active|unfinished/);
-  await c.query("update runs set state='cancelled',ready_at=null,settled_at=now() where id=$1", [
+  await c.query("update turns set state='cancelled',ready_at=null,settled_at=now() where id=$1", [
     run.runId,
   ]);
   await c.query("update sessions set state='idle' where id=$1", [session.sessionId]);

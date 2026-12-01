@@ -98,7 +98,8 @@ class Draft {
           sql === "begin" ||
           sql === "commit" ||
           sql === "rollback" ||
-          sql.startsWith("select id from runs where tenant_id=")
+          sql.startsWith("select id from runs where tenant_id=") ||
+          sql.startsWith("select id from turns where tenant_id=")
         )
           return { rowCount: 1, rows: [] };
         let kind,
@@ -594,6 +595,35 @@ export class ReadyProjection {
           "Invalid warm execution projection",
         );
         draft.frame.intentPrefix = true;
+      }
+      if (draft.frame.nativeObjects) {
+        const native = draft.frame.nativeObjects;
+        delete draft.frame.nativeObjects;
+        if (!covered && !draft.frame.rejected) {
+          if (!view.sourceRecorded && (r.stampedAt == null || r.stampedAt === r.offset)) {
+            native.source_session_id = r.partitionKey ?? f.scope.sessionId;
+            native.source_generation = f.scope.fencingToken;
+            native.source_writer_id = f.scope.writerId;
+            native.source_first_offset = String(r.firstSourceOffset ?? r.offset);
+            view.sourceRecorded = true;
+          }
+          if (!draft.frame.ops.length && !draft.barrier && !hasEffect) {
+            draft.frame.history = true;
+            draft.frame.strict = false;
+          }
+          draft.frame.ops.push({
+            kind: "message",
+            args: [
+              f.scope.tenantId,
+              f.scope.piSessionId,
+              f.scope.runId,
+              f.commit.seq,
+              JSON.stringify([native]),
+              f.scope.writerId,
+            ],
+            count: 1,
+          });
+        }
       }
       if (
         this.independentSessions &&

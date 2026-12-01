@@ -49,6 +49,7 @@ export class SupervisorControlRuntime {
           database: options.database,
           workerId: identity.sandboxId,
           inventory: options.inventory(identity),
+          independentSessionExpiry: options.maintenance?.independentSessionExpiry === true,
         }),
     });
     this.gateway = new SupervisorWebSocketGateway({

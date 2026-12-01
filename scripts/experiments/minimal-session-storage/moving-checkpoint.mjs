@@ -338,7 +338,9 @@ export function replayableMetadata(frame, fact) {
     if (op.kind !== "message") return false;
     return JSON.parse(op.args[4]).every(
       (entry) =>
-        entry.document !== undefined || (entry.role === "user" && entry.input === fact.scope.runId),
+        entry.role === "pi.native" ||
+        entry.document !== undefined ||
+        (entry.role === "user" && entry.input === fact.scope.runId),
     );
   });
 }

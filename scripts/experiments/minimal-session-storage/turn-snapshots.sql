@@ -1,5 +1,4 @@
--- The shared Pi history, tool executor and projection clients still address
--- "runs". Their view operates on the very same row as the Session scheduler.
+-- Convert the original physical queue into the independent Session Turn table.
 alter table runs rename to turns;
 alter table turns drop column model_ref, add model_snapshot jsonb not null;
 create function freeze_turn_settings() returns trigger language plpgsql set search_path from current as $$

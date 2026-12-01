@@ -442,20 +442,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         ],
       );
       await pool.query(
-        "update turns set history_head=$2,output_seal_id=$3,output_seal_offset=$4,output_sealed_at=clock_timestamp() where id=$1",
-        [
-          first,
-          JSON.stringify({
-            version,
-            seq: id - 1,
-            nextId: id,
-            floor: 1,
-            count: entries,
-            bytes: totalBytes,
-          }),
-          version,
-          seedOffset,
-        ],
+        "update turns set output_seal_id=$2,output_seal_offset=$3,output_sealed_at=clock_timestamp() where id=$1",
+        [first, version, seedOffset],
       );
       await pool.query(
         "update flows set native_inbox_id=2,native_inbox_created=1,native_inbox_seq=1,native_inbox_ordinal=0 where tenant_id=$1 and flow_id=$2",
@@ -778,7 +766,14 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         [...gates.values()].find((g) => g.job.logical_id === child),
       );
       assert.equal(childGate.w.workerId, a.workerId);
-      await pool.query("update turns set history_head=null where id=$1", [fifth]);
+      assert.equal(
+        (
+          await pool.query(
+            "select from pg_attribute where attrelid='turns'::regclass and attname='history_head' and not attisdropped",
+          )
+        ).rowCount,
+        0,
+      );
       const childCold = await run(childGate.job, { coldCopy: true }),
         childHot = await run(childGate.job, { sample: true });
       assert.equal(childHot.path, "fork-warm");

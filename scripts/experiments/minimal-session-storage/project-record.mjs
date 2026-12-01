@@ -5,7 +5,7 @@ import {
   retainedAttachmentReferences,
   retainedUploadReferences,
 } from "../../../packages/session-attachments/src/retain.ts";
-import { reopenWorld, worldRoutes } from "./conversation-world.mjs";
+import { reopenWorld, worldKind, worldRoutes } from "./conversation-world.mjs";
 import { agentLane, agentVersion } from "./agent-configuration.mjs";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
@@ -21,6 +21,50 @@ import {
   upsertInbox,
 } from "./projection-statements.mjs";
 import { batchHash } from "./moving-checkpoint.mjs";
+
+// Entries keep their own rows. Pi can also allocate an ID for an accepted
+// submission or a task which never produces an entry. Reserve ordinal -1 for
+// these parts of the original commit; every write keeps its native ordinal.
+function nativeObjectRow(batch, view) {
+  const writes = [];
+  let maxObjectId = 0,
+    world;
+  for (const [ordinal, write] of batch.writes.entries()) {
+    let id,
+      retained = write;
+    switch (write.type) {
+      case "task":
+      case "submission":
+      case "conversation":
+        id = write.value.id;
+        break;
+      case "document.create":
+        id = write.record.id;
+        // Document contents have their own projection. The address belongs
+        // to the allocator even for transient live, usage and Inbox documents.
+        retained = { type: write.type, record: write.record };
+        if (write.record.kind === worldKind) world = id;
+        break;
+      case "document.retire":
+        id = write.id;
+        if (world === id || (world === undefined && view.worldDocs?.[id])) world = 0;
+        break;
+      default:
+        continue;
+    }
+    maxObjectId = Math.max(maxObjectId, id);
+    writes.push({ ordinal, write: retained });
+  }
+  if (writes.length)
+    return {
+      role: "pi.native",
+      conversation: 1,
+      ordinal: -1,
+      native_max_id: maxObjectId,
+      native_world_change: world,
+      content: JSON.stringify({ writes }),
+    };
+}
 
 export async function projectRecord(
   { fact: f, partition, offset, openingRow, partitionKey, firstSourceOffset, stampedAt },
@@ -69,7 +113,7 @@ export async function projectRecord(
     assert.equal(f.terminal.type, "turn.completed");
     if (!s) {
       const prior = await pool.query(
-        "select state,lease_id from runs where tenant_id=$1 and session_id=$2 and id=$3",
+        `select state,lease_id from ${stage?.independentSessions ? "turns" : "runs"} where tenant_id=$1 and session_id=$2 and id=$3`,
         [tenantId, piSessionId, runId],
       );
       metrics.queries++;
@@ -179,7 +223,7 @@ export async function projectRecord(
         assert(inboxes[row.inbox_id]?.conversation === 1, "Predecessor root Inbox changed");
       } else {
         const prior = await pool.query(
-          "select state,lease_id from runs where tenant_id=$1 and session_id=$2 and id=$3",
+          `select state,lease_id from ${stage?.independentSessions ? "turns" : "runs"} where tenant_id=$1 and session_id=$2 and id=$3`,
           [tenantId, piSessionId, runId],
         );
         metrics.queries++;
@@ -303,6 +347,13 @@ export async function projectRecord(
     const through = stableDisplayCoverage(f);
     if (through !== undefined) messages.at(-1).display_through = through;
   }
+  if (stage?.independentSessions) {
+    const native = nativeObjectRow(batch, s);
+    if (native) {
+      if (messages.length) messages.push(native);
+      else draft.frame.nativeObjects = native;
+    }
+  }
   const rootMessages = messages.filter((m) => m.id !== undefined && m.conversation === 1);
   const lastAssistant = rootMessages.some((m) => m.role === "assistant");
   const kind =
@@ -360,7 +411,7 @@ export async function projectRecord(
       } else {
         await query("begin");
         const owner = await query(
-          "select id from runs where tenant_id=$1 and session_id=$2 and id=$3 and lease_id=$4 and state in ('running','cancel_requested') for share",
+          `select id from ${stage?.independentSessions ? "turns" : "runs"} where tenant_id=$1 and session_id=$2 and id=$3 and lease_id=$4 and state in ('running','cancel_requested') for share`,
           [tenantId, piSessionId, runId, writerId],
         );
         if (!owner.rowCount) {
@@ -401,8 +452,10 @@ export async function projectRecord(
   s.seq = batch.seq;
   if (stage?.integrated) {
     s.nextId = batch.nextId;
-    s.count += rootMessages.length;
-    for (const m of rootMessages) s.bytes += Buffer.byteLength(m.content);
+    if (!stage.independentSessions) {
+      s.count += rootMessages.length;
+      for (const m of rootMessages) s.bytes += Buffer.byteLength(m.content);
+    }
   }
   s.lastFact = f.factId;
   if (draft) s.lastOffset = offset;

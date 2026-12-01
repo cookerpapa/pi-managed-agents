@@ -74,6 +74,7 @@ export async function startIndependentProjector() {
   const control = new SupervisorControlRuntime({
     database: db,
     maintenanceDatabase: db,
+    maintenance: { independentSessionExpiry: true },
     instanceId,
     authorizer: new PostgresSupervisorCredentialAuthorizer({ database: db }),
     ownerBoundary: new RoutedHttpSupervisorOwnerBoundary(resolver),

@@ -74,47 +74,53 @@ export class ConversationDeletionService {
     }
     if (locked.some((row) => !["cold", "idle", "failed"].includes(row.state)))
       throw new ConversationDeletionError("An active conversation cannot be deleted");
-    const unsettled = await transaction
-      .selectFrom("runs")
-      .select("id")
-      .where("tenant_id", "=", tenantId)
-      .where(sql<boolean>`session_id=any(${ids}::uuid[])`)
-      .where((eb) =>
-        eb.or([
-          eb("state", "in", ["queued", "running", "settling", "cancel_requested"]),
-          eb.and([eb("lease_id", "is not", null), eb("output_sealed_at", "is", null)]),
-        ]),
-      )
-      .limit(1)
-      .executeTakeFirst();
-    if (unsettled)
-      throw new ConversationDeletionError("Conversation has unfinished or unsealed work");
-    const children = await transaction
-      .selectFrom("subagent_executions")
-      .select("id")
-      .where("tenant_id", "=", tenantId)
-      .where(sql<boolean>`child_session_id=any(${ids}::uuid[])`)
-      .where("state", "in", ["preparing", "running"])
-      .limit(1)
-      .executeTakeFirst();
-    if (children) throw new ConversationDeletionError("Delegated work is still active");
+    // detach_message_window has locked the complete independent subtree and
+    // checked each physical Flow against its effective Turn seals.
+    if (!segmented) {
+      const unsettled = await transaction
+        .selectFrom("runs")
+        .select("id")
+        .where("tenant_id", "=", tenantId)
+        .where(sql<boolean>`session_id=any(${ids}::uuid[])`)
+        .where((eb) =>
+          eb.or([
+            eb("state", "in", ["queued", "running", "settling", "cancel_requested"]),
+            eb.and([eb("lease_id", "is not", null), eb("output_sealed_at", "is", null)]),
+          ]),
+        )
+        .limit(1)
+        .executeTakeFirst();
+      if (unsettled)
+        throw new ConversationDeletionError("Conversation has unfinished or unsealed work");
+      const children = await transaction
+        .selectFrom("subagent_executions")
+        .select("id")
+        .where("tenant_id", "=", tenantId)
+        .where(sql<boolean>`child_session_id=any(${ids}::uuid[])`)
+        .where("state", "in", ["preparing", "running"])
+        .limit(1)
+        .executeTakeFirst();
+      if (children) throw new ConversationDeletionError("Delegated work is still active");
+    }
     await unbindSessionTargets(transaction, tenantId, ids);
 
-    await transaction
-      .deleteFrom("outbox")
-      .where("tenant_id", "=", tenantId)
-      .where("aggregate_type", "=", "session_terminal_event")
-      .where(
-        "id",
-        "in",
-        transaction
-          .selectFrom("runs")
-          .select("output_seal_id")
-          .where("tenant_id", "=", tenantId)
-          .where(sql<boolean>`session_id=any(${ids}::uuid[])`)
-          .where("output_seal_id", "is not", null),
-      )
-      .execute();
+    if (!segmented) {
+      await transaction
+        .deleteFrom("outbox")
+        .where("tenant_id", "=", tenantId)
+        .where("aggregate_type", "=", "session_terminal_event")
+        .where(
+          "id",
+          "in",
+          transaction
+            .selectFrom("runs")
+            .select("output_seal_id")
+            .where("tenant_id", "=", tenantId)
+            .where(sql<boolean>`session_id=any(${ids}::uuid[])`)
+            .where("output_seal_id", "is not", null),
+        )
+        .execute();
+    }
     await transaction
       .deleteFrom("sessions")
       .where("tenant_id", "=", tenantId)

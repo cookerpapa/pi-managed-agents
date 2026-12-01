@@ -224,7 +224,7 @@ export class NamedSubagentExecutor {
     const d = (
       await sql<
         Delivery & { owner: string | null }
-      >`select d.*,r.lease_id as owner from subagent_deliveries d join runs r on r.id=d.root_id
+      >`select d.*,r.lease_id as owner from subagent_deliveries d join ${this.options.independentSessions ? sql`turns` : sql`runs`} r on r.id=d.root_id
       where d.operation_id=${j.id}::uuid and d.claim=${j.token}::uuid and not d.sent`.execute(db)
     ).rows[0];
     if (!d) return;
@@ -257,7 +257,7 @@ export class NamedSubagentExecutor {
               ? sql`select c.id,c.state,c.tenant_id,c.session_id,c.id as root_run_id,${String(d.value.executionId)}::uuid as agent_id,
               1::bigint as native_lane,(select m.entry_id from message_entries m where m.tenant_id=c.tenant_id and m.pi_session_id=c.session_id
               and m.run_id=c.id and m.conversation_id=1 and m.role='assistant' and m.content::json #>> '{model,0,stopReason}' in ('stop','length') order by m.entry_id desc limit 1) as native_answer_id,${String(d.value.name)}::text as agent_name
-              from runs c where c.id=${d.child_id}::uuid`
+              from turns c where c.id=${d.child_id}::uuid`
               : sql`select c.id,c.state,c.tenant_id,c.session_id,c.root_run_id,c.agent_id,c.native_lane,c.native_answer_id,a.agent_name
           from runs c join runs a on a.id=c.agent_id where c.id=${d.child_id}::uuid`
           }`.execute(db)

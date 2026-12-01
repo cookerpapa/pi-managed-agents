@@ -14,6 +14,7 @@ export type AssignmentReconcilerOptions = {
   database: Kysely<Database>;
   workerId: string;
   inventory: SandboxAssignmentInventory;
+  independentSessionExpiry?: boolean;
   clock?: () => Date;
 };
 
@@ -102,6 +103,7 @@ function emptyResult(inspectedRuntimes: number): AssignmentReconciliationResult 
 export class AssignmentReconciler {
   readonly #database: Kysely<Database>;
   readonly #workerId: string;
+  readonly #independentSessionExpiry: boolean;
   readonly #inventory: SandboxAssignmentInventory;
   readonly #clock: () => Date;
 
@@ -111,6 +113,7 @@ export class AssignmentReconciler {
     }
     this.#database = options.database;
     this.#workerId = options.workerId;
+    this.#independentSessionExpiry = options.independentSessionExpiry === true;
     this.#inventory = options.inventory;
     this.#clock = options.clock ?? (() => new Date());
   }
@@ -227,6 +230,14 @@ export class AssignmentReconciler {
     result: AssignmentReconciliationResult,
     now: Date,
   ): Promise<WorkerRetirementResult> {
+    // The independent worker is already fenced and cannot renew. Retirement
+    // retries after the Session expiry owner has projected its ordered seal.
+    if (this.#independentSessionExpiry && assignments.length)
+      throw new AssignmentReconcilerError(
+        "assignment_reconciliation_incomplete",
+        "Waiting for the independent Session writer seals",
+        true,
+      );
     await this.#database.transaction().execute(async (transaction) => {
       for (const assignment of assignments) {
         const finalized = await reconcileExecutionScope(

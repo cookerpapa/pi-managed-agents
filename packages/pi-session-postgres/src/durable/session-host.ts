@@ -167,7 +167,6 @@ export class PostgresDurableSessionHost {
         bashOnWorkerLoss?: "unknown" | "unknown-from-log";
         topic: string;
         delegatedRuns?: boolean;
-        independentSessions?: boolean;
         hydrate(
           family: SealedFamilyRead,
           authority: ActiveExecutionAuthority,
@@ -257,10 +256,7 @@ export class PostgresDurableSessionHost {
     await owner.authority.assertCurrent();
     return nativeRead(
       async () => {
-        if (
-          this.options.sealedRecovery?.delegatedRuns ||
-          this.options.sealedRecovery?.independentSessions
-        ) {
+        if (this.options.sealedRecovery?.delegatedRuns) {
           const source = await restoredDelegationIntent(
             await owner.storage,
             binding,

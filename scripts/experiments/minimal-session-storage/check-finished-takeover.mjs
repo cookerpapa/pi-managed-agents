@@ -77,20 +77,14 @@ export async function checkFinishedTakeover({
   assert.equal(terminal.turn, turnId);
   assert.equal(terminal.terminal, "turn.completed");
   assert.equal(fake.metrics().completed, 1);
-  if (previous && process.argv.includes("--without-prior-head")) {
-    // Isolated dependency check after O(1) normal claim/open, before either
-    // side performs a fault handoff. The accepted seal and history stay intact.
-    assert.equal(
-      (
-        await pool.query(
-          "update pma_segments.turns set history_head=null where id=$1 returning id",
-          [previous],
-        )
-      ).rowCount,
-      1,
-    );
-  }
-
+  assert.equal(
+    (
+      await pool.query(
+        "select from pg_attribute where attrelid='pma_segments.turns'::regclass and attname='history_head' and not attisdropped",
+      )
+    ).rowCount,
+    0,
+  );
   docker(["kill", first]);
   await pool.query(
     "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
@@ -179,7 +173,7 @@ export async function checkFinishedTakeover({
       ...(previous
         ? {
             emptyPredecessor: !!afterEmptyCompact,
-            withoutPriorHead: process.argv.includes("--without-prior-head"),
+            withoutPriorHead: true,
           }
         : {}),
       modelRequests: fake.metrics().completed,

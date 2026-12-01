@@ -4,9 +4,12 @@ alter table messages drop constraint if exists message_source_identity;
 alter table messages add constraint message_source_identity check
   (num_nonnulls(source_session_id,source_generation,source_writer_id,source_first_offset) in (0,4)
    and (source_generation is null or (source_offset is not null and source_generation>0 and source_first_offset between 0 and source_offset)));
+alter table messages add column if not exists native_max_id bigint, add column if not exists native_world_change bigint;
 alter table messages drop constraint if exists message_record_shape,
   add constraint message_record_shape check (((compact_task_id is not null) = (role in ('pma.compact-task','pma.compact-submission'))) and (num_nonnulls(retry_task_id,retry_attempt)=case when role='pma.model-retry' then 2 else 0 end) and (compact_range_task_id is null) = (role<>'pma.compact-range') and (compact_request_id is null) = (role<>'pma.compact-request') and (
-    (role='pma.model-retry' and retry_task_id>0 and retry_attempt>0 and source_offset is not null
+    (role='pi.native' and native_max_id>0 and ordinal=-1 and source_offset is not null and conversation_id=1 and commit_seq is not null
+      and num_nonnulls(sealed_writer_id,entry_id,document_id,assistant_entry_id,tool_task_id,source_input_id)=0)
+    or (role='pma.model-retry' and retry_task_id>0 and retry_attempt>0 and source_offset is not null
       and num_nonnulls(commit_seq,ordinal,conversation_id)=3 and num_nonnulls(sealed_writer_id,entry_id,document_id,
         assistant_entry_id,tool_task_id,source_input_id,navigation_caption,attachment_refs)=0)
     or (role in ('pma.compact-task','pma.compact-submission') and compact_task_id>0 and conversation_id is not null
@@ -26,7 +29,7 @@ alter table messages drop constraint if exists message_record_shape,
         source_input_id,navigation_caption,attachment_refs)=0)
     or (role in ('pma.delegation','pma.tool-intent') and num_nonnulls(commit_seq,ordinal,conversation_id,tool_task_id,assistant_entry_id,source_offset)=6
       and num_nonnulls(sealed_writer_id,entry_id,document_id,source_input_id,navigation_caption)=0)
-    or (role not in ('pma.compact-task','pma.compact-submission','pma.model-retry','pma.compact-range','pma.compact-request','pma.writer-seal','pma.tool-catalog','pma.delegation','pma.tool-intent','pma.late-seal','pma.interrupted-text') and sealed_writer_id is null and commit_seq is not null and ordinal is not null
+    or (role not in ('pi.native','pma.compact-task','pma.compact-submission','pma.model-retry','pma.compact-range','pma.compact-request','pma.writer-seal','pma.tool-catalog','pma.delegation','pma.tool-intent','pma.late-seal','pma.interrupted-text') and sealed_writer_id is null and commit_seq is not null and ordinal is not null
       and conversation_id is not null and ((entry_id is not null and document_id is null) or
         (entry_id is null and document_id is not null and role='pi.agent' and source_input_id is null
           and navigation_caption is null and assistant_entry_id is null and tool_task_id is null)))));

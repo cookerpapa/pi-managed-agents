@@ -124,6 +124,7 @@ export function normalRootProjection(
       );
       assert(answer.rows.length, "Completion lacks the preceding writer's committed answer");
     }
+    if (independentSessions) return { version: f.factId, seq: s.seq };
     const h = {
       version: f.factId,
       ...worldRoutes(s),

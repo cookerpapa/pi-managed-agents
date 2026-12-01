@@ -131,6 +131,9 @@ it.skipIf(!endpoint)(
         [turn],
       );
       await pool.query("update turns set state='completed',settled_at=now() where id=$1", [turn]);
+      // This fixture rewinds the installation marker to a pre-v23 layout.
+      await pool.query("create table native_inbox_payloads(items jsonb)");
+      await pool.query("alter table turns add column history_head jsonb");
       await pool.query("update installation set version=20");
       await migrate(config);
       expect(
@@ -177,6 +180,9 @@ it.skipIf(!endpoint)(
           submissions: { 23: { status: "done", entry: 24 } },
         }),
       ]);
+      // This fixture rewinds the installation marker to a pre-v23 layout.
+      await pool.query("create table native_inbox_payloads(items jsonb)");
+      await pool.query("alter table turns add column history_head jsonb");
       await pool.query("update installation set version=21");
       await migrate(config);
       await migrate(config);

@@ -1,3 +1,4 @@
+import { installForkSql } from "../../experiments/minimal-session-storage/fork-sql.mjs";
 import { configureReceiptWriter } from "../../../packages/control-plane/src/model-receipt-writer.ts";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
@@ -34,7 +35,8 @@ import {
   installCatalogHistory,
   installSessionFenceIndex,
   installDisplayHistory,
-  installTurnReadView,
+  dropTurnReadView,
+  retireTurnHistoryHead,
   installDisplayReadLayout,
   installRetainedProjection,
   installTurnQueue,
@@ -233,12 +235,7 @@ export async function migrate(config) {
           throw Error("Settle interrupted Turns before switching catalog recovery");
         if (row.version < 5) await installWriterHistory(c);
         if (!legacyOpenings) await installCatalogHistory(c);
-        await c.query(
-          await readFile(
-            new URL("../../experiments/minimal-session-storage/fork-pin.sql", import.meta.url),
-            "utf8",
-          ),
-        );
+        await installForkSql(c, "fork-pin.sql", false);
         await installForkMaintenance(c);
         await c.query("update installation set version=6");
         await c.query("commit");
@@ -510,9 +507,19 @@ export async function migrate(config) {
         await c.query("begin");
         await lockDrainedWriters(c);
         await installDisplayHistory(c);
-        await installTurnReadView(c);
+        await dropTurnReadView(c);
         await c.query("drop function if exists segment_display_native_seq(uuid,uuid,jsonb,jsonb)");
         await c.query("update installation set version=28");
+        await c.query("commit");
+      }
+      if (row.version < 29) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installCatalogHistory(c);
+        await installWebHistory(c);
+        await installSettledHistoryBoundary(c);
+        await retireTurnHistoryHead(c);
+        await c.query("update installation set version=29");
         await c.query("commit");
       }
       const {

@@ -2,7 +2,6 @@
 // broker. This is a diagnostic reader; the replacement Worker opens no consumer.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { MemoryStorage } from "@earendil-works/pi-durable";
 import { decodeWorkspaceFact } from "./workspace-operations.mjs";
 import { readRetained } from "./check-derived-projection-position.mjs";
 
@@ -18,6 +17,18 @@ export async function checkSettledAllocations({
   docker,
 }) {
   const worker = await startWorker(0);
+  assert.equal(
+    (
+      await pool.query(
+        "select from pg_attribute where attrelid='pma_segments.turns'::regclass and attname='history_head' and not attisdropped",
+      )
+    ).rowCount,
+    0,
+  );
+  assert.equal(
+    (await pool.query("select to_regclass('pma_segments.runs') old_view")).rows[0].old_view,
+    null,
+  );
   let from = 0;
   let beforeAdoption;
   async function inspect(input, label) {
@@ -27,7 +38,7 @@ export async function checkSettledAllocations({
         (
           await pool.query(
             `
-      select t.id,t.tenant_id,t.session_id flow,t.history_head,b.source_partition,b.source_offset,
+      select t.id,t.tenant_id,t.session_id flow,pma_segments.segment_next_native_id(t.tenant_id,t.session_id,(b.content::jsonb->>'nativeSequence')::bigint)::int as next_id,b.source_partition,b.source_offset,
         (b.content::jsonb->>'nativeSequence')::int seq,f.native_inbox_id::int inbox,f.native_id_floor::int floor
       from pma_segments.turns t join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id is not null
         and b.source_offset=t.output_seal_offset and b.content::jsonb->>'sealId'=t.output_seal_id::text
@@ -39,31 +50,10 @@ export async function checkSettledAllocations({
       45000,
     );
     const { rows } = await pool.query(
-      `select m.role,m.commit_seq,m.entry_id,m.document_id,m.tool_task_id,m.assistant_entry_id,m.retry_task_id,m.compact_task_id,
-       m.content::jsonb->>'byTaskId' native_task,case when m.role in ('pma.compact-task','pma.compact-submission') then (m.content::jsonb->>'nextId')::int end high
-       from pma_segments.messages m where m.tenant_id=$1 and m.pi_session_id=$2 and m.commit_seq<=$3`,
-      [result.tenant_id, result.flow, result.seq],
+      `select m.commit_seq::int seq,m.source_offset,m.content::jsonb as batch from pma_segments.messages m
+      where m.tenant_id=$1 and m.pi_session_id=$2 and m.run_id=$3 and m.role='pi.native' order by commit_seq`,
+      [result.tenant_id, result.flow, result.id],
     );
-    const { rows: mail } = await pool.query(
-      "select native_id from pma_segments.user_or_agent_messages where tenant_id=$1 and session_id=$2 and native_id is not null",
-      [result.tenant_id, session],
-    );
-    const largest = (list) => Math.max(1, ...list.map(Number).filter(Number.isSafeInteger));
-    const stable = largest([
-      result.inbox,
-      result.floor - 1,
-      ...mail.map((m) => m.native_id),
-      ...rows.flatMap((m) => [
-        m.entry_id,
-        m.document_id,
-        m.tool_task_id,
-        m.assistant_entry_id,
-        m.retry_task_id,
-        m.compact_task_id,
-        m.native_task,
-        (m.high ?? 1) - 1,
-      ]),
-    ]);
     const records = await readRetained(
       brokers,
       topic,
@@ -78,38 +68,49 @@ export async function checkSettledAllocations({
       .map((f) => f.commit);
     const last = commits.at(-1);
     assert.equal(last.seq, result.seq);
-    assert.equal(last.nextId, result.history_head.nextId);
-    assert.equal(
-      commits
-        .flatMap((c) => c.writes)
-        .some((w) => w.type === "document.create" && w.record.kind === "pi-cloud.run"),
-      false,
-    );
-    const missing = new Map();
-    for (const c of commits)
-      for (const w of c.writes) {
-        const id = w.record?.id ?? w.value?.id ?? w.id;
-        if (Number.isSafeInteger(id) && id > stable && !missing.has(id))
-          missing.set(id, { id, type: w.record?.kind ?? w.value?.kind ?? w.type, seq: c.seq });
+    assert.equal(last.nextId, result.next_id, label + ": native allocator");
+    const retained = new Map(rows.map((r) => [r.seq, r]));
+    for (const record of records) {
+      const fact = decodeWorkspaceFact(record.value).fact;
+      if (fact.scope?.runId !== result.id || fact.kind !== "durable_commit") continue;
+      const expected = fact.commit.writes.flatMap((w, ordinal) => {
+        if (["task", "submission", "conversation", "document.retire"].includes(w.type))
+          return [{ ordinal, write: w }];
+        if (w.type === "document.create") {
+          assert.notEqual(w.record.kind, "pi-cloud.run");
+          return [{ ordinal, write: { type: w.type, record: w.record } }];
+        }
+        return [];
+      });
+      const row = retained.get(fact.commit.seq);
+      if (!expected.length) {
+        assert.equal(row, undefined);
+        continue;
       }
+      assert.deepEqual(row?.batch.writes, expected);
+      assert.equal(BigInt(row.source_offset), BigInt(record.offset));
+      retained.delete(fact.commit.seq);
+    }
+    assert.equal(retained.size, 0);
+    assert.equal(
+      (
+        await pool.query(
+          "select from pma_segments.chat_history_records where run_id=$1 and role='pi.native' limit 1",
+          [result.id],
+        )
+      ).rowCount,
+      0,
+    );
     console.log(
       JSON.stringify({
         label,
-        seq: result.seq,
+        seq: last.seq,
         nativeNext: last.nextId,
-        projectedCandidate: stable + 1,
-        aboveRetained: [...missing.values()],
-        sameBatchRows: rows.filter((m) => Number(m.commit_seq) === last.seq).map((m) => m.role),
+        pgNext: result.next_id,
+        internalBatches: rows.length,
       }),
     );
-    if (label === "stop-at-placement" && last.nextId !== stable + 1) {
-      assert.equal(last.nextId, stable + 2);
-      assert.deepEqual(
-        [...missing.values()].map(({ id, type }) => [id, type]),
-        [[stable + 1, "pi.generation"]],
-      );
-    } else assert.equal(stable + 1, last.nextId, label + ": retained allocator");
-    return { commits, turn: result.id, actual: last.nextId, candidate: stable + 1 };
+    return { commits, actual: last.nextId };
   }
   async function stopAtHeldCommit(label) {
     const first = await api.acceptTurn(session, "Check the history", "stop-window:" + randomUUID());
@@ -155,31 +156,6 @@ export async function checkSettledAllocations({
         maximumInflightModelRequests: fake.metrics().maximumInflight,
       }),
     );
-    // Replay the actual accepted batches into Pi, then try the number a max-ID
-    // reader would choose. Use a fresh document address to isolate ID collision.
-    if (stopped.candidate !== stopped.actual) {
-      const original = new MemoryStorage();
-      for (const c of stopped.commits) original.prepareCommit(c.writes, c.seq).apply();
-      assert.throws(
-        () =>
-          original
-            .prepareCommit([
-              {
-                type: "document.create",
-                record: {
-                  id: stopped.candidate,
-                  kind: "fixture.continuation",
-                  scope: { kind: "session" },
-                  history: "latest",
-                  fork: "initial",
-                },
-                content: { kind: "base", version: 1, value: {} },
-              },
-            ])
-            .apply(),
-        new RegExp("ID " + stopped.candidate + " already belongs to task"),
-      );
-    }
     const compact = await api.compactConversation(
       session,
       "Keep the goal",
@@ -207,7 +183,6 @@ export async function checkSettledAllocations({
     for (const batch of next.commits)
       for (const w of batch.writes)
         if (w.type === "document.create") assert(w.record.id >= beforeAdoption.actual);
-    assert.equal(next.actual, next.candidate);
   }
   const before = await api.acceptTurn(
     session,

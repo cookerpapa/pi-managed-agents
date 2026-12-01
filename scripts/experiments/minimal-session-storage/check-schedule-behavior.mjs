@@ -441,19 +441,14 @@ async function checkScheduledForkHistory({
         (i) => i.kind === "tool" && i.toolCallId === pending.toolCallId && i.status === "completed",
       ),
   );
-  if (process.argv.includes("--without-prior-head")) {
-    // Verify both public Fork and the subsequent prune from the accepted
-    // history, while the control Turns and all actual messages remain intact.
-    assert.equal(
-      (
-        await pool.query(
-          "update pma_segments.turns set history_head=null where id=any($1::uuid[])",
-          [[row.id, prior.id]],
-        )
-      ).rowCount,
-      2,
-    );
-  }
+  assert.equal(
+    (
+      await pool.query(
+        "select from pg_attribute where attrelid='pma_segments.turns'::regclass and attname='history_head' and not attisdropped",
+      )
+    ).rowCount,
+    0,
+  );
   const fork = (
     await api.forkConversation(
       sessionId,
@@ -568,7 +563,7 @@ async function checkScheduledForkHistory({
 }
 
 // A view with an unused Turn join can look correct in SQL snapshots. An
-// invoker with no access to either control relation exercises the real reader.
+// invoker with no access to the scheduling table exercises the real reader.
 async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn) {
   const { createDatabase } = await import("@pi-cloud/database");
   const { ConversationReader } =
@@ -593,18 +588,19 @@ async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn)
     );
     db = createDatabase({ connectionString: url.href });
     const { sql } = await import("kysely");
-    for (const rel of ["turns", "runs"])
-      await assert.rejects(sql`select id from ${sql.id("pma_segments", rel)} limit 1`.execute(db), {
-        code: "42501",
-      });
+    await assert.rejects(sql`select id from pma_segments.turns limit 1`.execute(db), {
+      code: "42501",
+    });
+    assert.equal(
+      (await sql`select to_regclass('pma_segments.runs') as relation`.execute(db)).rows[0].relation,
+      null,
+    );
     const dependencies = await sql`with recursive used(oid) as (
       values ('pma_session_reads.sessions'::regclass::oid),('pma_segments.chat_history_windows'::regclass::oid),
         ('pma_segments.chat_history_records'::regclass::oid)
       union select d.refobjid from used u join pg_rewrite r on r.ev_class=u.oid
         join pg_depend d on d.classid='pg_rewrite'::regclass and d.objid=r.oid and d.refclassid='pg_class'::regclass)
-      select oid from used where oid in ('pma_segments.turns'::regclass,'pma_segments.runs'::regclass)`.execute(
-      db,
-    );
+      select oid from used where oid='pma_segments.turns'::regclass`.execute(db);
     assert.equal(
       dependencies.rows.length,
       0,

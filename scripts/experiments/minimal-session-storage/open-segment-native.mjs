@@ -154,27 +154,26 @@ export async function openSegmentNative(
             )
           )
             throw Error("Subagent proposal does not match its generation");
-          // A resumed request can turn its own partial response into an aborted
-          // entry after Pi chose its cutoff. A retry or blocking compaction
-          // prepares a new request and can include the earlier attempt.
+          // Pi fixed this cutoff when preparing the request, before a deferred
+          // response or a later retry. Only read the generation for this proposal.
           const {
             rows: [point],
           } = await store.pool.query(
-            `with last_prepare as (
-                select coalesce(max(commit_seq),0) as seq from messages where tenant_id=$1 and pi_session_id=$2
-                  and run_id=$3 and conversation_id=$4 and commit_seq<$5 and
-                  (retry_task_id=$6 or context_head is not null or role='system')
-              ), boundary as (
-                select coalesce(min(commit_seq),$5::bigint)-1 as through from messages where tenant_id=$1
-                  and pi_session_id=$2 and run_id=$3 and conversation_id=$4 and role='assistant'
-                  and entry_id>$6 and commit_seq>(select seq from last_prepare) and commit_seq<$5
-                  and content::jsonb->>'byTaskId'=$6::bigint::text
-                  and content::jsonb#>>'{model,0,stopReason}'='aborted'
-              )
-              select entry_id,through from messages cross join boundary where tenant_id=$1 and pi_session_id=$2
-                and conversation_id=$4 and entry_id is not null and commit_seq<=through
-                order by entry_id desc limit 1`,
-            [s.tenantId, s.piSessionId, s.runId, lane, proposal.commitSeq, task.owner],
+            `select (o.write#>>'{value,state,checkpoint,cutoff}')::bigint as entry_id,m.commit_seq as through
+               from messages m cross join lateral json_to_recordset(m.content::json->'writes') o(ordinal int,write json)
+              where m.tenant_id=$1 and m.pi_session_id=$2 and m.run_id=$3 and m.role='pi.native'
+                and m.commit_seq<$4 and o.write->>'type'='task' and o.write#>>'{value,kind}'='pi.generation'
+                and o.write#>>'{value,id}'=$5 and o.write#>>'{value,conversationId}'=$6
+                and o.write#>>'{value,state,checkpoint,phase}'='request'
+              order by m.commit_seq desc,o.ordinal desc limit 1`,
+            [
+              s.tenantId,
+              s.piSessionId,
+              s.runId,
+              proposal.commitSeq,
+              String(task.owner),
+              String(lane),
+            ],
           );
           if (!point) throw Error("Original subagent request history is missing");
           return { requestEntry: Number(point.entry_id), through: Number(point.through) };

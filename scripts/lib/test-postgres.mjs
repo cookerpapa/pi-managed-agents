@@ -139,6 +139,18 @@ exec sleep infinity`;
       url,
       ...(replica ? { standbyUrl: replica.url, stopStandby: replica.stop } : {}),
       close,
+      async missingRelationErrors(relations) {
+        const { stdout, stderr } = await execute("docker", ["logs", name], {
+          maxBuffer: 32 * 1024 * 1024,
+        });
+        return (stdout + "\n" + stderr)
+          .split("\n")
+          .filter((line) =>
+            relations.some((relation) =>
+              line.includes('ERROR:  relation "' + relation + '" does not exist'),
+            ),
+          ).length;
+      },
       async durationTimeline() {
         const { stdout, stderr } = await execute("docker", ["logs", name], {
           maxBuffer: 32 * 1024 * 1024,

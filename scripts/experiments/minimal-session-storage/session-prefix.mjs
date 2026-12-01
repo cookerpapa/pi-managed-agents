@@ -28,18 +28,22 @@ export const openingHead = openHead("");
 export const openingRootOnly = `select r.state,r.lease_id,r.mailbox_position,prior.history_head as prior_head,
  i.doc_id as inbox_id,i.items as inbox_items,i.created_seq as inbox_created from runs r ${priorJoin}
  where r.id=$1 and r.tenant_id=$2 and r.session_id=$3`;
-// The previous effective seal bounds native reads, including a zero-entry compact.
-// Size and allocator witnesses still come from the settled Turn during their retirement.
+// A settled continuation uses immutable source records at the winning seal.
 export const segmentRootOpeningHead = `select r.state,r.lease_id,r.mailbox_position,
  coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as has_handoff,
- case when p.history_head is not null and cut.native_seq is not null then
-   p.history_head || jsonb_build_object('seq',cut.native_seq,'floor',cut.entry_floor,'version',p.output_seal_id) end as prior_head,
+ case when cut.native_seq is not null then jsonb_strip_nulls(jsonb_build_object(
+   'seq',cut.native_seq,'floor',cut.entry_floor,'version',p.output_seal_id,
+   'nextId',segment_next_native_id(r.tenant_id,r.session_id,cut.native_seq),
+   'agentRoutes',case when a.content<>'null' then jsonb_build_object(a.document_id::text,1) end,
+   'worldRoutes',case when w.id is not null then jsonb_build_object(w.id,1) end)) end as prior_head,
  i.doc_id as inbox_id,i.items as inbox_items,
  case when i.created_seq<=cut.native_seq then jsonb_build_object(i.doc_id::text,1) end as inbox_routes,
- (select json_build_object('id',v.document_id::text,'seq',v.commit_seq::text,'content',v.content)
-   from agent_config_at(r.tenant_id,r.session_id,1,cut.native_seq) v where v.content<>'null') as agent_config
- from runs r left join turns p on p.tenant_id=r.tenant_id and p.session_id=r.session_id and p.mailbox_position=r.mailbox_position-1
+ case when a.content<>'null' then json_build_object('id',a.document_id::text,'seq',a.commit_seq::text,'content',a.content) end as agent_config
+ from turns r left join turns p on p.tenant_id=r.tenant_id and p.session_id=r.session_id and p.mailbox_position=r.mailbox_position-1
  left join lateral segment_previous_cut(r.tenant_id,r.session_id,r.mailbox_position) cut on p.id is not null
+ left join lateral agent_config_at(r.tenant_id,r.session_id,1,cut.native_seq) a on true
+ left join lateral (select nullif(m.native_world_change,0)::text as id from messages m where m.tenant_id=r.tenant_id and m.pi_session_id=r.session_id
+   and m.native_world_change is not null and m.commit_seq<=cut.native_seq order by m.commit_seq desc limit 1) w on true
  left join inboxes i on i.tenant_id=r.tenant_id and i.pi_session_id=r.session_id and i.conversation_id=1
  where r.id=$1 and r.tenant_id=$2 and r.session_id=$3`;
 export const rootOpeningHead = openHead("r.native_work_handoff is not null as has_handoff,");
@@ -60,10 +64,8 @@ export function priorState(row) {
       h.nextId > 1 &&
       Number.isSafeInteger(h.floor) &&
       h.floor > 0 &&
-      Number.isSafeInteger(h.count) &&
-      h.count >= 0 &&
-      Number.isSafeInteger(h.bytes) &&
-      h.bytes >= 0,
+      (h.count === undefined || (Number.isSafeInteger(h.count) && h.count >= 0)) &&
+      (h.bytes === undefined || (Number.isSafeInteger(h.bytes) && h.bytes >= 0)),
     "Missing or invalid settled history",
   );
   assert(
@@ -224,8 +226,8 @@ export async function readPrefix(db, row, head, cache) {
   let hit = await cache?.get(scopeKey(row.tenant_id, row.session_id), head.version, head);
   if (
     hit &&
-    (hit.records.length !== head.count ||
-      (hit.localBytes ?? hit.bytes) !== head.bytes ||
+    ((head.count !== undefined && hit.records.length !== head.count) ||
+      (head.bytes !== undefined && (hit.localBytes ?? hit.bytes) !== head.bytes) ||
       (hit.seq !== undefined && (hit.seq !== head.seq || hit.floor !== head.floor)))
   )
     hit = undefined;
@@ -246,9 +248,11 @@ export async function readPrefix(db, row, head, cache) {
       return record(entry, Number(r.commit_seq), Buffer.byteLength(r.content));
     });
   }
-  assert.equal(records.length, head.count, "Incomplete stable prefix");
+  if (head.count !== undefined)
+    assert.equal(records.length, head.count, "Incomplete stable prefix");
   const bytes = hit?.localBytes ?? hit?.bytes ?? records.reduce((n, r) => n + r.bytes, 0);
-  assert.equal(bytes, head.bytes, "Inconsistent prefix byte coverage");
+  if (head.bytes !== undefined)
+    assert.equal(bytes, head.bytes, "Inconsistent prefix byte coverage");
   return { records, status: hit ? "hit" : "cold", readBytes: hit ? 0 : bytes, hit };
 }
 

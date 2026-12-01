@@ -151,7 +151,12 @@ export class SegmentDiskHistory {
           now: this.now(),
           range,
           expected: head
-            ? { seq: head.seq, floor: head.floor, locals: head.count, localBytes: head.bytes }
+            ? {
+                seq: head.seq,
+                floor: head.floor,
+                ...(head.count === undefined ? {} : { locals: head.count }),
+                ...(head.bytes === undefined ? {} : { localBytes: head.bytes }),
+              }
             : null,
         });
         if (!h) {

@@ -76,6 +76,7 @@ export class SessionScheduleService {
       environmentImageRevision?: string;
       mailbox?: {
         table: string;
+        turnTable: string;
         deliver(
           tx: Transaction<Database>,
           scope: Scope,
@@ -126,6 +127,11 @@ export class SessionScheduleService {
       throw new ControlPlaneStoreError("not_found", "Conversation was not found");
     return row;
   }
+  #turns() {
+    return sql<
+      Selectable<Database["runs"]>
+    >`${sql.table(this.options.mailbox?.turnTable ?? "runs")}`.as("r");
+  }
   #lastTurn() {
     const port = this.options.mailbox;
     if (!port) return sql<string | null>`p.last_run_id`;
@@ -140,7 +146,7 @@ export class SessionScheduleService {
       )
       .where("s.pruned_at", "is", null)
       .where("s.session_kind", "=", "conversation")
-      .leftJoin("runs as r", (j) =>
+      .leftJoin(this.#turns(), (j) =>
         j.on("r.id", "=", this.#lastTurn()).onRef("r.tenant_id", "=", "p.tenant_id"),
       )
       .select([
@@ -373,7 +379,7 @@ export class SessionScheduleService {
         );
       const last = row.last_run_id
         ? await tx
-            .selectFrom("runs")
+            .selectFrom(this.#turns())
             .select([
               "id",
               "turn_id",
@@ -563,7 +569,7 @@ export class SessionScheduleService {
             output_seal_id: string | null;
             output_sealed_at: Date | null;
           }>`select m.state as mail,r.state,r.recovery_requested_at,r.output_seal_id,r.output_sealed_at
-           from ${sql.table(port.table)} m left join runs r on r.id=m.turn_id and r.tenant_id=m.tenant_id
+           from ${sql.table(port.table)} m left join ${sql.table(port.turnTable)} r on r.id=m.turn_id and r.tenant_id=m.tenant_id
            where m.tenant_id=${scope.tenantId}::uuid and m.session_id=${scope.sessionId}::uuid and m.id=${plan.last_input_id}::uuid`.execute(
             tx,
           )
@@ -577,7 +583,7 @@ export class SessionScheduleService {
               busyRun({ ...previous, state: previous.state })));
       } else if (plan.last_run_id) {
         const previous = await tx
-          .selectFrom("runs")
+          .selectFrom(this.#turns())
           .select(["state", "recovery_requested_at", "output_seal_id", "output_sealed_at"])
           .where("tenant_id", "=", scope.tenantId)
           .where("id", "=", plan.last_run_id)

@@ -676,7 +676,7 @@ it.skipIf(!endpoint)(
           "withdrawn",
         );
         assert.equal(
-          (await pool.query("select state from runs where id=$1", [claimed.id])).rows[0].state,
+          (await pool.query("select state from turns where id=$1", [claimed.id])).rows[0].state,
           "cancel_requested",
         );
         const successor = await rt.inputs.admit({

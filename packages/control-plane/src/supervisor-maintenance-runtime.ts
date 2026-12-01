@@ -35,6 +35,7 @@ export type SupervisorMaintenanceActivity =
 
 export type SupervisorMaintenanceRuntimeOptions = {
   maintenanceRunner: SupervisorMaintenanceRunner;
+  independentSessionExpiry?: boolean;
   failurePollMs?: number;
   maintenanceIntervalMs?: number;
   maintenanceConnectionLimit?: number;
@@ -91,6 +92,7 @@ function abortableWait(delayMs: number, signal: AbortSignal): Promise<void> {
  * is the sole scheduler, while this loop only converges infrastructure state.
  */
 export class SupervisorMaintenanceRuntime {
+  readonly #independentSessionExpiry: boolean;
   readonly #maintenanceRunner: SupervisorMaintenanceRunner;
   readonly #failurePollMs: number;
   readonly #maintenanceIntervalMs: number;
@@ -104,6 +106,7 @@ export class SupervisorMaintenanceRuntime {
 
   constructor(options: SupervisorMaintenanceRuntimeOptions) {
     this.#maintenanceRunner = options.maintenanceRunner;
+    this.#independentSessionExpiry = options.independentSessionExpiry === true;
     this.#failurePollMs = positiveInteger(
       options.failurePollMs ?? DEFAULT_FAILURE_POLL_MS,
       "failurePollMs",
@@ -138,7 +141,9 @@ export class SupervisorMaintenanceRuntime {
     this.#state = "running";
     this.#controller = new AbortController();
     this.#runPromise = Promise.all([
-      this.#run(this.#controller.signal, "maintenance"),
+      ...(this.#independentSessionExpiry
+        ? []
+        : [this.#run(this.#controller.signal, "maintenance")]),
       this.#run(this.#controller.signal, "management"),
       this.#run(this.#controller.signal, "retirement"),
     ]).then(() => {

@@ -38,7 +38,7 @@ begin
     select c.id,c.flow_id from sessions c where c.tenant_id=t and
       ((dest is null and c.id=window_id) or
        (dest is not null and c.parent_session_id=window_id and not exists(
-         select from runs r join flow_segments g on g.tenant_id=r.tenant_id and g.source_flow=r.session_id
+         select from TURN_RELATION r join flow_segments g on g.tenant_id=r.tenant_id and g.source_flow=r.session_id
          where r.tenant_id=t and r.id=c.parent_turn_id and g.destination_flow=dest
            and r.mailbox_position<=g.through_position and
            (c.parent_call_entry is null or (c.parent_call_entry between g.first_entry and g.last_entry
@@ -47,10 +47,10 @@ begin
       where c.tenant_id=t and c.family_id=own.family_id)
     select coalesce(array_agg(id),'{}'),coalesce(array_agg(flow_id),'{}') into members,streams from tree;
   perform id from sessions where tenant_id=t and id=any(members) order by id for update;
-  update runs set state='cancelled',settled_at=now() where tenant_id=t and session_id=any(streams)
+  update TURN_RELATION set state='cancelled',settled_at=now() where tenant_id=t and session_id=any(streams)
     and state='queued' and started_at is null and lease_id is null;
   if dest is not null then streams:=array_append(streams,own.flow_id); end if;
-  if exists(select from runs r where r.tenant_id=t and r.session_id=any(streams) and
+  if exists(select from TURN_RELATION r where r.tenant_id=t and r.session_id=any(streams) and
     (r.state not in ('completed','failed','cancelled','timed_out') or (r.lease_id is not null and not exists(
        select from settled_history_turns settled where settled.tenant_id=t and settled.session_id=r.session_id and settled.id=r.id)) or (output_seal_id is not null and output_sealed_at is null))) then
     raise exception 'Source still running' using errcode='PZ004';
@@ -131,7 +131,7 @@ begin
   -- Boundary rows have Kafka positions and no native coordinate. Collect
   -- them after the native scan, retaining seals of Turns still shared by a Fork.
   delete from messages where ctid in (
-    select m.ctid from messages m join runs r on r.id=m.run_id and r.tenant_id=t
+    select m.ctid from messages m join TURN_RELATION r on r.id=m.run_id and r.tenant_id=t
     where m.tenant_id=t and m.pi_session_id=work.flow_id and m.role in ('pma.writer-seal','pma.late-seal','pma.interrupted-text','pma.model-retry','pma.compact-task','pma.compact-submission','pma.tool-catalog','pma.compact-request','pma.compact-range')
       and not exists(select from flow_segments g where g.tenant_id=t and g.source_flow=work.flow_id
         and g.through_position>=r.mailbox_position)
@@ -141,7 +141,7 @@ begin
   delete from flow_input_assets a where a.tenant_id=t and a.source_flow=work.flow_id and a.request_key<>a.run_id::text
     and not exists(select from messages m where m.tenant_id=t and m.pi_session_id=a.source_flow
       and m.run_id=a.run_id and m.source_input_id=a.request_key);
-  delete from runs where id in (select r.id from runs r where r.tenant_id=t and r.session_id=work.flow_id
+  delete from TURN_RELATION where id in (select r.id from TURN_RELATION r where r.tenant_id=t and r.session_id=work.flow_id
     and r.mailbox_position>coalesce((select max(g.through_position) from flow_segments g
       where g.tenant_id=t and g.source_flow=work.flow_id),0)
     and not exists(select from messages m where m.tenant_id=t and m.run_id=r.id)

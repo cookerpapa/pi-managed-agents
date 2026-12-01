@@ -115,7 +115,6 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       )
     ).rows;
     assert.deepEqual(Object.fromEntries(rels.map((row) => [row.relname, row.relkind])), {
-      runs: "v",
       turns: "r",
     });
     await api.updateSessionModel(s, pickA);

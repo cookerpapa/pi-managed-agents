@@ -300,7 +300,21 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 27 && process.argv.includes("--binding-upgrade")) {
+      if ([27, 28].includes(before) && process.argv.includes("--binding-upgrade")) {
+        // Keep a v28 allocation which never produced an entry. Verify only
+        // the known allocation floor crosses the upgrade on this old Flow.
+        await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+          identity.tenantId,
+          logical,
+        ]);
+        await c.query(
+          "insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model) values($1,$2,$2,$2,'root','{}')",
+          [identity.tenantId, logical],
+        );
+        await c.query(
+          "insert into turns(tenant_id,session_id,id,mailbox_position,idempotency_key,initial_input,state,history_head) values($1,$2,$3,1,$3,'legacy','completed',$4)",
+          [identity.tenantId, logical, first, { version: first, seq: 6, nextId: 91 }],
+        );
         await c.query(
           "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
           [owner],
@@ -309,7 +323,7 @@ try {
           docker(["wait", role("active-binding-guard", "migrate", {}, [])]).trim(),
           "0",
         );
-        assert.equal((await c.query("select version from installation")).rows[0].version, 27);
+        assert.equal((await c.query("select version from installation")).rows[0].version, before);
         await c.query(
           "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
           [owner],
@@ -323,10 +337,22 @@ try {
           ).rows,
           [{ version: installationVersion, topic, old_display: null }],
         );
+        assert.deepEqual(
+          (
+            await c.query(
+              `select segment_next_native_id($1,$2,6)::int as floor,
+          to_regclass('pma_segments.runs') is null as retired,
+          exists(select from pg_attribute where attrelid='turns'::regclass and attname='history_head' and not attisdropped) as header,
+          exists(select from messages where pi_session_id=$2 and role='pi.native') as invented`,
+              [identity.tenantId, logical],
+            )
+          ).rows,
+          [{ floor: 91, retired: true, header: false, invented: false }],
+        );
         console.log(
           JSON.stringify({
             event: "drained-turn-binding-upgrade",
-            from: 27,
+            from: before,
             to: installationVersion,
             sameTopic: true,
           }),
@@ -464,6 +490,19 @@ try {
       await c.query("reset search_path");
       c.release();
     }
+  }
+  if (process.argv.includes("--audit-turns")) {
+    const { rows } =
+      await pool.query(`select p.proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+      where n.nspname='pma_segments' and p.prosrc ~* '(^|[^a-z_])(from|join|into|update)[[:space:]]+runs([^a-z_]|$)'`);
+    assert.deepEqual(rows, [], "A serving SQL function still names the retired relation");
+    assert.equal(
+      (await pool.query("select to_regclass('pma_segments.runs') as relation")).rows[0].relation,
+      null,
+    );
+    // In this disposable installation make a missed search_path lookup fail
+    // immediately instead of reading an empty, retired public business table.
+    await pool.query("alter table public.runs rename to fixture_retired_runs");
   }
   const admin = new kafkaNative.KafkaJS.Kafka({
     kafkaJS: { brokers: kafka.brokers, logLevel: kafkaNative.KafkaJS.logLevel.NOTHING },
@@ -1644,7 +1683,7 @@ try {
       });
     }
     assert.equal(timing.completed, count);
-    let visible;
+    let visible, nativeRows;
     if (mixed) {
       const { rows } = await pool.query(
         `with outputs as (
@@ -1665,6 +1704,14 @@ try {
         assert.equal(r.finals, 1);
       }
       visible = { n: rows.reduce((n, r) => n + r.n, 0) };
+      [nativeRows] = (
+        await pool.query(
+          `select count(*)::int as batches,
+        coalesce(sum(octet_length(content)),0)::bigint::text as content_bytes
+        from pma_segments.messages where run_id=any($1::uuid[]) and role='pi.native'`,
+          [ids],
+        )
+      ).rows;
     } else {
       const {
         rows: [answer],
@@ -1803,6 +1850,7 @@ try {
         ...(mixed
           ? {
               tapeHash,
+              nativeRows,
               completeCalls: count * 20,
               completeResults: count * 20,
               completeAnswers: count,
@@ -2264,6 +2312,14 @@ try {
         partition: kafkaProducerLane(session, partitions),
         elapsedMs: Date.now() - started,
       }),
+    );
+  }
+  if (process.argv.includes("--audit-turns")) {
+    const missing = await pgFix.missingRelationErrors(["runs", "pma_segments.runs", "public.runs"]);
+    assert.equal(
+      missing,
+      0,
+      "A foreground or background role still queried a retired Run relation",
     );
   }
 } catch (error) {

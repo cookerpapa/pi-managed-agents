@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createExecutionReference } from "@pi-cloud/protocol";
 import { ExecutionTargetService } from "../../../packages/control-plane/src/execution-target-service.ts";
-import { SessionScheduleService } from "../../../packages/control-plane/src/session-schedule-service.ts";
+import { segmentSchedules } from "../../serving/independent-session/schedules.mjs";
+import { SegmentInputs } from "./segment-inputs.mjs";
 
 export async function readyTextUpload(pool, t, s) {
   const upload = randomUUID(),
@@ -47,9 +48,13 @@ export async function checkServingTurnReferences({
     "elastic",
   );
   const query = (sql, args) => pool.query(sql, args).then((r) => r.rows);
+  const retiredTable = process.argv.includes("--audit-turns")
+    ? "public.fixture_retired_runs"
+    : "public.runs";
   assert.deepEqual(
     await query(
-      "select conrelid::regclass from pg_constraint where contype='f' and confrelid='public.runs'::regclass",
+      "select conrelid::regclass from pg_constraint where contype='f' and confrelid=$1::regclass",
+      [retiredTable],
     ),
     [],
   );
@@ -155,7 +160,7 @@ export async function checkServingTurnReferences({
     "insert into public.skill_installations(tenant_id,package_id,version_id,scope_kind,scope_id,enabled) values($1,$2,$3,'project',$4,true)",
     [t, skill, version, project.projectId],
   );
-  const schedules = new SessionScheduleService({ database: db });
+  const schedules = segmentSchedules(db, new SegmentInputs(db));
   const id = randomUUID();
   await schedules.create({ tenantId: t, sessionId: s }, id, {
     name: "Check once",
@@ -291,7 +296,7 @@ export async function checkServingTurnReferences({
   await assert.rejects(targets.prepare(execution, selected.target));
   await targets.cleanup();
   assert.equal(await targets.read(binding), undefined);
-  assert.deepEqual(await query("select id from public.runs limit 1"), []);
+  assert.deepEqual(await query("select id from " + retiredTable + " limit 1"), []);
   console.log(
     "Scheduled Turn, scoped Skill selection, mailbox attachment adoption and legacy writer exclusion verified.",
   );
@@ -337,7 +342,7 @@ export async function checkScheduledSteer({
       ).rows[0]?.id,
   );
   if (initial.kind === "run") assert.equal(initial.turnId, turn);
-  const schedules = new SessionScheduleService({ database: db });
+  const schedules = segmentSchedules(db, new SegmentInputs(db));
   const schedule = randomUUID();
   await schedules.create({ tenantId: identity.tenantId, sessionId }, schedule, {
     name: "During active Turn",

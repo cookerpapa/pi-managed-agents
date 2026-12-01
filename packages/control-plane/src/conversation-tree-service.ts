@@ -1021,35 +1021,6 @@ export class ConversationTreeService {
             "Wait for the current conversation run to settle before deleting later messages",
           );
         }
-        const unsettled = await transaction
-          .selectFrom("runs")
-          .select("id")
-          .where("tenant_id", "=", tenantId)
-          .where("session_id", "=", sessionId)
-          .where("pruned_at", "is", null)
-          .where("state", "in", ["queued", "running", "settling", "cancel_requested"])
-          .limit(1)
-          .executeTakeFirst();
-        const pendingSeal = await transaction
-          .selectFrom("runs as run")
-          .select("run.id")
-          .where("run.session_id", "=", sessionId)
-          .where("run.output_seal_id", "is not", null)
-          .where("run.output_sealed_at", "is", null)
-          .limit(1)
-          .executeTakeFirst();
-        if (pendingSeal)
-          throw new ControlPlaneStoreError(
-            "conflict",
-            "Wait for conversation output to settle before deleting later messages",
-          );
-        if (unsettled !== undefined) {
-          throw new ControlPlaneStoreError(
-            "conflict",
-            "Wait for the current conversation run to settle before deleting later messages",
-          );
-        }
-
         if (this.#messageHistory) {
           await sql`set local synchronous_commit=on`.execute(transaction);
           const count = await this.#messageHistory.prune(
@@ -1095,6 +1066,35 @@ export class ConversationTreeService {
             createdAt: now.toISOString(),
           };
         }
+        const unsettled = await transaction
+          .selectFrom("runs")
+          .select("id")
+          .where("tenant_id", "=", tenantId)
+          .where("session_id", "=", sessionId)
+          .where("pruned_at", "is", null)
+          .where("state", "in", ["queued", "running", "settling", "cancel_requested"])
+          .limit(1)
+          .executeTakeFirst();
+        const pendingSeal = await transaction
+          .selectFrom("runs as run")
+          .select("run.id")
+          .where("run.session_id", "=", sessionId)
+          .where("run.output_seal_id", "is not", null)
+          .where("run.output_sealed_at", "is", null)
+          .limit(1)
+          .executeTakeFirst();
+        if (pendingSeal)
+          throw new ControlPlaneStoreError(
+            "conflict",
+            "Wait for conversation output to settle before deleting later messages",
+          );
+        if (unsettled !== undefined) {
+          throw new ControlPlaneStoreError(
+            "conflict",
+            "Wait for the current conversation run to settle before deleting later messages",
+          );
+        }
+
         const bindings = await sessionBindings(transaction, tenantId, [sessionId]);
         const pendingNative =
           await sql`select 1 from pi_durable_records where tenant_id=${tenantId}::uuid and session_id=${bindings[0]?.piSessionId ?? ""}

@@ -1,3 +1,4 @@
+import { installForkSql } from "./fork-sql.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -20,18 +21,18 @@ export async function installForkStudy(pool, token) {
   await installForkTables(pool);
 }
 
-export async function installForkMaintenance(db) {
-  await db.query(await readFile(new URL("fork-maintenance.sql", import.meta.url), "utf8"));
-}
+export const installForkMaintenance = (db, independent = false) =>
+  installForkSql(db, "fork-maintenance.sql", independent);
 
 export async function installForkTables(pool, { turnPaging = true } = {}) {
   for (const file of [
     "flow-segments.sql",
     "fork-layout.sql",
+    "fork-ranges.sql",
     "fork-pin.sql",
     "flow-transcript-points.sql",
   ])
-    await pool.query(await readFile(new URL(file, import.meta.url), "utf8"));
+    await installForkSql(pool, file, false);
   await installForkMaintenance(pool);
   if (!turnPaging) return;
   const paging = await readFile(new URL("flow-page-turns.sql", import.meta.url), "utf8");
@@ -264,7 +265,7 @@ export class ForkStorage extends SegmentHistoryReader {
         const {
           rows: [receipt],
         } =
-          await sql`select id from runs where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and session_id=(select flow_id from sessions where tenant_id=${t}::uuid and id=${source}::uuid)
+          await sql`select id from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and session_id=(select flow_id from sessions where tenant_id=${t}::uuid and id=${source}::uuid)
           and lease_id=${child.caller.writer}::uuid and state='running' and output_seal_id is null for share`.execute(
             tx,
           );
