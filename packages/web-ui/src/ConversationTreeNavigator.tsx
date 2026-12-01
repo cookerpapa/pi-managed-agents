@@ -388,7 +388,7 @@ export function ConversationTreeNavigator(props: NavigatorProps) {
         return (
           <div
             className="message-nav-stop"
-            key={branch.sessionId + "/" + entry.entryId}
+            key={(branch.flowId ?? branch.sessionId) + "/" + entry.entryId}
             onMouseEnter={() => setDismissed(false)}
             onFocus={() => setDismissed(false)}
           >
@@ -407,6 +407,11 @@ export function ConversationTreeNavigator(props: NavigatorProps) {
               {index === 0 && branchActions}
               {entry.children && loadChildren && (
                 <ChildLinks
+                  key={
+                    entry.children.items.map((child) => child.sessionId).join("/") +
+                    "/" +
+                    (entry.children.next ?? "")
+                  }
                   group={entry.children}
                   session={branch.sessionId}
                   entry={entry.entryId}

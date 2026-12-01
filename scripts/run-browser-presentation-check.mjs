@@ -702,10 +702,17 @@ try {
       "document.querySelector('.message-nav-mark[data-entry-id=\"25\"]') && navigationPages.length>0",
     );
     assert.equal(await page.evaluate("document.querySelectorAll('.message-nav-mark').length"), 20);
+    await page.waitFor(
+      "Number(document.querySelector('.message-nav-mark[aria-current]')?.dataset.entryId) >= 25 && Number(document.querySelector('.message-nav-mark[aria-current]')?.dataset.entryId) <= 27",
+    );
     await page.evaluate(
-      "document.querySelector('.message-nav-mark[data-entry-id=\"25\"]').click()",
+      "document.querySelector('.message-nav-mark[data-entry-id=\"30\"]').click()",
     );
     assert.equal(await page.evaluate("jumpCount"), 1);
+    await page.waitFor(
+      "Math.abs(document.getElementById('fixture-scroller').scrollTop - 29 * 44) < 2",
+    );
+
     await page.evaluate("document.getElementById('fixture-scroller').remove()");
     console.log(JSON.stringify({ messageRail: true, visibleMarks: 20, conversationInputs: 60 }));
   });

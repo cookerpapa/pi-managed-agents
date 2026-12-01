@@ -12,6 +12,7 @@ import { installation, installationVersion, schema, readSchema } from "./config.
 import { installSessionTables } from "../../experiments/minimal-session-storage/segment-schema.mjs";
 import {
   activePartitionIndex,
+  installPhysicalTurnProjection,
   installSourceMessageAppend,
   installPrefixSql,
 } from "../../experiments/minimal-session-storage/ready-projection-sql.mjs";
@@ -87,6 +88,8 @@ export async function migrate(config) {
       // The advisory lock serializes installers. Both Worker revisions can use
       // the same data while PG builds this additive index outside a transaction.
       await c.query("set search_path=pma_segments,public");
+      if (row.version < 21)
+        await c.query("alter table messages add column if not exists context_head bigint");
       if (row.version < 18) {
         if (row.topic === config.topic)
           throw Error(
@@ -406,6 +409,18 @@ export async function migrate(config) {
         await c.query(`alter table session_history_edits drop column if exists removed_topic,
           drop column if exists removed_partition, drop column if exists removed_through`);
         await c.query("update installation set version=20");
+        await c.query("commit");
+      }
+      if (row.version < 21) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await c.query(`update messages set context_head=(content::jsonb->>'head')::bigint
+          where entry_id is not null and context_head is null and content::jsonb->>'head' is not null`);
+        await c.query(`create index if not exists visible_context_markers
+          on messages(tenant_id,pi_session_id,conversation_id,entry_id desc) include(context_head,commit_seq)
+          where context_head is not null`);
+        await installPhysicalTurnProjection(c);
+        await c.query("update installation set version=21");
         await c.query("commit");
       }
       const {

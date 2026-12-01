@@ -306,8 +306,8 @@ async function seed(n, anchor) {
     [f, tenant, n],
   );
   await query(
-    `insert into messages(tenant_id,pi_session_id,entry_id,conversation_id,run_id,role,content,commit_seq,ordinal)
- select $1::uuid,$2::uuid,g,1,md5($2::text||g)::uuid,'user',jsonb_strip_nulls(jsonb_build_object('id',g,'conversationId',1,'kind',case when g>1 and g%128=1 then 'pi.compaction' else 'pi.user' end,
+    `insert into messages(tenant_id,pi_session_id,entry_id,conversation_id,run_id,role,context_head,content,commit_seq,ordinal)
+ select $1::uuid,$2::uuid,g,1,md5($2::text||g)::uuid,'user',case when g>1 and g%128=1 then greatest(1,g-16) end,jsonb_strip_nulls(jsonb_build_object('id',g,'conversationId',1,'kind',case when g>1 and g%128=1 then 'pi.compaction' else 'pi.user' end,
  'head',case when g>1 and g%128=1 then greatest(1,g-16) end,'model',jsonb_build_array(jsonb_build_object('role','user','content',repeat('abcd',256),'timestamp',g))))::text,g,0 from generate_series(1,$3::int)g`,
     [tenant, f, n],
   );

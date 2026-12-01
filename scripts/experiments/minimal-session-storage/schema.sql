@@ -12,7 +12,7 @@ create table messages (
   tenant_id uuid not null, pi_session_id uuid not null, entry_id bigint, document_id bigint,
   conversation_id bigint not null, run_id uuid not null references runs(id),
   navigation_caption text, assistant_entry_id bigint, tool_task_id bigint, role text not null, content text not null, source_input_id text, commit_seq bigint not null,
-  attachment_refs jsonb,
+  attachment_refs jsonb, context_head bigint,
   ordinal integer not null, created_at timestamptz not null default clock_timestamp(),
   primary key (tenant_id,pi_session_id,commit_seq,ordinal),
   constraint message_record_shape check ((entry_id is not null and document_id is null) or
@@ -20,6 +20,8 @@ create table messages (
 );
 create unique index messages_entry on messages(tenant_id,pi_session_id,entry_id) where entry_id is not null;
 create index messages_conversation_entry on messages(tenant_id,pi_session_id,conversation_id,entry_id) where entry_id is not null;
+create index visible_context_markers on messages(tenant_id,pi_session_id,conversation_id,entry_id desc)
+  include(context_head,commit_seq) where context_head is not null;
 create index messages_agent_at on messages(tenant_id,pi_session_id,conversation_id,commit_seq desc,ordinal desc) where document_id is not null;
 create view message_entries as select * from messages where entry_id is not null;
 create function agent_config_at(t uuid,s uuid,lane bigint,through_seq bigint) returns setof messages language sql stable as $$

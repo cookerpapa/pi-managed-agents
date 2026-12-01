@@ -266,6 +266,7 @@ export async function projectRecord(
             : [];
         messages.push({
           id: w.value.id,
+          ...(w.value.head === undefined ? {} : { context_head: w.value.head }),
           ...(attachments.length
             ? { refs: Object.fromEntries(attachments.map((ref) => [ref.id, ref])) }
             : {}),

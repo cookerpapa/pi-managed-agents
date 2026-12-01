@@ -481,6 +481,15 @@ it.skipIf(!endpoint).each(["memory", "ssd"])(
         assert.equal(afterRestart.path, "disk");
         assert.equal(afterRestart.bytes, 0);
         assert.equal(afterRestart.digest, beforeCompact.digest);
+        let coldBodyBytes = 0;
+        const coldAfterCompact = await rt.store.contextPrefix(tenant, root, false, (bytes) => {
+          coldBodyBytes = bytes;
+        });
+        assert(coldAfterCompact.some((r) => r.entry.head !== undefined));
+        assert(
+          coldBodyBytes < 65536,
+          "Indexed cold lookup must not fetch images before the retained floor",
+        );
         five.gate.resolve();
         await until(() => scheduler.snapshot().waiting === 2);
         // This next prefix is under 1 KiB; ordinary FIFO can legitimately

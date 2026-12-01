@@ -106,6 +106,28 @@ it.skipIf(!endpoint)(
         [11, "original", 17, 3],
         [12, "another", 17, 4],
       ]);
+      // A v20 installation retains the marker in the native body. Backfill it
+      // before any Worker consults the sparse index on the matched schema.
+      await pool.query(
+        `update messages set content=jsonb_build_object('id',entry_id,'conversationId',1,
+        'kind',case when entry_id=12 then 'pi.compaction' else 'pi.user' end)::text where run_id=$1`,
+        [turn],
+      );
+      await pool.query(
+        "update messages set content=jsonb_set(content::jsonb,'{head}','11')::text where entry_id=12 and run_id=$1",
+        [turn],
+      );
+      await pool.query("update turns set state='completed',settled_at=now() where id=$1", [turn]);
+      await pool.query("update installation set version=20");
+      await migrate(config);
+      expect(
+        (
+          await pool.query(
+            "select entry_id::int id,context_head::int head from messages where context_head is not null and run_id=$1",
+            [turn],
+          )
+        ).rows,
+      ).toEqual([{ id: 12, head: 11 }]);
     } finally {
       await db.destroy();
       await store.db.destroy();

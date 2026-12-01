@@ -2,7 +2,8 @@
 
 ## Minimal Session storage feasibility
 
-- [ ] Finish the matched retirement of GitLab credential and issue paths, Web SSH and workspace terminals. Exercise bounded navigation pages against the visible branch after the history reader changes. [ADR-0389](adr/0389-retire-gitlab-and-interactive-workspace-access.md).
+- [x] Remove built-in GitLab credentials and issue intake, Web SSH and workspace terminals in the v20 candidate. Verify retired routes and bounded viewport navigation, including its 20 marks, child links and Flow changes. [v20 checks](reports/independent-session-cutover-plan-20261128.zh.md#v20-候选进展).
+- [ ] Repeat these acceptance checks on the final matched release with the revised transcript paging, Worker recovery and compaction readers. [ADR-0389](adr/0389-retire-gitlab-and-interactive-workspace-access.md).
 
 - [ ] Switch transcript paging, indexed model-context reads, Fork bounds, cache locality and Stop cache eligibility together. Retire the terminal history head after verifying Pi numbering, cached versus cold context equivalence and branch visibility. [History reader contract](adr/0388-reading-visible-session-history.md).
 

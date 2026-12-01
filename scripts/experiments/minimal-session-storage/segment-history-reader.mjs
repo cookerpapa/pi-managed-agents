@@ -13,7 +13,15 @@ export class SegmentHistoryReader {
       )
     ).rows[0];
   }
-  async readPage(tx, t, s, limit, cursor, floor = 1, coordinatesOnly = false) {
+  async readPage(
+    tx,
+    t,
+    s,
+    limit,
+    cursor,
+    floor = 1,
+    { coordinatesOnly = false, marker = false } = {},
+  ) {
     assert(Number.isSafeInteger(limit) && limit > 0, "Invalid page size");
     if (cursor) assert(cursor.flow === s.flow_id, "History cursor is obsolete");
     const local = 2147483647;
@@ -37,8 +45,9 @@ export class SegmentHistoryReader {
       if (!range) break;
       const before = cursor?.segment === range.segment_no ? cursor.entry : null;
       const page =
-        await sql`select entry_id,commit_seq,ordinal,run_id${coordinatesOnly ? sql`` : sql`,content`} from message_entries
+        await sql`select entry_id,commit_seq,ordinal,run_id${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from messages
         where tenant_id=${t}::uuid and pi_session_id=${range.source_flow}::uuid and conversation_id=${range.conversation_id}
+        and entry_id is not null ${marker ? sql`and context_head is not null` : sql``}
         and entry_id between ${Math.max(floor, Number(range.first_entry))} and ${range.last_entry}
         and commit_seq<=${range.through_seq} ${before == null ? sql`` : sql`and entry_id<${before}`}
         order by entry_id desc limit ${limit - rows.length}`.execute(tx);
@@ -54,12 +63,15 @@ export class SegmentHistoryReader {
     }
     return rows;
   }
+  async contextFloor(tx, t, s, cursor) {
+    const [head] = await this.readPage(tx, t, s, 1, cursor, 1, { marker: true });
+    return Number(head?.context_head ?? 1);
+  }
   async coldRecords(tx, t, s, inheritedOnly = false, onReadBytes, minimum = 1) {
     let receivedBytes = 0;
     const records = [];
-    let cursor = inheritedOnly ? { flow: s.flow_id, segment: 2147483646 } : null,
-      floor = minimum,
-      head = minimum > 1;
+    let cursor = inheritedOnly ? { flow: s.flow_id, segment: 2147483646 } : null;
+    const floor = minimum > 1 ? minimum : await this.contextFloor(tx, t, s, cursor);
     for (;;) {
       const rows = await this.readPage(tx, t, s, 64, cursor, floor);
       for (const row of rows) {
@@ -67,10 +79,6 @@ export class SegmentHistoryReader {
         receivedBytes += bytes;
         const entry = JSON.parse(row.content);
         if (entry.id < floor) continue;
-        if (!head && entry.head !== undefined) {
-          floor = entry.head;
-          head = true;
-        }
         const { byTaskId, ...value } = entry;
         records.push({
           entry: { ...value, conversationId: 1 },
@@ -151,20 +159,15 @@ export class SegmentHistoryReader {
     // PG selects exactly the authorized immutable coordinates, including the
     // commit ceiling. A partial snapshot never supplies a partial Pi context.
     const records = [];
-    let cursor,
-      floor = 1,
-      headSeen = false;
+    let cursor;
+    const floor = await this.contextFloor(tx, t, s, cursor);
     for (;;) {
-      const rows = await this.readPage(tx, t, s, 64, cursor, floor, true);
+      const rows = await this.readPage(tx, t, s, 64, cursor, floor, { coordinatesOnly: true });
       for (const row of rows) {
         const id = Number(row.entry_id);
         if (id < floor) continue;
         const r = sources.get(row.sourceFlow)?.get(id);
         if (!r || r.seq !== Number(row.commit_seq) || r.entry.conversationId !== row.lane) return;
-        if (!headSeen && r.entry.head !== undefined) {
-          floor = r.entry.head;
-          headSeen = true;
-        }
         const { byTaskId, ...entry } = r.entry;
         records.push({ entry: { ...entry, conversationId: 1 }, seq: r.seq, bytes: r.bytes });
       }
