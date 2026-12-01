@@ -655,11 +655,17 @@ export async function saveSealedFamily(
     where id=${scope.runId}::uuid and tenant_id=${scope.tenantId}::uuid and session_id=${scope.sessionId}::uuid
       and turn_id=${scope.turnId}::uuid and lease_id=${scope.writerId}::uuid and fencing_token=${scope.fencingToken}
       and output_seal_id=${sealId}::uuid and recovery_requested_at is not null
-      and (target.mailbox_position=1 or exists (
-        select 1 from runs prior where prior.tenant_id=target.tenant_id and prior.session_id=target.session_id
-          and prior.mailbox_position=target.mailbox_position-1 and prior.state in ('completed','cancelled','failed')
-          and (prior.history_head->>'seq')::bigint between 1 and ${state.seq - 1}
-          and (prior.history_head->>'nextId')::bigint between 2 and ${state.nextId}))
+      and (target.mailbox_position=1 or exists (${
+        scope.leaseSessionId
+          ? sql`select from segment_previous_cut(target.tenant_id,target.session_id,target.mailbox_position)
+              where native_seq between 0 and ${state.seq - 1}
+              and not exists(select from messages m where m.tenant_id=target.tenant_id and m.pi_session_id=target.session_id
+                and m.conversation_id=1 and m.entry_id>=${state.nextId} and m.commit_seq<=${state.seq})`
+          : sql`select from runs prior where prior.tenant_id=target.tenant_id and prior.session_id=target.session_id
+              and prior.mailbox_position=target.mailbox_position-1 and prior.state in ('completed','cancelled','failed')
+              and (prior.history_head->>'seq')::bigint between 1 and ${state.seq - 1}
+              and (prior.history_head->>'nextId')::bigint between 2 and ${state.nextId}`
+      }))
       and (${
         scope.leaseSessionId
           ? sql`${firstSourceOffset === undefined ? null : String(firstSourceOffset)}::bigint between 0 and ${String(position.offset)}::bigint-1`
@@ -845,10 +851,16 @@ export async function readSealedFamily(
         handoff: StoredHandoff;
         refs: Record<string, PendingNativeTool>;
         slot: string;
+        cut: { seq: number; floor: number } | null;
         prior: { seq: number; nextId: number; floor: number; count: number; bytes: number } | null;
       }>`select r.native_work_handoff as handoff,r.projection_tools as refs,r.mailbox_position as slot,
-       (select p.history_head from runs p where p.tenant_id=r.tenant_id and p.session_id=r.session_id and
-        r.mailbox_position>1 and p.mailbox_position=r.mailbox_position-1 and p.state in ('completed','cancelled','failed')) as prior
+       ${
+         scope.leaseSessionId
+           ? sql`(select jsonb_build_object('seq',native_seq,'floor',entry_floor)
+             from segment_previous_cut(r.tenant_id,r.session_id,r.mailbox_position)) as cut,null as prior`
+           : sql`null as cut,(select p.history_head from runs p where p.tenant_id=r.tenant_id and p.session_id=r.session_id and
+             r.mailbox_position>1 and p.mailbox_position=r.mailbox_position-1 and p.state in ('completed','cancelled','failed')) as prior`
+       }
       ${predecessor(scope)} and r.state in ('running','cancel_requested') and active.released_at is null
         and active.writer_failed_at is null and active.writer_sealed_at is null`.execute(tx);
       if (!row) throw Error("No matching sealed native handoff for the claimed Run");
@@ -869,22 +881,30 @@ export async function readSealedFamily(
         delegatedRuns,
         row.prior?.nextId,
       );
-      const prior = row.prior;
+      const prior = scope.leaseSessionId ? row.cut : row.prior;
       if (
         Number(row.slot) > 1 &&
         (!prior ||
           !Number.isSafeInteger(prior.seq) ||
-          prior.seq < 1 ||
+          prior.seq < 0 ||
           prior.seq >= h.state.seq ||
           !Number.isSafeInteger(prior.floor) ||
-          !Number.isSafeInteger(prior.nextId) ||
           prior.floor < 1 ||
-          prior.nextId <= prior.floor ||
-          prior.nextId > h.state.nextId ||
-          !Number.isSafeInteger(prior.count) ||
-          prior.count < 1 ||
-          !Number.isSafeInteger(prior.bytes) ||
-          prior.bytes < 0)
+          prior.floor >= h.state.nextId)
+      )
+        throw Error("Missing matched settled root before family handoff");
+      const legacy = row.prior;
+      if (
+        legacy &&
+        (legacy.seq < 1 ||
+          !Number.isSafeInteger(legacy.nextId) ||
+          legacy.nextId <= legacy.floor ||
+          legacy.nextId > h.state.nextId ||
+          !Number.isSafeInteger(legacy.count) ||
+          legacy.count < 0 ||
+          (legacy.count === 0 && legacy.bytes !== 0) ||
+          !Number.isSafeInteger(legacy.bytes) ||
+          legacy.bytes < 0)
       )
         throw Error("Missing matched settled root before family handoff");
       const selected = sql`(entry_id=any(${pinned}::bigint[]) or exists(select 1 from
@@ -899,7 +919,7 @@ export async function readSealedFamily(
         : sql`conversation_id=1 and entry_id>=${prior?.floor ?? 1}`;
       const inherited = prior
         ? sql`union all ${bodies} and ${inheritedRoot}
-        and entry_id<${prior.nextId} and commit_seq<=${prior.seq} and ${selected}`
+        and ${legacy ? sql`entry_id<${legacy.nextId} and` : sql``} commit_seq<=${prior.seq} and ${selected}`
         : sql``;
       const { rows: entries } = await sql<{
         entry_id: string;
@@ -911,18 +931,18 @@ export async function readSealedFamily(
         and commit_seq<=${h.state.seq} and ${selected}
         ${inherited} order by commit_seq,ordinal`.execute(tx);
       if (
-        prior &&
-        ranges.some((r) => r.lane === 1 && r.lo <= prior.floor && r.hi >= prior.nextId - 1)
+        legacy &&
+        ranges.some((r) => r.lane === 1 && r.lo <= legacy.floor && r.hi >= legacy.nextId - 1)
       ) {
         const prefix = entries.filter(
           (e) =>
-            Number(e.commit_seq) <= prior.seq &&
+            Number(e.commit_seq) <= legacy.seq &&
             Number(e.conversation_id) === 1 &&
-            Number(e.entry_id) >= prior.floor,
+            Number(e.entry_id) >= legacy.floor,
         );
         if (
-          prefix.length !== prior.count ||
-          prefix.reduce((n, e) => n + Buffer.byteLength(e.content), 0) !== prior.bytes
+          prefix.length !== legacy.count ||
+          prefix.reduce((n, e) => n + Buffer.byteLength(e.content), 0) !== legacy.bytes
         )
           throw Error("Incomplete inherited root at the sealed boundary");
       }

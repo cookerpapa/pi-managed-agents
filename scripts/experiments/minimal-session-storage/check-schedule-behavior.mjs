@@ -441,6 +441,19 @@ async function checkScheduledForkHistory({
         (i) => i.kind === "tool" && i.toolCallId === pending.toolCallId && i.status === "completed",
       ),
   );
+  if (process.argv.includes("--without-prior-head")) {
+    // Verify both public Fork and the subsequent prune from the accepted
+    // history, while the control Turns and all actual messages remain intact.
+    assert.equal(
+      (
+        await pool.query(
+          "update pma_segments.turns set history_head=null where id=any($1::uuid[])",
+          [[row.id, prior.id]],
+        )
+      ).rowCount,
+      2,
+    );
+  }
   const fork = (
     await api.forkConversation(
       sessionId,

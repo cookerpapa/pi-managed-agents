@@ -39,6 +39,7 @@ import {
   installTurnQueue,
   installCacheLocality,
   installWebHistory,
+  installSettledHistoryBoundary,
   createFrozenTextIndex,
   installLocalityWakes,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
@@ -496,6 +497,12 @@ export async function migrate(config) {
           ),
         );
         await c.query("update installation set version=26");
+        await c.query("commit");
+      }
+      if (row.version < 27) {
+        await c.query("begin");
+        await installSettledHistoryBoundary(c);
+        await c.query("update installation set version=27");
         await c.query("commit");
       }
       const {

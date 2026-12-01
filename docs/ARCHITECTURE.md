@@ -1,5 +1,7 @@
 # Architecture
 
+The #52 candidate resolves the preceding Turn on fault takeover from its settled control row, matching effective seal and visible compaction marker. Fork and prune use the frozen publication ceiling and retained Entry range. Ordinary continuation and the active native task image still have separate storage dependencies. [Recovery and allocation checks](reports/independent-session-cutover-plan-20261128.zh.md#v27-故障接手和分叉的历史边界).
+
 The #52 v25 Session API pages visible messages across frozen and writable Flow ranges, with native coordinates and byte limits. The API obtains adopted input and schedule provenance from the shared entry, and closure from effective history. Queue and execution controls retain their separate authority. [Web history](adr/0388-reading-visible-session-history.md).
 
 The #52 candidate reuses Worker memory and SSD history after an accepted user Stop. The claim returns the preceding effective seal ID together with the previous Workspace. A forced closure, a different winning seal, or interrupted text saved only by the Projector selects a cold read. [History reader and cache contract](adr/0388-reading-visible-session-history.md).

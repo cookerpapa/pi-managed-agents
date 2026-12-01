@@ -8,7 +8,7 @@ import { paths } from "../../serving/independent-session/config.mjs";
 import pg from "pg";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 
-async function readRetained(brokers, topic, partition, from, to) {
+export async function readRetained(brokers, topic, partition, from, to) {
   if (from === to) return [];
   const tap = new kafkaNative.KafkaConsumer(
     {

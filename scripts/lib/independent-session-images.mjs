@@ -23,6 +23,7 @@ const sqlAssets = [
   "serial-compact-inbox",
   "cache-seal",
   "web-history",
+  "settled-history-boundary",
   "history-input-display",
   "locality-wakes",
   "turn-ready",

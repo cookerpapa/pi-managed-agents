@@ -41,6 +41,14 @@ create table flow_input_assets (
 create index flow_input_asset_object on flow_input_assets(tenant_id,attachment_id);
 
 
+-- In the isolated message-layout study, committed entries bound a completed
+-- Turn. The serving schema replaces this authority with the effective seal.
+create view settled_history_turns as
+ select r.tenant_id,r.session_id,r.id,(select max(m.commit_seq) from messages m
+  where m.tenant_id=r.tenant_id and m.pi_session_id=r.session_id and m.run_id=r.id) as native_seq,null::bigint as next_open_id,r.mailbox_position,r.state
+ from runs r where r.state in ('completed','cancelled','failed','timed_out')
+   and r.history_head is not null;
+
 create function fork_agent_at(t uuid,s uuid,lane bigint,through_seq bigint) returns setof messages language sql stable as $$
   with local as materialized (select * from agent_config_at(t,s,lane,through_seq))
   select * from local union all

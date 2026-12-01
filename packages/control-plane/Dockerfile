@@ -123,6 +123,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/segment-warm-history.mjs \
   scripts/experiments/minimal-session-storage/session-defaults.mjs \
   scripts/experiments/minimal-session-storage/history-input-display.sql \
+  scripts/experiments/minimal-session-storage/settled-history-boundary.sql \
   scripts/experiments/minimal-session-storage/web-history.sql \
   scripts/experiments/minimal-session-storage/cache-seal.sql \
   scripts/experiments/minimal-session-storage/locality-wakes.sql \

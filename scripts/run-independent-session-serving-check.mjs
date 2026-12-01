@@ -752,7 +752,10 @@ try {
   const startWorker = async (i) => {
     const finishProbe = "scripts/experiments/minimal-session-storage/hold-finished-worker.mjs";
     const holdFinish =
-      (finishTakeover || process.argv.includes("--compact-mail-handoff")) && i === 0;
+      (finishTakeover ||
+        process.argv.includes("--compact-mail-handoff") ||
+        process.argv.includes("--stop-before-adoption")) &&
+      i === 0;
     const label = role(
       "worker-" + i,
       "worker",
@@ -769,6 +772,12 @@ try {
         ...(process.argv.includes("--terminal-order") ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" } : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
+        ...(process.argv.includes("--stop-before-adoption")
+          ? { PMA_FIXTURE_STOP_BEFORE_INPUT: "1" }
+          : {}),
+        ...(process.argv.includes("--after-empty-compact")
+          ? { PMA_FIXTURE_HOLD_CHAT_FINISH: "1" }
+          : {}),
         ...(profileMessages ? { PMA_FIXTURE_MESSAGE_TIMING: "1" } : {}),
         ...(profileQueue ? { PMA_FIXTURE_TERMINAL_TIMING: "1" } : {}),
         ...(mixed ? { PMA_FIXTURE_TERMINALS: process.env.PI_CLOUD_CHECK_TURNS ?? "192" } : {}),
@@ -863,6 +872,20 @@ try {
     const { checkCompactMail } =
       await import("./experiments/minimal-session-storage/check-compact-mail.mjs");
     await checkCompactMail({ api, pool, session, fake, startWorker, until, docker });
+  } else if (load && process.argv.includes("--settled-allocations")) {
+    const { checkSettledAllocations } =
+      await import("./experiments/minimal-session-storage/check-settled-allocations.mjs");
+    await checkSettledAllocations({
+      api,
+      pool,
+      session,
+      fake,
+      until,
+      startWorker,
+      topic,
+      brokers: kafka.brokers,
+      docker,
+    });
   } else if (finishTakeover) {
     const { checkFinishedTakeover } =
       await import("./experiments/minimal-session-storage/check-finished-takeover.mjs");
@@ -876,6 +899,7 @@ try {
       until,
       docker,
       afterFailure: process.argv.includes("--after-failed-turn"),
+      afterEmptyCompact: process.argv.includes("--after-empty-compact"),
       action: process.argv.includes("--stop-after-loss")
         ? "stop"
         : process.argv.includes("--follow-up-after-loss")

@@ -12,14 +12,41 @@ export async function checkFinishedTakeover({
   docker,
   action,
   afterFailure,
+  afterEmptyCompact,
 }) {
   const first = await startWorker(0);
+  let previous;
+  if (afterEmptyCompact) {
+    const command = await api.compactConversation(
+      session,
+      "Keep the acceptance criteria",
+      "empty:" + randomUUID(),
+    );
+    const prior = await until(
+      "empty native maintenance Turn settled",
+      async () =>
+        (
+          await pool.query(
+            `select t.id,(select count(*)::int from pma_segments.messages m where m.run_id=t.id and m.entry_id is not null) entries,
+        (select (b.content::jsonb->>'nativeSequence')::int from pma_segments.messages b where b.run_id=t.id and b.sealed_writer_id is not null) cutoff
+       from pma_segments.turns t where t.idempotency_key=$1 and t.state='completed'`,
+            [command.commandId],
+          )
+        ).rows[0],
+      30000,
+    );
+    previous = prior.id;
+    assert.equal(prior.entries, 0);
+    assert(prior.cutoff > 0);
+    assert.equal(fake.metrics().completed, 0);
+  }
   if (afterFailure) {
     const rejected = await claimedInput(
       session,
       fake.prompt("prior_rejection"),
       "turn:" + randomUUID(),
     );
+    previous = rejected.turnId;
     await until(
       "prior failed Turn settled",
       async () =>
@@ -50,6 +77,20 @@ export async function checkFinishedTakeover({
   assert.equal(terminal.turn, turnId);
   assert.equal(terminal.terminal, "turn.completed");
   assert.equal(fake.metrics().completed, 1);
+  if (previous && process.argv.includes("--without-prior-head")) {
+    // Isolated dependency check after O(1) normal claim/open, before either
+    // side performs a fault handoff. The accepted seal and history stay intact.
+    assert.equal(
+      (
+        await pool.query(
+          "update pma_segments.turns set history_head=null where id=$1 returning id",
+          [previous],
+        )
+      ).rowCount,
+      1,
+    );
+  }
+
   docker(["kill", first]);
   await pool.query(
     "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
@@ -135,6 +176,12 @@ export async function checkFinishedTakeover({
       event: "finished_turn_takeover",
       action,
       afterFailure,
+      ...(previous
+        ? {
+            emptyPredecessor: !!afterEmptyCompact,
+            withoutPriorHead: process.argv.includes("--without-prior-head"),
+          }
+        : {}),
       modelRequests: fake.metrics().completed,
       previousNativeSequence: terminal.sequence,
       finalNativeSequence: both[1].seal.nativeSequence,

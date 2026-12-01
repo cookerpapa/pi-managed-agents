@@ -44,6 +44,7 @@ export async function installIndependentSessionLeases(db) {
   await installRetainedProjection(db);
   await retireCompactAggregate(db);
   await installWebHistory(db);
+  await installSettledHistoryBoundary(db);
 }
 
 /** A drained predecessor only exposes the last observed status of old commands.
@@ -76,6 +77,11 @@ export function createFrozenTextIndex(db, concurrently = false) {
   return db.query(
     `create index ${concurrently ? "concurrently " : ""}if not exists frozen_text_by_flow on messages(tenant_id,pi_session_id,source_offset) where role='pma.interrupted-text'`,
   );
+}
+export async function installSettledHistoryBoundary(db) {
+  await db.query(await readFile(new URL("settled-history-boundary.sql", import.meta.url), "utf8"));
+  await db.query(await readFile(new URL("fork-pin.sql", import.meta.url), "utf8"));
+  await db.query(await readFile(new URL("fork-maintenance.sql", import.meta.url), "utf8"));
 }
 export async function installWebHistory(db) {
   await createFrozenTextIndex(db);

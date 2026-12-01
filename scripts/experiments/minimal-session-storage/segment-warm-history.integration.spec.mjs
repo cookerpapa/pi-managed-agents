@@ -422,17 +422,41 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       await add("pi.assistant", fauxAssistantMessage("2"));
       await add("pi.assistant", fauxAssistantMessage("3"));
       const cutThree = id - 1;
-      await pool.query("update turns set history_head=$2 where id=$1", [
-        first,
-        JSON.stringify({
+      const seedOffset = String(offset++);
+      await pool.query(
+        `insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,source_topic,source_partition,source_offset)
+        values($1,$2,$3,'pma.writer-seal',$4,$5,$6,0,$7)`,
+        [
+          tenant,
+          root,
+          first,
+          JSON.stringify({
+            sealId: version,
+            outcome: "completed",
+            nativeTerminal: "turn.completed",
+            nativeSequence: id - 1,
+          }),
+          randomUUID(),
+          topic,
+          seedOffset,
+        ],
+      );
+      await pool.query(
+        "update turns set history_head=$2,output_seal_id=$3,output_seal_offset=$4,output_sealed_at=clock_timestamp() where id=$1",
+        [
+          first,
+          JSON.stringify({
+            version,
+            seq: id - 1,
+            nextId: id,
+            floor: 1,
+            count: entries,
+            bytes: totalBytes,
+          }),
           version,
-          seq: id - 1,
-          nextId: id,
-          floor: 1,
-          count: entries,
-          bytes: totalBytes,
-        }),
-      ]);
+          seedOffset,
+        ],
+      );
       await pool.query(
         "update flows set native_inbox_id=2,native_inbox_created=1,native_inbox_seq=1,native_inbox_ordinal=0 where tenant_id=$1 and flow_id=$2",
         [tenant, root],

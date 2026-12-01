@@ -50,8 +50,9 @@ begin
   update runs set state='cancelled',settled_at=now() where tenant_id=t and session_id=any(streams)
     and state='queued' and started_at is null and lease_id is null;
   if dest is not null then streams:=array_append(streams,own.flow_id); end if;
-  if exists(select from runs where tenant_id=t and session_id=any(streams) and
-    (state not in ('completed','failed','cancelled','timed_out') or (lease_id is not null and history_head is null) or (output_seal_id is not null and output_sealed_at is null))) then
+  if exists(select from runs r where r.tenant_id=t and r.session_id=any(streams) and
+    (r.state not in ('completed','failed','cancelled','timed_out') or (r.lease_id is not null and not exists(
+       select from settled_history_turns settled where settled.tenant_id=t and settled.session_id=r.session_id and settled.id=r.id)) or (output_seal_id is not null and output_sealed_at is null))) then
     raise exception 'Source still running' using errcode='PZ004';
   end if;
   -- Keep one small fact per affected window. Neither the old Flow nor the
