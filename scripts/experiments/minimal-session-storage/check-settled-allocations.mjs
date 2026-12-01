@@ -79,6 +79,12 @@ export async function checkSettledAllocations({
     const last = commits.at(-1);
     assert.equal(last.seq, result.seq);
     assert.equal(last.nextId, result.history_head.nextId);
+    assert.equal(
+      commits
+        .flatMap((c) => c.writes)
+        .some((w) => w.type === "document.create" && w.record.kind === "pi-cloud.run"),
+      false,
+    );
     const missing = new Map();
     for (const c of commits)
       for (const w of c.writes) {
@@ -96,15 +102,18 @@ export async function checkSettledAllocations({
         sameBatchRows: rows.filter((m) => Number(m.commit_seq) === last.seq).map((m) => m.role),
       }),
     );
+    if (label === "stop-at-placement" && last.nextId !== stable + 1) {
+      assert.equal(last.nextId, stable + 2);
+      assert.deepEqual(
+        [...missing.values()].map(({ id, type }) => [id, type]),
+        [[stable + 1, "pi.generation"]],
+      );
+    } else assert.equal(stable + 1, last.nextId, label + ": retained allocator");
     return { commits, turn: result.id, actual: last.nextId, candidate: stable + 1 };
   }
-  async function stopBeforeAdoption(label) {
-    const first = await api.acceptTurn(
-      session,
-      "Check the history",
-      "never-placed:" + randomUUID(),
-    );
-    const hold = await until("Worker bound before accepting its first input", async () => {
+  async function stopAtHeldCommit(label) {
+    const first = await api.acceptTurn(session, "Check the history", "stop-window:" + randomUUID());
+    const hold = await until("Worker held at " + label, async () => {
       const v = docker([
         "exec",
         worker,
@@ -128,15 +137,62 @@ export async function checkSettledAllocations({
     docker(["exec", worker, "touch", "/tmp/release-before-input"]);
     return inspect(first.inputId, label);
   }
-  if (process.argv.includes("--stop-before-adoption")) {
-    beforeAdoption = await stopBeforeAdoption("stop-before-adoption");
-    if (process.argv.includes("--try-projected-id")) {
-      assert(beforeAdoption.actual > beforeAdoption.candidate);
-      await pool.query(
-        "update pma_segments.turns set history_head=jsonb_set(history_head,'{nextId}',to_jsonb($2::bigint)) where id=$1",
-        [beforeAdoption.turn, beforeAdoption.candidate],
+  if (process.argv.includes("--stop-at-placement")) {
+    const stopped = await stopAtHeldCommit("stop-at-placement");
+    assert.equal(fake.metrics().maximumInflight, 0);
+    const placed = stopped.commits.find((c) =>
+      c.writes.some((w) => w.type === "submission" && w.value.status === "placed"),
+    );
+    assert(placed);
+    console.log(
+      JSON.stringify({
+        event: "stop-at-placement",
+        writes: placed.writes.flatMap((w) =>
+          ["entry", "submission", "task"].includes(w.type)
+            ? [{ kind: w.value.kind ?? w.type, id: w.value.id }]
+            : [],
+        ),
+        maximumInflightModelRequests: fake.metrics().maximumInflight,
+      }),
+    );
+    // Replay the actual accepted batches into Pi, then try the number a max-ID
+    // reader would choose. Use a fresh document address to isolate ID collision.
+    if (stopped.candidate !== stopped.actual) {
+      const original = new MemoryStorage();
+      for (const c of stopped.commits) original.prepareCommit(c.writes, c.seq).apply();
+      assert.throws(
+        () =>
+          original
+            .prepareCommit([
+              {
+                type: "document.create",
+                record: {
+                  id: stopped.candidate,
+                  kind: "fixture.continuation",
+                  scope: { kind: "session" },
+                  history: "latest",
+                  fork: "initial",
+                },
+                content: { kind: "base", version: 1, value: {} },
+              },
+            ])
+            .apply(),
+        new RegExp("ID " + stopped.candidate + " already belongs to task"),
       );
     }
+    const compact = await api.compactConversation(
+      session,
+      "Keep the goal",
+      "placement-compact:" + randomUUID(),
+    );
+    const following = await inspect(compact.commandId, "compact-after-placement-stop");
+    for (const c of following.commits)
+      for (const w of c.writes)
+        if (w.type === "document.create") assert(w.record.id >= stopped.actual);
+    return;
+  }
+  if (process.argv.includes("--stop-before-adoption")) {
+    beforeAdoption = await stopAtHeldCommit("stop-before-adoption");
     assert.equal(fake.metrics().completed, 0);
   }
   const compact = await api.compactConversation(
@@ -145,30 +201,13 @@ export async function checkSettledAllocations({
     "allocation-compact:" + randomUUID(),
   );
   const next = await inspect(compact.commandId, "empty-compact");
-  if (beforeAdoption && process.argv.includes("--try-projected-id")) {
-    const id = beforeAdoption.candidate;
-    const duplicate = next.commits
-      .flatMap((c) => c.writes)
-      .find((w) => w.type === "document.create" && w.record.id === id);
-    assert.equal(duplicate?.record.kind, "pi-cloud.run");
-    const original = new MemoryStorage();
-    for (const batch of beforeAdoption.commits)
-      original.prepareCommit(batch.writes, batch.seq).apply();
-    const conflicting = next.commits.find((c) => c.writes.some((w) => w === duplicate));
-    assert.throws(
-      () => original.prepareCommit(conflicting.writes, conflicting.seq).apply(),
-      new RegExp("ID " + id + " already belongs to document"),
-    );
-    console.log(
-      JSON.stringify({
-        probe: "actual next Turn after a max-ID cold open",
-        reusedId: id,
-        oldKind: duplicate.record.kind,
-        newKind: duplicate.record.kind,
-        existingNativeStorageRejected: true,
-      }),
-    );
-    return;
+  if (beforeAdoption) {
+    // Each settled Turn opens a fresh native store. An active document address
+    // may be recreated there, but its ID must never alias a previous object.
+    for (const batch of next.commits)
+      for (const w of batch.writes)
+        if (w.type === "document.create") assert(w.record.id >= beforeAdoption.actual);
+    assert.equal(next.actual, next.candidate);
   }
   const before = await api.acceptTurn(
     session,
@@ -196,6 +235,6 @@ export async function checkSettledAllocations({
   await inspect(completed.inputId, "final-answer");
   if (beforeAdoption) {
     docker(["exec", worker, "mv", "/tmp/release-before-input", "/tmp/first-release-complete"]);
-    await stopBeforeAdoption("stop-before-adoption-on-existing-history");
+    await stopAtHeldCommit("stop-before-adoption-on-existing-history");
   }
 }

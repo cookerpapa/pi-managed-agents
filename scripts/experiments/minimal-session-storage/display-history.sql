@@ -11,11 +11,11 @@ returns bigint language sql stable set search_path from current as $$
        order by display_through desc limit 1),
     case when refs<>'{}'::jsonb then (select max((v->>'displayThrough')::bigint) from jsonb_each(refs) x(k,v)) end)
 $$;
-create or replace function segment_display_native_seq(t uuid,r uuid,refs jsonb,head jsonb)
+create or replace function segment_display_native_seq(t uuid,r uuid,refs jsonb)
 returns bigint language sql stable set search_path from current as $$
-  select greatest(0::bigint,coalesce((head->>'seq')::bigint,
+  select greatest(0::bigint,
     (select coalesce((m.content::jsonb->>'nativeSequence')::bigint,(m.content::jsonb->>'displayNativeThrough')::bigint)
-       from messages m where m.tenant_id=t and m.run_id=r and m.sealed_writer_id is not null order by source_offset desc limit 1)),
+       from messages m where m.tenant_id=t and m.run_id=r and m.sealed_writer_id is not null order by source_offset desc limit 1),
     (select commit_seq from messages where tenant_id=t and run_id=r and commit_seq is not null order by commit_seq desc limit 1),
     case when refs<>'{}'::jsonb then (select max((v->>'seq')::bigint) from jsonb_each(refs) x(k,v) where v?'displayThrough') end)
 $$;

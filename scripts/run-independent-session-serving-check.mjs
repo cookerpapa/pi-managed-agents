@@ -196,7 +196,9 @@ try {
   const migration = role(
     "migration",
     "migrate",
-    priorImage && !process.argv.includes("--mailbox-upgrade")
+    priorImage &&
+      !process.argv.includes("--mailbox-upgrade") &&
+      !process.argv.includes("--binding-upgrade")
       ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" }
       : {},
     [],
@@ -298,7 +300,38 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 18 && process.argv.includes("--mailbox-upgrade")) {
+      if (before === 27 && process.argv.includes("--binding-upgrade")) {
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(
+          docker(["wait", role("active-binding-guard", "migrate", {}, [])]).trim(),
+          "0",
+        );
+        assert.equal((await c.query("select version from installation")).rows[0].version, 27);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.equal(docker(["wait", role("binding-upgrade", "migrate", {}, [])]).trim(), "0");
+        assert.deepEqual(
+          (
+            await c.query(
+              "select version,topic,to_regprocedure('pma_segments.segment_display_native_seq(uuid,uuid,jsonb,jsonb)') as old_display from installation",
+            )
+          ).rows,
+          [{ version: installationVersion, topic, old_display: null }],
+        );
+        console.log(
+          JSON.stringify({
+            event: "drained-turn-binding-upgrade",
+            from: 27,
+            to: installationVersion,
+            sameTopic: true,
+          }),
+        );
+      } else if (before === 18 && process.argv.includes("--mailbox-upgrade")) {
         await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
           identity.tenantId,
           logical,
@@ -754,7 +787,9 @@ try {
     const holdFinish =
       (finishTakeover ||
         process.argv.includes("--compact-mail-handoff") ||
-        process.argv.includes("--stop-before-adoption")) &&
+        process.argv.includes("--branch-proposal-handoff") ||
+        process.argv.includes("--stop-before-adoption") ||
+        process.argv.includes("--stop-at-placement")) &&
       i === 0;
     const label = role(
       "worker-" + i,
@@ -772,6 +807,12 @@ try {
         ...(process.argv.includes("--terminal-order") ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" } : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
+        ...(process.argv.includes("--branch-proposal-handoff")
+          ? { PMA_FIXTURE_HOLD_PROPOSAL: "1" }
+          : {}),
+        ...(process.argv.includes("--stop-at-placement")
+          ? { PMA_FIXTURE_STOP_AT_PLACEMENT: "1" }
+          : {}),
         ...(process.argv.includes("--stop-before-adoption")
           ? { PMA_FIXTURE_STOP_BEFORE_INPUT: "1" }
           : {}),

@@ -104,9 +104,9 @@ export class SegmentHistoryReader {
   }
   async cachedFork(tx, t, s, cache) {
     const { rows: ranges } =
-      await sql`select g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,h.history_head,h.cache_version
+      await sql`select g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,h.cache_version
       from flow_segments g left join lateral (
-        select r.history_head,segment_cache_version(r.tenant_id,r.id,r.state::text,r.output_seal_id,r.output_seal_offset) as cache_version from turns r where r.tenant_id=g.tenant_id and r.session_id=g.source_flow
+        select segment_cache_version(r.tenant_id,r.id,r.state::text,r.output_seal_id,r.output_seal_offset) as cache_version from turns r where r.tenant_id=g.tenant_id and r.session_id=g.source_flow
           and r.state in ('completed','cancelled') and r.output_sealed_at is not null order by r.mailbox_position desc limit 1
       ) h on true where g.tenant_id=${t}::uuid and g.destination_flow=${s.flow_id}::uuid order by g.segment_no desc`.execute(
         tx,
@@ -125,8 +125,8 @@ export class SegmentHistoryReader {
         ancestorLast:
           i === 0 ? ranges.slice(1).reduce((n, g) => Math.max(n, Number(g.last_entry)), 0) : 0,
       };
-      if (!range.cache_version || range.cache_version !== range.history_head?.version) return;
-      const hit = await cache.sourceSnapshot(t, range.source_flow, range.history_head, clip);
+      if (!range.cache_version) return;
+      const hit = await cache.sourceSnapshot(t, range.source_flow, range.cache_version, clip);
       if (!hit) return;
       diskBytes += hit.diskReadBytes ?? 0;
       sources.set(

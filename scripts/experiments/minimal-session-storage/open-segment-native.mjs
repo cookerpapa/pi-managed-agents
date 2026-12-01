@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { readSealedFamily, hydrateSealedFamily } from "@pi-cloud/pi-session-postgres/durable";
 import { loadPriorRoot } from "./retained-family-read.mjs";
@@ -131,6 +132,53 @@ export async function openSegmentNative(
           item.original ? [item.original] : [],
         ),
         load,
+        // Pi serializes mailbox adoption and manual compaction at tool/answer boundaries.
+        // A pending tool task names its own assistant proposal, even for sequential
+        // siblings whose tasks were minted later. Never use the current chat tail.
+        async pendingDelegationPoint(lane, taskId, callId) {
+          const task = await mem.task(taskId, BACKGROUND_CONTEXT);
+          const assistant = task?.input?.assistant;
+          if (
+            task?.kind !== "pi.tool" ||
+            task.conversationId !== lane ||
+            task.input.callId !== callId ||
+            !Number.isSafeInteger(assistant)
+          )
+            throw Error("Missing original subagent proposal");
+          const proposal = await mem.entry(lane, assistant, BACKGROUND_CONTEXT);
+          const entry = proposal?.entry;
+          if (
+            entry?.byTaskId !== task.owner ||
+            !entry?.model?.[0]?.content?.some(
+              (b) => b.type === "toolCall" && b.name === "subagent" && b.id === callId,
+            )
+          )
+            throw Error("Subagent proposal does not match its generation");
+          // A resumed request can turn its own partial response into an aborted
+          // entry after Pi chose its cutoff. A retry or blocking compaction
+          // prepares a new request and can include the earlier attempt.
+          const {
+            rows: [point],
+          } = await store.pool.query(
+            `with last_prepare as (
+                select coalesce(max(commit_seq),0) as seq from messages where tenant_id=$1 and pi_session_id=$2
+                  and run_id=$3 and conversation_id=$4 and commit_seq<$5 and
+                  (retry_task_id=$6 or context_head is not null or role='system')
+              ), boundary as (
+                select coalesce(min(commit_seq),$5::bigint)-1 as through from messages where tenant_id=$1
+                  and pi_session_id=$2 and run_id=$3 and conversation_id=$4 and role='assistant'
+                  and entry_id>$6 and commit_seq>(select seq from last_prepare) and commit_seq<$5
+                  and content::jsonb->>'byTaskId'=$6::bigint::text
+                  and content::jsonb#>>'{model,0,stopReason}'='aborted'
+              )
+              select entry_id,through from messages cross join boundary where tenant_id=$1 and pi_session_id=$2
+                and conversation_id=$4 and entry_id is not null and commit_seq<=through
+                order by entry_id desc limit 1`,
+            [s.tenantId, s.piSessionId, s.runId, lane, proposal.commitSeq, task.owner],
+          );
+          if (!point) throw Error("Original subagent request history is missing");
+          return { requestEntry: Number(point.entry_id), through: Number(point.through) };
+        },
         originalControlIntent: (lane, task) =>
           readDelegationIntent(store.pool, s, topic, lane, task),
       };

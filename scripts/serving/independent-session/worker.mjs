@@ -224,10 +224,9 @@ export async function startIndependentWorker() {
         versions,
         mailbox,
         codec: images?.codec,
-        childAnchor: async (_ref, inherit, lane, callId) =>
-          inherit ? String(await runtime.childAnchor(lane, callId)) : null,
       });
       runtime = await DurableAgentSession.open(opened.storage, {
+        independentSession: true,
         models: registry.models,
         remoteTools: tools.definitions.current(),
         remoteToolUpdates: tools.definitions,

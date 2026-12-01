@@ -34,6 +34,7 @@ import {
   installCatalogHistory,
   installSessionFenceIndex,
   installDisplayHistory,
+  installTurnReadView,
   installDisplayReadLayout,
   installRetainedProjection,
   installTurnQueue,
@@ -503,6 +504,15 @@ export async function migrate(config) {
         await c.query("begin");
         await installSettledHistoryBoundary(c);
         await c.query("update installation set version=27");
+        await c.query("commit");
+      }
+      if (row.version < 28) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installDisplayHistory(c);
+        await installTurnReadView(c);
+        await c.query("drop function if exists segment_display_native_seq(uuid,uuid,jsonb,jsonb)");
+        await c.query("update installation set version=28");
         await c.query("commit");
       }
       const {

@@ -26,6 +26,38 @@ if (holdInput) {
 const append = KafkaWorkerProducer.prototype.append;
 KafkaWorkerProducer.prototype.append = async function (partition, record) {
   const fact = JSON.parse(record.value);
+  if (process.env.PMA_FIXTURE_STOP_AT_PLACEMENT === "1") {
+    const result = await append.call(this, partition, record);
+    if (fact.commit?.writes.some((w) => w.type === "submission" && w.value.status === "placed")) {
+      await writeFile("/tmp/held-before-input.json", JSON.stringify({ turn: fact.scope.runId }));
+      for (;;) {
+        try {
+          await access("/tmp/release-before-input");
+          break;
+        } catch (e) {
+          if (e.code !== "ENOENT") throw e;
+        }
+        await delay(25);
+      }
+    }
+    return result;
+  }
+  if (process.env.PMA_FIXTURE_HOLD_PROPOSAL === "1") {
+    await append.call(this, partition, record);
+    if (
+      fact.commit?.writes.some(
+        (w) =>
+          w.type === "entry" &&
+          w.value.model?.some(
+            (m) =>
+              m.role === "assistant" &&
+              m.content.some((b) => b.type === "toolCall" && b.name === "subagent"),
+          ),
+      )
+    )
+      return new Promise(() => {});
+    return;
+  }
   if (
     !holdInput &&
     fact.kind === "work_finished" &&

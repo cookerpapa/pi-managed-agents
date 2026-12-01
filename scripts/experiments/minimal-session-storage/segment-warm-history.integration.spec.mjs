@@ -778,6 +778,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         [...gates.values()].find((g) => g.job.logical_id === child),
       );
       assert.equal(childGate.w.workerId, a.workerId);
+      await pool.query("update turns set history_head=null where id=$1", [fifth]);
       const childCold = await run(childGate.job, { coldCopy: true }),
         childHot = await run(childGate.job, { sample: true });
       assert.equal(childHot.path, "fork-warm");

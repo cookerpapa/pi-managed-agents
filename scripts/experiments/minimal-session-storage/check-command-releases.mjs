@@ -20,6 +20,7 @@ export async function checkCommandReleases({
   host,
   activate,
 }) {
+  const afterProposal = process.argv.includes("--branch-proposal-handoff");
   const reader = new kafka.KafkaConsumer(
     {
       "metadata.broker.list": brokers.join(","),
@@ -41,6 +42,7 @@ export async function checkCommandReleases({
         kind: "children",
         children: 1,
         reportToParent: true,
+        childContext: afterProposal ? "branch" : "fresh",
         firstByteMs: 3500,
       }),
       "turn:" + randomUUID(),
@@ -54,8 +56,32 @@ export async function checkCommandReleases({
         and (m.content::jsonb->>'generation')::bigint=$2`,
         [sent.inputId, initial.generation],
       );
+      if (afterProposal && row) {
+        const proposed = await pool.query(
+          `select entry_id from pma_segments.message_entries
+          where run_id=$1 and role='assistant' and content::jsonb#>>'{model,0,stopReason}'='toolUse'`,
+          [row.run_id],
+        );
+        return proposed.rowCount > 0 && row.run_id;
+      }
       return fake.metrics().inflight > 0 && row?.run_id;
     });
+    if (afterProposal) {
+      assert.equal(
+        (
+          await pool.query(
+            "select from pma_segments.messages where run_id=$1 and role='pma.delegation'",
+            [turn],
+          )
+        ).rowCount,
+        0,
+      );
+      assert.equal(
+        (await pool.query("select from pma_segments.sessions where parent_turn_id=$1", [turn]))
+          .rowCount,
+        0,
+      );
+    }
     kill(first);
     const next = await activate();
     assert(next.generation > initial.generation && next.releaseId !== initial.releaseId);
@@ -82,17 +108,40 @@ export async function checkCommandReleases({
       [turn],
     );
     assert.equal(original.intent.arguments.name, "child-0");
+    if (afterProposal) {
+      assert.equal(original.intent.arguments.context, "branch");
+      const { rows: ranges } = await pool.query(
+        `select g.last_entry,g.through_seq from pma_segments.sessions c
+        join pma_segments.flow_segments g on g.tenant_id=c.tenant_id and g.destination_flow=c.flow_id
+        where c.id=$1`,
+        [children[0].id],
+      );
+      assert.equal(ranges.length, 1);
+      assert.equal(Number(ranges[0].last_entry), original.intent.requestEntry);
+      assert.equal(Number(ranges[0].through_seq), original.intent.contextThrough);
+      assert(original.intent.requestEntry < original.intent.assistantEntry);
+    }
     assert(
       original.intent.requestEntry > 0 &&
         original.intent.contextThrough <= original.intent.sequence,
     );
     const calls = [];
+    const nativeRequests = [];
     await until("both versioned commands in Kafka", async () => {
       const records = await new Promise((ok, fail) =>
         reader.consume(64, (e, r) => (e ? fail(e) : ok(r))),
       );
       for (const r of records) {
         const f = JSON.parse(r.value);
+        if (afterProposal && f.scope?.runId === turn && f.scope.fencingToken === 1)
+          for (const w of f.commit?.writes ?? [])
+            if (
+              w.type === "task" &&
+              w.value.kind === "pi.generation" &&
+              w.value.state.checkpoint?.phase === "request"
+            )
+              nativeRequests.push({ at: w.value.state.checkpoint.cutoff, seq: f.commit.seq });
+
         for (const t of f.tools ?? [])
           if (t.toolName === "subagent" || t.toolName === "send_message")
             calls.push({ tool: t.toolName, pin: t.implementation, epoch: f.scope.fencingToken });
@@ -103,6 +152,29 @@ export async function checkCommandReleases({
       calls.find((c) => c.tool === "subagent"),
       { tool: "subagent", pin: { ...initial, replay: "safe" }, epoch: 2 },
     );
+    if (afterProposal) {
+      assert.equal(nativeRequests.length, 1);
+      assert.equal(original.intent.requestEntry, nativeRequests[0].at);
+      const { rows: unexpected } = await pool.query(
+        `select entry_id from pma_segments.message_entries where run_id=$1 and entry_id<=$2 and
+         (commit_seq<=$3) <> (commit_seq<=$4)`,
+        [turn, nativeRequests[0].at, nativeRequests[0].seq, original.intent.contextThrough],
+      );
+      assert.equal(
+        unexpected.length,
+        0,
+        "the frozen child prefix differs from the original model input",
+      );
+      console.log(
+        JSON.stringify({
+          event: "branch-proposal-handoff",
+          originalRequestEntry: nativeRequests[0].at,
+          inheritedThroughEntry: original.intent.requestEntry,
+          proposalEntry: original.intent.assistantEntry,
+          children: children.length,
+        }),
+      );
+    }
     const mail = calls.find((c) => c.tool === "send_message");
     assert.deepEqual(mail.pin, { ...next, replay: "never" });
     const {

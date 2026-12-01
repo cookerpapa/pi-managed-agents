@@ -70,7 +70,7 @@ export async function retireCompactAggregate(db) {
   end $$`);
   await db.query("drop view runs");
   await db.query("alter table turns drop column root_compacts");
-  await db.query(await readFile(new URL("turn-read-view.sql", import.meta.url), "utf8"));
+  await installTurnReadView(db);
 }
 
 export function createFrozenTextIndex(db, concurrently = false) {
@@ -105,9 +105,20 @@ export async function installRetainedProjection(db) {
 export async function installDisplayHistory(db) {
   await db.query(await readFile(new URL("display-history.sql", import.meta.url), "utf8"));
 }
+// Column order and grants are part of the existing read view's contract.
+// Later migrations can append private columns to the physical turns table.
+export async function installTurnReadView(db) {
+  const body = await readFile(new URL("turn-read-view.sql", import.meta.url), "utf8");
+  const {
+    rows: [view],
+  } = await db.query(`select string_agg(quote_ident(attname),',' order by attnum) as columns
+    from pg_attribute where attrelid=to_regclass(format('%I.runs',current_schema())) and attnum>0 and not attisdropped`);
+  const select = view.columns ? "select " + view.columns + " from (" + body + ") rebuilt" : body;
+  await db.query("create or replace view runs as " + select);
+}
 export async function installDisplayReadLayout(db) {
   await db.query(await readFile(new URL("retire-turn-display.sql", import.meta.url), "utf8"));
-  await db.query(await readFile(new URL("turn-read-view.sql", import.meta.url), "utf8"));
+  await installTurnReadView(db);
 }
 
 export async function installWriterHistory(db) {

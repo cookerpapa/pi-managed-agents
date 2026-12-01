@@ -7,13 +7,23 @@ import { KafkaLogConsumer } from "../../../packages/event-log/src/kafka-log-cons
 import { decodeWorkspaceFact, operationsFor } from "./workspace-operations.mjs";
 import { InboxDoc } from "@earendil-works/pi-durable";
 
-import { openingHead, priorState, readPrefix, restoreSettled } from "./session-prefix.mjs";
+import {
+  openingHead,
+  segmentRootOpeningHead,
+  priorState,
+  readPrefix,
+  restoreSettled,
+} from "./session-prefix.mjs";
 
 export async function loadPriorRoot(db, scope, storage, { cache, beforeRestore } = {}) {
   const start = performance.now();
   const {
     rows: [row],
-  } = await db.query(openingHead, [scope.runId, scope.tenantId, scope.piSessionId]);
+  } = await db.query(scope.leaseSessionId ? segmentRootOpeningHead : openingHead, [
+    scope.runId,
+    scope.tenantId,
+    scope.piSessionId,
+  ]);
   assert(
     ["running", "cancel_requested"].includes(row?.state) && row.lease_id === scope.writerId,
     "Unowned read",

@@ -20,7 +20,6 @@ export async function segmentWorkerTools({
   catalog,
   mailbox,
   codec,
-  childAnchor,
   delegationPoint,
   versions,
   scoped,
@@ -106,7 +105,8 @@ export async function segmentWorkerTools({
           ? scopedImplementations.get(name)
           : catalog?.implementation(name),
     nativeConversations: {
-      childAnchor,
+      // Independent Session commands receive the source of this specific proposal below.
+      childAnchor: async () => null,
       originalControlIntent: (_ref, lane, task) => {
         if (!opened.originalControlIntent) throw Error("Missing sealed original control intent");
         return opened.originalControlIntent(lane, task);
@@ -203,8 +203,11 @@ export async function segmentWorkerTools({
       if (!tool) throw Error("Tool is no longer available");
       const point =
         v.toolName === "subagent" && !v.recovery
-          ? await delegationPoint(v.conversationId, v.callId)
+          ? ((await delegationPoint(v.conversationId, v.callId)) ??
+            (await opened.pendingDelegationPoint?.(v.conversationId, v.taskId, v.callId)))
           : undefined;
+      if (v.toolName === "subagent" && !v.recovery && !point)
+        throw Error("Missing subagent model request boundary");
       const prepared = await withToolInvocation(
         { id: "task:" + v.taskId, nativeToolCallId: v.callId },
         () =>
@@ -213,7 +216,14 @@ export async function segmentWorkerTools({
             : tool.prepareExecution(v.callId, v.args, v.context.abortSignal),
       );
       return point
-        ? { ...prepared, command: { ...prepared.command, delegationPoint: point } }
+        ? {
+            ...prepared,
+            command: {
+              ...prepared.command,
+              delegationPoint: point,
+              contextAnchor: v.args.context === "branch" ? point.requestEntry : null,
+            },
+          }
         : prepared;
     },
   };

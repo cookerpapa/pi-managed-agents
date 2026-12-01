@@ -21,3 +21,12 @@ Use the existing effective closure ID as the cache version. A Worker advertises 
 Extend normal-completion caching to a Stop handled by the Worker. Reuse it only if that exact Stop won and the cache includes all retained interrupted text and tool settlement. A fault-winning closure or uncertain coverage uses the fault or cold path as appropriate. Scheduler hints cannot promote a losing local finish into accepted history.
 
 For a manual Fork, the effective settlement fixes the native publication ceiling. Freeze the actual Entry bounds on the selected path under that ceiling. A delegated request retains its original request coordinates. The new Flow mints its own documents above the inherited Entry IDs and its inherited allocator floor. Parent-only tasks and unpublished object reservations do not become child objects. Continuing the original physical Session still requires its own Pi allocator position.
+
+The independent Session Worker binds the root conversation from its claimed Turn.
+The claim supplies the frozen model, thinking level and environment on first bind
+and takeover. The native agent configuration and the adopted input or compact
+command identify what Pi has already accepted. Do not allocate a native
+`pi-cloud.run` document for that binding. A registered child's frozen Flow
+ranges own its context. A proposed delegation must still refer to the model
+request that produced it, including when the Worker exits before tool admission.
+Qualify this cut separately from recovery of an already admitted tool.

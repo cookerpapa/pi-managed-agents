@@ -22,6 +22,7 @@ export type BenchmarkPlan = {
   toolResultBytes?: number;
   children?: number;
   reportToParent?: boolean;
+  childContext?: "fresh" | "branch";
   fault?: "rate_limit_once" | "disconnect_once" | "hold";
 };
 type State = { plan: BenchmarkPlan; done: Set<number> };
@@ -620,7 +621,7 @@ export class FakeResponsesServer {
                   chunkMs: plan.chunkMs ?? 0,
                   outputBytes: plan.outputBytes ?? 1024,
                 }),
-                context: "fresh",
+                context: plan.childContext ?? "fresh",
                 workspace: null,
               },
               n,

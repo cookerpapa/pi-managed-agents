@@ -104,24 +104,14 @@ export class SegmentWarmHistory {
   get hasSnapshots() {
     return this.cache.items.size > 0 || Boolean(this.disk?.heads.size);
   }
-  async sourceSnapshot(tenant, flow, head, range) {
-    if (this.closed || !head?.version) return;
+  async sourceSnapshot(tenant, flow, version, range) {
+    if (this.closed || !version) return;
     const key = tenant + "/" + flow;
-    let hit = this.cache.get(key, head.version);
-    if (!hit && this.disk) {
-      const diskHead = this.disk.heads.get(key);
-      if (diskHead?.version === head.version)
-        hit = await this.disk.get(key, diskHead.session, head.version, head, range);
-    }
-    if (
-      !hit ||
-      hit.seq !== head.seq ||
-      hit.floor !== head.floor ||
-      (hit.locals ?? hit.records.length) !== head.count ||
-      hit.localBytes !== head.bytes
-    )
-      return;
-    return hit;
+    const hit = this.cache.get(key, version);
+    if (hit) return hit;
+    const diskHead = this.disk?.heads.get(key);
+    if (diskHead?.version === version)
+      return this.disk.get(key, diskHead.session, version, undefined, range);
   }
   capture(job) {
     const disk = this.disk?.disabled ? undefined : this.disk;

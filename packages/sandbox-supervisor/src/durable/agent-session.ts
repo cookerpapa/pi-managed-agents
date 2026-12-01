@@ -149,6 +149,8 @@ export type DurableRunConfiguration = {
 /** Pi owns tasks, retry, compaction and cancellation. This family only supplies
  * cloud ports. Conversations in one root Run have distinct model/Tool bindings. */
 export class DurableAgentSession {
+  readonly #independent: boolean;
+  #request: { generation: number; through: number; at?: number; calls?: string[] } | undefined;
   readonly #bindings = new Map<number, DurableRunConfiguration>();
   readonly #conversations = new Map<number, string>();
   readonly #waiters = new Map<string, Set<() => void>>();
@@ -173,6 +175,7 @@ export class DurableAgentSession {
   private constructor(
     readonly storage: Storage,
     options: {
+      independentSession?: boolean;
       models: Models;
       isInterruptedBash?: BashWaitLookup;
       remoteTools: readonly Omit<ToolRegistration, "execute">[];
@@ -181,6 +184,7 @@ export class DurableAgentSession {
       remoteToolUpdates?: RemoteToolDefinitionsSource;
     },
   ) {
+    this.#independent = options.independentSession === true;
     this.#models = new ScopedDurableModels(options.models, async (request) => {
       finishNativePreparation();
       const run = await measureRunPreparation(
@@ -254,7 +258,9 @@ export class DurableAgentSession {
           ...(options.publicEgress ? [publicEgressSection(options.publicEgress)] : []),
           section("delegation-policy", async (input, context) => {
             if (!input.agent.tools.some((tool) => tool.name === "subagent")) return undefined;
-            const run = await input.read.snapshot(CloudRunDocument, input.conversationId, context);
+            const run = this.#independent
+              ? this.#bindings.get(input.conversationId)?.context
+              : await input.read.snapshot(CloudRunDocument, input.conversationId, context);
             return delegationInstructions(
               (run?.selectedThinkingLevel ?? "off") as AgentThinkingLevel,
             );
@@ -271,10 +277,12 @@ export class DurableAgentSession {
               // Keep it across a deferred provider response and a Worker handoff.
               if (offered.has("subagent") && this.#publishedSequence > 0) {
                 const through = this.#publishedSequence;
-                await this.#harness.commit(async (tx) => {
-                  const doc = await tx.doc(CloudRunDocument, api.conversationId);
-                  doc.delegationPreparation = { generation: api.taskId, through };
-                }, context);
+                if (this.#independent) this.#request = { generation: api.taskId, through };
+                else
+                  await this.#harness.commit(async (tx) => {
+                    const doc = await tx.doc(CloudRunDocument, api.conversationId);
+                    doc.delegationPreparation = { generation: api.taskId, through };
+                  }, context);
               }
               // Pi 1.0 resolves recovered ToolTask executions against agent.tools.
               // The public request hook hides reply-only MCP registrations without
@@ -326,6 +334,13 @@ export class DurableAgentSession {
               )
                 throw Error("Missing delegation model request cutoff");
               const at = checkpoint.cutoff!;
+              if (this.#independent) {
+                if (this.#request?.generation === api.taskId) {
+                  this.#request.at = at;
+                  this.#request.calls = calls;
+                }
+                return;
+              }
               await this.#harness.commit(async (tx) => {
                 const run = await tx.doc(CloudRunDocument, api.conversationId);
                 const prep = run.delegationPreparation as
@@ -388,7 +403,7 @@ export class DurableAgentSession {
               ),
               ...run.tools,
             ];
-            if (run.toolHostVersion) {
+            if (!this.#independent && run.toolHostVersion) {
               const doc = await tx.doc(CloudRunDocument, conversation.id);
               const pin = run.toolHostVersion();
               if (!isDeepStrictEqual(doc.toolHostVersion, pin)) doc.toolHostVersion = pin;
@@ -453,6 +468,7 @@ export class DurableAgentSession {
   static async open(
     storage: Storage,
     options: {
+      independentSession?: boolean;
       models: Models;
       isInterruptedBash?: BashWaitLookup;
       remoteTools: readonly Omit<ToolRegistration, "execute">[];
@@ -501,6 +517,7 @@ export class DurableAgentSession {
             context,
             assertCurrent: async () => context.abortSignal?.throwIfAborted(),
           });
+        if (session.#independent) continue;
         const state = await session.#harness.snapshot(CloudRunDocument, conversationId, context);
         if (typeof state?.runId !== "string" || !state.model) continue;
         session.#conversations.set(conversationId, state.runId);
@@ -523,6 +540,8 @@ export class DurableAgentSession {
     writeInitialWorld?: (tx: Tx) => Promise<void>,
   ): Promise<Conversation> {
     await run.assertCurrent();
+    if (this.#independent && run.conversationId !== 1)
+      throw Error("An independent Session binds its root conversation");
     let conversation = await this.#harness.conversation(
       run.conversationId as ConversationId,
       BACKGROUND_CONTEXT,
@@ -535,11 +554,16 @@ export class DurableAgentSession {
       context: BACKGROUND_CONTEXT,
       assertCurrent: run.assertCurrent,
     });
-    const previous = await this.#harness.snapshot(
-      CloudRunDocument,
-      conversation.id,
-      BACKGROUND_CONTEXT,
-    );
+    const previous = this.#independent
+      ? undefined
+      : await this.#harness.snapshot(CloudRunDocument, conversation.id, BACKGROUND_CONTEXT);
+    const descriptor = {
+      ...run.model,
+      contextWindow:
+        run.autoCompactTokenLimit === undefined
+          ? run.model.contextWindow
+          : Math.min(run.model.contextWindow, run.autoCompactTokenLimit + this.#reserveTokens),
+    };
     if (mode !== "initialize") {
       const agent = await this.#harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT);
       const requestId = run.initialRequestId ?? run.runId;
@@ -558,16 +582,17 @@ export class DurableAgentSession {
           : await this.storage.submissionByRequest(conversation.id, requestId, BACKGROUND_CONTEXT);
       if (
         !receipt ||
-        previous?.runId !== run.runId ||
-        previous.sessionId !== run.context.sessionId ||
-        previous.turnId !== run.context.turnId ||
-        previous.selectedThinkingLevel !== run.context.selectedThinkingLevel ||
-        !isDeepStrictEqual(previous.view, run.context.view) ||
-        !previous.model ||
+        (!this.#independent &&
+          (previous?.runId !== run.runId ||
+            previous.sessionId !== run.context.sessionId ||
+            previous.turnId !== run.context.turnId ||
+            previous.selectedThinkingLevel !== run.context.selectedThinkingLevel ||
+            !isDeepStrictEqual(previous.view, run.context.view) ||
+            !previous.model)) ||
         !agent?.model
       )
         throw new Error("Native child restoration state is missing or changed");
-      const model = previous.model as unknown as Model<Api>;
+      const model = this.#independent ? descriptor : (previous!.model as unknown as Model<Api>);
       if (
         model.provider !== run.model.provider ||
         model.id !== run.model.id ||
@@ -595,38 +620,33 @@ export class DurableAgentSession {
         });
       }
     }
-    const baseEntry =
-      previous?.runId === run.runId
-        ? (previous.baseEntry ?? null)
-        : ((await conversation.entries({}, 1, undefined, BACKGROUND_CONTEXT)).items[0]?.id ?? null);
     this.#bindings.set(run.conversationId, run);
     this.#conversations.set(run.conversationId, run.runId);
     this.#installTools(run.tools);
-    const descriptor = {
-      ...run.model,
-      contextWindow:
-        run.autoCompactTokenLimit === undefined
-          ? run.model.contextWindow
-          : Math.min(run.model.contextWindow, run.autoCompactTokenLimit + this.#reserveTokens),
-    };
     const model = this.#models.register(run.runId, run.conversationId, descriptor);
     await conversation.commit(async (tx) => {
       if (writeInitialWorld) await writeInitialWorld(tx);
-      const state = await tx.doc(CloudRunDocument, conversation.id);
-      for (const key of Object.keys(state)) delete state[key];
-      const { headers: _headers, ...modelDescriptor } = descriptor;
-      Object.assign(state, run.context, {
-        runId: run.runId,
-        ...(run.toolHostVersion ? { toolHostVersion: run.toolHostVersion() } : {}),
-        baseEntry,
-        ...(previous?.runId === run.runId && previous.delegationPreparation
-          ? { delegationPreparation: previous.delegationPreparation }
-          : {}),
-        ...(previous?.runId === run.runId && previous.delegationRequest
-          ? { delegationRequest: previous.delegationRequest }
-          : {}),
-        model: JSON.parse(JSON.stringify(modelDescriptor)),
-      });
+      if (!this.#independent) {
+        const baseEntry =
+          previous?.runId === run.runId
+            ? (previous.baseEntry ?? null)
+            : ((await tx.scanEntries({ conversationId: conversation.id }, 1)).items[0]?.id ?? null);
+        const state = await tx.doc(CloudRunDocument, conversation.id);
+        for (const key of Object.keys(state)) delete state[key];
+        const { headers: _headers, ...modelDescriptor } = descriptor;
+        Object.assign(state, run.context, {
+          runId: run.runId,
+          ...(run.toolHostVersion ? { toolHostVersion: run.toolHostVersion() } : {}),
+          baseEntry,
+          ...(previous?.runId === run.runId && previous.delegationPreparation
+            ? { delegationPreparation: previous.delegationPreparation }
+            : {}),
+          ...(previous?.runId === run.runId && previous.delegationRequest
+            ? { delegationRequest: previous.delegationRequest }
+            : {}),
+          model: JSON.parse(JSON.stringify(modelDescriptor)),
+        });
+      }
       await configure(tx, conversation.id, {
         ...run.agent,
         model,
@@ -776,7 +796,12 @@ export class DurableAgentSession {
     }> = [];
     const inspection = await this.#harness.inspect(BACKGROUND_CONTEXT);
     for (const id of new Set(inspection.tasks.map(({ record }) => record.conversationId))) {
-      const value = await this.#harness.snapshot(CloudRunDocument, id, BACKGROUND_CONTEXT);
+      const bound = this.#bindings.get(id);
+      const value = this.#independent
+        ? bound
+          ? ({ ...bound.context, runId: bound.runId } as Record<string, JsonValue>)
+          : undefined
+        : await this.#harness.snapshot(CloudRunDocument, id, BACKGROUND_CONTEXT);
       if (value?.runId === runId && value.view)
         result.push({
           conversationId: id,
@@ -786,6 +811,12 @@ export class DurableAgentSession {
     return result;
   }
   async delegationPoint(conversationId: number, callId: string) {
+    if (this.#independent) {
+      const request = this.#request;
+      if (request?.at && request.calls?.includes(callId))
+        return { requestEntry: request.at, through: request.through };
+      return undefined;
+    }
     const run = await this.#harness.snapshot(
       CloudRunDocument,
       conversationId as ConversationId,
@@ -802,6 +833,10 @@ export class DurableAgentSession {
     return { requestEntry: request.at!, through: request.through! };
   }
   async childAnchor(conversationId: number, nativeCallId?: string): Promise<number | undefined> {
+    if (this.#independent)
+      return nativeCallId === undefined
+        ? undefined
+        : (await this.delegationPoint(conversationId, nativeCallId))?.requestEntry;
     const state = await this.#harness.snapshot(
       CloudRunDocument,
       conversationId as ConversationId,
