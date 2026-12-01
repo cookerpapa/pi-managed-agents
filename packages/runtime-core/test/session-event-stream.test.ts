@@ -28,6 +28,72 @@ function response() {
 }
 
 describe("Session snapshot and live stream", () => {
+  it("delivers tool calls and results across the initial history read without reloading history", async () => {
+    vi.useFakeTimers();
+    const hub = new SessionEventHub();
+    const stream = new SessionEventStream(
+      { snapshot: () => ({ canonicalThroughSequence: 0, highWaterMark: 0, events: [] }) },
+      hub,
+    );
+    const publishTool = (n: number) => {
+      const base = {
+        schemaVersion: 1 as const,
+        sessionId: "s",
+        turnId: "turn",
+        agentId: "root",
+        occurredAt: new Date().toISOString(),
+      };
+      const toolCallId = `call-${n}`;
+      hub.publish("t", {
+        ...base,
+        type: "tool.started",
+        seq: 2 * n + 1,
+        eventId: `start-${n}`,
+        payload: { toolCallId, toolName: "bash", input: { command: "pwd" } },
+      });
+      hub.publish("t", {
+        ...base,
+        type: "tool.completed",
+        seq: 2 * n + 2,
+        eventId: `end-${n}`,
+        payload: { toolCallId, outcome: "completed", output: `/workspace/${n}` },
+      });
+    };
+    const loadCanonical = vi.fn(async () => {
+      publishTool(0);
+      return {
+        conversation: { turns: [] } as unknown as ConversationDetailResource,
+        canonicalThroughSequence: 0,
+      };
+    });
+    const opened = await stream.open({ tenantId: "t", sessionId: "s", loadCanonical });
+    const output = response();
+    const running = opened.pipe(output as unknown as ServerResponse);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      for (let n = 1; n < 20; n++) publishTool(n);
+      await vi.advanceTimersByTimeAsync(0);
+      const events: PiCloudEvent[] = output.frames
+        .filter((frame) => frame.startsWith("event: tool."))
+        .map((frame) => JSON.parse(frame.split("\ndata: ")[1]!));
+      expect(events.map((event) => event.seq)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
+      for (let n = 0; n < 20; n++) {
+        expect(events[2 * n]).toMatchObject({
+          type: "tool.started",
+          payload: { toolCallId: `call-${n}` },
+        });
+        expect(events[2 * n + 1]).toMatchObject({
+          type: "tool.completed",
+          payload: { toolCallId: `call-${n}`, output: `/workspace/${n}` },
+        });
+      }
+      expect(loadCanonical).toHaveBeenCalledTimes(1);
+    } finally {
+      output.close();
+      await running;
+    }
+  });
+
   it("delivers activity after the snapshot without advancing sequence and suppresses post-terminal observations", async () => {
     vi.useFakeTimers();
     const hub = new SessionEventHub();

@@ -1,5 +1,7 @@
 # Architecture
 
+The next #52 matched revision records manual compaction transitions in Session history. Web observes the durable receipt and application through the existing stream. Administrative history edits preserve prune and deletion evidence for operators. Ordinary Projector recovery uses the retained source and Kafka lower bound. [ADR-0387](adr/0387-compaction-history-and-audit-only-history-edits.md).
+
 In the #52 v19 candidate, manual compaction enters the Session mailbox under a command ID. A Worker claim supplies a maintenance Turn to idle work; an active chat receives its compaction through the existing management wake path. [Compaction admission](adr/0386-queued-session-compaction.md).
 
 The #52 Session command executor owns schedule commands and due mailbox delivery. Candidate v18 projects the original call and operation before dispatch, using the existing pending reference or delegation fact where available. [Sender admission and command ownership](adr/0385-sender-tool-admission-and-schedule-execution.md).

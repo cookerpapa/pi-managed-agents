@@ -2,6 +2,9 @@
 
 ## Minimal Session storage feasibility
 
+- [ ] Switch manual compaction projection, admission, Worker recovery, maintenance completion and Web observation together. Exercise interruption before and after a no-op, summary placement, duplicate commands, Stop and reconnect. Verify zero compact-driven Turn updates and zero periodic Web compact status reads. [Cutover contract](adr/0387-compaction-history-and-audit-only-history-edits.md).
+- [ ] Remove `session_history_edits` from ordinary Projector bootstrap and retire the collection progress trigger. Test physical collection with both an expired and a still-readable Kafka suffix, shared Forks, needed drafts and duplicate external effects. [Integrated plan](reports/independent-session-cutover-plan-20261128.zh.md#手动压缩和删除记录的配套切换).
+
 - [x] Accept a public independent Session compact command before idle Turn allocation. Connect claim, active Worker wake and repair, Pi placement, Stop, command-ID lookup and the Web pending status; exercise a maintenance-only takeover. [v19 contract](adr/0386-queued-session-compaction.md).
 
 - [x] Replace the synthetic start and per-viewer internal SSE on the v17 serving paths under [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md). Verify draft-first, terminal-only handoff, shared subscriptions and independent resume cursors. [v17 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v17-集成状态).
@@ -9,7 +12,7 @@
 - [x] Recover ordinary Session writer admission from effective history boundaries, including an open control lease behind an already closed epoch. Verify cold replay and subsequent in-memory fencing with restricted PG permissions.
 - [x] Expose the ready owner’s inclusive seal position on the private management port. Exercise blocked lower SQL, late and duplicate seals, cold reassignment, idle PG restart and LISTEN disconnect. [Serving evidence](reports/independent-session-cutover-plan-20261128.zh.md#控制侧读取已处理的封口位置).
 - [x] Preserve the original command catalog publication when its retained definitions round-trip through PostgreSQL JSONB during activation. Verify a genuine command revision still rejects stale confirmation.
-- [ ] Resolve cold readiness after retention removes an already-processed duplicate beyond the last PG fact. Validate the durable evidence for the expired suffix before enabling cold recovery past it. [Reproduction](reports/independent-session-cutover-plan-20261128.zh.md#留存边界的复现).
+- [ ] Exercise cold readiness after retention removes an already-processed duplicate beyond the last PG fact using the broker floor under ADR-0387. Include an independently known incomplete active draft. [Original reproduction](reports/independent-session-cutover-plan-20261128.zh.md#留存边界的复现).
 - [x] Project the normal native history head and effective boundary before control settlement in the serving transaction. Verify rollback after the seal insert, exact-position retry and real takeover with Stop and follow-up.
 - [x] Persist missing admitted call and operation IDs for sender recovery. Keep the existing MCP, Guest and child delegation references. Verify opposite parallel admission orders with no destination receipt.
 - [x] Route the versioned schedule Tool to the Session command executor, sharing its scheduling service and co-committing the original command reply. [v18 contract](adr/0385-sender-tool-admission-and-schedule-execution.md).

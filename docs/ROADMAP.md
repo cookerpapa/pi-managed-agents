@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-Candidate v19 connects the accepted compact command to mailbox claim, native maintenance, recovery and Web status. The next storage review covers the terminal history head used by continuation and Fork. [Current candidate](reports/independent-session-cutover-plan-20261128.zh.md#v19-空闲会话的压缩回执).
+Candidate v19 connects the accepted compact command to mailbox claim, native maintenance, recovery and Web status. The next matched revision switches compact readers and writers together, removes recovery reads of the history edit audit and verifies the retaining and expired Kafka suffixes. Normal continuation and Fork still depend on the current terminal history head. [Cutover order and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#手动压缩和删除记录的配套切换).
 
 Continue the #52 cutover on the integrated candidate. Sender admission and the schedule executor share the v18 cutover. Retire the remaining native handoff state and switch control settlement with its readers and collection. Performance tuning follows functional integration. [ADR-0385](adr/0385-sender-tool-admission-and-schedule-execution.md).
 

@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0387](0387-compaction-history-and-audit-only-history-edits.md) places manual compaction outcomes in Session history and removes the history edit audit from ordinary Projector recovery.
+
 [ADR-0386](0386-queued-session-compaction.md) returns the durable compaction command ID before the Session is claimed.
 
 [ADR-0385](0385-sender-tool-admission-and-schedule-execution.md) records sender Tool admission in #52 and assigns schedule commands to the Session command executor.
