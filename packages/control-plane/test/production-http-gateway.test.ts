@@ -70,7 +70,7 @@ describe("ProductionHttpGateway", () => {
             method: "POST",
           })
         ).status,
-      ).toBe(200);
+      ).toBe(401);
       expect((await fetch(`${address}/v1/auth/providers`)).status).toBe(200);
       expect((await fetch(`${address}/v1/auth/oidc/gitlab`)).status).toBe(401);
 

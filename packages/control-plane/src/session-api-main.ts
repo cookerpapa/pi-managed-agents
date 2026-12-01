@@ -26,10 +26,8 @@ import { PostgresTenantApiAuthenticator } from "./tenant-identity.ts";
 import { WebAuthenticationService } from "./web-authentication.ts";
 import { resolvePlatformInitialModel } from "./platform-model-configuration.ts";
 import { PlatformRuntimeSettingsService } from "./platform-runtime-settings.ts";
-import { WorkspaceTerminalGateway } from "./workspace-terminal-gateway.ts";
 import { SandboxPreviewGateway } from "./sandbox-preview-gateway.ts";
 import { DevelopmentEnvironmentService } from "./development-environment-service.ts";
-import { SshAccessTicketService } from "./ssh-access-ticket-service.ts";
 import { createSourceControlServices } from "./source-control-services.ts";
 import { SessionScheduleService } from "./session-schedule-service.ts";
 import { SkillMarketService } from "./skill-market-service.ts";
@@ -241,11 +239,6 @@ export async function openSessionApi(
       platformOperatorTenantId: config.platformOperatorTenantId,
       platformModelSourceTenantId: config.platformModelSourceTenantId,
       cubeEgressConfigToken: config.cubeEgressConfigToken,
-      workspaceTerminalGateway: new WorkspaceTerminalGateway({
-        database,
-        terminalToken: config.workspaceTerminalToken,
-        allowInsecureInternalHttp: config.allowInsecureInternalHttp,
-      }),
       sandboxPreviewGateway: new SandboxPreviewGateway({
         database,
         previewToken: config.workspaceTerminalToken,
@@ -254,13 +247,6 @@ export async function openSessionApi(
         listenHost: config.host,
         listenPort: config.previewPort,
         allowInsecureInternalHttp: config.allowInsecureInternalHttp,
-      }),
-      sshAccessTicketService: new SshAccessTicketService({
-        database,
-        enabled: config.sshGatewayEnabled,
-        advertisedHost: config.sshAdvertisedHost,
-        advertisedPort: config.sshAdvertisedPort,
-        ticketTtlMs: config.sshTicketTtlMs,
       }),
       sourceControlService: source.sourceControlService,
       environmentImageRevision: config.environmentImageRevision,

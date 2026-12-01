@@ -2,7 +2,6 @@ import type { Database, SourceControlIssueJobState } from "@pi-cloud/database";
 import { sql, type Kysely } from "kysely";
 import { ControlPlaneStore, ControlPlaneStoreError } from "./control-plane-store.ts";
 import { GitHubAppClientError } from "./github-app-client.ts";
-import { GitLabProjectClientError } from "./gitlab-project-client.ts";
 import { SourceControlService, SourceControlServiceError } from "./source-control-service.ts";
 import type { TenantRequestIdentity } from "./tenant-identity.ts";
 
@@ -14,11 +13,7 @@ const MAXIMUM_ATTEMPTS = 8;
 type ClaimedJob = Awaited<ReturnType<SourceControlIssueCoordinator["claimNext"]>>;
 
 function safeFailure(error: unknown): { code: string; message: string; retryable: boolean } {
-  if (
-    error instanceof SourceControlServiceError ||
-    error instanceof GitHubAppClientError ||
-    error instanceof GitLabProjectClientError
-  ) {
+  if (error instanceof SourceControlServiceError || error instanceof GitHubAppClientError) {
     return { code: error.code, message: error.message, retryable: error.retryable };
   }
   if (error instanceof ControlPlaneStoreError) {
@@ -132,6 +127,7 @@ export class SourceControlIssueCoordinator {
     return this.#database.transaction().execute(async (transaction) => {
       const candidate = await transaction
         .selectFrom("source_control_issue_jobs")
+        .where("provider", "=", "github")
         .select("id")
         .where("state", "in", ["received", "provisioning", "queued", "running"])
         .where("available_at", "<=", now)
@@ -226,7 +222,7 @@ export class SourceControlIssueCoordinator {
     };
 
     const prompt = [
-      `Resolve ${repository.provider === "gitlab" ? "GitLab" : "GitHub"} Issue #${String(job.issue_number)} in ${repository.full_name}.`,
+      `Resolve GitHub Issue #${String(job.issue_number)} in ${repository.full_name}.`,
       `Repository clone URL: ${await this.#sourceControl.workspaceCloneUrlForJob(job.repository_id)}`,
       `Working directory: ${job.working_directory}`,
       "No repository was cloned by PiCloud. Inspect the selected directory first. Reuse the repository if it is already present; otherwise clone it into a sensibly named child directory with ordinary git clone.",

@@ -91,8 +91,8 @@ targets does not synchronize their files. See the [client](docs/SESSION_CLIENT.m
   Forks keep the source Workspace, directory and stable development-machine
   binding. Files are shared, not copied or rolled back by conversation Fork.
 - **Workspaces:** elastic compute or dedicated development machines, persistent
-  Workspace files, backend/environment selection, browser tooling, terminals,
-  SSH and application previews. Local Workspace storage is independent of Cube
+  Workspace files, backend/environment selection, browser tooling,
+  and application previews. Local Workspace storage is independent of Cube
   or BoxLite compute and retains exact attachment/deletion protection.
 - **Attachments:** long text pastes become editable text files. Uploaded originals
   stay with the conversation in object storage; Workspace copies support normal

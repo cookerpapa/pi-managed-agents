@@ -8,6 +8,7 @@ import { withChromePage as openChromePage } from "./lib/chrome-cdp.mjs";
 async function withChromePage(options, operation) {
   if (process.env.PI_CLOUD_BROWSER_SCOPE === "fork-workspace" && !options.forkWorkspace) return;
   if (process.env.PI_CLOUD_BROWSER_SCOPE === "peer-forks" && !options.peerForks) return;
+  if (process.env.PI_CLOUD_BROWSER_SCOPE === "navigation" && !options.navigation) return;
   if (process.env.PI_CLOUD_BROWSER_SCOPE === "commands" && !options.commands) return;
   if (process.env.PI_CLOUD_BROWSER_SCOPE === "tool-rows" && !options.toolRows) return;
   if (process.env.PI_CLOUD_BROWSER_SCOPE === "message-actions" && !options.messageActions) return;
@@ -97,7 +98,6 @@ import { AdminPage } from "/src/AdminPage.tsx";
 import { AccountMenu } from "/src/AccountMenu.tsx";
 import { Markdown } from "/src/Markdown.tsx";
 import { WorkspaceInspector } from "/src/WorkspaceInspector.tsx";
-import { WorkspaceTerminal } from "/src/WorkspaceTerminal.tsx";
 import { WorkspaceDirectoryPicker } from "/src/WorkspaceDirectoryPicker.tsx";
 import { WorkspaceRebindDialog } from "/src/WorkspaceRebindDialog.tsx";
 import { ConversationTreeNavigator } from "/src/ConversationTreeNavigator.tsx";
@@ -247,38 +247,29 @@ window.renderDirectoryPicker=()=>{
     onChoose:path=>window.chosenDirectories.push(path)
   })));
 };
-window.navigations=[]; window.jumpCount=0;
-const NativeWebSocket=window.WebSocket;
-window.terminalSockets=[];
-window.renderTerminal=()=>{
-  window.WebSocket=class extends EventTarget {
-    static OPEN=1; static CLOSED=3; static CONNECTING=0;
-    readyState=1;
-    constructor(url){super();this.url=url;window.terminalSockets.push(this);}
-    send(){}
-    close(){this.readyState=3;}
-  };
-  root.render(React.createElement(I18nProvider,{initialLanguage:'en-US'},React.createElement(WorkspaceTerminal,{
-    sessionId:'session-fixture',onError:()=>{}
-  })));
-};
-window.terminalReady=i=>terminalSockets[i].dispatchEvent(new MessageEvent('message',{data:JSON.stringify({
-  workspaceTerminalProtocolVersion:2,type:'workspace_terminal.ready',terminalId:'10000000-0000-4000-8000-000000000001',workspaceRoot:'/workspace'
-})}));
-window.restoreWebSocket=()=>{window.WebSocket=NativeWebSocket;};
+window.navigations=[]; window.jumpCount=0; window.navigationPages=[];
 window.renderNavigation=()=>{
+  window.requestAnimationFrame=nativeRaf; window.cancelAnimationFrame=nativeCancelRaf;
   const scroller=document.createElement('section'); scroller.id='fixture-scroller';
-  const anchor=document.createElement('div'); anchor.dataset.conversationTurnId='root-turn'; anchor.dataset.conversationEntryId='root-entry';
-  scroller.append(anchor); document.body.append(scroller);
-  const entry={entryId:'root-entry',turnId:'root-turn',role:'user',text:'Shared question',finalAssistant:false};
-  const tree={currentSessionId:'root-session',branches:[
-    {sessionId:'root-session',parentSessionId:null,kind:'conversation',title:'root',entries:[entry]},
-    {sessionId:'child-session',parentSessionId:'root-session',forkedFromEntryId:'root-entry',kind:'subagent',title:'child',entries:[]}
-  ],delegatedSessions:[]};
-  root.render(React.createElement(I18nProvider,{initialLanguage:'en-US'},React.createElement(ConversationTreeNavigator,{
-    tree,view:'full',loading:false,scrollerRef:{current:scroller},onViewChange:()=>{},
-    onNavigate:(...args)=>window.navigations.push(args),onJump:()=>window.jumpCount++
-  })));
+  scroller.style.cssText='position:fixed;right:0;top:0;width:240px;height:220px;overflow:auto';
+  document.body.append(scroller);
+  const entries=Array.from({length:60},(_,i)=>{
+    const entryId=String(i+1),turnId='turn-'+entryId;
+    const el=document.createElement('div'); el.style.height='44px'; el.dataset.historyRowKey=entryId;
+    el.dataset.conversationEntryId=entryId; el.dataset.conversationTurnId=turnId; el.textContent='body '+entryId; scroller.append(el);
+    return {entryId,turnId,role:'user',text:'Message '+entryId,finalAssistant:false,children:entryId==='60'?{items:[{sessionId:'child-session',name:'Research'}]}:undefined};
+  });
+  scroller.scrollTop=scroller.scrollHeight;
+  const draw=(cursor)=>{
+    const start=cursor?.aroundEntryId?Math.max(0,Math.min(40,Number(cursor.aroundEntryId)-10)):40;
+    const branch={sessionId:'root-session',flowId:'fixture-flow',parentSessionId:null,kind:'conversation',title:'root',entries:entries.slice(start,start+20),
+      ...(start?{earlierEntryId:entries[start].entryId}:{}),...(start<40?{hasLaterEntries:true}:{})};
+    root.render(React.createElement(I18nProvider,{initialLanguage:'en-US'},React.createElement(ConversationTreeNavigator,{
+      tree:{currentSessionId:'root-session',inputPath:true,branches:[branch],delegatedSessions:[]}, loading:false,scrollerRef:{current:scroller},
+      onPage:(id,next)=>{window.navigationPages.push([id,next]);draw(next);},loadChildren:async()=>({items:[]}),
+      onNavigate:(...args)=>window.navigations.push(args),onJump:()=>window.jumpCount++
+    })));
+  };draw();
 };
 window.renderInspector=(refreshSignal=0)=>root.render(React.createElement(I18nProvider,{initialLanguage:"en-US"},
   React.createElement(WorkspaceInspector,{api:inspectorApi,sessionId:"session-fixture",workspaceId:"workspace-fixture",
@@ -685,6 +676,39 @@ const server = await createServer({
 try {
   await server.listen();
   const port = server.httpServer.address().port;
+  await withChromePage({ navigation: true }, async (page) => {
+    await page.navigate(`http://127.0.0.1:${port}/review.html`);
+    await page.waitFor("window.fixtureReady", 30000);
+    await page.evaluate("renderNavigation()");
+    await page.waitFor("document.querySelectorAll('.message-nav-mark').length===20");
+    assert.equal(
+      await page.evaluate(
+        "[...document.querySelectorAll('.message-nav-preview')].every(el=>!el.getClientRects().length)",
+      ),
+      true,
+    );
+    await page.evaluate(
+      "document.querySelector('.message-nav-mark[data-entry-id=\"60\"]').focus()",
+    );
+    await page.waitFor(
+      "[...document.querySelectorAll('.message-nav-preview')].some(el=>el.getClientRects().length && el.textContent.includes('Message 60'))",
+    );
+    await page.evaluate(
+      "[...document.querySelectorAll('.message-nav-preview .product-tree-entry')].find(el=>el.getClientRects().length).click()",
+    );
+    assert.deepEqual(await page.evaluate("navigations"), [["child-session"]]);
+    await page.evaluate("document.getElementById('fixture-scroller').scrollTop=44*24");
+    await page.waitFor(
+      "document.querySelector('.message-nav-mark[data-entry-id=\"25\"]') && navigationPages.length>0",
+    );
+    assert.equal(await page.evaluate("document.querySelectorAll('.message-nav-mark').length"), 20);
+    await page.evaluate(
+      "document.querySelector('.message-nav-mark[data-entry-id=\"25\"]').click()",
+    );
+    assert.equal(await page.evaluate("jumpCount"), 1);
+    await page.evaluate("document.getElementById('fixture-scroller').remove()");
+    console.log(JSON.stringify({ messageRail: true, visibleMarks: 20, conversationInputs: 60 }));
+  });
   await withChromePage({ workspaceTransfers: true, width: 1280, height: 900 }, async (page) => {
     await page.navigate(`http://127.0.0.1:${port}/review.html`);
     await page.waitFor("window.fixtureReady");
@@ -1841,58 +1865,12 @@ try {
       "content B",
       "A late file read must not replace the selected file's content",
     );
-    await page.evaluate('document.querySelector(".workspace-view-tabs button:last-child").click()');
-    await page.waitFor('document.querySelector(".workspace-terminal-panel")');
-    await page.evaluate("renderInspector(1)");
-    await page.wait(100);
-    assert.equal(
-      await page.evaluate('document.querySelector(".workspace-terminal-panel")!==null'),
-      true,
-      "A Run completion refresh must not unmount the human terminal",
-    );
-    await page.evaluate("renderNavigation()");
-    await page.waitFor('document.querySelector(".product-tree-branch-label")');
-    await page.evaluate('document.querySelector(".product-tree-branch-label").click()');
-    assert.deepEqual(
-      await page.evaluate("navigations"),
-      [["child-session"]],
-      "An empty child branch must still be selectable",
-    );
-    await page.evaluate('document.querySelector(".product-tree-entry").click()');
-    assert.equal(
-      await page.evaluate("jumpCount"),
-      1,
-      "A local tree jump must stop automatic tail following",
-    );
-    await page.evaluate("document.getElementById('fixture-scroller').remove()");
-    await page.evaluate("renderTerminal()");
-    await page.waitFor('document.querySelector(".workspace-terminal-toolbar button")');
-    await page.evaluate(
-      'document.querySelector(".workspace-terminal-toolbar button").click();terminalReady(0)',
-    );
-    await page.waitFor(
-      'document.querySelector(".workspace-terminal-toolbar button").textContent==="Disconnect"',
-    );
-    await page.evaluate('document.querySelector(".workspace-terminal-toolbar button").click()');
-    await page.waitFor(
-      'document.querySelector(".workspace-terminal-toolbar button").textContent==="Connect terminal"',
-    );
-    await page.evaluate(
-      'document.querySelector(".workspace-terminal-toolbar button").click();terminalReady(1)',
-    );
-    await page.waitFor(
-      'document.querySelector(".workspace-terminal-toolbar button").textContent==="Disconnect"',
-    );
-    await page.evaluate("terminalSockets[0].dispatchEvent(new Event('close'))");
-    await page.wait(50);
     assert.equal(
       await page.evaluate(
-        'document.querySelector(".workspace-terminal-toolbar button").textContent',
+        'document.querySelector(".workspace-view-tabs, .workspace-terminal-panel")',
       ),
-      "Disconnect",
-      "A retired terminal socket must not disconnect its successor",
+      null,
     );
-    await page.evaluate("restoreWebSocket()");
     await page.evaluate("renderDirectoryPicker()");
     await page.waitFor("directoryLoads['/home/user']");
     await page.evaluate("directoryLoads['/home/user'].reject(new Error('Directory unavailable'))");
@@ -3053,144 +3031,146 @@ try {
   });
   console.log(
     JSON.stringify(
-      process.env.PI_CLOUD_BROWSER_SCOPE === "workspace-transfers"
-        ? {
-            accepted: true,
-            scope: "workspace-transfers",
-            retentionBeforeUpload: true,
-            localDraftAfterRemount: true,
-            reselectOriginalForResume: true,
-            wrongSourceRejected: true,
-            receiverOffsetUsed: true,
-            uploadBeforeInputAdmission: true,
-            lostReceiptReconciled: true,
-          }
-        : process.env.PI_CLOUD_BROWSER_SCOPE === "attachments"
+      process.env.PI_CLOUD_BROWSER_SCOPE === "navigation"
+        ? { accepted: true, scope: "navigation", visibleMarks: 20, conversationInputs: 60 }
+        : process.env.PI_CLOUD_BROWSER_SCOPE === "workspace-transfers"
           ? {
               accepted: true,
-              scope: "attachments",
-              localLongPaste: true,
-              exactEditedUpload: true,
-              uploadFailureKeepsDraft: true,
-              readOnlyOriginal: true,
-              atomicEditedSteer: true,
-              consumedInputKeepsEditedAttachment: true,
+              scope: "workspace-transfers",
+              retentionBeforeUpload: true,
+              localDraftAfterRemount: true,
+              reselectOriginalForResume: true,
+              wrongSourceRejected: true,
+              receiverOffsetUsed: true,
+              uploadBeforeInputAdmission: true,
+              lostReceiptReconciled: true,
             }
-          : process.env.PI_CLOUD_BROWSER_SCOPE === "message-actions"
+          : process.env.PI_CLOUD_BROWSER_SCOPE === "attachments"
             ? {
                 accepted: true,
-                scope: "message-actions",
-                uniformAnswerCopies: true,
-                longAnswerCopy: true,
-                finalActionRow: true,
-                automaticNewerPaging: true,
-                historyRetry: true,
+                scope: "attachments",
+                localLongPaste: true,
+                exactEditedUpload: true,
+                uploadFailureKeepsDraft: true,
+                readOnlyOriginal: true,
+                atomicEditedSteer: true,
+                consumedInputKeepsEditedAttachment: true,
               }
-            : process.env.PI_CLOUD_BROWSER_SCOPE === "fork-workspace"
+            : process.env.PI_CLOUD_BROWSER_SCOPE === "message-actions"
               ? {
                   accepted: true,
-                  scope: "fork-workspace",
-                  preservedDirectory: true,
-                  noElasticFallback: true,
-                  machineStates: true,
+                  scope: "message-actions",
+                  uniformAnswerCopies: true,
+                  longAnswerCopy: true,
+                  finalActionRow: true,
+                  automaticNewerPaging: true,
+                  historyRetry: true,
                 }
-              : process.env.PI_CLOUD_BROWSER_SCOPE === "peer-forks"
+              : process.env.PI_CLOUD_BROWSER_SCOPE === "fork-workspace"
                 ? {
                     accepted: true,
-                    scope: "peer-forks",
-                    flatHumanRows: true,
-                    subagentsCollapsedByDefault: true,
-                    disclosureKeepsSelection: true,
-                    delegatedSourcesReadOnly: true,
-                    sourceNavigation: true,
-                    prunedSourcePointFallback: true,
-                    independentDelete: true,
-                    deletedSourceLabel: true,
-                    boundedViewport: true,
+                    scope: "fork-workspace",
+                    preservedDirectory: true,
+                    noElasticFallback: true,
+                    machineStates: true,
                   }
-                : process.env.PI_CLOUD_BROWSER_SCOPE === "tool-rows"
+                : process.env.PI_CLOUD_BROWSER_SCOPE === "peer-forks"
                   ? {
                       accepted: true,
-                      scope: "tool-rows",
-                      individualToolRows: true,
-                      individualDetailsPreserved: true,
-                      boundedWidth: true,
-                      previewReplacedByFinalResult: true,
-                      latePreviewDiscarded: true,
-                      errorMarkerOnlyOnFailedTool: true,
+                      scope: "peer-forks",
+                      flatHumanRows: true,
+                      subagentsCollapsedByDefault: true,
+                      disclosureKeepsSelection: true,
+                      delegatedSourcesReadOnly: true,
+                      sourceNavigation: true,
+                      prunedSourcePointFallback: true,
+                      independentDelete: true,
+                      deletedSourceLabel: true,
+                      boundedViewport: true,
                     }
-                  : process.env.PI_CLOUD_BROWSER_SCOPE === "commands"
+                  : process.env.PI_CLOUD_BROWSER_SCOPE === "tool-rows"
                     ? {
                         accepted: true,
-                        scope: "commands",
-                        slashStatusAndCompact: true,
-                        compactLostReplyAndDraftRetention: true,
-                        compactWaitsForPlacement: true,
-                      }
-                    : {
-                        accepted: true,
-                        scope: "all",
-                        slashStatusAndCompact: true,
-                        compactLostReplyAndDraftRetention: true,
-                        compactWaitsForPlacement: true,
-                        retainedSessionImageLoads: true,
-                        canonicalToolImagesOutsideCollapsedActivity: true,
-                        imageCaptionPlainTextAndDetailsNoDuplicate: true,
-                        previewUsesNamedAnswerLink: true,
-                        previewDetailsKeepPortAndResult: true,
-                        previewHasNoFallbackOrDuplicateCard: true,
+                        scope: "tool-rows",
+                        individualToolRows: true,
+                        individualDetailsPreserved: true,
+                        boundedWidth: true,
                         previewReplacedByFinalResult: true,
                         latePreviewDiscarded: true,
                         errorMarkerOnlyOnFailedTool: true,
-                        earlyRunNeverFabricatesUserInput: true,
-                        acceptanceDiscoveryRaceKeepsDraftAndStream: true,
-                        initialTranscriptPlacement: true,
-                        busyIdleReceiptPlacement: true,
-                        frozenPayloadRetryPreservesNewDraft: true,
-                        composerEnterPreference: true,
-                        composerButtonMatchesEnter: true,
-                        composerEmptyEnterSafe: true,
-                        composerImeAndShiftEnter: true,
-                        composerScopedEscapePreservesDraft: true,
-                        composerAccountIsolation: true,
-                        composerPreferencePersistenceFallback: true,
-                        directSteerRetryIdentity: true,
-                        ordinarySendRetryIdentity: true,
-                        initialImageSendRetryIdentity: true,
-                        directSteerPendingPresentation: true,
-                        machineWorkspaceRebind: true,
-                        rebindRetryUsesSameTargetAndKey: true,
-                        persistentRuntimeStatus: true,
-                        collapsedRuntimeDiagnostics: true,
-                        runtimeWarningsVisible: true,
-                        observationGenerationRecovery: true,
-                        separateActivityAndPath: true,
-                        firstImageOnlyMessage: true,
-                        uploadIdentityOnRetry: true,
-                        debuggerDisconnect: true,
-                        strictModeAnimation: true,
-                        commentaryAnimation: true,
-                        commentaryReconnectAndReducedMotion: true,
-                        outputLimitVisible: true,
-                        reconnectSnapshotImmediate: true,
-                        initialPanelWidth: true,
-                        resizeUnmountCleanup: true,
-                        pointerCancellation: true,
-                        composerSessionSettings: true,
-                        providerSwitchClearsFast: true,
-                        compositionAndPendingDraft: true,
-                        inspectorSelectionAndTerminalLifetime: true,
-                        logoutLifecycle: true,
-                        branchSelectionAndManualJump: true,
-                        childHistoryReadOnlyAndParentActions: true,
-                        pendingInputNavigation: true,
-                        childWorkspaceReadOnly: true,
-                        unavailableIdentityRetry: true,
-                        staleConversationListAfterDelete: true,
-                        terminalSocketIsolation: true,
-                        directoryPickerLifecycle: true,
-                        responsivePageScrolling: true,
-                      },
+                      }
+                    : process.env.PI_CLOUD_BROWSER_SCOPE === "commands"
+                      ? {
+                          accepted: true,
+                          scope: "commands",
+                          slashStatusAndCompact: true,
+                          compactLostReplyAndDraftRetention: true,
+                          compactWaitsForPlacement: true,
+                        }
+                      : {
+                          accepted: true,
+                          scope: "all",
+                          slashStatusAndCompact: true,
+                          compactLostReplyAndDraftRetention: true,
+                          compactWaitsForPlacement: true,
+                          retainedSessionImageLoads: true,
+                          canonicalToolImagesOutsideCollapsedActivity: true,
+                          imageCaptionPlainTextAndDetailsNoDuplicate: true,
+                          previewUsesNamedAnswerLink: true,
+                          previewDetailsKeepPortAndResult: true,
+                          previewHasNoFallbackOrDuplicateCard: true,
+                          previewReplacedByFinalResult: true,
+                          latePreviewDiscarded: true,
+                          errorMarkerOnlyOnFailedTool: true,
+                          earlyRunNeverFabricatesUserInput: true,
+                          acceptanceDiscoveryRaceKeepsDraftAndStream: true,
+                          initialTranscriptPlacement: true,
+                          busyIdleReceiptPlacement: true,
+                          frozenPayloadRetryPreservesNewDraft: true,
+                          composerEnterPreference: true,
+                          composerButtonMatchesEnter: true,
+                          composerEmptyEnterSafe: true,
+                          composerImeAndShiftEnter: true,
+                          composerScopedEscapePreservesDraft: true,
+                          composerAccountIsolation: true,
+                          composerPreferencePersistenceFallback: true,
+                          directSteerRetryIdentity: true,
+                          ordinarySendRetryIdentity: true,
+                          initialImageSendRetryIdentity: true,
+                          directSteerPendingPresentation: true,
+                          machineWorkspaceRebind: true,
+                          rebindRetryUsesSameTargetAndKey: true,
+                          persistentRuntimeStatus: true,
+                          collapsedRuntimeDiagnostics: true,
+                          runtimeWarningsVisible: true,
+                          observationGenerationRecovery: true,
+                          separateActivityAndPath: true,
+                          firstImageOnlyMessage: true,
+                          uploadIdentityOnRetry: true,
+                          debuggerDisconnect: true,
+                          strictModeAnimation: true,
+                          commentaryAnimation: true,
+                          commentaryReconnectAndReducedMotion: true,
+                          outputLimitVisible: true,
+                          reconnectSnapshotImmediate: true,
+                          initialPanelWidth: true,
+                          resizeUnmountCleanup: true,
+                          pointerCancellation: true,
+                          composerSessionSettings: true,
+                          providerSwitchClearsFast: true,
+                          compositionAndPendingDraft: true,
+                          inspectorFileSelection: true,
+                          logoutLifecycle: true,
+                          branchSelectionAndManualJump: true,
+                          childHistoryReadOnlyAndParentActions: true,
+                          pendingInputNavigation: true,
+                          childWorkspaceReadOnly: true,
+                          unavailableIdentityRetry: true,
+                          staleConversationListAfterDelete: true,
+                          messageNavigationRail: true,
+                          directoryPickerLifecycle: true,
+                          responsivePageScrolling: true,
+                        },
     ),
   );
 } finally {

@@ -10,7 +10,6 @@ export const ACCOUNT_LOGIN_PATH = "/v1/auth/login";
 const AUTHENTICATION_PROVIDERS_PATH = "/v1/auth/providers";
 const CUBE_EGRESS_CONFIGURATION_INTERNAL_PATH = "/v1/internal/cube-egress-configuration";
 const GITHUB_WEBHOOK_PATH = "/v1/source-control/github/webhook";
-const GITLAB_WEBHOOK_PATH = "/v1/source-control/gitlab/webhook";
 
 export type ProductionHttpGatewayOptions = {
   authenticator: TenantApiAuthenticator;
@@ -47,11 +46,7 @@ export class ProductionHttpGateway {
       if (request.method === "GET" && path === AUTHENTICATION_PROVIDERS_PATH) return;
       // GitHub App Webhooks carry their own HMAC-SHA256 request authority.
       // The controller verifies the raw body before any durable mutation.
-      if (
-        request.method === "POST" &&
-        (path === GITHUB_WEBHOOK_PATH || path === GITLAB_WEBHOOK_PATH)
-      )
-        return;
+      if (request.method === "POST" && path === GITHUB_WEBHOOK_PATH) return;
       if (request.method === "GET" && path === CUBE_EGRESS_CONFIGURATION_INTERNAL_PATH) {
         return;
       }

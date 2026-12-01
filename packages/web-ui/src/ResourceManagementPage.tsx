@@ -891,7 +891,7 @@ export function ResourceManagementPage({
           }}
           workspaceName={
             liveEnvironments.find((environment) => environment.environmentId === issueEnvironmentId)
-              ?.workspaceName ?? "GitLab Issue"
+              ?.workspaceName ?? "GitHub Issue"
           }
         />
       ) : null}
@@ -899,7 +899,6 @@ export function ResourceManagementPage({
         <CodeHostConnectionsModal
           api={api}
           defaultOrigin={issueStartJob.codeHostOrigin}
-          defaultProvider={issueStartJob.repositoryProvider}
           onClose={() => setIssueCodeHostWorkspaceId(null)}
           onConnected={() => {
             setIssueGitCredentialReason(null);

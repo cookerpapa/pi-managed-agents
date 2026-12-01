@@ -22,7 +22,7 @@ export function createUnsettledTurnIndex(db, concurrently = false) {
        or (output_seal_id is not null and output_sealed_at is null)`);
 }
 
-export async function installIndependentSessionLeases(db, topic) {
+export async function installIndependentSessionLeases(db) {
   for (const file of [
     "subagent-deliveries.sql",
     "independent-session-leases.sql",
@@ -39,17 +39,12 @@ export async function installIndependentSessionLeases(db, topic) {
   await installTurnQueue(db);
   await installMailboxClaims(db);
   await installCompactMail(db);
-  await installRetainedProjection(db, topic);
+  await installRetainedProjection(db);
 }
 
-export async function installRetainedProjection(db, topic) {
+export async function installRetainedProjection(db) {
   const ddl = await readFile(new URL("retained-projection.sql", import.meta.url), "utf8");
-  // Closed history can span two transport generations after a matched cutover.
-  // Only deletions from the current source advance its recovery evidence.
-  const arg = topic
-    ? (await db.query("select quote_literal($1::text) as topic", [topic])).rows[0].topic
-    : "";
-  await db.query(ddl.replace("/* installation topic */", arg));
+  await db.query(ddl);
   await installPhysicalTurnProjection(db);
   await db.query(
     `do $$ begin execute format('drop table if exists %I.accepted_fact_projection_offsets',current_schema()); end $$`,

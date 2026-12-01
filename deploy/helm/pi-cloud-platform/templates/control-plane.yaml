@@ -125,18 +125,6 @@ spec:
             - { name: PI_CLOUD_GITHUB_WEBHOOK_SECRET_FILE, value: /run/pi-cloud-secrets/github-webhook-secret }
             - { name: PI_CLOUD_GITHUB_ISSUE_LABEL, value: {{ .Values.controlPlane.sourceControl.github.issueLabel | quote }} }
             {{- end }}
-            {{- if .Values.controlPlane.sourceControl.gitlab.enabled }}
-            - { name: PI_CLOUD_GITLAB_ENABLED, value: "true" }
-            - { name: PI_CLOUD_GITLAB_WEBHOOK_URL, value: {{ .Values.controlPlane.sourceControl.gitlab.webhookUrl | quote }} }
-            {{- if .Values.controlPlane.sourceControl.gitlab.internalBaseUrl }}
-            - { name: PI_CLOUD_GITLAB_INTERNAL_BASE_URL, value: {{ .Values.controlPlane.sourceControl.gitlab.internalBaseUrl | quote }} }
-            {{- end }}
-            {{- if .Values.controlPlane.sourceControl.gitlab.workspaceBaseUrl }}
-            - { name: PI_CLOUD_GITLAB_WORKSPACE_BASE_URL, value: {{ .Values.controlPlane.sourceControl.gitlab.workspaceBaseUrl | quote }} }
-            {{- end }}
-            - { name: PI_CLOUD_GITLAB_ISSUE_LABEL, value: {{ .Values.controlPlane.sourceControl.gitlab.issueLabel | quote }} }
-            - { name: PI_CLOUD_SOURCE_CONTROL_CREDENTIAL_MASTER_KEY_FILE, value: /run/pi-cloud-secrets/source-control-credential-master-key }
-            {{- end }}
             - { name: PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN_FILE, value: /run/pi-cloud-secrets/supervisor-management-token }
             - { name: PI_CLOUD_WORKSPACE_SERVICE_TOKEN_FILE, value: /run/pi-cloud-secrets/workspace-service-token }
             - { name: PI_CLOUD_WORKSPACE_TERMINAL_TOKEN_FILE, value: /run/pi-cloud-secrets/workspace-terminal-token }

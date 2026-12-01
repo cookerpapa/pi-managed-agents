@@ -115,7 +115,6 @@ const database = createDatabase({ connectionString: endpoint.toString(), maxConn
 const repository = createComputeRetirementRepository(database);
 const services = [
   "web",
-  "ssh-gateway",
   "pi-workers",
   "session-runtime",
   "session-api",

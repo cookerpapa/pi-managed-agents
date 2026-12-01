@@ -147,7 +147,7 @@ export async function verifyMatchedRelease({ directory, root, capture, currentGu
   const catalog = JSON.parse(await readFile(resolve(directory, "images.json"), "utf8"));
   assert.equal(
     Object.keys(catalog).sort().join(","),
-    "controlPlane,metering,provider,relay,sessionApi,sessionRuntime,sshGateway,toolCompletion,toolHost,volumeGateway,web,worker",
+    "controlPlane,metering,provider,relay,sessionApi,sessionRuntime,toolCompletion,toolHost,volumeGateway,web,worker",
   );
   assert.deepEqual(catalog, plan.images, "Serving role catalog differs from its release plan");
   const requiredReferences = new Set(plan.artifacts.map((a) => a.reference));

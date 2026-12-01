@@ -2,18 +2,18 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type {
   ConversationTreeBranchResource,
   ConversationTreeResource,
-  ConversationTreeView,
   NavigationChildren,
 } from "@pi-cloud/protocol";
-import { selectActiveTurn } from "./active-turn-selection.ts";
-import { useI18n, type Translate } from "./i18n.tsx";
-import { useResizablePanel } from "./use-resizable-panel.ts";
+import { useI18n } from "./i18n.tsx";
 
-const PROGRAMMATIC_SCROLL_GUARD_MS = 1_000;
+const MARK_LIMIT = 20;
 
 function compact(value: string, maximum = 76, emptyMessage = "（空消息）"): string {
   const text = value.replace(/\s+/gu, " ").trim();
-  return text.length > maximum ? `${text.slice(0, maximum)}…` : text || emptyMessage;
+  const characters = Array.from(text);
+  return characters.length > maximum
+    ? characters.slice(0, maximum).join("") + "…"
+    : text || emptyMessage;
 }
 
 function turnElements(scroller: HTMLElement): ReadonlyMap<string, HTMLElement> {
@@ -73,21 +73,16 @@ function branchChildren(tree: ConversationTreeResource) {
   return children;
 }
 
-function contextLabel(
-  mode: NonNullable<ConversationTreeBranchResource["contextMode"]>,
-  t: Translate,
-): string {
-  return mode === "branch" ? t("chat.context.inherited") : t("chat.context.fresh");
-}
-
-function sandboxLabel(
-  mode: NonNullable<ConversationTreeBranchResource["sandboxMode"]>,
-  t: Translate,
-): string {
-  if (mode === "shared") return t("chat.sandbox.shared");
-  if (mode === "ephemeral") return t("chat.sandbox.ephemeral");
-  return t("chat.sandbox.none");
-}
+type TreePage = (
+  sessionId: string,
+  cursor?: {
+    beforeEntryId?: string;
+    aroundTurnId?: string;
+    aroundEntryId?: string;
+    afterEntryId?: string;
+    flowId?: string;
+  },
+) => void;
 
 type LoadChildren = (
   sessionId: string,
@@ -157,363 +152,282 @@ function ChildLinks({
   );
 }
 
-function TreeBranch({
-  branch,
-  children,
-  depth,
-  activeEntryKey,
-  navigate,
-  page,
-  loadChildren,
-  inputPath,
-}: {
-  loadChildren?: LoadChildren | undefined;
-  inputPath?: boolean | undefined;
-  page?: ((sessionId: string, before?: string) => void) | undefined;
-  branch: ConversationTreeBranchResource;
-  children: ReadonlyMap<string, readonly ConversationTreeBranchResource[]>;
-  depth: number;
-  activeEntryKey: string | null;
-  navigate: (sessionId: string, target?: { turnId: string; entryId: string }) => void;
-}) {
-  const { t } = useI18n();
-  const unanchoredChildren = children.get(`${branch.sessionId}:__root__`) ?? [];
-  return (
-    <div className="product-tree-branch" style={{ "--tree-depth": depth } as React.CSSProperties}>
-      {inputPath || (branch.parentSessionId === null && branch.kind === "conversation") ? null : (
-        <button
-          className={`product-tree-branch-label ${branch.kind}${branch.current ? " current" : ""}`}
-          onClick={() => navigate(branch.sessionId)}
-          title={branch.kind === "subagent" ? t("chat.subagentTitle") : branch.title}
-          type="button"
-        >
-          <span>{branch.kind === "subagent" ? "◈" : "↳"}</span>
-          <span>
-            <strong>{branch.kind === "subagent" ? t("chat.subagentTitle") : branch.title}</strong>
-            {branch.kind === "subagent" &&
-            branch.contextMode !== undefined &&
-            branch.sandboxMode !== undefined ? (
-              <small>
-                {contextLabel(branch.contextMode, t)} · {sandboxLabel(branch.sandboxMode, t)} ·{" "}
-                {branch.delegatedState}
-              </small>
-            ) : null}
-          </span>
-        </button>
-      )}
-      {branch.earlierEntryId && page ? (
-        <button
-          className="product-tree-page"
-          onClick={() => page(branch.sessionId, branch.earlierEntryId)}
-        >
-          {t("tree.earlier")}
-        </button>
-      ) : null}
-      {branch.hasLaterEntries && page ? (
-        <button className="product-tree-page" onClick={() => page(branch.sessionId)}>
-          {t("tree.recent")}
-        </button>
-      ) : null}
-      {unanchoredChildren.map((child) => (
-        <TreeBranch
-          activeEntryKey={activeEntryKey}
-          branch={child}
-          children={children}
-          depth={depth + 1}
-          key={child.sessionId}
-          navigate={navigate}
-          page={page}
-        />
-      ))}
-      {branch.entries
-        .filter((entry) => entry.role === "user")
-        .map((entry) => {
-          const nested = children.get(`${branch.sessionId}:${entry.entryId}`) ?? [];
-          return (
-            <div className="product-tree-entry-wrap" key={`${branch.sessionId}:${entry.entryId}`}>
-              <button
-                aria-current={
-                  activeEntryKey === entry.turnId + "/" + entry.entryId ? "true" : undefined
-                }
-                className={`product-tree-entry product-tree-${entry.role}${
-                  activeEntryKey === entry.turnId + "/" + entry.entryId ? " active" : ""
-                }`}
-                onClick={() =>
-                  navigate(branch.sessionId, { turnId: entry.turnId, entryId: entry.entryId })
-                }
-                title={compact(entry.text, 240, t("tree.emptyMessage"))}
-                type="button"
-              >
-                <span className="product-tree-connector" aria-hidden="true">
-                  {entry.source === "agent" ? "A" : "U"}
-                </span>
-                <span>{compact(entry.text, 76, t("tree.emptyMessage"))}</span>
-              </button>
-              {entry.children && loadChildren && (
-                <ChildLinks
-                  key={
-                    branch.sessionId +
-                    ":" +
-                    entry.entryId +
-                    ":" +
-                    entry.children.items.map((c) => c.sessionId).join(",")
-                  }
-                  group={entry.children}
-                  session={branch.sessionId}
-                  entry={entry.entryId}
-                  open={navigate}
-                  load={loadChildren}
-                />
-              )}
-              {nested.map((child) => (
-                <TreeBranch
-                  activeEntryKey={activeEntryKey}
-                  branch={child}
-                  children={children}
-                  depth={depth + 1}
-                  key={child.sessionId}
-                  navigate={navigate}
-                  page={page}
-                />
-              ))}
-            </div>
-          );
-        })}
-    </div>
-  );
-}
-
-export function ConversationTreeNavigator({
-  tree,
-  view,
-  loading,
-  scrollerRef,
-  onViewChange,
-  onDeleteChild,
-  loadChildren,
-  onNavigate,
-  onPage,
-  onJump,
-}: {
+type NavigatorProps = {
   tree: ConversationTreeResource | null;
-  view: ConversationTreeView;
   loading: boolean;
   scrollerRef: RefObject<HTMLElement | null>;
   loadChildren?: LoadChildren | undefined;
   onDeleteChild?: ((sessionId: string, title: string) => void) | undefined;
-  onViewChange: (view: ConversationTreeView) => void;
-  onPage?: ((sessionId: string, before?: string) => void) | undefined;
   onNavigate: (sessionId: string, target?: { turnId: string; entryId: string }) => void;
+  onPage?: TreePage | undefined;
   onJump?: () => void;
-}) {
-  const { t } = useI18n();
-  const panel = useResizablePanel({
-    storageKey: "pi-cloud:conversation-tree",
-    initialWidth: 300,
-    minimumWidth: 220,
-    maximumWidth: 520,
-  });
-  const [activeEntryKey, setActiveEntryKey] = useState<string | null>(null);
-  const jumpTargetRef = useRef<string | null>(null);
-  const jumpReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const currentEntries = useMemo(() => {
-    if (tree === null) return [];
-    const byId = new Map(tree.branches.map((branch) => [branch.sessionId, branch] as const));
-    const lineage = new Set<string>();
-    let cursor: string | null = tree.currentSessionId;
-    while (cursor !== null) {
-      lineage.add(cursor);
-      cursor = byId.get(cursor)?.parentSessionId ?? null;
-    }
-    return tree.branches
-      .filter((branch) => lineage.has(branch.sessionId))
-      .flatMap((branch) => branch.entries.filter((entry) => entry.role === "user"));
-  }, [tree]);
-  const identity = currentEntries.map((e) => e.turnId + "/" + e.entryId).join("\u0000");
+};
 
-  useEffect(() => {
-    const scroller = scrollerRef.current;
-    if (scroller === null || currentEntries.length === 0) return;
-    const updateActive = (): void => {
-      if (jumpTargetRef.current !== null) return;
-      const bounds = scroller.getBoundingClientRect();
-      const elements = entryElements(scroller);
-      setActiveEntryKey(
-        selectActiveTurn({
-          anchors: currentEntries.flatMap(({ turnId, entryId }) => {
-            const element = elements.get(entryId);
-            return element?.dataset.conversationTurnId === turnId
-              ? [{ turnId: turnId + "/" + entryId, top: element.getBoundingClientRect().top }]
-              : [];
-          }),
-          clientHeight: scroller.clientHeight,
-          scrollHeight: scroller.scrollHeight,
-          scrollTop: scroller.scrollTop,
-          scrollerTop: bounds.top,
-        }),
-      );
-    };
-    scroller.addEventListener("scroll", updateActive, { passive: true });
-    updateActive();
-    return () => scroller.removeEventListener("scroll", updateActive);
-  }, [identity, scrollerRef]);
-
-  useEffect(
-    () => () => {
-      if (jumpReleaseTimerRef.current !== null) clearTimeout(jumpReleaseTimerRef.current);
-    },
-    [],
+function viewportPosition(scroller: HTMLElement) {
+  const rows = scroller.querySelectorAll<HTMLElement>(
+    "[data-history-row-key][data-conversation-turn-id]",
   );
+  const anchors = rows.length
+    ? rows
+    : scroller.querySelectorAll<HTMLElement>("[data-conversation-entry-id]");
+  const line = scroller.getBoundingClientRect().top + Math.min(100, scroller.clientHeight * 0.25);
+  let current = anchors[0];
+  for (const el of anchors) {
+    if (el.getBoundingClientRect().top > line) break;
+    current = el;
+  }
+  if (!current) return;
+  return {
+    turn: current.dataset.conversationTurnId,
+    entry: current.dataset.navigationEntry ?? current.dataset.conversationEntryId,
+    bottom:
+      scroller.dataset.historyHasNewer !== "true" &&
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2,
+  };
+}
 
-  const navigate = (
-    sessionId: string,
-    targetIdentity?: { turnId: string; entryId: string },
-  ): void => {
-    if (targetIdentity === undefined) {
-      onNavigate(sessionId);
-      return;
-    }
+export function ConversationTreeNavigator(props: NavigatorProps) {
+  const { tree, scrollerRef, onNavigate, onJump, onDeleteChild, loadChildren } = props;
+  const { t } = useI18n();
+  const branch = tree?.branches.find((b) => b.sessionId === tree.currentSessionId);
+  const entries = useMemo(() => branch?.entries.filter((entry) => entry.role === "user"), [branch]);
+  const [active, setActive] = useState("");
+  const [dismissed, setDismissed] = useState(false);
+  const [offset, setOffset] = useState(() => Math.max(0, (entries?.length ?? 0) - MARK_LIMIT));
+  const latest = useRef(props);
+  latest.current = props;
+  const lastRequested = useRef("");
+  const rail = useRef<HTMLElement>(null);
+  const key = branch?.sessionId + "/" + (branch?.flowId ?? "");
+  useEffect(() => {
+    lastRequested.current = "";
+  }, [key]);
+  useEffect(() => {
+    const surface = rail.current?.closest(".product-shell") ?? scrollerRef.current;
+    if (!surface || !branch || !entries?.length) return;
+    let frame = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending = "";
+    const update = () => {
+      frame = 0;
+      const scroller = scrollerRef.current;
+      if (!scroller) return;
+      const pos = viewportPosition(scroller);
+      if (!pos) return;
+      const numeric = pos.entry && /^[0-9]+$/.test(pos.entry) ? BigInt(pos.entry) : undefined;
+      let index = pos.bottom
+        ? entries.length - 1
+        : numeric === undefined
+          ? entries.findIndex((e) => e.turnId === pos.turn)
+          : entries.reduce(
+              (last, entry, i) =>
+                /^\d+$/.test(entry.entryId) && BigInt(entry.entryId) <= numeric ? i : last,
+              -1,
+            );
+      if (pos.entry && numeric === undefined) {
+        const exact = entries.findIndex((e) => e.entryId === pos.entry);
+        if (exact >= 0) index = exact;
+      }
+      setActive(index >= 0 ? entries[index]!.entryId : "");
+      setOffset(
+        Math.max(0, Math.min(entries.length - MARK_LIMIT, index - Math.floor(MARK_LIMIT / 2))),
+      );
+      const outsideTurn = numeric === undefined && index < 0 && pos.turn;
+      const nearEdge =
+        (index < 3 && !!branch.earlierEntryId) ||
+        (index >= entries.length - 3 && !!branch.hasLaterEntries);
+      let cursor: Parameters<TreePage>[1];
+      if (tree?.inputPath && (outsideTurn || nearEdge) && !pos.bottom) {
+        if (numeric !== undefined) cursor = { aroundEntryId: String(numeric) };
+        else if (pos.turn) cursor = { aroundTurnId: pos.turn };
+      }
+      const latestPage = pos.bottom && branch.hasLaterEntries;
+      const requested = latestPage
+        ? "latest"
+        : (cursor?.aroundEntryId ?? cursor?.aroundTurnId ?? "");
+      if (!requested || requested === lastRequested.current) {
+        clearTimeout(timer);
+        pending = "";
+        return;
+      }
+      if (pending === requested) return;
+      clearTimeout(timer);
+      pending = requested;
+      timer = setTimeout(() => {
+        pending = "";
+        lastRequested.current = requested;
+        latest.current.onPage?.(
+          branch.sessionId,
+          cursor && { ...cursor, ...(branch.flowId ? { flowId: branch.flowId } : {}) },
+        );
+      }, 140);
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    const observer = new MutationObserver(schedule);
+    observer.observe(surface, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [
+        "data-history-row-key",
+        "data-navigation-entry",
+        "data-conversation-entry-id",
+        "data-history-has-newer",
+      ],
+    });
+    const resize = new ResizeObserver(schedule);
+    resize.observe(surface);
+    surface.addEventListener("scroll", schedule, { passive: true, capture: true });
+    schedule();
+    return () => {
+      surface.removeEventListener("scroll", schedule, true);
+      observer.disconnect();
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [tree, branch, entries, scrollerRef]);
+
+  if (!branch || !entries || !tree) return null;
+  const family = branchChildren(tree);
+  const loose = family.get(branch.sessionId + ":__root__") ?? [];
+  if (!entries.length && !branch.parentSessionId && !loose.length) return null;
+  const jump = (entry: (typeof entries)[number]) => {
     onJump?.();
     const scroller = scrollerRef.current;
-    const target =
-      scroller === null || sessionId !== tree?.currentSessionId
-        ? undefined
-        : selectConversationNavigationTarget(
-            entryElements(scroller),
-            turnElements(scroller),
-            targetIdentity,
-          );
-    if (target === undefined) {
-      onNavigate(sessionId, targetIdentity);
-      return;
-    }
-    jumpTargetRef.current = targetIdentity.entryId;
-    setActiveEntryKey(targetIdentity.turnId + "/" + targetIdentity.entryId);
-    target.scrollIntoView({ behavior: "smooth", block: "start" });
-    if (jumpReleaseTimerRef.current !== null) clearTimeout(jumpReleaseTimerRef.current);
-    jumpReleaseTimerRef.current = setTimeout(() => {
-      jumpTargetRef.current = null;
-      jumpReleaseTimerRef.current = null;
-    }, PROGRAMMATIC_SCROLL_GUARD_MS);
+    const el =
+      scroller &&
+      selectConversationNavigationTarget(entryElements(scroller), turnElements(scroller), entry);
+    if (!el || el.dataset.conversationTurnId !== entry.turnId) onNavigate(branch.sessionId, entry);
+    else
+      el.scrollIntoView({
+        block: "start",
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "instant"
+          : "smooth",
+      });
   };
-
-  const root =
-    tree?.branches.find(
-      (branch) =>
-        branch.parentSessionId === null ||
-        !tree.branches.some((parent) => parent.sessionId === branch.parentSessionId),
-    ) ?? null;
-  const children = tree === null ? new Map() : branchChildren(tree);
+  const branchActions = (
+    <>
+      {branch.parentSessionId && (
+        <button
+          type="button"
+          className="product-tree-entry"
+          data-nav-parent
+          aria-label={t("tree.backToParent")}
+          title={t("tree.backToParent")}
+          onClick={() =>
+            onNavigate(
+              branch.parentSessionId!,
+              branch.forkedFromTurnId && branch.forkedFromEntryId
+                ? { turnId: branch.forkedFromTurnId, entryId: branch.forkedFromEntryId }
+                : undefined,
+            )
+          }
+        >
+          {t("tree.backToParent")}
+        </button>
+      )}
+      {loose.map((child) => (
+        <button
+          className="product-tree-entry"
+          type="button"
+          title={child.title}
+          aria-label={child.title}
+          key={child.sessionId}
+          onClick={() => onNavigate(child.sessionId)}
+        >
+          {child.title}
+        </button>
+      ))}
+      {branch.parentSessionId && onDeleteChild && (
+        <button
+          className="product-tree-entry"
+          type="button"
+          aria-label={t("chat.deleteConversation")}
+          title={t("chat.deleteConversation")}
+          onClick={() => onDeleteChild(branch.sessionId, branch.title)}
+        >
+          {t("chat.deleteConversation")}
+        </button>
+      )}
+    </>
+  );
   return (
-    <aside
-      className={`product-tree-panel product-resizable-panel${panel.collapsed ? " collapsed" : ""}`}
-      style={{ width: panel.collapsed ? 42 : panel.width }}
+    <nav
+      ref={rail}
+      className="message-nav-rail"
+      aria-label={t("tree.title")}
+      aria-busy={props.loading}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          setDismissed(true);
+        }
+      }}
     >
-      <button
-        aria-label={panel.collapsed ? t("tree.expand") : t("tree.collapse")}
-        className="product-panel-collapse"
-        onClick={panel.toggle}
-        title={panel.collapsed ? t("tree.expand") : t("tree.collapse")}
-        type="button"
-      >
-        {panel.collapsed ? "›" : "‹"}
-      </button>
-      {panel.collapsed ? <span className="product-collapsed-label">{t("tree.label")}</span> : null}
-      <div className="product-panel-content">
-        <header className="product-tree-header">
-          <div>
-            <strong>{t("tree.title")}</strong>
-            {!tree?.inputPath && (
-              <span>
-                {tree === null
-                  ? t("tree.selectConversation")
-                  : loading
-                    ? t("tree.syncing")
-                    : t("tree.branches", { count: tree.branches.length })}
-              </span>
-            )}
+      {!entries.length && (
+        <div
+          className="message-nav-stop"
+          onMouseEnter={() => setDismissed(false)}
+          onFocus={() => setDismissed(false)}
+        >
+          <button className="message-nav-action" type="button" aria-label={t("tree.title")}>
+            ⋯
+          </button>
+          <div className="message-nav-preview" hidden={dismissed}>
+            {branchActions}
           </div>
-          {tree?.inputPath ? (
-            root?.parentSessionId && (
-              <div className="product-tree-child-actions">
+        </div>
+      )}
+      {entries.slice(offset, offset + MARK_LIMIT).map((entry, index) => {
+        const preview = compact(entry.text, 60, t("tree.emptyMessage"));
+        const children = family.get(branch.sessionId + ":" + entry.entryId) ?? [];
+        return (
+          <div
+            className="message-nav-stop"
+            key={branch.sessionId + "/" + entry.entryId}
+            onMouseEnter={() => setDismissed(false)}
+            onFocus={() => setDismissed(false)}
+          >
+            <button
+              type="button"
+              className="message-nav-mark"
+              data-entry-id={entry.entryId}
+              aria-current={active === entry.entryId ? "location" : undefined}
+              aria-label={preview}
+              onClick={() => jump(entry)}
+            >
+              <span aria-hidden="true" />
+            </button>
+            <div className="message-nav-preview" hidden={dismissed}>
+              <div>{preview}</div>
+              {index === 0 && branchActions}
+              {entry.children && loadChildren && (
+                <ChildLinks
+                  group={entry.children}
+                  session={branch.sessionId}
+                  entry={entry.entryId}
+                  open={onNavigate}
+                  load={loadChildren}
+                />
+              )}
+              {children.map((child) => (
                 <button
                   type="button"
-                  className="product-tree-page"
-                  onClick={() =>
-                    navigate(
-                      root.parentSessionId!,
-                      root.forkedFromTurnId && root.forkedFromEntryId
-                        ? { turnId: root.forkedFromTurnId, entryId: root.forkedFromEntryId }
-                        : undefined,
-                    )
-                  }
+                  className="product-tree-entry"
+                  key={child.sessionId}
+                  onClick={() => onNavigate(child.sessionId)}
                 >
-                  {t("tree.backToParent")}
+                  {child.title}
                 </button>
-                {onDeleteChild && (
-                  <button
-                    type="button"
-                    className="product-delete-conversation"
-                    title={t("chat.deleteConversation", { title: root.title })}
-                    aria-label={t("chat.deleteConversation", { title: root.title })}
-                    onClick={() => onDeleteChild(root.sessionId, root.title)}
-                  >
-                    ×
-                  </button>
-                )}
-              </div>
-            )
-          ) : (
-            <div className="product-tree-view-switch" role="group" aria-label={t("tree.view")}>
-              <button
-                className={view === "focus" ? "active" : ""}
-                onClick={() => onViewChange("focus")}
-                type="button"
-              >
-                {t("tree.focus")}
-              </button>
-              <button
-                className={view === "full" ? "active" : ""}
-                onClick={() => onViewChange("full")}
-                type="button"
-              >
-                {t("tree.full")}
-              </button>
+              ))}
             </div>
-          )}
-        </header>
-        <nav aria-busy={loading} className="product-tree-nav" aria-label={t("tree.sessionTree")}>
-          {loading && root === null ? (
-            <div className="product-tree-empty">{t("tree.loading")}</div>
-          ) : root === null ? (
-            <div className="product-tree-empty" aria-hidden="true" />
-          ) : (
-            <TreeBranch
-              activeEntryKey={activeEntryKey}
-              branch={root}
-              children={children}
-              depth={0}
-              navigate={navigate}
-              inputPath={tree?.inputPath}
-              loadChildren={loadChildren}
-              page={onPage}
-            />
-          )}
-        </nav>
-      </div>
-      {panel.collapsed ? null : (
-        <div
-          aria-label={t("tree.resize")}
-          className="product-panel-resizer"
-          onKeyDown={(event) => {
-            if (event.key === "ArrowLeft") panel.setWidth(panel.width - 12);
-            if (event.key === "ArrowRight") panel.setWidth(panel.width + 12);
-          }}
-          onPointerDown={panel.beginResize}
-          role="separator"
-          tabIndex={0}
-        />
-      )}
-    </aside>
+          </div>
+        );
+      })}
+    </nav>
   );
 }

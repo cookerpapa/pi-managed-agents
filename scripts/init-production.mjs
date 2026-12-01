@@ -84,23 +84,6 @@ async function readPrivateFile(path) {
   return readPrivateRuntimeFile(path, maxRuntimeFileBytes, "Production runtime file");
 }
 
-async function ensureSourceControlCredentialMasterKey(runtimeDirectory) {
-  const path = resolve(runtimeDirectory, "secrets/source-control-credential-master-key");
-  try {
-    const existing = (await readPrivateFile(path)).trim();
-    if (!/^[A-Za-z0-9_-]{43}$/.test(existing) || Buffer.from(existing, "base64url").length !== 32) {
-      throw new Error("Production source-control credential master key is invalid");
-    }
-    return false;
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  await writePrivateFile(path, `${randomBytes(32).toString("base64url")}\n`);
-  const application = applicationIdentity();
-  if (application.changeOwnership) await chown(path, application.uid, application.gid);
-  return true;
-}
-
 async function ensureCubePersistentStateKey(runtimeDirectory) {
   const path = resolve(runtimeDirectory, "secrets/cube-persistent-state-key");
   try {
@@ -164,31 +147,6 @@ async function ensureWorkspaceTerminalToken(runtimeDirectory) {
     if (error?.code !== "ENOENT") throw error;
   }
   await writePrivateFile(path, `${randomSecret()}\n`);
-  const application = applicationIdentity();
-  if (application.changeOwnership) await chown(path, application.uid, application.gid);
-  return true;
-}
-
-function sshHostPrivateKey() {
-  return generateKeyPairSync("rsa", {
-    modulusLength: 3_072,
-    privateKeyEncoding: { type: "pkcs1", format: "pem" },
-    publicKeyEncoding: { type: "spki", format: "pem" },
-  }).privateKey;
-}
-
-async function ensureSshHostKey(runtimeDirectory) {
-  const path = resolve(runtimeDirectory, "secrets/ssh-host-key.pem");
-  try {
-    const existing = await readPrivateFile(path);
-    if (!existing.includes("BEGIN RSA PRIVATE KEY")) {
-      throw new Error("Production SSH host key is invalid");
-    }
-    return false;
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-  await writePrivateFile(path, sshHostPrivateKey());
   const application = applicationIdentity();
   if (application.changeOwnership) await chown(path, application.uid, application.gid);
   return true;
@@ -510,14 +468,11 @@ await chmod(runtimeDirectory, 0o700);
 await assertPrivateDirectory(runtimeDirectory);
 
 if (await validateExisting(runtimeDirectory)) {
-  const sourceControlCredentialMasterKeyCreated =
-    await ensureSourceControlCredentialMasterKey(runtimeDirectory);
   await ensureMcpCredentialMasterKey(runtimeDirectory);
   const cubePersistentStateKeyCreated = await ensureCubePersistentStateKey(runtimeDirectory);
   const sandboxControlTokenCreated = await ensureSandboxControlToken(runtimeDirectory);
   const workspaceServiceTokenCreated = await ensureWorkspaceServiceToken(runtimeDirectory);
   const workspaceTerminalTokenCreated = await ensureWorkspaceTerminalToken(runtimeDirectory);
-  const sshHostKeyCreated = await ensureSshHostKey(runtimeDirectory);
   await ensureWorkspaceStorage(runtimeDirectory);
   const workspaceVolumeGatewaySecretsCreated =
     await ensureWorkspaceVolumeGatewaySecrets(runtimeDirectory);
@@ -533,12 +488,10 @@ if (await validateExisting(runtimeDirectory)) {
     `${JSON.stringify({
       initialized: true,
       reused: true,
-      sourceControlCredentialMasterKeyCreated,
       cubePersistentStateKeyCreated,
       sandboxControlTokenCreated,
       workspaceServiceTokenCreated,
       workspaceTerminalTokenCreated,
-      sshHostKeyCreated,
       workspaceVolumeGatewaySecretsCreated,
       cubeEgressConfigTokenCreated,
       observabilitySecretsCreated,
@@ -619,10 +572,6 @@ await writePrivateFile(
 );
 await writePrivateFile(resolve(secretsDirectory, "api-token"), `${apiToken}\n`);
 await writePrivateFile(
-  resolve(secretsDirectory, "source-control-credential-master-key"),
-  `${randomBytes(32).toString("base64url")}\n`,
-);
-await writePrivateFile(
   resolve(secretsDirectory, "mcp-credential-master-key"),
   `${randomBytes(32).toString("base64url")}\n`,
 );
@@ -644,7 +593,6 @@ await writePrivateFile(
   resolve(secretsDirectory, "workspace-terminal-token"),
   `${randomSecret()}\n`,
 );
-await writePrivateFile(resolve(secretsDirectory, "ssh-host-key.pem"), sshHostPrivateKey());
 await writePrivateFile(
   resolve(secretsDirectory, "workspace-volume-gateway-token"),
   `${randomSecret()}\n`,
@@ -686,12 +634,6 @@ const environment = [
   "PI_CLOUD_PROMETHEUS_URL=",
   "PI_CLOUD_ALERTMANAGER_URL=",
   "PI_CLOUD_JAEGER_URL=",
-  "PI_CLOUD_SSH_GATEWAY_ENABLED=true",
-  "PI_CLOUD_SSH_ADVERTISED_HOST=127.0.0.1",
-  "PI_CLOUD_SSH_ADVERTISED_PORT=2222",
-  "PI_CLOUD_SSH_BIND_ADDRESS=127.0.0.1",
-  "PI_CLOUD_SSH_PORT=2222",
-  "PI_CLOUD_SSH_TICKET_TTL_MS=86400000",
   `PI_CLOUD_APPLICATION_UID=${String(application.uid)}`,
   `PI_CLOUD_APPLICATION_GID=${String(application.gid)}`,
   "PI_CLOUD_TENANT_SLUG=pi-cloud",
@@ -711,10 +653,6 @@ const environment = [
   "PI_CLOUD_WEB_SESSION_COOKIE_SECURE=false",
   "PI_CLOUD_WEB_SESSION_TTL_MS=2592000000",
   `PI_CLOUD_PREVIEW_ORIGIN_BASE_URL=http://preview.localhost:${httpPort()}`,
-  "PI_CLOUD_GITLAB_ENABLED=false",
-  `PI_CLOUD_GITLAB_WEBHOOK_URL=http://127.0.0.1:${httpPort()}/v1/source-control/gitlab/webhook`,
-  "PI_CLOUD_GITLAB_ISSUE_LABEL=picloud",
-  "PI_CLOUD_GITLAB_WORKSPACE_BASE_URL=",
   `PI_CLOUD_PUBLIC_REGISTRATION_ENABLED=${publicRegistrationEnabled}`,
   `PI_CLOUD_PUBLIC_REGISTRATION_MAXIMUM_TENANTS=${publicRegistrationMaximumTenants}`,
   `PI_CLOUD_PUBLIC_TENANT_MAXIMUM_PROJECTS=${publicTenantMaximumProjects}`,

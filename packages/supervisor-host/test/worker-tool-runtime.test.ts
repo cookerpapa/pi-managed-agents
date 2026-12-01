@@ -1,4 +1,3 @@
-import { sessionCommandManifest } from "../../control-plane/src/session-command-publication.ts";
 import { expect, it, vi } from "vitest";
 import { WorkerToolRuntime } from "../src/tools/worker-tool-runtime.ts";
 import { ToolReplyMailbox } from "@pi-cloud/event-log";
@@ -6,7 +5,11 @@ import { withToolInvocation, type PreparedAgentTool } from "@pi-cloud/sandbox-su
 import type { ExecuteTurnCommandMessage } from "@pi-cloud/protocol";
 import { ImageAttachmentCodec } from "@pi-cloud/session-attachments";
 import { restoreToolReply } from "../src/tool-reply-result.ts";
-import { ControlToolRegistry, previewToolDefinition } from "@pi-cloud/control-plane";
+import {
+  ControlToolRegistry,
+  previewToolDefinition,
+  sessionCommandManifest,
+} from "@pi-cloud/control-plane";
 
 const command = {
   payload: {

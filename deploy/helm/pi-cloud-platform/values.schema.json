@@ -12,7 +12,6 @@
     "bootstrap",
     "controlPlane",
     "web",
-    "sshGateway",
     "external",
     "networkPolicy",
     "sandboxPlane",
@@ -53,7 +52,9 @@
         "kafka"
       ],
       "properties": {
-        "namedSubagents": { "type": "boolean" },
+        "namedSubagents": {
+          "type": "boolean"
+        },
         "clusterDomain": {
           "$ref": "#/$defs/dnsName"
         },
@@ -146,7 +147,6 @@
         "metering",
         "web",
         "workspaceVolumeGateway",
-        "sshGateway",
         "toolHost",
         "sessionApi",
         "toolCompletion"
@@ -162,9 +162,6 @@
           "$ref": "#/$defs/image"
         },
         "web": {
-          "$ref": "#/$defs/image"
-        },
-        "sshGateway": {
           "$ref": "#/$defs/image"
         },
         "workspaceVolumeGateway": {
@@ -195,7 +192,9 @@
         "modelProfileName"
       ],
       "properties": {
-        "provisionModelReceiptWriter": { "type": "boolean" },
+        "provisionModelReceiptWriter": {
+          "type": "boolean"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -250,56 +249,6 @@
         },
         "resources": {
           "type": "object"
-        }
-      }
-    },
-    "sshGateway": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "enabled",
-        "replicas",
-        "advertisedHost",
-        "port",
-        "ticketTtlMs",
-        "serviceType",
-        "resources"
-      ],
-      "properties": {
-        "enabled": {
-          "type": "boolean"
-        },
-        "replicas": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 32
-        },
-        "advertisedHost": {
-          "$ref": "#/$defs/dnsName"
-        },
-        "port": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535
-        },
-        "ticketTtlMs": {
-          "type": "integer",
-          "minimum": 60000,
-          "maximum": 86400000
-        },
-        "serviceType": {
-          "enum": ["ClusterIP", "NodePort", "LoadBalancer"]
-        },
-        "resources": {
-          "$ref": "#/$defs/resources"
-        },
-        "hostIP": {
-          "type": "string"
-        },
-        "hostPort": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 65535
         }
       }
     },
@@ -1074,7 +1023,7 @@
         "sourceControl": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["github", "gitlab"],
+          "required": ["github"],
           "properties": {
             "github": {
               "type": "object",
@@ -1103,40 +1052,6 @@
                   "$ref": "#/$defs/secretKey"
                 },
                 "webhookSecretKey": {
-                  "$ref": "#/$defs/secretKey"
-                }
-              }
-            },
-            "gitlab": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "enabled",
-                "webhookUrl",
-                "internalBaseUrl",
-                "workspaceBaseUrl",
-                "issueLabel",
-                "credentialMasterKeySecretKey"
-              ],
-              "properties": {
-                "enabled": {
-                  "type": "boolean"
-                },
-                "webhookUrl": {
-                  "$ref": "#/$defs/httpUrl"
-                },
-                "internalBaseUrl": {
-                  "$ref": "#/$defs/optionalHttpUrl"
-                },
-                "workspaceBaseUrl": {
-                  "$ref": "#/$defs/optionalHttpUrl"
-                },
-                "issueLabel": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 50
-                },
-                "credentialMasterKeySecretKey": {
                   "$ref": "#/$defs/secretKey"
                 }
               }

@@ -1,16 +1,11 @@
 import { WorkspaceCapacity } from "./WorkspaceCapacity.tsx";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceDirectoryEntryResource } from "@pi-cloud/protocol";
 import { PiCloudApi } from "./api.ts";
 import { PiCloudApiError } from "@pi-cloud/session-client";
 import { useI18n, type Translate } from "./i18n.tsx";
 import { useComposerUploads } from "./useComposerUploads.ts";
 import { ComposerUploadCards } from "./UploadCards.tsx";
-
-const WorkspaceTerminal = lazy(async () => {
-  const module = await import("./WorkspaceTerminal.tsx");
-  return { default: module.WorkspaceTerminal };
-});
 
 export const MAXIMUM_WORKSPACE_PREVIEW_BYTES = 512 * 1_024;
 
@@ -72,7 +67,6 @@ export function WorkspaceInspector({
   sessionId,
   workspaceId,
   workspaceName,
-  developmentEnvironmentId,
   workingDirectory,
   draftKey,
   onReference,
@@ -86,7 +80,6 @@ export function WorkspaceInspector({
   sessionId: string | null;
   workspaceId: string | null;
   workspaceName: string | null;
-  developmentEnvironmentId: string | null;
   workingDirectory: string;
   draftKey?: string;
   onReference?: (path: string) => void;
@@ -115,7 +108,6 @@ export function WorkspaceInspector({
     () => new Set(),
   );
   const [fileLoading, setFileLoading] = useState(false);
-  const [view, setView] = useState<"files" | "terminal">("files");
   const onErrorRef = useRef(onError);
   const loadGeneration = useRef(0);
   const fileRequest = useRef(0);
@@ -162,9 +154,7 @@ export function WorkspaceInspector({
     if (sessionId !== null) await loadDirectory("", generation);
   }, [loadDirectory, sessionId]);
 
-  useEffect(() => {
-    setView("files");
-  }, [sessionId, workspaceId]);
+  useEffect(() => {}, [sessionId, workspaceId]);
 
   useEffect(() => {
     void refresh();
@@ -245,229 +235,198 @@ export function WorkspaceInspector({
       {workspaceId ? (
         <WorkspaceCapacity api={api} workspaceId={workspaceId} canGrow={canGrow} />
       ) : null}
-      <div className="workspace-view-tabs" role="tablist" aria-label={t("inspector.views")}>
-        <button
-          aria-selected={view === "files"}
-          className={view === "files" ? "active" : ""}
-          onClick={() => setView("files")}
-          role="tab"
-          type="button"
-        >
-          {t("inspector.files")}
-        </button>
-        <button
-          aria-selected={view === "terminal"}
-          className={view === "terminal" ? "active" : ""}
-          onClick={() => setView("terminal")}
-          role="tab"
-          type="button"
-        >
-          {t("inspector.terminal")}
-        </button>
-      </div>
-      {view === "terminal" ? (
-        <Suspense fallback={<div className="workspace-empty">{t("terminal.starting")}</div>}>
-          <WorkspaceTerminal
-            {...(developmentEnvironmentId === null
-              ? { sessionId }
-              : { environmentId: developmentEnvironmentId })}
-            onError={onError}
-          />
-        </Suspense>
-      ) : (
-        <div className="workspace-directory-body">
-          <nav className="workspace-file-tree" aria-label={t("inspector.fileTree")}>
-            <div className="workspace-root-row">
-              <strong>{workingDirectory}</strong>
-              {sessionId ? (
+      <div className="workspace-directory-body">
+        <nav className="workspace-file-tree" aria-label={t("inspector.fileTree")}>
+          <div className="workspace-root-row">
+            <strong>{workingDirectory}</strong>
+            {sessionId ? (
+              <button
+                type="button"
+                onClick={() => uploadPicker.current?.click()}
+                disabled={uploading}
+              >
+                {language === "zh-CN" ? "上传文件" : "Upload files"}
+              </button>
+            ) : null}
+          </div>
+          {sessionId ? (
+            <div className="workspace-upload-panel">
+              <input
+                type="file"
+                hidden
+                multiple
+                ref={uploadPicker}
+                aria-label={language === "zh-CN" ? "工作区上传文件" : "Upload Workspace files"}
+                onChange={(event) => {
+                  uploads.add([...(event.target.files ?? [])], {
+                    retention: "workspace",
+                    directory: uploadDirectory,
+                  });
+                  event.target.value = "";
+                }}
+              />
+              <select
+                aria-label={language === "zh-CN" ? "上传目录" : "Upload directory"}
+                value={uploadDirectory}
+                disabled={uploading}
+                onChange={(event) => setUploadDirectory(event.target.value)}
+              >
+                <option value="">{workingDirectory}</option>
+                {uploadDirectory &&
+                !visibleEntries.some(
+                  (entry) => entry.kind === "directory" && entry.path === uploadDirectory,
+                ) ? (
+                  <option value={uploadDirectory}>{uploadDirectory}/</option>
+                ) : null}
+                {visibleEntries
+                  .filter((entry) => entry.kind === "directory")
+                  .map((entry) => (
+                    <option key={entry.path} value={entry.path}>
+                      {entry.path}/
+                    </option>
+                  ))}
+              </select>
+              <ComposerUploadCards
+                api={api}
+                items={uploads.items}
+                disabled={uploading}
+                remove={uploads.remove}
+                retry={uploads.retry}
+                pause={uploads.pause}
+                reselect={uploads.reselect}
+              />
+              {uploads.items.some((item) => item.status !== "ready") ? (
                 <button
                   type="button"
-                  onClick={() => uploadPicker.current?.click()}
                   disabled={uploading}
+                  onClick={() => {
+                    setUploading(true);
+                    void uploads
+                      .ready(sessionId)
+                      .then(() => refresh())
+                      .catch((error) => {
+                        if (!(error instanceof DOMException && error.name === "AbortError"))
+                          onError(message(error, t));
+                      })
+                      .finally(() => setUploading(false));
+                  }}
                 >
-                  {language === "zh-CN" ? "上传文件" : "Upload files"}
+                  {language === "zh-CN" ? "开始上传" : "Start upload"}
                 </button>
               ) : null}
+              {uploads.items
+                .filter((item) => item.transfer?.state === "ready")
+                .map((item) => (
+                  <button
+                    type="button"
+                    key={item.id}
+                    onClick={() => onReference?.(item.transfer!.path)}
+                    disabled={!onReference}
+                  >
+                    {language === "zh-CN" ? "引用" : "Reference"} {item.name}
+                  </button>
+                ))}
+              {uploads.persistenceError ? (
+                <small role="alert">{t("upload.draftSaveFailed")}</small>
+              ) : null}
             </div>
-            {sessionId ? (
-              <div className="workspace-upload-panel">
-                <input
-                  type="file"
-                  hidden
-                  multiple
-                  ref={uploadPicker}
-                  aria-label={language === "zh-CN" ? "工作区上传文件" : "Upload Workspace files"}
-                  onChange={(event) => {
-                    uploads.add([...(event.target.files ?? [])], {
-                      retention: "workspace",
-                      directory: uploadDirectory,
-                    });
-                    event.target.value = "";
-                  }}
-                />
-                <select
-                  aria-label={language === "zh-CN" ? "上传目录" : "Upload directory"}
-                  value={uploadDirectory}
-                  disabled={uploading}
-                  onChange={(event) => setUploadDirectory(event.target.value)}
+          ) : null}
+          {rootLoading ? (
+            <div className="workspace-empty">{t("inspector.loadingDirectory")}</div>
+          ) : visibleEntries.length === 0 ? (
+            <div className="workspace-empty">{t("inspector.emptyDirectory")}</div>
+          ) : (
+            visibleEntries.map((entry) =>
+              entry.kind === "directory" ? (
+                <button
+                  aria-expanded={expandedDirectories.has(entry.path)}
+                  className="workspace-tree-directory"
+                  key={`directory:${entry.path}`}
+                  onClick={() => void toggleDirectory(entry.path)}
+                  style={{ paddingLeft: `${String(16 + entry.depth * 16)}px` }}
+                  title={entry.path}
+                  type="button"
                 >
-                  <option value="">{workingDirectory}</option>
-                  {uploadDirectory &&
-                  !visibleEntries.some(
-                    (entry) => entry.kind === "directory" && entry.path === uploadDirectory,
-                  ) ? (
-                    <option value={uploadDirectory}>{uploadDirectory}/</option>
-                  ) : null}
-                  {visibleEntries
-                    .filter((entry) => entry.kind === "directory")
-                    .map((entry) => (
-                      <option key={entry.path} value={entry.path}>
-                        {entry.path}/
-                      </option>
-                    ))}
-                </select>
-                <ComposerUploadCards
-                  api={api}
-                  items={uploads.items}
-                  disabled={uploading}
-                  remove={uploads.remove}
-                  retry={uploads.retry}
-                  pause={uploads.pause}
-                  reselect={uploads.reselect}
-                />
-                {uploads.items.some((item) => item.status !== "ready") ? (
+                  <span>
+                    {loadingDirectories.has(entry.path)
+                      ? "…"
+                      : expandedDirectories.has(entry.path)
+                        ? "▾"
+                        : "▸"}
+                  </span>
+                  <span>{entry.name}</span>
+                </button>
+              ) : entry.kind === "symlink" ? (
+                <div
+                  className="workspace-tree-file"
+                  key={`symlink:${entry.path}`}
+                  style={{ paddingLeft: `${String(18 + entry.depth * 16)}px` }}
+                  title={entry.path}
+                >
+                  <span>↗</span>
+                  <span>{entry.name}</span>
+                </div>
+              ) : (
+                <button
+                  className={`workspace-tree-file${selectedFile?.path === entry.path ? " active" : ""}`}
+                  key={`file:${entry.path}`}
+                  onClick={() => void openFile(entry)}
+                  style={{ paddingLeft: `${String(18 + entry.depth * 16)}px` }}
+                  title={entry.path}
+                  type="button"
+                >
+                  <span>{entry.executable ? "◆" : "·"}</span>
+                  <span>{entry.name}</span>
+                  <small>{sizeLabel(entry.sizeBytes ?? 0)}</small>
+                </button>
+              ),
+            )
+          )}
+        </nav>
+        <section className="workspace-file-preview">
+          {selectedFile === null ? (
+            <div className="workspace-preview-empty">
+              <span>{t("inspector.selectFile")}</span>
+              <small>{t("inspector.fileSource")}</small>
+            </div>
+          ) : (
+            <>
+              <header>
+                <strong>{selectedFile.path}</strong>
+                <span>{sizeLabel(selectedFile.sizeBytes ?? 0)}</span>
+                {onReference ? (
                   <button
                     type="button"
-                    disabled={uploading}
-                    onClick={() => {
-                      setUploading(true);
-                      void uploads
-                        .ready(sessionId)
-                        .then(() => refresh())
-                        .catch((error) => {
-                          if (!(error instanceof DOMException && error.name === "AbortError"))
-                            onError(message(error, t));
-                        })
-                        .finally(() => setUploading(false));
-                    }}
+                    onClick={() =>
+                      onReference(`${workingDirectory.replace(/\/$/, "")}/${selectedFile.path}`)
+                    }
                   >
-                    {language === "zh-CN" ? "开始上传" : "Start upload"}
+                    {language === "zh-CN" ? "插入路径" : "Insert path"}
                   </button>
                 ) : null}
-                {uploads.items
-                  .filter((item) => item.transfer?.state === "ready")
-                  .map((item) => (
-                    <button
-                      type="button"
-                      key={item.id}
-                      onClick={() => onReference?.(item.transfer!.path)}
-                      disabled={!onReference}
-                    >
-                      {language === "zh-CN" ? "引用" : "Reference"} {item.name}
-                    </button>
-                  ))}
-                {uploads.persistenceError ? (
-                  <small role="alert">{t("upload.draftSaveFailed")}</small>
-                ) : null}
-              </div>
-            ) : null}
-            {rootLoading ? (
-              <div className="workspace-empty">{t("inspector.loadingDirectory")}</div>
-            ) : visibleEntries.length === 0 ? (
-              <div className="workspace-empty">{t("inspector.emptyDirectory")}</div>
-            ) : (
-              visibleEntries.map((entry) =>
-                entry.kind === "directory" ? (
-                  <button
-                    aria-expanded={expandedDirectories.has(entry.path)}
-                    className="workspace-tree-directory"
-                    key={`directory:${entry.path}`}
-                    onClick={() => void toggleDirectory(entry.path)}
-                    style={{ paddingLeft: `${String(16 + entry.depth * 16)}px` }}
-                    title={entry.path}
-                    type="button"
-                  >
-                    <span>
-                      {loadingDirectories.has(entry.path)
-                        ? "…"
-                        : expandedDirectories.has(entry.path)
-                          ? "▾"
-                          : "▸"}
-                    </span>
-                    <span>{entry.name}</span>
-                  </button>
-                ) : entry.kind === "symlink" ? (
-                  <div
-                    className="workspace-tree-file"
-                    key={`symlink:${entry.path}`}
-                    style={{ paddingLeft: `${String(18 + entry.depth * 16)}px` }}
-                    title={entry.path}
-                  >
-                    <span>↗</span>
-                    <span>{entry.name}</span>
-                  </div>
-                ) : (
-                  <button
-                    className={`workspace-tree-file${selectedFile?.path === entry.path ? " active" : ""}`}
-                    key={`file:${entry.path}`}
-                    onClick={() => void openFile(entry)}
-                    style={{ paddingLeft: `${String(18 + entry.depth * 16)}px` }}
-                    title={entry.path}
-                    type="button"
-                  >
-                    <span>{entry.executable ? "◆" : "·"}</span>
-                    <span>{entry.name}</span>
-                    <small>{sizeLabel(entry.sizeBytes ?? 0)}</small>
-                  </button>
-                ),
-              )
-            )}
-          </nav>
-          <section className="workspace-file-preview">
-            {selectedFile === null ? (
-              <div className="workspace-preview-empty">
-                <span>{t("inspector.selectFile")}</span>
-                <small>{t("inspector.fileSource")}</small>
-              </div>
-            ) : (
-              <>
-                <header>
-                  <strong>{selectedFile.path}</strong>
-                  <span>{sizeLabel(selectedFile.sizeBytes ?? 0)}</span>
-                  {onReference ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onReference(`${workingDirectory.replace(/\/$/, "")}/${selectedFile.path}`)
-                      }
-                    >
-                      {language === "zh-CN" ? "插入路径" : "Insert path"}
-                    </button>
-                  ) : null}
-                </header>
-                {fileLoading ? (
-                  <div className="workspace-preview-empty">{t("inspector.loadingFile")}</div>
-                ) : selectedTooLarge ? (
-                  <div className="workspace-preview-empty">
-                    <span>{t("inspector.largeFile")}</span>
-                    <small>
-                      {t("inspector.largeFileDetail", {
-                        size: sizeLabel(MAXIMUM_WORKSPACE_PREVIEW_BYTES),
-                      })}
-                    </small>
-                  </div>
-                ) : selectedBinary ? (
-                  <div className="workspace-preview-empty">{t("inspector.binaryFile")}</div>
-                ) : (
-                  <pre>
-                    <code>{selectedText ?? ""}</code>
-                  </pre>
-                )}
-              </>
-            )}
-          </section>
-        </div>
-      )}
+              </header>
+              {fileLoading ? (
+                <div className="workspace-preview-empty">{t("inspector.loadingFile")}</div>
+              ) : selectedTooLarge ? (
+                <div className="workspace-preview-empty">
+                  <span>{t("inspector.largeFile")}</span>
+                  <small>
+                    {t("inspector.largeFileDetail", {
+                      size: sizeLabel(MAXIMUM_WORKSPACE_PREVIEW_BYTES),
+                    })}
+                  </small>
+                </div>
+              ) : selectedBinary ? (
+                <div className="workspace-preview-empty">{t("inspector.binaryFile")}</div>
+              ) : (
+                <pre>
+                  <code>{selectedText ?? ""}</code>
+                </pre>
+              )}
+            </>
+          )}
+        </section>
+      </div>
     </aside>
   );
 }

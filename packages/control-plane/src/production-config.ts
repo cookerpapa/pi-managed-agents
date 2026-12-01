@@ -180,24 +180,6 @@ function managementUrls(value: string, allowInsecure: boolean): string[] {
   return parsed;
 }
 
-function gitlabWebhookUrl(value: string, allowInsecure: boolean): string {
-  const parsed = new URL(value);
-  if (
-    (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
-    parsed.username ||
-    parsed.password ||
-    parsed.search ||
-    parsed.hash ||
-    parsed.pathname !== "/v1/source-control/gitlab/webhook"
-  ) {
-    throw new TypeError("PI_CLOUD_GITLAB_WEBHOOK_URL is invalid");
-  }
-  if (parsed.protocol === "http:" && !allowInsecure) {
-    throw new TypeError("Plain HTTP GitLab Webhook URL requires explicit opt-in");
-  }
-  return parsed.toString();
-}
-
 function managementUrlTemplates(value: string, allowInsecure: boolean): string[] {
   const values = value.split(",");
   if (values.length < 1 || values.length > 64 || values.some((entry) => entry.trim() !== entry)) {
@@ -449,7 +431,6 @@ async function workspaceAccess(environment: ProductionControlPlaneEnvironment) {
 
 async function loadSourceControlConfig(environment: ProductionControlPlaneEnvironment) {
   const inline = booleanValue(environment, "PI_CLOUD_ALLOW_INLINE_SECRETS");
-  const allowHttp = booleanValue(environment, "PI_CLOUD_ALLOW_INSECURE_INTERNAL_HTTP");
   const fields = [
     environment.PI_CLOUD_GITHUB_APP_ID,
     environment.PI_CLOUD_GITHUB_APP_PRIVATE_KEY_FILE,
@@ -458,14 +439,6 @@ async function loadSourceControlConfig(environment: ProductionControlPlaneEnviro
   const github = fields.some((value) => value !== undefined && value.length > 0);
   if (github && fields.some((value) => value === undefined || value.length === 0))
     throw new TypeError("GitHub App configuration must provide ID, private key and Webhook secret");
-  const gitlab = booleanValue(environment, "PI_CLOUD_GITLAB_ENABLED");
-  const publicOrigin = gitlab
-    ? managementUrl(
-        environment.PI_CLOUD_PUBLIC_ORIGIN_BASE_URL ??
-          required(environment, "PI_CLOUD_PREVIEW_ORIGIN_BASE_URL"),
-        true,
-      )
-    : undefined;
   return {
     ...(github
       ? {
@@ -484,44 +457,6 @@ async function loadSourceControlConfig(environment: ProductionControlPlaneEnviro
               "PI_CLOUD_GITHUB_ISSUE_LABEL",
               50,
             ),
-          },
-        }
-      : {}),
-    ...(gitlab
-      ? {
-          gitlabProject: {
-            publicOrigin: publicOrigin!,
-            credentialMasterKey: await secret(
-              environment,
-              "PI_CLOUD_SOURCE_CONTROL_CREDENTIAL_MASTER_KEY",
-              inline,
-            ),
-            webhookUrl: gitlabWebhookUrl(
-              environment.PI_CLOUD_GITLAB_WEBHOOK_URL ??
-                new URL("v1/source-control/gitlab/webhook", publicOrigin).toString(),
-              true,
-            ),
-            issueLabel: bounded(
-              environment.PI_CLOUD_GITLAB_ISSUE_LABEL ?? "picloud",
-              "PI_CLOUD_GITLAB_ISSUE_LABEL",
-              50,
-            ),
-            ...(environment.PI_CLOUD_GITLAB_INTERNAL_BASE_URL
-              ? {
-                  internalBaseUrl: managementUrl(
-                    environment.PI_CLOUD_GITLAB_INTERNAL_BASE_URL,
-                    allowHttp,
-                  ),
-                }
-              : {}),
-            ...(environment.PI_CLOUD_GITLAB_WORKSPACE_BASE_URL
-              ? {
-                  workspaceBaseUrl: managementUrl(
-                    environment.PI_CLOUD_GITLAB_WORKSPACE_BASE_URL,
-                    allowHttp,
-                  ),
-                }
-              : {}),
           },
         }
       : {}),
@@ -591,20 +526,6 @@ export async function loadSessionApiConfig(
       true,
     ),
     previewPort: integerValue(environment, "PI_CLOUD_PREVIEW_PORT", 3001, 1, 65535),
-    sshGatewayEnabled: booleanValue(environment, "PI_CLOUD_SSH_GATEWAY_ENABLED"),
-    sshAdvertisedHost: bounded(
-      environment.PI_CLOUD_SSH_ADVERTISED_HOST ?? "127.0.0.1",
-      "PI_CLOUD_SSH_ADVERTISED_HOST",
-      253,
-    ),
-    sshAdvertisedPort: integerValue(environment, "PI_CLOUD_SSH_ADVERTISED_PORT", 2222, 1, 65535),
-    sshTicketTtlMs: integerValue(
-      environment,
-      "PI_CLOUD_SSH_TICKET_TTL_MS",
-      24 * 60 * 60_000,
-      60_000,
-      24 * 60 * 60_000,
-    ),
     ...loadWebSessionPolicy(environment),
   };
 }

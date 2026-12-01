@@ -418,18 +418,6 @@ export interface ConversationWorkspaceRebindOperationTable {
   created_at: GeneratedTimestamp;
 }
 
-export interface SshAccessTicketTable {
-  ticket_id: string;
-  tenant_id: string;
-  user_id: string;
-  session_id: string;
-  environment_id: string;
-  secret_sha256: string;
-  expires_at: Timestamp;
-  consumed_at: NullableTimestamp;
-  created_at: GeneratedTimestamp;
-}
-
 export interface TenantTable {
   id: string;
   slug: string;
@@ -943,20 +931,6 @@ export interface SessionTerminalEventTable {
   persisted_at: GeneratedTimestamp;
 }
 
-export interface GitLabIssueNoteSyncTable {
-  issue_job_id: string;
-  tenant_id: string;
-  desired_version: GeneratedInt8;
-  synced_version: GeneratedInt8;
-  note_id: GeneratedNullable<string>;
-  claim_token: GeneratedNullable<string>;
-  lease_expires_at: NullableTimestamp;
-  available_at: GeneratedTimestamp;
-  checked_at: NullableTimestamp;
-  failure_count: GeneratedInteger;
-  failure_code: GeneratedNullable<string>;
-}
-
 export interface OutboxTable {
   applied_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   control_transaction: GeneratedNullable<string>;
@@ -1171,7 +1145,6 @@ export interface Database {
   source_control_repositories: SourceControlRepositoryTable;
   source_control_webhook_deliveries: SourceControlWebhookDeliveryTable;
   source_control_issue_jobs: SourceControlIssueJobTable;
-  gitlab_issue_note_sync: GitLabIssueNoteSyncTable;
   source_control_issue_claims: SourceControlIssueClaimTable;
   source_control_credentials: SourceControlCredentialTable;
   sandbox_domains: SandboxDomainTable;
@@ -1183,7 +1156,6 @@ export interface Database {
   development_environments: DevelopmentEnvironmentTable;
   development_environment_operations: DevelopmentEnvironmentOperationTable;
   conversation_workspace_rebind_operations: ConversationWorkspaceRebindOperationTable;
-  ssh_access_tickets: SshAccessTicketTable;
   tenants: TenantTable;
   users: UserTable;
   tenant_runtime_policies: TenantRuntimePolicyTable;

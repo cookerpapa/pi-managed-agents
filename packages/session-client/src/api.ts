@@ -325,7 +325,14 @@ export class SessionApi {
   async getConversationTree(
     sessionId: string,
     view: ConversationTreeView,
-    navigation: { branchSessionId?: string; beforeEntryId?: string } = {},
+    navigation: {
+      branchSessionId?: string;
+      beforeEntryId?: string;
+      aroundTurnId?: string;
+      aroundEntryId?: string;
+      afterEntryId?: string;
+      flowId?: string;
+    } = {},
   ): Promise<ConversationTreeResource> {
     return parseConversationTreeResource(
       await request(

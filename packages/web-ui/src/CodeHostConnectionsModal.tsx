@@ -8,17 +8,13 @@ export function CodeHostConnectionsModal(props: {
   api: PiCloudApi;
   workspaceId: string;
   workspaceName: string;
-  defaultProvider?: "github" | "gitlab";
   defaultOrigin?: string;
   onClose(): void;
   onConnected?(): void;
 }) {
   const { t } = useI18n();
   const [connections, setConnections] = useState<readonly CodeHostConnectionResource[]>([]);
-  const [provider, setProvider] = useState<"github" | "gitlab">(props.defaultProvider ?? "gitlab");
-  const [origin, setOrigin] = useState(
-    props.defaultOrigin ?? (props.defaultProvider === "github" ? "https://github.com" : ""),
-  );
+  const origin = props.defaultOrigin ?? "https://github.com";
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +49,7 @@ export function CodeHostConnectionsModal(props: {
           setError(null);
           void props.api
             .connectCodeHost(props.workspaceId, {
-              provider,
+              provider: "github",
               origin: origin.trim(),
               accessToken: token,
             })
@@ -87,7 +83,7 @@ export function CodeHostConnectionsModal(props: {
                 key={`${connection.provider}:${connection.origin}`}
               >
                 <span>
-                  <strong>{connection.provider === "github" ? "GitHub" : "GitLab"}</strong>
+                  <strong>GitHub</strong>
                   <small>{connection.origin}</small>
                 </span>
                 <button
@@ -112,29 +108,11 @@ export function CodeHostConnectionsModal(props: {
 
         <label>
           <span>{t("codeHost.provider")}</span>
-          <select
-            disabled={busy}
-            onChange={(event) => {
-              const next = event.target.value as "github" | "gitlab";
-              setProvider(next);
-              if (next === "github") setOrigin("https://github.com");
-            }}
-            value={provider}
-          >
-            <option value="gitlab">GitLab</option>
-            <option value="github">GitHub</option>
-          </select>
+          <span>GitHub</span>
         </label>
         <label>
           <span>{t("codeHost.origin")}</span>
-          <input
-            disabled={busy || provider === "github"}
-            onChange={(event) => setOrigin(event.target.value)}
-            placeholder="https://gitlab.company.com"
-            required
-            type="url"
-            value={origin}
-          />
+          <input readOnly placeholder="https://github.com" required type="url" value={origin} />
         </label>
         <label>
           <span>{t("codeHost.token")}</span>
@@ -147,9 +125,7 @@ export function CodeHostConnectionsModal(props: {
             type="password"
             value={token}
           />
-          <small>
-            {provider === "gitlab" ? t("codeHost.gitlabHelp") : t("codeHost.githubHelp")}
-          </small>
+          <small>{t("codeHost.githubHelp")}</small>
         </label>
         {error === null ? null : <div className="product-form-error">{error}</div>}
         <div className="product-workspace-modal-actions">

@@ -311,26 +311,6 @@ describe.sequential("production bootstrap and configuration", () => {
       webhookSecret: "github-webhook-secret-with-at-least-32-bytes",
     });
     expect(githubRuntime.githubApp?.privateKeyPem).toContain("PRIVATE KEY");
-    const gitlabRuntime = await loadSessionApiConfig({
-      ...environment,
-      PI_CLOUD_GITLAB_ENABLED: "true",
-      PI_CLOUD_SOURCE_CONTROL_CREDENTIAL_MASTER_KEY_FILE: await secret(
-        root,
-        "source-control-master-key",
-        Buffer.alloc(32, 6).toString("base64url"),
-      ),
-      PI_CLOUD_GITLAB_WEBHOOK_URL: "https://picloud.example.com/v1/source-control/gitlab/webhook",
-      PI_CLOUD_GITLAB_INTERNAL_BASE_URL: "https://gitlab.internal.example.com",
-      PI_CLOUD_GITLAB_WORKSPACE_BASE_URL: "https://gitlab-workspace.example.com",
-    });
-    expect(gitlabRuntime.gitlabProject).toEqual({
-      publicOrigin: "http://preview.localhost:8080/",
-      credentialMasterKey: Buffer.alloc(32, 6).toString("base64url"),
-      webhookUrl: "https://picloud.example.com/v1/source-control/gitlab/webhook",
-      issueLabel: "picloud",
-      internalBaseUrl: "https://gitlab.internal.example.com/",
-      workspaceBaseUrl: "https://gitlab-workspace.example.com/",
-    });
     await expect(loadProductionApiToken(environment)).resolves.toBe(
       `pck_40000000-0000-4000-8000-000000000003.${"a".repeat(43)}`,
     );

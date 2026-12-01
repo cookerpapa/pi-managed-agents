@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [ ] Finish the matched retirement of GitLab credential and issue paths, Web SSH and workspace terminals. Exercise bounded navigation pages against the visible branch after the history reader changes. [ADR-0389](adr/0389-retire-gitlab-and-interactive-workspace-access.md).
+
 - [ ] Switch transcript paging, indexed model-context reads, Fork bounds, cache locality and Stop cache eligibility together. Retire the terminal history head after verifying Pi numbering, cached versus cold context equivalence and branch visibility. [History reader contract](adr/0388-reading-visible-session-history.md).
 
 - [ ] Switch manual compaction projection, admission, Worker recovery, maintenance completion and Web observation together. Exercise interruption before and after a no-op, summary placement, duplicate commands, Stop and reconnect. Verify zero compact-driven Turn updates and zero periodic Web compact status reads. [Cutover contract](adr/0387-compaction-history-and-audit-only-history-edits.md).

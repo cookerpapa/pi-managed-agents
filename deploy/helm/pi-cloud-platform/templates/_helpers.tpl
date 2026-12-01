@@ -88,11 +88,5 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
   subPath: {{ .Values.controlPlane.sourceControl.github.webhookSecretKey }}
   readOnly: true
 {{- end }}
-{{- if and (ne $role "session-runtime") .Values.controlPlane.sourceControl.gitlab.enabled }}
-- name: platform-secrets
-  mountPath: /run/pi-cloud-secrets/source-control-credential-master-key
-  subPath: {{ .Values.controlPlane.sourceControl.gitlab.credentialMasterKeySecretKey }}
-  readOnly: true
-{{- end }}
 {{- end -}}
 {{- end -}}

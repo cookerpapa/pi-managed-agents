@@ -28,7 +28,6 @@ const images = Object.fromEntries(
     "worker",
     "web",
     "volumeGateway",
-    "sshGateway",
     "relay",
     "provider",
   ].map((key) => [key, `pi-cloud/${key.toLowerCase()}:fixture`]),

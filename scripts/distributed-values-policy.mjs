@@ -23,7 +23,7 @@ export function validateDistributedDeploymentValues(values) {
   if (!/^[0-9a-f]{40}$/u.test(revision)) {
     throw new Error("global.imageRevision must be a 40-hex guest build identity");
   }
-  for (const name of ["controlPlane", "web", "workspaceVolumeGateway", "sshGateway"]) {
+  for (const name of ["controlPlane", "web", "workspaceVolumeGateway"]) {
     deploymentString(values.images?.[name]?.repository, `images.${name}.repository`);
     deploymentString(values.images?.[name]?.tag, `images.${name}.tag`);
   }

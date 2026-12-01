@@ -58,7 +58,6 @@ import {
   type MessageHistoryMutations,
 } from "./conversation-tree-service.ts";
 import { DevelopmentEnvironmentService } from "./development-environment-service.ts";
-import { SshAccessTicketService } from "./ssh-access-ticket-service.ts";
 import { SourceControlService } from "./source-control-service.ts";
 import { ExecutionTargetService } from "./execution-target-service.ts";
 
@@ -91,7 +90,6 @@ export type ControlPlaneModuleOptions = Omit<
   nativeInputBackendFactory?: NativeInputBackendFactory;
   inputConfirmations?: InputConfirmationPort;
   developmentEnvironmentService?: DevelopmentEnvironmentService;
-  sshAccessTicketService?: SshAccessTicketService;
   sourceControlService?: SourceControlService;
 };
 
@@ -348,12 +346,6 @@ export class ControlPlaneModule {
               allowInsecureInternalHttp: false,
               ...(options.idGenerator === undefined ? {} : { idGenerator: options.idGenerator }),
             }),
-        },
-        {
-          provide: SshAccessTicketService,
-          useValue:
-            options.sshAccessTicketService ??
-            new SshAccessTicketService({ database: options.database, enabled: false }),
         },
         {
           provide: SourceControlService,

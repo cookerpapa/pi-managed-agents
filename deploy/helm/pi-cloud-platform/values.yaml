@@ -65,11 +65,6 @@ images:
     repository: pi-cloud/workspace-volume-gateway
     tag: production
     pullPolicy: IfNotPresent
-  sshGateway:
-    repository: pi-cloud/ssh-gateway
-    tag: production
-    pullPolicy: IfNotPresent
-
 bootstrap:
   enabled: true
   provisionModelReceiptWriter: false
@@ -145,27 +140,8 @@ controlPlane:
       issueLabel: picloud
       privateKeySecretKey: github-app-private-key.pem
       webhookSecretKey: github-webhook-secret
-    gitlab:
-      enabled: false
-      webhookUrl: https://pi-cloud.example.com/v1/source-control/gitlab/webhook
-      internalBaseUrl: ""
-      workspaceBaseUrl: ""
-      issueLabel: picloud
-      credentialMasterKeySecretKey: source-control-credential-master-key
   resources:
     requests: { cpu: 500m, memory: 1Gi }
-
-sshGateway:
-  enabled: true
-  replicas: 2
-  advertisedHost: ssh.pi-cloud.example.com
-  port: 2222
-  hostPort: 0
-  hostIP: 127.0.0.1
-  ticketTtlMs: 86400000
-  serviceType: LoadBalancer
-  resources:
-    requests: { cpu: 50m, memory: 64Mi }
 
 web:
   replicas: 2

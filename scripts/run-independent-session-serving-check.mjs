@@ -625,6 +625,20 @@ try {
   assert.notEqual(kafkaProducerLane(session, partitions), 0);
   assert.equal(await api.getCompaction(session), null, "Fresh Session has no compact command");
   assert.equal(await api.getCompaction(session, randomUUID()), null);
+  for (const [method, route] of [
+    ["POST", "/v1/source-control/gitlab/projects"],
+    ["POST", "/v1/source-control/gitlab/webhook"],
+    ["POST", "/v1/conversations/" + session + "/ssh-tickets"],
+    ["GET", "/v1/conversations/" + session + "/terminal"],
+    ["GET", "/v1/development-environments/" + randomUUID() + "/terminal"],
+  ]) {
+    const retired = await fetch(new URL(route, apiUrl), {
+      method,
+      headers: { authorization: "Bearer " + identity.credential.token },
+    });
+    await retired.arrayBuffer();
+    assert.equal(retired.status, 404, method + " " + route);
+  }
   const denied = await fetch(apiUrl + "/v1/sessions/" + session + "/queued-inputs");
   assert.equal(denied.status, 401, "Queue reads require authentication");
   assert.equal(

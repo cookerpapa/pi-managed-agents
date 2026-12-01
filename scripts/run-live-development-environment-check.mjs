@@ -7,8 +7,6 @@ import { readPreviewDocument } from "./lib/preview-client.mjs";
 import { resolve, dirname } from "node:path";
 import { armRuntimeRestore } from "./lib/owned-runtime-outage.mjs";
 import { fileURLToPath } from "node:url";
-import WebSocket from "ws";
-import ssh2 from "ssh2";
 import {
   OfficialCubeSandboxRuntimeClient,
   workspaceVolumeId,
@@ -267,115 +265,17 @@ async function waitForSandboxControlReady(environmentId) {
   throw new Error("Sandbox control did not recover the development machine after restart");
 }
 
-async function terminalCommand(path, command, marker) {
-  const target = new URL(path, baseUrl);
-  target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(target, { headers: { authorization: `Bearer ${token}` } });
-  let output = "";
-  let ready = false;
-  let finished = false;
-  let closing = false;
-  const deadline = Date.now() + 120_000;
-  return new Promise((resolvePromise, rejectPromise) => {
-    const timeout = setInterval(() => {
-      if (Date.now() < deadline) return;
-      clearInterval(timeout);
-      socket.terminate();
-      rejectPromise(new Error(`Terminal did not produce ${marker}: ${output.slice(-2_000)}`));
-    }, 250);
-    const finish = () => {
-      if (finished || closing) return;
-      closing = true;
-      if (socket.readyState === WebSocket.OPEN) {
-        socket.send(
-          JSON.stringify({
-            workspaceTerminalProtocolVersion: 2,
-            type: "workspace_terminal.close",
-          }),
-        );
-      }
-    };
-    socket.on("message", (data) => {
-      const frame = JSON.parse(data.toString("utf8"));
-      if (frame.type === "workspace_terminal.ready" && !ready) {
-        ready = true;
-        socket.send(
-          JSON.stringify({
-            workspaceTerminalProtocolVersion: 2,
-            type: "workspace_terminal.input",
-            data: Buffer.from(`${shellEnvelope(command)}\n`, "utf8").toString("base64"),
-          }),
-        );
-      } else if (frame.type === "workspace_terminal.output") {
-        output += Buffer.from(frame.data, "base64").toString("utf8");
-        if (output.includes(marker)) finish();
-      } else if (frame.type === "workspace_terminal.error") {
-        clearInterval(timeout);
-        socket.terminate();
-        rejectPromise(new Error(`${frame.code}: ${frame.message}`));
-      }
-    });
-    socket.once("error", (error) => {
-      clearInterval(timeout);
-      rejectPromise(error);
-    });
-    socket.once("close", () => {
-      clearInterval(timeout);
-      if (!closing) {
-        rejectPromise(new Error(`Terminal closed without ${marker}`));
-        return;
-      }
-      if (finished) return;
-      finished = true;
-      clearInterval(timeout);
-      resolvePromise(output);
-    });
+async function fixtureCommand(sandboxId, command, marker) {
+  const instance = await cube.connect(sandboxId);
+  const result = await cube.runCommand(instance, {
+    command,
+    cwd: "/home/user",
+    user: "root",
+    timeoutMs: 60000,
+    maximumOutputBytes: 128 * 1024,
   });
-}
-
-async function sshCommand(ticket, command, marker) {
-  const client = new ssh2.Client();
-  return new Promise((resolvePromise, rejectPromise) => {
-    const timeout = setTimeout(() => {
-      client.destroy();
-      rejectPromise(new Error(`SSH did not produce ${marker}`));
-    }, 60_000);
-    client.once("error", (error) => {
-      clearTimeout(timeout);
-      rejectPromise(error);
-    });
-    client.once("ready", () => {
-      client.shell({ rows: 24, cols: 100 }, (error, channel) => {
-        if (error) {
-          clearTimeout(timeout);
-          rejectPromise(error);
-          return;
-        }
-        let output = "";
-        channel.on("data", (chunk) => {
-          output += chunk.toString("utf8");
-        });
-        channel.stderr.on("data", (chunk) => {
-          output += chunk.toString("utf8");
-        });
-        channel.once("close", () => {
-          clearTimeout(timeout);
-          client.end();
-          if (output.includes(marker)) resolvePromise(output);
-          else rejectPromise(new Error(`SSH output omitted ${marker}: ${output.slice(-2_000)}`));
-        });
-        channel.end(`${shellEnvelope(command)}\nexit\n`);
-      });
-    });
-    client.connect({
-      host: ticket.host,
-      port: ticket.port,
-      username: ticket.username,
-      password: ticket.password,
-      hostVerifier: () => true,
-      readyTimeout: 10_000,
-    });
-  });
+  assert.equal(result.exitCode, 0, "Guest fixture command failed");
+  assert(result.stdout.includes(marker), "Guest fixture did not produce " + marker);
 }
 
 const cluster = JSON.parse(
@@ -416,8 +316,8 @@ try {
     `select runtime_name from development_environments where id = ${sqlLiteral(development.environmentId)}`,
   );
   assert(runtimeName, "Development environment did not persist its Cube identity");
-  await terminalCommand(
-    `/v1/development-environments/${development.environmentId}/terminal`,
+  await fixtureCommand(
+    runtimeName,
     `test "$(id -u)" = 0; test ! -e /workspace; printf 'EXCLUSIVE_ROOTFS_OK\\n' > /etc/pi-cloud-exclusive-marker; mkdir -p /home/user/empty-project/src; printf 'public final class Calculator { public static int add(int left, int right) { return left - right; } }\\n' > /home/user/empty-project/src/Calculator.java; printf '#!/usr/bin/env bash\\nset -eu\\ngrep -F "return left + right;" src/Calculator.java\\n' > /home/user/empty-project/test.sh; chmod 0755 /home/user/empty-project/test.sh; chown -R 1000:1000 /home/user; printf 'EXCLUSIVE_FILE_OK\\n' > /home/user/exclusive.txt; printf '<!doctype html><html><head><title>PiCloud Preview</title></head><body>PI_CLOUD_PREVIEW_OK</body></html>\\n' > /home/user/index.html; setsid sh -c 'while true; do date +%s > /var/tmp/pi-cloud-exclusive-heartbeat; sleep 1; done' </dev/null >/tmp/exclusive-loop.log 2>&1 & echo $! > /var/tmp/pi-cloud-exclusive.pid; setsid python3 -m http.server ${String(previewPort)} --bind 0.0.0.0 --directory /home/user </dev/null >/tmp/preview.log 2>&1 & echo EXCLUSIVE_FIRST_OK`,
     "EXCLUSIVE_FIRST_OK",
   );
@@ -442,8 +342,8 @@ try {
   );
   assert.equal(preview.status, 200, (await preview.clone().text()).slice(0, 1500));
   assert.match(await preview.text(), /PI_CLOUD_PREVIEW_OK/);
-  await terminalCommand(
-    `/v1/development-environments/${development.environmentId}/terminal`,
+  await fixtureCommand(
+    runtimeName,
     'test "$(cat /etc/pi-cloud-exclusive-marker)" = EXCLUSIVE_ROOTFS_OK && test "$(cat /home/user/exclusive.txt)" = EXCLUSIVE_FILE_OK && test ! -e /workspace && kill -0 "$(cat /var/tmp/pi-cloud-exclusive.pid)" && echo EXCLUSIVE_RECONNECT_OK',
     "EXCLUSIVE_RECONNECT_OK",
   );
@@ -584,8 +484,8 @@ try {
   );
   assert.equal(retainedChildPreview.status, 200);
   assert.match(await retainedChildPreview.text(), /HOME-COMPUTE-OK/);
-  await terminalCommand(
-    `/v1/development-environments/${development.environmentId}/terminal`,
+  await fixtureCommand(
+    runtimeName,
     'grep -F HOME-COMPUTE-OK /home/user/empty-project/child-home-index.html && kill -0 "$(cat /var/tmp/pi-cloud-exclusive.pid)" && echo HOME_VOLUME_SHARED_OK',
     "HOME_VOLUME_SHARED_OK",
   );
@@ -619,16 +519,10 @@ try {
     ),
     "ready:idle",
   );
-  await terminalCommand(
-    `/v1/conversations/${session.sessionId}/terminal`,
+  await fixtureCommand(
+    runtimeName,
     'grep -F "return left + right;" /home/user/empty-project/src/Calculator.java >/dev/null && (cd /home/user/empty-project && bash ./test.sh) && kill -0 "$(cat /var/tmp/pi-cloud-exclusive.pid)" && echo EXCLUSIVE_AGENT_RETURN_OK',
     "EXCLUSIVE_AGENT_RETURN_OK",
-  );
-  const sshTicket = await api.issueSshAccessTicket(session.sessionId);
-  await sshCommand(
-    sshTicket,
-    'test "$(id -u)" = 0 && grep -F "return left + right;" /home/user/empty-project/src/Calculator.java >/dev/null && echo EXCLUSIVE_SSH_OK',
-    "EXCLUSIVE_SSH_OK",
   );
 
   console.log(JSON.stringify({ event: "development_acceptance_stage", stage: "restart" }));
@@ -654,8 +548,8 @@ try {
     runtimeName,
   );
   assert.equal((await cube.read(runtimeName))?.state, "running");
-  await terminalCommand(
-    `/v1/development-environments/${development.environmentId}/terminal`,
+  await fixtureCommand(
+    runtimeName,
     'test "$(cat /etc/pi-cloud-exclusive-marker)" = EXCLUSIVE_ROOTFS_OK && kill -0 "$(cat /var/tmp/pi-cloud-exclusive.pid)" && echo EXCLUSIVE_CONTROL_PLANE_RECOVERY_OK',
     "EXCLUSIVE_CONTROL_PLANE_RECOVERY_OK",
   );
@@ -665,12 +559,6 @@ try {
   );
   assert.equal(previewAfterControlPlaneRestart.status, 200);
   assert.match(await previewAfterControlPlaneRestart.text(), /PI_CLOUD_PREVIEW_OK/);
-  const sshAfterControlPlaneRestart = await api.issueSshAccessTicket(session.sessionId);
-  await sshCommand(
-    sshAfterControlPlaneRestart,
-    'kill -0 "$(cat /var/tmp/pi-cloud-exclusive.pid)" && echo EXCLUSIVE_BROKER_SSH_OK',
-    "EXCLUSIVE_BROKER_SSH_OK",
-  );
 
   const pauseKey = newIdempotencyKey("environment");
   console.log(JSON.stringify({ event: "development_acceptance_stage", stage: "pause_resume" }));
@@ -713,8 +601,8 @@ try {
     ),
     runtimeName,
   );
-  await terminalCommand(
-    `/v1/development-environments/${development.environmentId}/terminal`,
+  await fixtureCommand(
+    runtimeName,
     'kill -0 "$(cat /var/tmp/pi-cloud-exclusive.pid)" && test "$(cat /etc/pi-cloud-exclusive-marker)" = EXCLUSIVE_ROOTFS_OK && echo EXCLUSIVE_RESUME_OK',
     "EXCLUSIVE_RESUME_OK",
   );
@@ -742,8 +630,8 @@ try {
   assert.equal(replacementRuntime.generation, allocationBeforeLoss.generation + 1);
   assert.notEqual(replacementRuntime.runtimeName, runtimeName);
   await waitForEnvironment(development.environmentId, "running");
-  await terminalCommand(
-    `/v1/development-environments/${development.environmentId}/terminal`,
+  await fixtureCommand(
+    replacementRuntime.runtimeName,
     'test "$(cat /home/user/exclusive.txt)" = EXCLUSIVE_FILE_OK && cd /home/user/empty-project && ./test.sh && test ! -e /etc/pi-cloud-exclusive-marker && echo EXCLUSIVE_COLD_RECOVERY_OK',
     "EXCLUSIVE_COLD_RECOVERY_OK",
   );
@@ -830,7 +718,7 @@ try {
       (environment) => environment.environmentId === development.environmentId,
     )?.ipAddress,
     cubeIdentityStableAcrossPause: true,
-    processSurvivedTerminalReconnect: true,
+    processSurvivedFixtureReconnect: true,
     processSurvivedPauseResume: true,
     agentRunBorrowedAndReturnedSameCube: true,
     sharedSubagentInheritedDevelopmentEnvironment: true,
@@ -850,7 +738,6 @@ try {
     brokerRestartKeptMachineRunning: recoveredAfterControlPlaneRestart.state === "running",
     emptyDirectoryBrowsePassed: true,
     deletedConversationDidNotReleaseMachine: true,
-    oneTimeSshGatewayPassed: true,
     selectedProfile: development.profileKey,
     defaultMachineDirectoryAndProfilePassed: true,
     oldPauseReplayDidNotUndoResume: true,

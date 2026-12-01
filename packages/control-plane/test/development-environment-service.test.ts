@@ -25,7 +25,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ControlPlaneStore } from "../src/control-plane-store.ts";
 import { DevelopmentEnvironmentService } from "../src/development-environment-service.ts";
 import { createPrivateTenant } from "../src/tenant-administration.ts";
-import { SshAccessTicketService } from "../src/ssh-access-ticket-service.ts";
 import type { TenantRequestIdentity } from "../src/tenant-identity.ts";
 
 vi.mock("undici", async (importOriginal) => {
@@ -641,39 +640,6 @@ describe("user-owned development environments", () => {
     await expect(service.directory(otherIdentity, created.environmentId, "/home")).rejects.toThrow(
       /not found/u,
     );
-    const sshTickets = new SshAccessTicketService({
-      database,
-      enabled: true,
-      advertisedHost: "127.0.0.1",
-      advertisedPort: 2_222,
-      idGenerator: () => "12121212-1212-4212-8212-121212121212",
-      secretGenerator: () => "s".repeat(43),
-    });
-    const ticket = await sshTickets.issue(identity, sessionId);
-    expect(ticket).toMatchObject({
-      sessionId,
-      environmentId: created.environmentId,
-      command: "ssh -p 2222 picloud@127.0.0.1",
-      username: "picloud",
-    });
-    const timing = await sql<{
-      remaining: number;
-    }>`select extract(epoch from (expires_at-clock_timestamp()))::float as remaining from ssh_access_tickets where ticket_id=${ticket.ticketId}::uuid`.execute(
-      database,
-    );
-    expect(timing.rows[0]!.remaining).toBeGreaterThan(86300);
-    expect(timing.rows[0]!.remaining).toBeLessThanOrEqual(86400);
-    expect(ticket.oneLineCommand).toContain("sshpass -e ssh");
-    expect(ticket.password).toMatch(/^pcssh_/);
-    expect(
-      JSON.stringify(
-        await database
-          .selectFrom("ssh_access_tickets")
-          .select("secret_sha256")
-          .where("ticket_id", "=", ticket.ticketId)
-          .executeTakeFirstOrThrow(),
-      ),
-    ).not.toContain(ticket.password);
     await expect(
       stateRepository.reserve({
         sandboxProfileKey: "standard",

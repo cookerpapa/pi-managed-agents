@@ -176,18 +176,18 @@ describe("TestQuotaVolumeGateway", () => {
     await mover.authorizeSourceCredential({
       ...scope,
       requestId: randomUUID(),
-      provider: "gitlab",
-      origin: "https://gitlab.invalid",
+      provider: "github",
+      origin: "https://github.invalid",
       credentialMountPath: "/workspace",
       accessToken: "test-probe-token",
     });
     const probe = mover.preflightSourceCredential({
       ...scope,
       requestId: randomUUID(),
-      provider: "gitlab",
-      origin: "https://gitlab.invalid",
+      provider: "github",
+      origin: "https://github.invalid",
       credentialMountPath: "/workspace",
-      verificationCloneUrl: "https://gitlab.invalid/repo.git",
+      verificationCloneUrl: "https://github.invalid/repo.git",
     });
     let listing: Promise<unknown> | undefined;
     try {
@@ -334,7 +334,7 @@ describe("TestQuotaVolumeGateway", () => {
       await mover.authorizeSourceCredential({
         ...scope,
         requestId: randomUUID(),
-        provider: "gitlab",
+        provider: "github",
         origin,
         credentialMountPath: "/workspace",
         accessToken: "test-preflight-credential",
@@ -343,7 +343,7 @@ describe("TestQuotaVolumeGateway", () => {
         mover.preflightSourceCredential({
           ...scope,
           requestId: randomUUID(),
-          provider: "gitlab",
+          provider: "github",
           origin,
           credentialMountPath: "/workspace",
           verificationCloneUrl: `${origin}/repo.git`,
@@ -367,7 +367,7 @@ describe("TestQuotaVolumeGateway", () => {
     await createPluginVolumeFixture(workspaceRoot, scope);
     await mover.verify(scope);
     const credential = join(outside, "fixture-credentials");
-    await writeFile(credential, "https://oauth2:owned-test-token@gitlab.invalid/\n");
+    await writeFile(credential, "https://x-access-token:owned-test-token@github.invalid/\n");
     const workspace = join(workspaceRoot, `picloud-posix-${scope.volumeId}`, "workspace");
     await symlink(credential, join(workspace, ".git-credentials"));
     await expect(
@@ -693,7 +693,7 @@ describe("TestQuotaVolumeGateway", () => {
     await mover.authorizeSourceCredential!({
       ...bound,
       requestId: randomUUID(),
-      provider: "gitlab",
+      provider: "github",
       origin: "https://gitlab.example.com",
       credentialMountPath: "/workspace",
       accessToken: "glpat_second_site_secret",
@@ -713,14 +713,14 @@ describe("TestQuotaVolumeGateway", () => {
     ).resolves.toEqual({
       connections: [
         { provider: "github", origin: "https://github.com:8443" },
-        { provider: "gitlab", origin: "https://gitlab.example.com" },
+        { provider: "github", origin: "https://gitlab.example.com" },
       ],
     });
     await expect(
       mover.disconnectSourceCredential!({
         ...bound,
         requestId: randomUUID(),
-        provider: "gitlab",
+        provider: "github",
         origin: "https://gitlab.example.com",
         credentialMountPath: "/workspace",
       }),

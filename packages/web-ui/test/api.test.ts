@@ -874,42 +874,40 @@ describe("tenant-aware browser API", () => {
       expect(String(input)).toBe(`/v1/workspaces/${workspaceId}/code-host-connections`);
       if (init?.method === "POST") {
         expect(JSON.parse(String(init.body))).toEqual({
-          provider: "gitlab",
-          origin: "https://gitlab.example.com",
+          provider: "github",
+          origin: "https://github.com",
           accessToken: "glpat-workspace-code-host-token",
         });
       }
       if (init?.method === "DELETE") {
         expect(JSON.parse(String(init.body))).toEqual({
-          provider: "gitlab",
-          origin: "https://gitlab.example.com",
+          provider: "github",
+          origin: "https://github.com",
         });
       }
       return new Response(
         JSON.stringify({
           connections:
-            init?.method === "DELETE"
-              ? []
-              : [{ provider: "gitlab", origin: "https://gitlab.example.com" }],
+            init?.method === "DELETE" ? [] : [{ provider: "github", origin: "https://github.com" }],
         }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
     });
     const api = new PiCloudApi(fetchImplementation);
     await expect(api.codeHostConnections(workspaceId)).resolves.toMatchObject({
-      connections: [{ provider: "gitlab" }],
+      connections: [{ provider: "github" }],
     });
     await expect(
       api.connectCodeHost(workspaceId, {
-        provider: "gitlab",
-        origin: "https://gitlab.example.com",
+        provider: "github",
+        origin: "https://github.com",
         accessToken: "glpat-workspace-code-host-token",
       }),
-    ).resolves.toMatchObject({ connections: [{ origin: "https://gitlab.example.com" }] });
+    ).resolves.toMatchObject({ connections: [{ origin: "https://github.com" }] });
     await expect(
       api.disconnectCodeHost(workspaceId, {
-        provider: "gitlab",
-        origin: "https://gitlab.example.com",
+        provider: "github",
+        origin: "https://github.com",
       }),
     ).resolves.toEqual({ connections: [] });
   });

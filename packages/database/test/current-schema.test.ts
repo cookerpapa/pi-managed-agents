@@ -23,9 +23,9 @@ describe("current PiCloud schema", () => {
       const firstMigrationPass = await sql<{ name: string }>`
         select name from kysely_migration order by name
       `.execute(database);
-      expect(firstMigrationPass.rows).toHaveLength(229);
+      expect(firstMigrationPass.rows).toHaveLength(234);
       expect(firstMigrationPass.rows[0]?.name).toBe("001_initial_control_plane");
-      expect(firstMigrationPass.rows.at(-1)?.name).toBe("230_tool_host_versions");
+      expect(firstMigrationPass.rows.at(-1)?.name).toBe("235_retire_gitlab_notes_and_ssh_tickets");
       const storageColumns = await sql<{
         column_name: string;
       }>`select column_name from information_schema.columns where table_name='workspaces'`.execute(
@@ -99,6 +99,8 @@ describe("current PiCloud schema", () => {
       `.execute(database);
       const names = new Set(tables.rows.map((row) => row.table_name));
       for (const retired of [
+        "gitlab_issue_note_sync",
+        "ssh_access_tickets",
         "subagent_control_commands",
         "sandboxes",
         "sandbox_retirements",
@@ -165,7 +167,6 @@ describe("current PiCloud schema", () => {
         "agent_definitions",
         "agent_revisions",
         "source_control_issue_claims",
-        "gitlab_issue_note_sync",
         "session_attachment_objects",
         "session_attachment_references",
         "workspace_file_transfers",

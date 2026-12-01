@@ -8,7 +8,6 @@ import type {
 import type {
   CodeHostConnectionListResource,
   ConnectCodeHostRequest,
-  ConnectGitLabProjectRequest,
   SourceControlConfigurationResource,
   SourceControlIssueJobListResource,
   SourceControlIssueJobResource,
@@ -16,16 +15,10 @@ import type {
 } from "@pi-cloud/protocol";
 import { SandboxControlClient } from "@pi-cloud/sandbox-control/client";
 import { validMachineDirectory } from "@pi-cloud/protocol";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import { GitHubAppClient, GitHubAppClientError } from "./github-app-client.ts";
-import {
-  GitLabProjectClient,
-  GitLabProjectClientError,
-  canonicalGitLabBaseUrl,
-} from "./gitlab-project-client.ts";
-import { SourceControlCredentialVault } from "./source-control-credential-vault.ts";
 import type { TenantRequestIdentity } from "./tenant-identity.ts";
 
 const TRUSTED_ISSUE_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -53,20 +46,6 @@ export type GitHubAppRuntime = Readonly<{
   issueLabel: string;
 }>;
 
-export type GitLabProjectRuntime = Readonly<{
-  vault: SourceControlCredentialVault;
-  webhookUrl: string;
-  publicOrigin: string;
-  issueLabel: string;
-  internalBaseUrl?: string;
-  workspaceBaseUrl?: string;
-  fetch?: typeof fetch;
-}>;
-
-function internalGitLabCloneUrl(cloneUrl: string, internalBaseUrl: string | undefined): string {
-  return internalBaseUrl === undefined ? cloneUrl : cloneUrlAtOrigin(cloneUrl, internalBaseUrl);
-}
-
 function cloneUrlAtOrigin(cloneUrl: string, origin: string): string {
   const source = new URL(cloneUrl);
   const target = new URL(origin);
@@ -78,15 +57,6 @@ function cloneUrlAtOrigin(cloneUrl: string, origin: string): string {
 type GitHubWebhookInput = Readonly<{
   deliveryId: string | undefined;
   eventName: string | undefined;
-  signature: string | undefined;
-  rawBody: Uint8Array;
-}>;
-
-type GitLabWebhookInput = Readonly<{
-  deliveryId: string | undefined;
-  eventName: string | undefined;
-  instance: string | undefined;
-  timestamp: string | undefined;
   signature: string | undefined;
   rawBody: Uint8Array;
 }>;
@@ -136,7 +106,7 @@ function issueJobResource(
   row: {
     id: string;
     repository_id: string;
-    repository_provider: "github" | "gitlab";
+    repository_provider: SourceControlProvider;
     repository_provider_base_url: string;
     repository_full_name: string;
     issue_number: number;
@@ -162,7 +132,7 @@ function issueJobResource(
   return {
     jobId: row.id,
     repositoryId: row.repository_id,
-    repositoryProvider: row.repository_provider,
+    repositoryProvider: "github",
     providerBaseUrl: row.repository_provider_base_url,
     codeHostOrigin,
     repositoryFullName: row.repository_full_name,
@@ -189,7 +159,6 @@ function issueJobResource(
 export class SourceControlService {
   readonly #database: Kysely<Database>;
   readonly #github: GitHubAppRuntime | undefined;
-  readonly #gitlab: GitLabProjectRuntime | undefined;
   readonly #workspaceServiceToken: string | undefined;
   readonly #allowInsecureInternalHttp: boolean;
   readonly #clock: () => Date;
@@ -198,7 +167,6 @@ export class SourceControlService {
   constructor(options: {
     database: Kysely<Database>;
     github?: GitHubAppRuntime;
-    gitlab?: GitLabProjectRuntime;
     workspaceServiceToken?: string;
     allowInsecureInternalHttp?: boolean;
     clock?: () => Date;
@@ -206,7 +174,6 @@ export class SourceControlService {
   }) {
     this.#database = options.database;
     this.#github = options.github;
-    this.#gitlab = options.gitlab;
     this.#workspaceServiceToken = options.workspaceServiceToken;
     this.#allowInsecureInternalHttp = options.allowInsecureInternalHttp ?? false;
     this.#clock = options.clock ?? (() => new Date());
@@ -214,23 +181,7 @@ export class SourceControlService {
   }
 
   get configured(): boolean {
-    return this.#github !== undefined || this.#gitlab !== undefined;
-  }
-
-  get gitlabConfigured(): boolean {
-    return this.#gitlab !== undefined;
-  }
-
-  /** Trusted integration access; no credential or provider client reaches the public API. */
-  async gitlabIssueNoteAccess(tenantId: string, installationId: string) {
-    const { client } = await this.#gitlabClientByInternalInstallation(tenantId, installationId);
-    return {
-      client,
-      resourceUrl: new URL(
-        "/?resource=source-control",
-        this.#requireGitLab().publicOrigin,
-      ).toString(),
-    };
+    return this.#github !== undefined;
   }
 
   async configuration(
@@ -240,6 +191,7 @@ export class SourceControlService {
       .selectFrom("source_control_installations")
       .selectAll()
       .where("tenant_id", "=", identity.tenantId)
+      .where("provider", "=", "github")
       .where("state", "!=", "deleted")
       .orderBy("account_login", "asc")
       .execute();
@@ -247,14 +199,14 @@ export class SourceControlService {
       .selectFrom("source_control_repositories")
       .selectAll()
       .where("tenant_id", "=", identity.tenantId)
+      .where("provider", "=", "github")
       .orderBy("full_name", "asc")
       .execute();
     return {
       githubConfigured: this.#github !== undefined,
-      gitlabConfigured: this.#gitlab !== undefined,
       installations: installations.map((installation) => ({
         installationId: installation.id,
-        provider: installation.provider,
+        provider: "github" as const,
         providerBaseUrl: installation.provider_base_url,
         accountLogin: installation.account_login,
         accountType: installation.account_type,
@@ -267,7 +219,7 @@ export class SourceControlService {
           .map((repository) => ({
             repositoryId: repository.id,
             installationId: installation.id,
-            provider: repository.provider,
+            provider: "github" as const,
             providerBaseUrl: repository.provider_base_url,
             fullName: repository.full_name,
             private: repository.private,
@@ -276,171 +228,6 @@ export class SourceControlService {
           })),
       })),
     };
-  }
-
-  async connectGitLabProject(
-    identity: TenantRequestIdentity,
-    request: ConnectGitLabProjectRequest,
-  ): Promise<SourceControlConfigurationResource> {
-    const gitlab = this.#requireGitLab();
-    if (identity.role === "viewer") {
-      throw new SourceControlServiceError(
-        "source_control_authorization_denied",
-        "Viewer accounts cannot connect source repositories",
-      );
-    }
-    const baseUrl = canonicalGitLabBaseUrl(request.baseUrl);
-    const client = new GitLabProjectClient({
-      baseUrl: gitlab.internalBaseUrl ?? baseUrl,
-      publicBaseUrl: baseUrl,
-      accessToken: request.accessToken,
-      ...(gitlab.fetch === undefined ? {} : { fetch: gitlab.fetch }),
-    });
-    let project;
-    try {
-      project = await client.project(request.project);
-    } catch (error: unknown) {
-      throw this.#providerFailure(error);
-    }
-    const existing = await this.#database
-      .selectFrom("source_control_installations")
-      .select(["id", "tenant_id"])
-      .where("provider", "=", "gitlab")
-      .where("provider_base_url", "=", baseUrl)
-      .where("provider_installation_id", "=", project.id)
-      .executeTakeFirst();
-    if (existing !== undefined && existing.tenant_id !== identity.tenantId) {
-      throw new SourceControlServiceError(
-        "source_control_conflict",
-        "GitLab project is already connected to another tenant",
-      );
-    }
-    const installationId = existing?.id ?? this.#idGenerator();
-    const credentialVersion =
-      (
-        await this.#database
-          .selectFrom("source_control_credentials")
-          .select("version")
-          .where("installation_id", "=", installationId)
-          .executeTakeFirst()
-      )?.version ?? 0;
-    const version = credentialVersion + 1;
-    const signingToken = `whsec_${randomBytes(32).toString("base64")}`;
-    try {
-      await client.ensureWebhook({
-        projectId: project.id,
-        url: gitlab.webhookUrl,
-        signingToken,
-      });
-    } catch (error: unknown) {
-      throw this.#providerFailure(error);
-    }
-    const sealed = gitlab.vault.seal(
-      { tenantId: identity.tenantId, installationId, provider: "gitlab", version },
-      { accessToken: request.accessToken, webhookSigningToken: signingToken },
-    );
-    const now = this.#clock();
-    const cloneUrl = internalGitLabCloneUrl(project.cloneUrl, gitlab.internalBaseUrl);
-    await this.#database.transaction().execute(async (transaction) => {
-      await transaction
-        .insertInto("source_control_installations")
-        .values({
-          id: installationId,
-          tenant_id: identity.tenantId,
-          connected_by_user_id: identity.userId,
-          provider: "gitlab",
-          provider_base_url: baseUrl,
-          provider_installation_id: project.id,
-          account_id: project.namespaceId,
-          account_login: project.namespace,
-          account_type: project.namespaceKind,
-          repository_selection: "selected",
-          state: "active",
-          suspended_at: null,
-          installed_at: now,
-          updated_at: now,
-        })
-        .onConflict((conflict) =>
-          conflict.column("id").doUpdateSet({
-            connected_by_user_id: identity.userId,
-            account_id: project.namespaceId,
-            account_login: project.namespace,
-            account_type: project.namespaceKind,
-            state: "active",
-            suspended_at: null,
-            updated_at: now,
-          }),
-        )
-        .executeTakeFirstOrThrow();
-      const existingRepository = await transaction
-        .selectFrom("source_control_repositories")
-        .select("id")
-        .where("provider", "=", "gitlab")
-        .where("provider_base_url", "=", baseUrl)
-        .where("provider_repository_id", "=", project.id)
-        .executeTakeFirst();
-      await transaction
-        .insertInto("source_control_repositories")
-        .values({
-          id: existingRepository?.id ?? this.#idGenerator(),
-          tenant_id: identity.tenantId,
-          installation_id: installationId,
-          provider: "gitlab",
-          provider_base_url: baseUrl,
-          provider_repository_id: project.id,
-          owner: project.namespace,
-          name: project.name,
-          full_name: project.fullName,
-          private: project.private,
-          default_branch: project.defaultBranch,
-          clone_url: cloneUrl,
-          state: "active",
-          created_at: now,
-          updated_at: now,
-        })
-        .onConflict((conflict) =>
-          conflict.column("id").doUpdateSet({
-            installation_id: installationId,
-            owner: project.namespace,
-            name: project.name,
-            full_name: project.fullName,
-            private: project.private,
-            default_branch: project.defaultBranch,
-            clone_url: cloneUrl,
-            state: "active",
-            updated_at: now,
-          }),
-        )
-        .executeTakeFirstOrThrow();
-      await transaction
-        .insertInto("source_control_credentials")
-        .values({
-          tenant_id: identity.tenantId,
-          installation_id: installationId,
-          provider: "gitlab",
-          version,
-          key_version: sealed.keyVersion,
-          nonce: sealed.nonce,
-          ciphertext: sealed.ciphertext,
-          auth_tag: sealed.authTag,
-          secret_sha256: sealed.secretSha256,
-          created_at: now,
-          updated_at: now,
-        })
-        .onConflict((conflict) =>
-          conflict.column("installation_id").doUpdateSet({
-            version,
-            key_version: sealed.keyVersion,
-            nonce: sealed.nonce,
-            ciphertext: sealed.ciphertext,
-            auth_tag: sealed.authTag,
-            secret_sha256: sealed.secretSha256,
-            updated_at: now,
-          }),
-        )
-        .executeTakeFirstOrThrow();
-    });
-    return this.configuration(identity);
   }
 
   async refreshInstallation(
@@ -452,6 +239,7 @@ export class SourceControlService {
       .selectAll()
       .where("tenant_id", "=", identity.tenantId)
       .where("id", "=", installationId)
+      .where("provider", "=", "github")
       .where("state", "!=", "deleted")
       .executeTakeFirst();
     if (row === undefined) {
@@ -459,54 +247,6 @@ export class SourceControlService {
         "source_control_not_found",
         "Source-control connection was not found",
       );
-    }
-    if (row.provider === "gitlab") {
-      const { client, credential } = await this.#gitlabClient(row);
-      try {
-        const project = await client.project(row.provider_installation_id);
-        await client.ensureWebhook({
-          projectId: project.id,
-          url: this.#requireGitLab().webhookUrl,
-          signingToken: credential.webhookSigningToken,
-        });
-        await this.#database.transaction().execute(async (transaction) => {
-          await transaction
-            .updateTable("source_control_installations")
-            .set({
-              account_id: project.namespaceId,
-              account_login: project.namespace,
-              account_type: project.namespaceKind,
-              state: "active",
-              suspended_at: null,
-              updated_at: this.#clock(),
-            })
-            .where("tenant_id", "=", identity.tenantId)
-            .where("id", "=", row.id)
-            .executeTakeFirstOrThrow();
-          await transaction
-            .updateTable("source_control_repositories")
-            .set({
-              owner: project.namespace,
-              name: project.name,
-              full_name: project.fullName,
-              private: project.private,
-              default_branch: project.defaultBranch,
-              clone_url: internalGitLabCloneUrl(
-                project.cloneUrl,
-                this.#requireGitLab().internalBaseUrl,
-              ),
-              state: "active",
-              updated_at: this.#clock(),
-            })
-            .where("tenant_id", "=", identity.tenantId)
-            .where("installation_id", "=", row.id)
-            .where("provider_repository_id", "=", project.id)
-            .executeTakeFirstOrThrow();
-        });
-        return;
-      } catch (error: unknown) {
-        throw this.#providerFailure(error);
-      }
     }
     const github = this.#requireGitHub();
     try {
@@ -557,6 +297,7 @@ export class SourceControlService {
         "repository.provider as repository_provider",
         "repository.provider_base_url as repository_provider_base_url",
       ])
+      .where("job.provider", "=", "github")
       .where("job.tenant_id", "=", identity.tenantId)
       .$if(jobId !== undefined, (query) => query.where("job.id", "=", jobId!))
       .orderBy("job.created_at", "desc")
@@ -588,10 +329,8 @@ export class SourceControlService {
           row,
           claims.filter((claim) => claim.issueJobId === row.id),
           identity,
-          row.repository_provider === "gitlab" || row.repository_provider === "github",
-          row.repository_provider === "gitlab"
-            ? (this.#gitlab?.workspaceBaseUrl ?? row.repository_provider_base_url)
-            : row.repository_provider_base_url,
+          row.repository_provider === "github",
+          row.repository_provider_base_url,
         ),
       ),
     };
@@ -862,152 +601,6 @@ export class SourceControlService {
             );
           }
           return { accepted: existing.state === "accepted", replayed: true };
-        }
-        await delay(10 * (attempt + 1));
-      }
-      throw error;
-    }
-  }
-
-  async acceptGitLabWebhook(
-    input: GitLabWebhookInput,
-  ): Promise<{ accepted: boolean; replayed: boolean }> {
-    const gitlab = this.#requireGitLab();
-    if (
-      input.deliveryId === undefined ||
-      input.eventName === undefined ||
-      input.instance === undefined ||
-      input.deliveryId.length > 96 ||
-      input.eventName.length > 64
-    ) {
-      throw new SourceControlServiceError(
-        "source_control_webhook_invalid",
-        "GitLab Webhook identity is invalid",
-      );
-    }
-    let baseUrl: string;
-    let payload: Record<string, unknown>;
-    try {
-      baseUrl = canonicalGitLabBaseUrl(input.instance);
-      payload = record(JSON.parse(Buffer.from(input.rawBody).toString("utf8")))!;
-    } catch {
-      throw new SourceControlServiceError(
-        "source_control_webhook_invalid",
-        "GitLab Webhook payload is invalid",
-      );
-    }
-    const providerRepositoryId = decimalId(record(payload?.project)?.id);
-    if (payload === undefined || providerRepositoryId === undefined) {
-      throw new SourceControlServiceError(
-        "source_control_webhook_invalid",
-        "GitLab Webhook project identity is invalid",
-      );
-    }
-    const repository = await this.#database
-      .selectFrom("source_control_repositories")
-      .selectAll()
-      .where("provider", "=", "gitlab")
-      .where("provider_base_url", "=", baseUrl)
-      .where("provider_repository_id", "=", providerRepositoryId)
-      .where("state", "=", "active")
-      .executeTakeFirst();
-    if (repository === undefined) {
-      throw new SourceControlServiceError(
-        "source_control_webhook_invalid",
-        "GitLab Webhook project is not connected",
-      );
-    }
-    const installation = await this.#database
-      .selectFrom("source_control_installations")
-      .selectAll()
-      .where("tenant_id", "=", repository.tenant_id)
-      .where("id", "=", repository.installation_id)
-      .where("provider", "=", "gitlab")
-      .where("state", "=", "active")
-      .executeTakeFirst();
-    if (installation === undefined) {
-      throw new SourceControlServiceError(
-        "source_control_webhook_invalid",
-        "GitLab Webhook connection is unavailable",
-      );
-    }
-    const { client, credential } = await this.#gitlabClient(installation);
-    if (
-      !GitLabProjectClient.verifyWebhook({
-        signingToken: credential.webhookSigningToken,
-        messageId: input.deliveryId,
-        timestamp: input.timestamp,
-        signature: input.signature,
-        rawBody: input.rawBody,
-      })
-    ) {
-      throw new SourceControlServiceError(
-        "source_control_webhook_invalid",
-        "GitLab Webhook signature is invalid",
-      );
-    }
-    const deliveryId = `${createHash("sha256").update(baseUrl).digest("hex").slice(0, 16)}:${input.deliveryId}`;
-    const payloadSha256 = createHash("sha256").update(input.rawBody).digest("hex");
-    const existing = await this.#database
-      .selectFrom("source_control_webhook_deliveries")
-      .select(["payload_sha256", "state"])
-      .where("provider", "=", "gitlab")
-      .where("delivery_id", "=", deliveryId)
-      .executeTakeFirst();
-    if (existing !== undefined) {
-      if (existing.payload_sha256 !== payloadSha256) {
-        throw new SourceControlServiceError(
-          "source_control_webhook_invalid",
-          "GitLab delivery identity was reused for another payload",
-        );
-      }
-      return { accepted: existing.state === "accepted", replayed: true };
-    }
-    let trigger = this.#gitlabIssueTrigger(input.eventName, payload, gitlab.issueLabel);
-    if (trigger?.kind === "comment") {
-      const actorId = decimalId(record(payload.user)?.id);
-      const level =
-        actorId === undefined
-          ? undefined
-          : await client.memberAccessLevel(repository.provider_repository_id, actorId);
-      if (level === undefined || level < 30) trigger = undefined;
-    }
-    try {
-      return await this.#acceptIssueTrigger({
-        provider: "gitlab",
-        deliveryId,
-        eventName: input.eventName,
-        action: boundedText(record(payload.object_attributes)?.action, 64) ?? null,
-        payloadSha256,
-        installation,
-        repository,
-        trigger,
-        now: this.#clock(),
-      });
-    } catch (error: unknown) {
-      if (
-        typeof error !== "object" ||
-        error === null ||
-        !("code" in error) ||
-        error.code !== "23505"
-      ) {
-        throw error;
-      }
-      for (let attempt = 0; attempt < 8; attempt += 1) {
-        const concurrent = await this.#database
-          .selectFrom("source_control_webhook_deliveries")
-          .select(["payload_sha256", "state"])
-          .where("provider", "=", "gitlab")
-          .where("delivery_id", "=", deliveryId)
-          .executeTakeFirst();
-        if (concurrent !== undefined) {
-          if (concurrent.payload_sha256 !== payloadSha256) {
-            throw new SourceControlServiceError(
-              "source_control_webhook_invalid",
-              "GitLab delivery identity was reused for another payload",
-            );
-          }
-          return { accepted: concurrent.state === "accepted", replayed: true };
         }
         await delay(10 * (attempt + 1));
       }
@@ -1348,7 +941,7 @@ export class SourceControlService {
       requestId: this.#idGenerator(),
       tenantId: identity.tenantId,
       workspaceId,
-      provider: context.repository.provider,
+      provider: "github",
       origin: new URL(context.userCloneUrl).origin,
       verificationCloneUrl: context.verificationCloneUrl,
       credentialMountPath: context.credentialMountPath,
@@ -1375,7 +968,7 @@ export class SourceControlService {
       requestId: this.#idGenerator(),
       tenantId: identity.tenantId,
       workspaceId,
-      provider: context.repository.provider,
+      provider: "github",
       origin: new URL(context.userCloneUrl).origin,
       credentialMountPath: context.credentialMountPath,
       accessToken,
@@ -1406,7 +999,7 @@ export class SourceControlService {
     request: ConnectCodeHostRequest,
   ): Promise<CodeHostConnectionListResource> {
     const context = await this.#codeHostWorkspace(identity, workspaceId);
-    const origin = this.#codeHostOrigin(request.provider, request.origin);
+    const origin = this.#codeHostOrigin(request.origin);
     await this.#sandboxControl(context.sandboxControlBaseUrl).authorizeSourceCredential({
       sourceControlProtocolVersion: 1,
       type: "source_control.workspace_credential_authorize",
@@ -1424,11 +1017,11 @@ export class SourceControlService {
   async disconnectCodeHost(
     identity: TenantRequestIdentity,
     workspaceId: string,
-    provider: "github" | "gitlab",
+    provider: "github",
     originValue: string,
   ): Promise<CodeHostConnectionListResource> {
     const context = await this.#codeHostWorkspace(identity, workspaceId);
-    const origin = this.#codeHostOrigin(provider, originValue);
+    const origin = this.#codeHostOrigin(originValue);
     await this.#sandboxControl(context.sandboxControlBaseUrl).disconnectSourceCredential({
       sourceControlProtocolVersion: 1,
       type: "source_control.workspace_credential_disconnect",
@@ -1464,6 +1057,7 @@ export class SourceControlService {
         "repository.provider_repository_id",
         "installation.provider_installation_id",
       ])
+      .where("repository.provider", "=", "github")
       .where("repository.id", "=", repositoryId)
       .where("repository.state", "=", "active")
       .where("installation.state", "=", "active")
@@ -1478,12 +1072,7 @@ export class SourceControlService {
         "Issue source repository is no longer connected",
       );
     }
-    return cloneUrlAtOrigin(
-      repository.clone_url,
-      repository.provider === "gitlab"
-        ? (this.#gitlab?.workspaceBaseUrl ?? repository.provider_base_url)
-        : repository.provider_base_url,
-    );
+    return cloneUrlAtOrigin(repository.clone_url, repository.provider_base_url);
   }
 
   async #issueGitCredentialContext(
@@ -1516,12 +1105,13 @@ export class SourceControlService {
         "repository.clone_url",
         "workspace.workspace_kind as workspaceKind",
       ])
+      .where("job.provider", "=", "github")
       .where("job.tenant_id", "=", identity.tenantId)
       .where("job.id", "=", jobId)
       .where("job.state", "in", ["awaiting_claim", "received", "provisioning"])
       .where("workspace.deleted_at", "is", null)
       .executeTakeFirst();
-    if (row === undefined || (row.provider !== "gitlab" && row.provider !== "github")) {
+    if (row === undefined || row.provider !== "github") {
       throw new SourceControlServiceError(
         "source_control_authorization_denied",
         "Selected Workspace cannot be authorized for this Issue repository",
@@ -1532,12 +1122,7 @@ export class SourceControlService {
     }
     return {
       repository: row,
-      userCloneUrl: cloneUrlAtOrigin(
-        row.clone_url,
-        row.provider === "gitlab"
-          ? (this.#gitlab?.workspaceBaseUrl ?? row.provider_base_url)
-          : row.provider_base_url,
-      ),
+      userCloneUrl: cloneUrlAtOrigin(row.clone_url, row.provider_base_url),
       verificationCloneUrl: row.clone_url,
       credentialMountPath:
         row.workspaceKind === "development_environment"
@@ -1641,7 +1226,7 @@ export class SourceControlService {
     }
   }
 
-  #codeHostOrigin(provider: "github" | "gitlab", value: string): string {
+  #codeHostOrigin(value: string): string {
     let origin: URL;
     try {
       origin = new URL(value);
@@ -1659,7 +1244,7 @@ export class SourceControlService {
       origin.search.length > 0 ||
       origin.hash.length > 0 ||
       (origin.protocol === "http:" && !this.#allowInsecureInternalHttp) ||
-      (provider === "github" && origin.hostname !== "github.com")
+      origin.hostname !== "github.com"
     ) {
       throw new SourceControlServiceError(
         "source_control_authorization_denied",
@@ -1818,148 +1403,6 @@ export class SourceControlService {
     return undefined;
   }
 
-  #gitlabIssueTrigger(
-    eventName: string,
-    payload: Record<string, unknown>,
-    issueLabel: string,
-  ): IssueTrigger | undefined {
-    const attributes = record(payload.object_attributes);
-    const user = record(payload.user);
-    const actor = boundedText(user?.username, 255);
-    if (attributes === undefined || actor === undefined) return undefined;
-    if (eventName === "Issue Hook") {
-      const issueNumber = Number(attributes.iid);
-      const title = boundedText(attributes.title, 512);
-      const body =
-        typeof attributes.description === "string"
-          ? (boundedText(attributes.description, 90_000) ?? "")
-          : "";
-      const url = boundedText(attributes.url, 2_048);
-      const labelsChange = record(record(payload.changes)?.labels);
-      const previous = Array.isArray(labelsChange?.previous) ? labelsChange.previous : [];
-      const current = Array.isArray(labelsChange?.current) ? labelsChange.current : [];
-      const initial = Array.isArray(payload.labels) ? payload.labels : [];
-      const hasLabel = (values: unknown[]): boolean =>
-        values.some(
-          (value) =>
-            boundedText(record(value)?.title, 255)?.toLowerCase() === issueLabel.toLowerCase(),
-        );
-      if (
-        ((attributes.action === "update" && !hasLabel(previous) && hasLabel(current)) ||
-          (attributes.action === "open" && hasLabel(initial))) &&
-        Number.isSafeInteger(issueNumber) &&
-        issueNumber > 0 &&
-        title !== undefined &&
-        url !== undefined
-      ) {
-        return { kind: "label", issueNumber, title, body, url, actor };
-      }
-      return undefined;
-    }
-    if (
-      eventName === "Note Hook" &&
-      attributes.action === "create" &&
-      attributes.noteable_type === "Issue" &&
-      attributes.note === "/picloud solve"
-    ) {
-      const issue = record(payload.issue);
-      const issueNumber = Number(issue?.iid);
-      const title = boundedText(issue?.title, 512);
-      const body =
-        typeof issue?.description === "string"
-          ? (boundedText(issue.description, 90_000) ?? "")
-          : "";
-      const url = boundedText(issue?.url, 2_048);
-      if (
-        Number.isSafeInteger(issueNumber) &&
-        issueNumber > 0 &&
-        title !== undefined &&
-        url !== undefined
-      ) {
-        return { kind: "comment", issueNumber, title, body, url, actor };
-      }
-    }
-    return undefined;
-  }
-
-  async #gitlabClient(
-    installation: Selectable<SourceControlInstallationTable>,
-    database: Kysely<Database> = this.#database,
-  ): Promise<{
-    client: GitLabProjectClient;
-    credential: import("./source-control-credential-vault.ts").GitLabProjectCredential;
-  }> {
-    const runtime = this.#requireGitLab();
-    const sealed = await database
-      .selectFrom("source_control_credentials")
-      .select([
-        "version",
-        "key_version as keyVersion",
-        "nonce",
-        "ciphertext",
-        "auth_tag as authTag",
-        "secret_sha256 as secretSha256",
-      ])
-      .where("tenant_id", "=", installation.tenant_id)
-      .where("installation_id", "=", installation.id)
-      .where("provider", "=", "gitlab")
-      .executeTakeFirst();
-    if (sealed === undefined) {
-      throw new SourceControlServiceError(
-        "source_control_authorization_denied",
-        "GitLab project credential is unavailable",
-      );
-    }
-    let credential;
-    try {
-      credential = runtime.vault.open(
-        {
-          tenantId: installation.tenant_id,
-          installationId: installation.id,
-          provider: "gitlab",
-          version: sealed.version,
-        },
-        sealed,
-      );
-    } catch {
-      throw new SourceControlServiceError(
-        "source_control_authorization_denied",
-        "GitLab project credential is unavailable",
-      );
-    }
-    return {
-      credential,
-      client: new GitLabProjectClient({
-        baseUrl: runtime.internalBaseUrl ?? installation.provider_base_url,
-        publicBaseUrl: installation.provider_base_url,
-        accessToken: credential.accessToken,
-        ...(runtime.fetch === undefined ? {} : { fetch: runtime.fetch }),
-      }),
-    };
-  }
-
-  async #gitlabClientByInternalInstallation(
-    tenantId: string,
-    installationId: string,
-    database: Kysely<Database> = this.#database,
-  ) {
-    const installation = await database
-      .selectFrom("source_control_installations")
-      .selectAll()
-      .where("tenant_id", "=", tenantId)
-      .where("id", "=", installationId)
-      .where("provider", "=", "gitlab")
-      .where("state", "=", "active")
-      .executeTakeFirst();
-    if (installation === undefined) {
-      throw new SourceControlServiceError(
-        "source_control_authorization_denied",
-        "GitLab project connection is unavailable",
-      );
-    }
-    return this.#gitlabClient(installation, database);
-  }
-
   async #assertIssueClaimable(identity: TenantRequestIdentity, jobId: string): Promise<void> {
     const context = await this.#database
       .selectFrom("source_control_issue_jobs")
@@ -1973,7 +1416,7 @@ export class SourceControlService {
         "Issue request was not found",
       );
     }
-    if (context.provider !== "gitlab" && context.provider !== "github") {
+    if (context.provider !== "github") {
       throw new SourceControlServiceError(
         "source_control_authorization_denied",
         "Issue request cannot be claimed",
@@ -2022,16 +1465,6 @@ export class SourceControlService {
     return this.#github;
   }
 
-  #requireGitLab(): GitLabProjectRuntime {
-    if (this.#gitlab === undefined) {
-      throw new SourceControlServiceError(
-        "source_control_unavailable",
-        "GitLab project integration is not configured",
-      );
-    }
-    return this.#gitlab;
-  }
-
   #githubFailure(error: unknown): SourceControlServiceError {
     if (error instanceof SourceControlServiceError) return error;
     if (error instanceof GitHubAppClientError) {
@@ -2046,17 +1479,5 @@ export class SourceControlService {
       "Source-control operation failed",
       true,
     );
-  }
-
-  #providerFailure(error: unknown): SourceControlServiceError {
-    if (error instanceof SourceControlServiceError) return error;
-    if (error instanceof GitLabProjectClientError) {
-      return new SourceControlServiceError(
-        "source_control_operation_failed",
-        error.message,
-        error.retryable,
-      );
-    }
-    return this.#githubFailure(error);
   }
 }

@@ -3,8 +3,6 @@ import { installBinaryBodyParser } from "./binary-body-parser.ts";
 import type { SessionPublicationService } from "./session-publication-service.ts";
 import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
-import fastifyWebsocket from "@fastify/websocket";
-import { MAX_WORKSPACE_TERMINAL_FRAME_BYTES } from "@pi-cloud/protocol";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { ApiExceptionFilter } from "./api-exception.filter.ts";
 import { ControlPlaneModule, type ControlPlaneEventRuntime } from "./control-plane.module.ts";
@@ -19,10 +17,8 @@ import type { PublicTenantRegistrationConfiguration } from "./public-tenant-regi
 import type { TrustedWorkspaceBrowser } from "./workspace-browser-service.ts";
 import type { WebAuthenticationService } from "./web-authentication.ts";
 import type { PlatformRuntimeSettingsService } from "./platform-runtime-settings.ts";
-import type { WorkspaceTerminalGateway } from "./workspace-terminal-gateway.ts";
 import type { DevelopmentEnvironmentService } from "./development-environment-service.ts";
 import type { SandboxPreviewGateway } from "./sandbox-preview-gateway.ts";
-import type { SshAccessTicketService } from "./ssh-access-ticket-service.ts";
 import type { SourceControlService } from "./source-control-service.ts";
 import type { ToolProgressIngress } from "./tool-progress-ingress.ts";
 import type { RunActivityIngress } from "./run-activity-ingress.ts";
@@ -66,10 +62,8 @@ export type ControlPlaneApplicationOptions = Omit<
   cubeEgressConfigToken?: string;
   platformRuntimeSettings?: PlatformRuntimeSettingsService;
   resourceBackends?: ResourceBackendService;
-  workspaceTerminalGateway?: WorkspaceTerminalGateway;
   developmentEnvironmentService?: DevelopmentEnvironmentService;
   sandboxPreviewGateway?: SandboxPreviewGateway;
-  sshAccessTicketService?: SshAccessTicketService;
   sourceControlService?: SourceControlService;
   toolProgressIngress?: ToolProgressIngress;
   runActivityIngress?: RunActivityIngress;
@@ -89,14 +83,6 @@ export async function createControlPlaneApplication(
   options.executionTargetIngress?.install(adapter.getInstance());
   options.supervisorProvisioningGateway?.install(adapter.getInstance());
   options.supervisorWebSocketGateway?.install(adapter.getInstance());
-  // Public Session API runs without the Worker gateway that used to install
-  // this transport. Its terminal routes still require the plugin before Avvio
-  // registers their scope. Combined test compositions install it only once.
-  if (options.workspaceTerminalGateway && !options.supervisorWebSocketGateway)
-    adapter.getInstance().register(fastifyWebsocket, {
-      options: { maxPayload: MAX_WORKSPACE_TERMINAL_FRAME_BYTES, perMessageDeflate: false },
-    });
-  options.workspaceTerminalGateway?.install(adapter.getInstance());
   options.sandboxPreviewGateway?.install(adapter.getInstance());
   let staticRequestIdentity;
   if (options.productionHttpGateway === undefined) {
@@ -124,12 +110,6 @@ export async function createControlPlaneApplication(
     {
       logger: false,
       rawBody: true,
-      // The public role owns disposable browser sockets. Use Nest's supported
-      // connection tracking so upgraded/half-closed terminals cannot hold its
-      // replacement open; Worker ownership is on a different listener.
-      forceCloseConnections: Boolean(
-        options.workspaceTerminalGateway && !options.supervisorWebSocketGateway,
-      ),
     },
   );
   application.useGlobalFilters(new ApiExceptionFilter());

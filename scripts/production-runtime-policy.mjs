@@ -168,12 +168,6 @@ export function validateProductionRuntimeEnvironment(environment) {
   integer(environment, "PI_CLOUD_WORKSPACE_VOLUME_GATEWAY_MAXIMUM_QUEUED_OPERATIONS", 32, 0, 4_096);
   integer(environment, "PI_CLOUD_WORKSPACE_DELETION_REAPER_INTERVAL_MS", 30_000, 1_000, 3_600_000);
   integer(environment, "PI_CLOUD_WORKSPACE_DELETION_REAPER_BATCH_SIZE", 16, 1, 256);
-  booleanValue(environment, "PI_CLOUD_SSH_GATEWAY_ENABLED", "true");
-  bounded(environment, "PI_CLOUD_SSH_BIND_ADDRESS", "127.0.0.1", /^[A-Za-z0-9:._-]+$/u, 128);
-  integer(environment, "PI_CLOUD_SSH_PORT", 2_222, 1, 65_535);
-  bounded(environment, "PI_CLOUD_SSH_ADVERTISED_HOST", "127.0.0.1", /^[A-Za-z0-9:._-]+$/u, 253);
-  integer(environment, "PI_CLOUD_SSH_ADVERTISED_PORT", 2_222, 1, 65_535);
-  integer(environment, "PI_CLOUD_SSH_TICKET_TTL_MS", 86_400_000, 60_000, 86_400_000);
   integer(environment, "PI_CLOUD_PROMETHEUS_PORT", 9_090, 1, 65_535);
   integer(environment, "PI_CLOUD_ALERTMANAGER_PORT", 9_093, 1, 65_535);
   integer(environment, "PI_CLOUD_GRAFANA_PORT", 3_001, 1, 65_535);

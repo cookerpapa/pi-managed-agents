@@ -28,7 +28,6 @@ const defaultKeys = [
   "supervisor-enrollment-token",
   "supervisor-management-token",
   "workspace-volume-gateway-token",
-  "ssh-host-key.pem",
 ];
 const valid = {
   global: { imageRevision: "a".repeat(40) },
@@ -196,22 +195,6 @@ if(args[0]!=='upgrade'){
     },
   );
   scenario(
-    "missing SSH host key",
-    {
-      configure: explicitDefaults,
-      fixture: {
-        secrets: {
-          "pi-cloud-platform-secrets": defaultKeys.filter((key) => key !== "ssh-host-key.pem"),
-        },
-      },
-    },
-    (result, calls) => {
-      assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /ssh-host-key.pem/);
-      readonly(calls);
-    },
-  );
-  scenario(
     "custom platform database keys",
     {
       configure: (values) => {
@@ -266,7 +249,6 @@ if(args[0]!=='upgrade'){
         explicitDefaults(values);
         values.piWorkersEnabled = false;
         values.sandboxPlaneEnabled = false;
-        values.sshGateway = { enabled: false };
         values.bootstrap = { enabled: false };
         values.controlPlane = { autoscaling: { enabled: false } };
         values.sessionRuntime = { autoscaling: { enabled: false } };

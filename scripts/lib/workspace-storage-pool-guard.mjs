@@ -39,7 +39,6 @@ const stopped = new Set([
   "session-runtime",
   "trusted-pi-worker",
   "web",
-  "ssh-gateway",
   "workspace-volume-gateway",
   "workspace-quota",
   "api",

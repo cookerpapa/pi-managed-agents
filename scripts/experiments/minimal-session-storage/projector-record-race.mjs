@@ -370,11 +370,8 @@ export async function openRecordRace(url, order) {
         return Number(p.low) === next && Number(p.high) === next;
       });
       const cold = await member("projector-c");
-      await assert.rejects(
-        cold.reader.waitForPartition(partition, 45000),
-        /outside retained partition bounds/,
-      );
-      assert(!(await cold.rt.sealBounds()).partitions.some((p) => p.partition === partition));
+      await cold.reader.waitForPartition(partition, 45000);
+      assert.equal(cold.rt.projection.view.next.get(partition), BigInt(next));
       console.log(
         JSON.stringify({
           scenario: "retired-duplicate-suffix",
@@ -382,7 +379,7 @@ export async function openRecordRace(url, order) {
           duplicate: offset + 2,
           pgNext: next - 1,
           kafkaLow: next,
-          coldReady: false,
+          coldReady: true,
         }),
       );
     }

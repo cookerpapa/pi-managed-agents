@@ -489,50 +489,12 @@ Existing warm or exclusive Cubes must be recreated to
 pick up a changed list. This grants guest-initiated outbound access only; it
 does not expose Sandbox ports to the private network.
 
-### Optional GitLab project connection
-
-The default quick start requires no GitLab. To enable the project adapter,
-start the optional acceptance instance with `npm run gitlab:up`, create a
-project access token with Maintainer role and `api`, `read_repository`,
-`write_repository` scopes, then connect the project through
-`POST /v1/source-control/gitlab/projects`. This is a deployment/API operation,
-not a resource-page credential form. PiCloud registers the signed project
-Webhook; the Web UI only surfaces Issue tasks after they exist.
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `PI_CLOUD_GITLAB_ENABLED` | `false` | enable the GitLab provider API and Issue workflow |
-| `PI_CLOUD_GITLAB_WEBHOOK_URL` | local host-gateway endpoint | URL registered on connected projects |
-| `PI_CLOUD_GITLAB_INTERNAL_BASE_URL` | empty | optional trusted-plane API/Git origin for split-horizon networking |
-| `PI_CLOUD_GITLAB_WORKSPACE_BASE_URL` | empty | optional Git origin reachable from Cube; defaults to the public provider origin |
-| `PI_CLOUD_GITLAB_ISSUE_LABEL` | `picloud` | explicit Issue automation label |
-| `PI_CLOUD_SOURCE_CONTROL_CREDENTIAL_MASTER_KEY_FILE` | generated private file | AES-GCM key for project tokens and signing tokens |
-
-An Issue label or command only creates a pending request. An authorized PiCloud
-tenant user claims it and chooses elastic compute or an existing absolute
-directory in an owned cloud development machine. Elastic execution may
-create a dedicated Workspace or reuse an existing one, and the user names the
-conversation. Before a private-repository Run starts, PiCloud checks the exact
-repository with `git ls-remote`. The user connects the GitLab Origin or
-`https://github.com` from the conversation UI with a scoped access token. The
-token is stored only in that environment's `.git-credentials`; PostgreSQL stores
-no copy. The Agent performs `git clone` itself. The initial Run does not commit,
-push, open a Merge Request, comment on or close the Issue.
-When an internal base URL is set, Webhook identity still uses the public origin
-while trusted API and Git traffic uses the internal origin. Both must identify
-the same GitLab instance.
-
-For a public deployment, replace the local Webhook URL with the public HTTPS
-PiCloud endpoint. In Kubernetes enable `controlPlane.sourceControl.gitlab`, set
-its Webhook URL and put the configured credential-master-key entry in
-`global.existingSecret`.
-
 ### Optional GitHub App backend
 
 GitHub App onboarding is unavailable: the installation-link and setup-callback
 endpoints have been removed (ADR-0169). PiCloud login does not prove GitHub
 installation access. Ordinary environment-local GitHub credentials and Git clone
-remain available, and GitLab Issue integration is unchanged.
+remain available.
 
 The optional App backend serves **already-bound** integrations only. Its Webhook
 URL is `https://<picloud-host>/v1/source-control/github/webhook`. These restart-bound
@@ -554,28 +516,15 @@ proxy plus NetworkPolicy allow those two hosts. This does not enable new App
 installation bindings. App discovery tokens are transient; user Git authorization
 is a separate environment-local credential and is not supplied by the App backend.
 
-### SSH and optional profiles
+### Optional profiles
 
 | Variable | Default | Meaning |
 | --- | ---: | --- |
-| `PI_CLOUD_SSH_GATEWAY_ENABLED` | `true` | enable one-time-password SSH gateway |
-| `PI_CLOUD_SSH_BIND_ADDRESS` | `127.0.0.1` | SSH listener |
-| `PI_CLOUD_SSH_PORT` | `2222` | SSH listener port |
-| `PI_CLOUD_SSH_ADVERTISED_HOST` | `127.0.0.1` | host shown to users |
-| `PI_CLOUD_SSH_ADVERTISED_PORT` | `2222` | port shown to users |
-| `PI_CLOUD_SSH_TICKET_TTL_MS` | `86400000` | maximum wait before an unused one-use password expires |
 | `PI_CLOUD_PRODUCTION_PROFILES` | empty | set to `observability` to enable the monitoring stack |
 | `PI_CLOUD_PROMETHEUS_PORT` | `9090` | loopback Prometheus UI when observability is enabled |
 | `PI_CLOUD_ALERTMANAGER_PORT` | `9093` | loopback Alertmanager UI when observability is enabled |
 | `PI_CLOUD_GRAFANA_PORT` | `3001` | loopback Grafana UI when observability is enabled |
 | `PI_CLOUD_JAEGER_PORT` | `16686` | loopback Jaeger UI when observability is enabled |
-
-LAN/public SSH requires host firewall, stable host-key trust and explicit bind
-and advertised addresses. `127.0.0.1` never changes automatically: set the bind
-address to `0.0.0.0` and the advertised host to the server's routable IP or DNS
-name. The UI offers a one-line `sshpass` command and a normal `ssh` command with
-the password separate. The ticket remains one-use even though its default
-unused lifetime is 24 hours.
 
 ## Safety-coupled one-host budgets
 
@@ -680,9 +629,7 @@ and lightweight operation metadata. They are not tenant quotas or Workspace lock
 ## Secrets
 
 Keep database URLs, Provider Gateway API/management keys and OAuth Volume,
-Worker enrollment/management tokens,
-Sandbox management service tokens, Cube API key, SSH host key and
-source-control credential master key in the
+Worker enrollment/management tokens, Sandbox management service tokens and the Cube API key in
 generated private files or Kubernetes Secrets. The Tool guest receives none of them;
 the trusted completion service receives its PG/S3/management credentials. Guests
 receive only an operation-scoped opaque callback capability and public CA. The
@@ -692,8 +639,7 @@ be reachable from compute guests, and its address is added as a narrow egress
 exception. Custom deployments provide a matching certificate/CA and guest CIDRs.
 When GitHub integration is enabled, the App private key and Webhook secret are
 also deployment Secrets; installation access tokens are generated at runtime
-and must never be copied into configuration. GitLab project tokens stay
-encrypted in PostgreSQL for trusted Webhook, membership and provider API work.
+and must never be copied into configuration.
 The separate user access token is written only to the selected environment's
 Git credential file, is deliberately visible to its Agent and must use the least repository
 scope the workflow needs.

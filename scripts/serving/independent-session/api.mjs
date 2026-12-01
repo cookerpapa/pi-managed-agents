@@ -76,6 +76,7 @@ export function startIndependentSessionApi() {
           mountSessionInputs(server) {
             server.addHook("preHandler", async (req, res) => {
               const route = req.routeOptions.url?.replaceAll(/:[A-Za-z][A-Za-z0-9]*/g, ":id");
+              if (!route) return;
               const read = ["GET", "HEAD", "OPTIONS"].includes(req.method);
               if (read ? pendingReads.has(route) : !supportedWrites.has(route))
                 return res.code(501).send({

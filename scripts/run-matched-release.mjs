@@ -560,7 +560,6 @@ if (nativeImports.length) {
 const database = await openReleaseDatabase();
 const services = [
   "web",
-  "ssh-gateway",
   "pi-workers",
   "session-runtime",
   "session-api",

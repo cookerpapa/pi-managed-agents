@@ -399,7 +399,7 @@ export function createTrustedRemoteAgentTools(
       `All file and command tools operate inside the selected machine directory ${runtime.workingDirectory}.`,
       "Large tool results are bounded in model context; omitted output is not archived.",
       "Stopping ends the agent’s wait and requests cancellation of unfinished tools. A remote process may still be running. Check unknown outcomes before repeating a command. Completed background services keep running.",
-      "GitLab/GitHub authentication is already configured through Git's credential helper when the user connects a Code Host.",
+      "GitHub authentication is already configured through Git's credential helper when the user connects a Code Host.",
       "Always use credential-free HTTPS clone and remote URLs. Never read .git-credentials or embed a token in a command, URL, output, file, or Git remote.",
     ].join("\n");
     return `${basePrompt}\n\n${platformContext}`;

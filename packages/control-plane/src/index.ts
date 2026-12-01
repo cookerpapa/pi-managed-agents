@@ -239,12 +239,7 @@ export {
   type TrustedWorkspaceBrowser,
   type WorkspaceBrowserServiceOptions,
 } from "./workspace-browser-service.ts";
-export {
-  DEVELOPMENT_ENVIRONMENT_TERMINAL_PATH,
-  WORKSPACE_TERMINAL_PATH,
-  WorkspaceTerminalGateway,
-  type WorkspaceTerminalGatewayOptions,
-} from "./workspace-terminal-gateway.ts";
+export { sessionCommandManifest } from "./session-command-publication.ts";
 export {
   GitHubAppClient,
   GitHubAppClientError,

@@ -261,7 +261,7 @@ it("permits actual browsing, another upload and credential updates during an upl
     const credential = {
       ...f.scope,
       requestId: randomUUID(),
-      provider: "gitlab" as const,
+      provider: "github" as const,
       origin: "https://git.example.test",
       accessToken: "fixture-token-never-used",
       credentialMountPath: "/workspace" as const,
@@ -356,7 +356,7 @@ it("serializes actual credential updates across Gateways and removes locks with 
       gateways[i % 2]!.authorizeSourceCredential({
         ...f.scope,
         requestId: randomUUID(),
-        provider: "gitlab",
+        provider: "github",
         origin: `https://git${i}.example.test`,
         accessToken: "fixture-token-never-used",
         credentialMountPath: "/workspace",

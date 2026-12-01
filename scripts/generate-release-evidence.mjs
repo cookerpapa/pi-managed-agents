@@ -40,7 +40,6 @@ const PRODUCTION_IMAGE_NAMES = [
   "workspace-volume-gateway",
   "web-ui",
   "provider-egress-relay",
-  "ssh-gateway",
   "cli-proxy-api",
 ];
 const CUBE_PLATFORM_IMAGES = [

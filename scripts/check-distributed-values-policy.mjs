@@ -7,7 +7,7 @@ const valid = {
     kafka: { brokers: ["kafka.internal:9092"], acceptedFactRetentionMs: 7_200_000 },
   },
   images: Object.fromEntries(
-    ["controlPlane", "web", "workspaceVolumeGateway", "sshGateway"].map((name) => [
+    ["controlPlane", "web", "workspaceVolumeGateway"].map((name) => [
       name,
       { repository: `registry.internal/pi-cloud/${name}`, tag: "release-1" },
     ]),

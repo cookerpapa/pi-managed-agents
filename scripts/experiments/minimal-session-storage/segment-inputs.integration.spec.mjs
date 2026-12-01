@@ -133,8 +133,8 @@ it.skipIf(!endpoint)(
       );
       assert.equal(puts.filter((r) => r.status === "fulfilled").length, 1);
       assert(puts.filter((r) => r.status === "rejected").every((r) => r.reason.status === 409));
-      const inputsPage = (limit = 80, before) =>
-        placedInputNavigation(rt.store.db, schema, tenant, session, limit, before);
+      const inputsPage = (limit = 20, before, after, around) =>
+        placedInputNavigation(rt.store.db, schema, tenant, session, limit, before, after, around);
       assert.deepEqual((await inputsPage()).entries, [], "queued input has no navigation entry");
       assert.equal((await api.getInputQueue(session)).latestRead, null);
       const put = (text, mode = "follow_up", key = "turn:" + randomUUID()) =>
@@ -632,10 +632,23 @@ it.skipIf(!endpoint)(
           parentEntryId: index ? page[index - 1].entryId : null,
         })),
       );
+      const older = await inputsPage(2, newest.earlierEntryId);
+      assert.deepEqual(older.entries, nav.entries.slice(0, 2));
+      const back = await inputsPage(2, undefined, older.laterEntryId);
+      assert.deepEqual(back.entries, newest.entries);
+      assert.equal(back.hasLaterEntries, undefined);
+      assert.equal(back.earlierEntryId, newest.earlierEntryId);
+      const centered = await inputsPage(2, undefined, undefined, nav.entries[1].entryId);
       assert.deepEqual(
-        (await inputsPage(2, newest.earlierEntryId)).entries,
-        nav.entries.slice(0, 2),
+        centered.entries.map((e) => e.entryId),
+        nav.entries.slice(1, 3).map((e) => e.entryId),
       );
+      const earlierEnd = await inputsPage(2, undefined, undefined, nav.entries[0].entryId);
+      assert.deepEqual(
+        earlierEnd.entries.map((e) => e.entryId),
+        older.entries.map((e) => e.entryId),
+      );
+      assert.equal(earlierEnd.earlierEntryId, undefined);
       await assert.rejects(withdraw(two.inputId), (e) => e.status === 409);
       // The last initial input can be withdrawn after a claim but before
       // startup. Later mail must open a successor, not join the cancelled Turn.

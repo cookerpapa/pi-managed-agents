@@ -46,12 +46,6 @@ export const applicationArtifacts = Object.freeze([
     roles: ["relay"],
   },
   {
-    name: "ssh-gateway",
-    key: "sshGateway",
-    dockerfile: "packages/ssh-gateway/Dockerfile",
-    roles: ["sshGateway"],
-  },
-  {
     name: "cli-proxy-api",
     key: "provider",
     dockerfile: "deploy/provider-gateway/Dockerfile",
@@ -185,7 +179,6 @@ export async function prepareReleasePlan({
     volumeGateway: "workspace-volume-gateway",
     web: "web-ui",
     relay: "provider-egress-relay",
-    sshGateway: "ssh-gateway",
     provider: "cli-proxy-api",
     cubeAuthorizer: "cube-api-authorizer",
     cubeEgress: "cube-egress-gateway",
@@ -361,7 +354,6 @@ export async function prepareReleasePlan({
       mode === "matched"
         ? [
             "web",
-            "sshGateway",
             "worker",
             "sessionRuntime",
             "sessionApi",

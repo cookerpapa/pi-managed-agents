@@ -9,6 +9,7 @@ export type VirtualConversationRow = {
   key: string;
   turn: TurnView;
   entryId?: string;
+  navigationEntryId?: string;
   cursor?: string;
   cursors?: readonly string[];
   fragment: {
@@ -71,18 +72,21 @@ export function virtualConversationRows(
       footerCandidate?.kind === "text" && !footerCandidate.item.frozenStreaming
         ? footerCandidate
         : undefined;
+    let lastEntry: string | undefined;
     for (const row of rows) {
       const item = row.kind === "hosted_search" || row.kind === "retry" ? row.items[0]! : row.item;
       const entryId =
         item.kind === "text" || item.kind === "user"
           ? /^entry:([0-9]+)(?::|$)/.exec(item.messageId ?? "")?.[1]
           : undefined;
+      if (entryId) lastEntry = entryId;
       const cursors = (
         row.kind === "hosted_search" || row.kind === "retry" ? row.items : [item]
       ).flatMap((i) => (i.historyCursor ? [i.historyCursor] : []));
       const base = {
         turn,
         cursors,
+        ...(lastEntry ? { navigationEntryId: lastEntry } : {}),
         ...(entryId ? { entryId } : {}),
         ...(item.historyCursor ? { cursor: item.historyCursor } : {}),
       };

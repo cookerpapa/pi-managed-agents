@@ -377,11 +377,7 @@ export async function migrate(config) {
           drop index if exists logical_session_fence`);
         await installCatalogHistory(c);
         await installForkMaintenance(c);
-        await installRetainedProjection(c, config.topic);
-        await c.query(
-          "update session_history_edits set removed_topic=null,removed_partition=null,removed_through=null where removed_topic<>$1",
-          [config.topic],
-        );
+        await installRetainedProjection(c);
         await c.query("update installation set version=17,topic=$1", [config.topic]);
         await c.query("commit");
       }
@@ -389,11 +385,7 @@ export async function migrate(config) {
         await c.query("begin");
         await lockDrainedWriters(c);
         await installCatalogHistory(c);
-        await installRetainedProjection(c, config.topic);
-        await c.query(
-          "update session_history_edits set removed_topic=null,removed_partition=null,removed_through=null where removed_topic<>$1",
-          [config.topic],
-        );
+        await installRetainedProjection(c);
         await c.query("update installation set version=18,topic=$1", [config.topic]);
         await c.query("commit");
       }
@@ -401,8 +393,19 @@ export async function migrate(config) {
         await c.query("begin");
         await lockDrainedWriters(c);
         await installCompactMail(c);
-        await installRetainedProjection(c, config.topic);
+        await installRetainedProjection(c);
         await c.query("update installation set version=19,topic=$1", [config.topic]);
+        await c.query("commit");
+      }
+      if (row.version < 20) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await c.query("drop trigger if exists retain_collected_projection_evidence on messages");
+        await c.query("drop function if exists remember_removed_source()");
+        await installRetainedProjection(c);
+        await c.query(`alter table session_history_edits drop column if exists removed_topic,
+          drop column if exists removed_partition, drop column if exists removed_through`);
+        await c.query("update installation set version=20");
         await c.query("commit");
       }
       const {
@@ -451,7 +454,7 @@ export async function migrate(config) {
       await installForkLayout(c);
       await installForkAttachmentChecks(c);
       await installWorkspaceRoutes(c);
-      await installIndependentSessionLeases(c, config.topic);
+      await installIndependentSessionLeases(c);
       await c.query("create view " + readSchema + ".sessions as select * from public.sessions");
       await c.query(
         "create table session_terminal_events (like public.session_terminal_events including defaults including constraints including indexes)",

@@ -51,9 +51,10 @@ it("checks scanned image identity before any mutation and rejects catalog substi
       version = "candidate";
     const guestIdentity = await guestBuildIdentity(root);
     const catalog = Object.fromEntries(
-      ["controlPlane", "provider", "relay", "sshGateway", "volumeGateway", "web", "worker"].map(
-        (name) => [name, `fixture/${name}:${version}`],
-      ),
+      ["controlPlane", "provider", "relay", "volumeGateway", "web", "worker"].map((name) => [
+        name,
+        `fixture/${name}:${version}`,
+      ]),
     );
     catalog.sessionRuntime = catalog.controlPlane;
     catalog.sessionApi = catalog.controlPlane;
@@ -160,7 +161,7 @@ it("checks scanned image identity before any mutation and rejects catalog substi
     expect((await verifyMatchedRelease({ directory: root, root, capture })).revision).toBe(
       revision,
     );
-    expect(references).toHaveLength(14);
+    expect(references).toHaveLength(13);
     await writeFile(
       join(root, "images.json"),
       JSON.stringify({ ...catalog, toolHost: catalog.worker }),

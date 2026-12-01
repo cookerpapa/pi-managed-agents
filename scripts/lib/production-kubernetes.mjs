@@ -56,7 +56,6 @@ export const workloads = {
   "session-api": "deployment/pi-cloud-session-api",
   "tool-completion": "deployment/pi-cloud-tool-completion",
   web: "deployment/pi-cloud-web",
-  "ssh-gateway": "deployment/pi-cloud-ssh-gateway",
   "workspace-volume-gateway": "deployment/pi-cloud-workspace-volume-gateway",
   "pi-workers": "statefulset/pi-cloud-pi-worker-primary-v1",
   postgres: "statefulset/postgres",

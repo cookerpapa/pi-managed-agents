@@ -1,5 +1,7 @@
 # Architecture
 
+The matched #52 release retires the built-in GitLab, SSH and Web terminal entry points. [ADR-0389](adr/0389-retire-gitlab-and-interactive-workspace-access.md).
+
 The #52 target resolves visible history from the current Flow and frozen source ranges. Web pages may reach the start of that history. Worker cold reads locate a visible compaction or reset marker first, and a warm read can reuse an exact accepted history version. [ADR-0388](adr/0388-reading-visible-session-history.md).
 
 The next #52 matched revision records manual compaction transitions in Session history. Web observes the durable receipt and application through the existing stream. Administrative history edits preserve prune and deletion evidence for operators. Ordinary Projector recovery uses the retained source and Kafka lower bound. [ADR-0387](adr/0387-compaction-history-and-audit-only-history-edits.md).
@@ -592,7 +594,7 @@ Workspace binding but does not snapshot or roll back that environment.
 Application Preview checks a listening service and returns an authenticated
 platform URL. Each request resolves current authorization and owner; HTTP and
 WebSocket traffic pass through the existing relay. Port numbers are guest ports.
-Terminal and SSH entry points remain separate from Agent Tool authority.
+The matched #52 revision retires browser SSH and the workspace terminal. Agent tools continue through the Guest.
 
 The backend registry in [ADR-0319](adr/0319-dynamic-resource-backends.md) extends
 PG resource domains with private adapter configuration, public templates and
@@ -717,9 +719,6 @@ paths. `generate_image` and `show_image` use ordinary Tool dispatch and existing
 bound image I/O; the Worker still owns canonical settlement. See
 [CHAT_ATTACHMENTS](CHAT_ATTACHMENTS.md).
 
-Optional GitLab Issue intake uses ordinary Run admission; Issue-note synchronization
-is a bounded integration loop, not another Agent scheduler. Environment-local Git
-credentials and trusted integration credentials retain their separate ownership.
 The integrated Android execution target has an operator API but no Web
 picker or automatic device pool; it is not a fallback for Cube coding execution.
 See [OPTIONAL_MODULES](OPTIONAL_MODULES.md) and [ANDROID_EXECUTION](ANDROID_EXECUTION.md).

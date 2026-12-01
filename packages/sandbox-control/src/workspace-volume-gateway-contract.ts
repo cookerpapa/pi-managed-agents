@@ -161,7 +161,7 @@ export interface WorkspaceVolumeGateway {
   }>;
   listSourceCredentials?(
     input: WorkspaceVolumeGatewaySourceCredentialListInput,
-  ): Promise<{ connections: readonly { provider: "github" | "gitlab"; origin: string }[] }>;
+  ): Promise<{ connections: readonly { provider: "github"; origin: string }[] }>;
   disconnectSourceCredential?(
     input: WorkspaceVolumeGatewaySourceCredentialDisconnectInput,
   ): Promise<{ disconnected: boolean }>;
@@ -192,7 +192,7 @@ export type WorkspaceVolumeGitRunner = (
   args: readonly string[],
   options: {
     credential?: Readonly<{
-      provider: "github" | "gitlab";
+      provider: "github";
       cloneUrl: string;
       accessToken: string;
     }>;

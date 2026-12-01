@@ -43,7 +43,6 @@ import {
   parseCreateConversationPruneRequest,
   parseCreateDevelopmentEnvironmentRequest,
   parseCreateDevelopmentEnvironmentDirectoryRequest,
-  parseConnectGitLabProjectRequest,
   parseConnectCodeHostRequest,
   parseDisconnectCodeHostRequest,
   parseStartSourceControlIssueJobRequest,
@@ -76,7 +75,6 @@ import {
   type DevelopmentEnvironmentListResource,
   type DevelopmentEnvironmentResource,
   type DevelopmentEnvironmentDirectoryResource,
-  type SshAccessTicketResource,
   type SourceControlConfigurationResource,
   type SourceControlIssueJobListResource,
   type SourceControlIssueJobResource,
@@ -98,7 +96,6 @@ import { readWebSessionCookie, WebAuthenticationService } from "./web-authentica
 import { PlatformRuntimeSettingsService } from "./platform-runtime-settings.ts";
 import { ConversationTreeService } from "./conversation-tree-service.ts";
 import { DevelopmentEnvironmentService } from "./development-environment-service.ts";
-import { SshAccessTicketService } from "./ssh-access-ticket-service.ts";
 import { SourceControlService } from "./source-control-service.ts";
 
 @Controller("v1")
@@ -126,8 +123,6 @@ export class ControlPlaneController {
     private readonly conversationTrees: ConversationTreeService,
     @Inject(DevelopmentEnvironmentService)
     private readonly developmentEnvironments: DevelopmentEnvironmentService,
-    @Inject(SshAccessTicketService)
-    private readonly sshAccessTickets: SshAccessTicketService,
     @Inject(SourceControlService) private readonly sourceControl: SourceControlService,
     @Inject(SessionAttachmentReader) private readonly sessionAttachments: SessionAttachmentReader,
     @Inject(ExecutionTargetService) private readonly executionTargets: ExecutionTargetService,
@@ -389,18 +384,6 @@ export class ControlPlaneController {
     return this.sourceControl.configuration(identity);
   }
 
-  @Post("source-control/gitlab/projects")
-  @HttpCode(201)
-  async connectGitLabProject(
-    @Req() request: FastifyRequest,
-    @Body() body: unknown,
-  ): Promise<SourceControlConfigurationResource> {
-    return this.sourceControl.connectGitLabProject(
-      this.tenantRequestContext.requireMutation(request),
-      parseConnectGitLabProjectRequest(body),
-    );
-  }
-
   @Get("source-control/issue-jobs")
   async sourceControlIssueJobs(
     @Req() request: FastifyRequest,
@@ -517,27 +500,6 @@ export class ControlPlaneController {
     });
   }
 
-  @Post("source-control/gitlab/webhook")
-  @HttpCode(202)
-  async gitlabWebhook(
-    @Req() request: FastifyRequest & { rawBody?: Buffer },
-    @Headers("webhook-id") deliveryId: string | undefined,
-    @Headers("x-gitlab-event") eventName: string | undefined,
-    @Headers("x-gitlab-instance") instance: string | undefined,
-    @Headers("webhook-timestamp") timestamp: string | undefined,
-    @Headers("webhook-signature") signature: string | undefined,
-  ): Promise<{ accepted: boolean; replayed: boolean }> {
-    if (request.rawBody === undefined) throw new TypeError("GitLab Webhook body is unavailable");
-    return this.sourceControl.acceptGitLabWebhook({
-      deliveryId,
-      eventName,
-      instance,
-      timestamp,
-      signature,
-      rawBody: request.rawBody,
-    });
-  }
-
   @Get("conversations")
   async listConversations(
     @Req() request: FastifyRequest,
@@ -647,17 +609,6 @@ export class ControlPlaneController {
     const sessionId = parseUuidPathParameter(sessionIdValue, "sessionId");
     const identity = this.tenantRequestContext.requireMutation(request);
     await this.conversationDeletion.delete(identity.tenantId, sessionId);
-  }
-
-  @Post("conversations/:sessionId/ssh-tickets")
-  async issueSshAccessTicket(
-    @Req() request: FastifyRequest,
-    @Param("sessionId") sessionIdValue: unknown,
-  ): Promise<SshAccessTicketResource> {
-    return this.sshAccessTickets.issue(
-      this.tenantRequestContext.requireMutation(request),
-      parseUuidPathParameter(sessionIdValue, "sessionId"),
-    );
   }
 
   @Get("conversations/:sessionId")
@@ -853,6 +804,10 @@ export class ControlPlaneController {
     @Query("view") viewValue: unknown,
     @Query("branchSessionId") branchValue: unknown,
     @Query("beforeEntryId") beforeValue: unknown,
+    @Query("afterEntryId") afterValue?: unknown,
+    @Query("flowId") flowValue?: unknown,
+    @Query("aroundEntryId") aroundValue?: unknown,
+    @Query("aroundTurnId") turnValue?: unknown,
   ): Promise<ConversationTreeResource> {
     const sessionId = parseUuidPathParameter(sessionIdValue, "sessionId");
     const identity = this.tenantRequestContext.resolve(request);
@@ -869,6 +824,18 @@ export class ControlPlaneController {
             ...(beforeValue === undefined
               ? {}
               : { beforeEntryId: parseNativeEntryPosition(beforeValue) }),
+            ...(afterValue === undefined
+              ? {}
+              : { afterEntryId: parseNativeEntryPosition(afterValue) }),
+            ...(turnValue === undefined
+              ? {}
+              : { aroundTurnId: parseUuidPathParameter(turnValue, "aroundTurnId") }),
+            ...(aroundValue === undefined
+              ? {}
+              : { aroundEntryId: parseNativeEntryPosition(aroundValue) }),
+            ...(flowValue === undefined
+              ? {}
+              : { flowId: parseUuidPathParameter(flowValue, "flowId") }),
           },
         ),
       ),

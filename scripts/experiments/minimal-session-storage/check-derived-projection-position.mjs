@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import kafkaNative from "@confluentinc/kafka-javascript";
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { decodeWorkspaceFact } from "./workspace-operations.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
 import pg from "pg";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
@@ -28,7 +29,7 @@ async function readRetained(brokers, topic, partition, from, to) {
         tap.consume(128, (e, rows) => (e ? fail(e) : ok(rows))),
       );
       for (const { offset, value } of batch)
-        if (offset >= from && offset < to) records.push({ offset, bytes: value.length });
+        if (offset >= from && offset < to) records.push({ offset, bytes: value.length, value });
     }
     return records;
   } finally {
@@ -187,7 +188,39 @@ export async function checkCursorGc({
         .rowCount,
       2,
     );
+    // The collector's grace may expire while Kafka still retains the retired
+    // publications. Replay them with a fresh owner before advancing the broker floor.
     const before = await bounds();
+    const overlap = new IndependentSessionRuntime({
+      pool: new pg.Pool({ connectionString: paths(pool.options.connectionString).write }),
+      topic,
+      partitions,
+    });
+    try {
+      await overlap.replayOffsets([
+        { partition, low: BigInt(before.low), high: BigInt(before.high) },
+      ]);
+      const tail = await readRetained(brokers, topic, partition, afterGc, Number(before.high));
+      let examined = 0;
+      for (const item of tail) {
+        const fact = decodeWorkspaceFact(item.value).fact;
+        if (fact.scope.sessionId !== other) continue;
+        examined++;
+        assert.equal(
+          await overlap.consume(
+            { fact, topic, partition, offset: BigInt(item.offset) },
+            () => true,
+            () => assert.fail("Retired operation requested dispatch permission"),
+          ),
+          false,
+        );
+      }
+      assert(examined > 0);
+      assert.equal(await stored(first), 0);
+      assert.equal(await stored(last), 0);
+    } finally {
+      await overlap.store.db.destroy();
+    }
     const cut = Number(before.high) - 3;
     assert(cut > afterGc);
     await admin.deleteTopicRecords({ topic, partitions: [{ partition, offset: String(cut) }] });
@@ -206,11 +239,11 @@ export async function checkCursorGc({
       const starts = await runtime.replayOffsets([bounds]);
       start = starts.get(partition);
       assert.equal(start, bounds.low);
-      assert.equal(runtime.projection.view.next.get(partition), BigInt(high));
-      const unexplained = await runtime.replayOffsets([
+      assert.equal(runtime.projection.view.next.get(partition), bounds.low);
+      const expired = await runtime.replayOffsets([
         { partition, low: BigInt(high) + 1n, high: BigInt(high) + 2n },
       ]);
-      assert(unexplained.get(partition) instanceof Error);
+      assert.equal(expired.get(partition), BigInt(high) + 1n);
     } finally {
       await runtime.store.db.destroy();
     }

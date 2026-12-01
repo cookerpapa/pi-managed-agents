@@ -394,7 +394,6 @@ export const catalogComponentNames = {
   volumeGateway: "workspace-volume-gateway",
   web: "web-ui",
   relay: "provider-egress-relay",
-  sshGateway: "ssh-gateway",
   provider: "cli-proxy-api",
 };
 

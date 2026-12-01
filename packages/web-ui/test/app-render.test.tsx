@@ -236,7 +236,6 @@ describe("product chat experience", () => {
         sessionId="10000000-0000-4000-8000-000000000001"
         workspaceId="10000000-0000-4000-8000-000000000002"
         workspaceName="order-service"
-        developmentEnvironmentId={null}
         workingDirectory="/workspace"
       />,
     );
@@ -360,142 +359,51 @@ describe("product chat experience", () => {
     expect(markup).not.toContain("Workspace");
   });
 
-  it("renders Pi conversation forks in focused and whole-tree navigation", () => {
-    const rootSessionId = "10000000-0000-4000-8000-000000000021";
-    const childSessionId = "10000000-0000-4000-8000-000000000022";
-    const rootTurnId = "10000000-0000-4000-8000-000000000023";
-    const rootEntryId = "10000000-0000-4000-8000-000000000024";
+  it("renders a bounded rail of input marks with accessible previews", () => {
+    const session = "10000000-0000-4000-8000-000000000021";
+    const inputs = Array.from({ length: 25 }, (_, i) => ({
+      entryId: String(i + 1),
+      turnId: session,
+      parentEntryId: null,
+      role: "user" as const,
+      text: "Input " + String(i + 1),
+      finalAssistant: false,
+      createdAt: "2026-08-15T00:00:00Z",
+    }));
     const markup = renderToStaticMarkup(
       <ConversationTreeNavigator
         loading={false}
         onNavigate={() => undefined}
-        onViewChange={() => undefined}
         scrollerRef={{ current: null }}
         tree={{
-          rootSessionId,
-          currentSessionId: childSessionId,
-          view: "full",
-          delegatedSessions: [
-            {
-              executionId: "10000000-0000-4000-8000-000000000031",
-              sessionId: "10000000-0000-4000-8000-000000000032",
-              parentSessionId: rootSessionId,
-              rootSessionId,
-              depth: 1,
-              parentTurnId: rootTurnId,
-              parentToolCallId: "task:31",
-              turnId: "10000000-0000-4000-8000-000000000035",
-              title: "Subagent",
-              contextMode: "branch",
-              sandboxMode: "shared",
-              state: "completed",
-              workspaceName: "sorting",
-              createdAt: "2026-08-15T00:00:00.500Z",
-              settledAt: "2026-08-15T00:00:01.500Z",
-            },
-            {
-              executionId: "10000000-0000-4000-8000-000000000033",
-              sessionId: "10000000-0000-4000-8000-000000000034",
-              parentSessionId: rootSessionId,
-              rootSessionId,
-              depth: 1,
-              parentTurnId: rootTurnId,
-              parentToolCallId: "task:33",
-              turnId: "10000000-0000-4000-8000-000000000036",
-              title: "Subagent",
-              contextMode: "fresh",
-              sandboxMode: "none",
-              state: "completed",
-              workspaceName: "sorting",
-              createdAt: "2026-08-15T00:00:00.600Z",
-              settledAt: "2026-08-15T00:00:01.600Z",
-            },
-          ],
+          rootSessionId: session,
+          currentSessionId: session,
+          inputPath: true,
+          view: "focus",
+          delegatedSessions: [],
           branches: [
             {
+              sessionId: session,
+              title: "Chat",
               kind: "conversation",
-              sessionId: rootSessionId,
-              title: "排序算法",
+              current: true,
               parentSessionId: null,
               forkedFromTurnId: null,
               forkedFromEntryId: null,
-              current: false,
               entries: [
-                {
-                  entryId: "10000000-0000-4000-8000-000000000025",
-                  parentEntryId: null,
-                  turnId: rootTurnId,
-                  role: "user",
-                  text: "写一个插入排序并测试",
-                  finalAssistant: false,
-                  createdAt: "2026-08-15T00:00:00.000Z",
-                },
-                {
-                  entryId: rootEntryId,
-                  parentEntryId: "10000000-0000-4000-8000-000000000025",
-                  turnId: rootTurnId,
-                  role: "assistant",
-                  text: "插入排序已经通过测试。",
-                  finalAssistant: true,
-                  createdAt: "2026-08-15T00:00:01.000Z",
-                },
+                ...inputs,
+                { ...inputs[0]!, role: "assistant", text: "Final answer", finalAssistant: true },
               ],
-            },
-            {
-              kind: "conversation",
-              sessionId: childSessionId,
-              title: "改用泛型实现",
-              parentSessionId: rootSessionId,
-              forkedFromTurnId: rootTurnId,
-              forkedFromEntryId: rootEntryId,
-              current: true,
-              entries: [],
-            },
-            {
-              kind: "subagent",
-              sessionId: "10000000-0000-4000-8000-000000000032",
-              title: "Subagent",
-              parentSessionId: rootSessionId,
-              forkedFromTurnId: rootTurnId,
-              forkedFromEntryId: rootEntryId,
-              current: false,
-              contextMode: "branch",
-              sandboxMode: "shared",
-              delegatedState: "completed",
-              entries: [],
-            },
-            {
-              kind: "subagent",
-              sessionId: "10000000-0000-4000-8000-000000000034",
-              title: "Subagent",
-              parentSessionId: rootSessionId,
-              forkedFromTurnId: rootTurnId,
-              forkedFromEntryId: rootEntryId,
-              current: false,
-              contextMode: "fresh",
-              sandboxMode: "none",
-              delegatedState: "completed",
-              entries: [],
             },
           ],
         }}
-        view="full"
       />,
     );
-    expect(markup).toContain("对话导航");
-    expect(markup).toContain("当前分支");
-    expect(markup).toContain("整棵树");
-    expect(markup).toContain("写一个插入排序并测试");
-    expect(markup).toContain("改用泛型实现");
-    expect(markup).toContain("product-tree-user");
-    expect(markup).not.toContain("product-tree-assistant");
-    expect(markup).not.toContain("插入排序已经通过测试。");
-    expect(markup).toContain("Subagent");
-    expect(markup).toContain("继承上下文");
-    expect(markup).toContain("共享计算环境");
-    expect(markup).not.toContain("scout");
-    expect(markup).toContain("独立上下文");
-    expect(markup).toContain("无本地工具");
+    expect(markup.match(/class="message-nav-mark"/g)).toHaveLength(20);
+    expect(markup).toContain('aria-label="Input 25"');
+    expect(markup).not.toContain('aria-label="Input 5"');
+    expect(markup).not.toContain("Final answer");
+    expect(markup.match(/class="message-nav-preview"/g)).toHaveLength(20);
   });
 
   it("renders an active Snapshot prefix immediately instead of replaying it from empty", () => {
@@ -930,10 +838,8 @@ it("keeps a focused independent Fork and a detached full-tree anchor navigable",
     renderToStaticMarkup(
       <ConversationTreeNavigator
         tree={value}
-        view="focus"
         loading={false}
         scrollerRef={{ current: null }}
-        onViewChange={() => {}}
         onNavigate={() => {}}
       />,
     );

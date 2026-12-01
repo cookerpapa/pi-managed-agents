@@ -52,7 +52,6 @@ import {
   parseDevelopmentEnvironmentResource,
   parseDevelopmentEnvironmentDirectoryResource,
   parseWorkspaceListResource,
-  parseSshAccessTicketResource,
   parseSourceControlIssueJobListResource,
   parseSourceControlIssueJobResource,
   parseSourceControlIssueGitCredentialResource,
@@ -73,7 +72,6 @@ import {
   type DevelopmentEnvironmentDirectoryResource,
   type WorkspaceListResource,
   type WorkspaceSourceRequest,
-  type SshAccessTicketResource,
   type SourceControlIssueJobListResource,
   type SourceControlIssueJobResource,
   type StartSourceControlIssueJobRequest,
@@ -511,16 +509,6 @@ export class PiCloudApi extends SessionApi {
     );
   }
 
-  async issueSshAccessTicket(sessionId: string): Promise<SshAccessTicketResource> {
-    return parseSshAccessTicketResource(
-      await request(
-        this.#fetch,
-        `/v1/conversations/${encodeURIComponent(sessionId)}/ssh-tickets`,
-        jsonRequest({}),
-        this.#authorizationToken,
-      ),
-    );
-  }
   async resourceBilling(
     query: URLSearchParams,
     signal?: AbortSignal,

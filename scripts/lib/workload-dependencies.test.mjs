@@ -16,7 +16,6 @@ const workloads = [
   "packages/control-plane/Dockerfile",
   "packages/supervisor-host/Dockerfile",
   "packages/sandbox-control/Dockerfile.volume-gateway",
-  "packages/ssh-gateway/Dockerfile",
   "packages/web-ui/Dockerfile",
   "packages/device-link/Dockerfile",
   "deploy/cubesandbox/Dockerfile.tool",

@@ -287,7 +287,19 @@ it.skipIf(!endpoint)(
       const nEnd = await finish(nJob);
       const g = (await api.forkConversation(n, nJob.id, nEnd, "Independent", randomUUID())).session
         .sessionId;
+      const oldFlow = (await path(root)).flowId;
+      assert(oldFlow);
       const result = await api.pruneConversation(root, first.id, cutoff, key);
+      await assert.rejects(
+        api.getConversationTree(root, "focus", {
+          branchSessionId: root,
+          beforeEntryId: cutoff,
+          flowId: oldFlow,
+        }),
+        (error) => error.status === 409,
+      );
+      assert.notEqual((await path(root)).flowId, oldFlow);
+
       assert.equal(result.prunedSessionCount, 2);
       assert.equal(
         (await api.pruneConversation(root, first.id, cutoff, key)).prunedSessionCount,

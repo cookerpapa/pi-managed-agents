@@ -7,7 +7,6 @@ const stoppedComponents = new Set([
   "session-runtime",
   "trusted-pi-worker",
   "web",
-  "ssh-gateway",
   "workspace-volume-gateway",
 ]);
 const component = (object) => object.metadata?.labels?.["app.kubernetes.io/component"];

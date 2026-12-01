@@ -2,22 +2,33 @@ import { describe, expect, it } from "vitest";
 import {
   parseCodeHostConnectionListResource,
   parseConnectCodeHostRequest,
-  parseConnectGitLabProjectRequest,
   parseStartSourceControlIssueJobRequest,
   parseSourceControlWorkspaceCredentialRequest,
 } from "../src/index.ts";
 
 describe("source-control protocol", () => {
-  it("accepts a bounded self-managed GitLab project connection", () => {
-    expect(
-      parseConnectGitLabProjectRequest({
-        baseUrl: "http://gitlab.localhost:8929",
-        project: "team/private-repository",
-        accessToken: "glpat-project-scoped-token",
+  it("rejects GitLab workspace credential provisioning", () => {
+    expect(() =>
+      parseConnectCodeHostRequest({
+        provider: "gitlab",
+        origin: "https://gitlab.example.com",
+        accessToken: "test-environment-token",
       }),
-    ).toMatchObject({ project: "team/private-repository" });
+    ).toThrow();
+    expect(() =>
+      parseSourceControlWorkspaceCredentialRequest({
+        sourceControlProtocolVersion: 1,
+        type: "source_control.workspace_credential_authorize",
+        requestId: "10000000-0000-4000-8000-000000000001",
+        tenantId: "tenant-1",
+        workspaceId: "10000000-0000-4000-8000-000000000002",
+        provider: "gitlab",
+        origin: "https://gitlab.example.com",
+        credentialMountPath: "/workspace",
+        accessToken: "test-environment-token",
+      }),
+    ).toThrow();
   });
-
   it("carries a user credential into the Workspace credential boundary without cloning", () => {
     expect(
       parseSourceControlWorkspaceCredentialRequest({
@@ -26,28 +37,25 @@ describe("source-control protocol", () => {
         requestId: "10000000-0000-4000-8000-000000000001",
         tenantId: "tenant-1",
         workspaceId: "10000000-0000-4000-8000-000000000002",
-        provider: "gitlab",
-        origin: "http://gitlab.localhost:8929",
+        provider: "github",
+        origin: "https://github.com",
         credentialMountPath: "/workspace",
-        accessToken: "glpat-project-scoped-token",
+        accessToken: "test-project-scoped-token",
       }),
-    ).toMatchObject({ provider: "gitlab", sourceControlProtocolVersion: 1 });
+    ).toMatchObject({ provider: "github", sourceControlProtocolVersion: 1 });
   });
 
   it("models environment Code Host connections by provider and Origin", () => {
     expect(
       parseConnectCodeHostRequest({
-        provider: "gitlab",
-        origin: "https://gitlab.example.com/",
-        accessToken: "glpat-environment-token",
+        provider: "github",
+        origin: "https://github.com/",
+        accessToken: "test-environment-token",
       }),
-    ).toMatchObject({ provider: "gitlab" });
+    ).toMatchObject({ provider: "github" });
     expect(
       parseCodeHostConnectionListResource({
-        connections: [
-          { provider: "github", origin: "https://github.com" },
-          { provider: "gitlab", origin: "https://gitlab.example.com" },
-        ],
+        connections: [{ provider: "github", origin: "https://github.com" }],
       }),
     ).toHaveProperty("connections", expect.any(Array));
   });

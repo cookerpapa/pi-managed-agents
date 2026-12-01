@@ -24,7 +24,6 @@ import { SessionScheduleService } from "./session-schedule-service.ts";
 import { SessionScheduleController } from "./session-schedule-controller.ts";
 import { createSourceControlServices } from "./source-control-services.ts";
 import { SourceControlIssueCoordinator } from "./source-control-issue-coordinator.ts";
-import { GitLabIssueNoteReconciler } from "./gitlab-issue-note-reconciler.ts";
 export { closeControlPlaneResources } from "./close-resources.ts";
 
 /** Resource management has no Projector, public API or Worker execution transport. */
@@ -164,16 +163,6 @@ export async function startControlPlane(): Promise<void> {
       });
       cleanup.push(() => issues.close());
       issues.start();
-    }
-    if (source.sourceControlService.gitlabConfigured) {
-      const notes = new GitLabIssueNoteReconciler({
-        database,
-        access: (tenant, installation) =>
-          source.sourceControlService.gitlabIssueNoteAccess(tenant, installation),
-        onError: (error) => sourceFailure("issue_note_sync", error),
-      });
-      cleanup.push(() => notes.close());
-      notes.start();
     }
     process.stdout.write(
       `PiCloud resource management listening on ${config.host}:${config.port}\n`,

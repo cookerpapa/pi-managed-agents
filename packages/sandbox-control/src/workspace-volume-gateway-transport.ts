@@ -916,7 +916,7 @@ export class HttpWorkspaceVolumeGateway implements WorkspaceVolumeGateway {
 
   async listSourceCredentials(
     input: WorkspaceVolumeGatewaySourceCredentialListInput,
-  ): Promise<{ connections: readonly { provider: "github" | "gitlab"; origin: string }[] }> {
+  ): Promise<{ connections: readonly { provider: "github"; origin: string }[] }> {
     const response = await this.#request(
       WORKSPACE_VOLUME_GATEWAY_SOURCE_CREDENTIAL_LIST_PATH,
       input,
@@ -927,7 +927,7 @@ export class HttpWorkspaceVolumeGateway implements WorkspaceVolumeGateway {
       response.connections.some(
         (connection) =>
           !isRecord(connection) ||
-          (connection.provider !== "github" && connection.provider !== "gitlab") ||
+          connection.provider !== "github" ||
           typeof connection.origin !== "string",
       )
     ) {
@@ -939,7 +939,7 @@ export class HttpWorkspaceVolumeGateway implements WorkspaceVolumeGateway {
     }
     return {
       connections: response.connections as {
-        provider: "github" | "gitlab";
+        provider: "github";
         origin: string;
       }[],
     };

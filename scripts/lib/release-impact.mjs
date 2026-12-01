@@ -274,7 +274,6 @@ const fullImages = [
   ["provider-egress-relay", "packages/provider-egress-relay/Dockerfile"],
   ["cube-api-authorizer", "packages/cube-api-authorizer/Dockerfile"],
   ["cube-egress-gateway", "packages/cube-egress-gateway/Dockerfile"],
-  ["ssh-gateway", "packages/ssh-gateway/Dockerfile"],
   ["cubesandbox-tool", "deploy/cubesandbox/Dockerfile.tool"],
   ["cli-proxy-api", "deploy/provider-gateway/Dockerfile"],
 ].map(([image, dockerfile]) => ({ image, dockerfile }));

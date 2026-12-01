@@ -4,7 +4,7 @@ type RequestError = new (code: string, message: string, retryable: boolean) => E
 
 export async function readCodeHostJson(
   response: Response,
-  provider: "GitHub" | "GitLab",
+  provider: "GitHub",
   Failure: RequestError,
 ): Promise<unknown> {
   const prefix = provider.toLowerCase();

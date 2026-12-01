@@ -57,7 +57,6 @@ import type {
   ModelCatalogResource,
   SessionModelSelection,
   SessionModelResource,
-  SshAccessTicketResource,
   TenantIdentityResource,
   WorkspaceSummaryResource,
 } from "@pi-cloud/protocol";
@@ -68,7 +67,6 @@ import { delegatedHistoryUrl } from "./DelegatedAgentHistory.tsx";
 import { AccountMenu } from "./AccountMenu.tsx";
 import { AuthScreen } from "./AuthScreen.tsx";
 import { ConversationTreeNavigator } from "./ConversationTreeNavigator.tsx";
-import { copyMessageText } from "./MessageCopyButton.tsx";
 import { ConversationTurn } from "./ConversationTurn.tsx";
 import { InputQueueProvider, PendingInputQueue } from "./PendingInputQueue.tsx";
 import { WorkspaceRebindDialog } from "./WorkspaceRebindDialog.tsx";
@@ -236,8 +234,15 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   const currentTreeView = useRef(treeView);
   currentTreeView.current = treeView;
   const treeRequest = useRef(0);
-  const returnTreePage = useRef<{ session: string; before: string } | null>(null);
-  const treeNavigation = useRef<{ branchSessionId?: string; beforeEntryId?: string }>({});
+  const returnTreePage = useRef<{ session: string; around: string } | null>(null);
+  const treeNavigation = useRef<{
+    branchSessionId?: string;
+    beforeEntryId?: string;
+    aroundTurnId?: string;
+    aroundEntryId?: string;
+    afterEntryId?: string;
+    flowId?: string;
+  }>({});
   const [treeLoading, setTreeLoading] = useState(false);
   const [workspaces, setWorkspaces] = useState<readonly WorkspaceSummaryResource[]>([]);
   const [developmentEnvironments, setDevelopmentEnvironments] = useState<
@@ -382,7 +387,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   const [resourcePageOpen, setResourcePageOpen] = useState(initialResourceTab === "source-control");
   const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
   const [workspaceRebindOpen, setWorkspaceRebindOpen] = useState(false);
-  const [sshTicket, setSshTicket] = useState<SshAccessTicketResource | null>(null);
   const [newConversationTitle, setNewConversationTitle] = useState("");
   const [workspaceChoice, setWorkspaceChoice] = useState<"existing" | "new">("new");
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState("");
@@ -633,7 +637,16 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
         const tree = await api.getConversationTree(sessionId, view, treeNavigation.current);
         if (current()) setConversationTree(tree);
       } catch (error) {
-        if (current()) throw error;
+        if (
+          current() &&
+          treeNavigation.current.flowId &&
+          error instanceof PiCloudApiError &&
+          error.status === 409
+        ) {
+          treeNavigation.current = {};
+          const tree = await api.getConversationTree(sessionId, view);
+          if (current()) setConversationTree(tree);
+        } else if (current()) throw error;
       } finally {
         if (current()) setTreeLoading(false);
       }
@@ -783,7 +796,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     const returning = returnTreePage.current;
     treeNavigation.current =
       returning?.session === sessionId
-        ? { branchSessionId: sessionId, beforeEntryId: returning.before }
+        ? { branchSessionId: sessionId, aroundEntryId: returning.around }
         : {};
     returnTreePage.current = null;
     void refreshConversationTree(sessionId, treeView).catch((error: unknown) => {
@@ -1383,20 +1396,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     setWorkspaceRebindOpen(false);
     await Promise.all([refreshConversations(), refreshBindingResources()]);
     focusComposer();
-  }
-
-  async function createSshTicket(): Promise<void> {
-    const sessionId = state.session?.sessionId;
-    if (sessionId === undefined || operation !== null || currentTurn !== undefined) return;
-    setOperation("managing-environment");
-    update({ type: "api.error.cleared" });
-    try {
-      setSshTicket(await api.issueSshAccessTicket(sessionId));
-    } catch (error: unknown) {
-      update({ type: "api.error", message: errorMessage(error, t) });
-    } finally {
-      setOperation(null);
-    }
   }
 
   async function switchCurrentModel(selection: SessionModelSelection): Promise<void> {
@@ -2128,10 +2127,10 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             : undefined
         }
         loadChildren={(session, entry, after) => api.getNavigationChildren(session, entry, after)}
-        onPage={(branchSessionId, beforeEntryId) => {
+        onPage={(branchSessionId, cursor) => {
           const sessionId = state.session?.sessionId;
           if (!sessionId) return;
-          treeNavigation.current = { branchSessionId, ...(beforeEntryId ? { beforeEntryId } : {}) };
+          treeNavigation.current = { branchSessionId, ...cursor };
           void refreshConversationTree(sessionId, treeView).catch((error) =>
             update({ type: "api.error", message: errorMessage(error, t) }),
           );
@@ -2141,7 +2140,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           if (conversationTree?.inputPath && target && currentStreamSession.current !== sessionId)
             returnTreePage.current = {
               session: sessionId,
-              before: (BigInt(target.entryId) + 1n).toString(),
+              around: target.entryId,
             };
           const delegated = conversationTree?.delegatedSessions.find(
             (candidate) => candidate.sessionId === sessionId,
@@ -2156,10 +2155,8 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
               (child && current ? { rootSessionId: conversationTree.rootSessionId } : null),
           );
         }}
-        onViewChange={setTreeView}
         scrollerRef={chatScrollerRef}
         tree={conversationTree}
-        view={treeView}
       />
 
       <main className="product-main">
@@ -2229,19 +2226,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                       : t("chat.connecting")}
               </span>
             ) : null}
-            {state.session?.executionMode !== "development_environment" ||
-            currentDevelopmentEnvironment?.state !== "running" ? null : (
-              <div className="product-environment-controls">
-                <button
-                  disabled={currentTurn !== undefined || coldCompactActive || operation !== null}
-                  onClick={() => void createSshTicket()}
-                  title={t("chat.sshExclusiveOnly")}
-                  type="button"
-                >
-                  {t("chat.ssh")}
-                </button>
-              </div>
-            )}
           </div>
           <div className="product-topbar-actions">
             {configuration.delegatedRunHistory && state.session && !selectedDelegatedSession ? (
@@ -2616,58 +2600,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           />
         ) : null}
 
-        {sshTicket === null ? null : (
-          <div className="product-modal-backdrop" role="presentation">
-            <section className="product-workspace-modal product-ssh-ticket-modal">
-              <header>
-                <div>
-                  <h2>{t("chat.ssh.title")}</h2>
-                  <p>
-                    {t("chat.ssh.expires", {
-                      time: new Date(sshTicket.expiresAt).toLocaleString(language),
-                    })}
-                  </p>
-                </div>
-                <button onClick={() => setSshTicket(null)} type="button">
-                  ×
-                </button>
-              </header>
-              <label>
-                <span>{t("chat.ssh.oneLine")}</span>
-                <code>{sshTicket.oneLineCommand}</code>
-              </label>
-              <label>
-                <span>{t("chat.ssh.manual")}</span>
-                <code>{sshTicket.command}</code>
-              </label>
-              <p className="product-resource-boundary-note">{t("chat.ssh.warning")}</p>
-              <footer>
-                <button
-                  onClick={() =>
-                    void copyMessageText(sshTicket.oneLineCommand).catch((error: unknown) => {
-                      update({ type: "api.error", message: errorMessage(error, t) });
-                    })
-                  }
-                  type="button"
-                >
-                  {t("chat.ssh.copyCommand")}
-                </button>
-                <button
-                  className="product-primary-button"
-                  onClick={() =>
-                    void copyMessageText(sshTicket.password).catch((error: unknown) => {
-                      update({ type: "api.error", message: errorMessage(error, t) });
-                    })
-                  }
-                  type="button"
-                >
-                  {t("chat.ssh.copyPassword")}
-                </button>
-              </footer>
-            </section>
-          </div>
-        )}
-
         {forkTarget === null ? null : (
           <div className="product-modal-backdrop" role="presentation">
             <form
@@ -2898,7 +2830,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                   sessionId={state.session?.sessionId ?? null}
                   workspaceId={state.project?.workspaceId ?? null}
                   workspaceName={state.project?.name ?? null}
-                  developmentEnvironmentId={state.session?.developmentEnvironmentId ?? null}
                   workingDirectory={state.session?.workingDirectory ?? "/workspace"}
                 />
               ) : null}

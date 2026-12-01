@@ -119,14 +119,16 @@ export class IndependentSessionRuntime {
       // A draft-only incarnation can precede another Session's latest PG row.
       // Until a verified changelog is installed, rebuild volatile state from the retained source.
       const first = bound.low;
-      if (!row || next > bound.high || next < bound.low || row.opening !== null) {
+      if (!row || next > bound.high || row.opening !== null) {
         starts.set(
           bound.partition,
           new Error("Required writer history is outside retained partition bounds"),
         );
       } else {
         this.#assignments.get(bound.partition).databaseStart = row.database_start;
-        view.next.set(bound.partition, next);
+        // Records below the broker floor are outside the retention contract. A known
+        // missing prefix of an active writer is still rejected above.
+        view.next.set(bound.partition, next < bound.low ? bound.low : next);
         starts.set(bound.partition, first);
       }
     }

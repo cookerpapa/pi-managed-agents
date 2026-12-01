@@ -324,38 +324,80 @@ export class ConversationTreeService {
     tenantId: string,
     currentSessionId: string,
     view: ConversationTreeView,
-    navigation: { branchSessionId?: string; beforeEntryId?: string } = {},
+    navigation: {
+      branchSessionId?: string;
+      beforeEntryId?: string;
+      aroundTurnId?: string;
+      aroundEntryId?: string;
+      afterEntryId?: string;
+      flowId?: string;
+    } = {},
   ): Promise<ConversationTreeResource> {
     return this.#readDatabase
       .transaction()
       .setIsolationLevel("repeatable read")
       .execute(async (database) => {
         const store = this.#messageHistory;
-        if (!store?.placedInputNavigation)
+        if (
+          [
+            navigation.beforeEntryId,
+            navigation.afterEntryId,
+            navigation.aroundEntryId,
+            navigation.aroundTurnId,
+          ].filter(Boolean).length > 1
+        )
+          throw new ControlPlaneStoreError("invalid_request", "Choose one navigation direction");
+        if (!store?.placedInputNavigation) {
+          if (
+            navigation.aroundTurnId ||
+            navigation.aroundEntryId ||
+            navigation.afterEntryId ||
+            navigation.flowId
+          )
+            throw new ControlPlaneStoreError("invalid_request", "Unsupported navigation cursor");
           return this.#readTree(database, tenantId, currentSessionId, view, navigation);
+        }
         if (navigation.branchSessionId && navigation.branchSessionId !== currentSessionId)
           throw new ControlPlaneStoreError("not_found", "Navigation belongs to another Session");
         const {
           rows: [session],
         } = await sql<{
+          flow_id: string;
           family_id: string;
           parent_session_id: string | null;
           parent_input_entry: string | null;
           parent_turn_id: string | null;
           context_mode: "branch" | "fresh" | null;
           title: string;
-        }>`select s.family_id,s.parent_session_id,s.parent_input_entry,
+        }>`select s.flow_id,s.family_id,s.parent_session_id,s.parent_input_entry,
           s.parent_turn_id,s.context_mode,coalesce(nullif(p.title,''),s.agent_name) title from ${sql.id(store.schema, "sessions")} s
           join public.sessions p on p.tenant_id=s.tenant_id and p.id=s.id and p.pruned_at is null
           where s.tenant_id=${tenantId}::uuid and s.id=${currentSessionId}::uuid`.execute(database);
         if (!session) throw new ControlPlaneStoreError("not_found", "Conversation was not found");
+        if (navigation.flowId && navigation.flowId !== session.flow_id)
+          throw new ControlPlaneStoreError("conflict", "Navigation history changed");
+        let around = navigation.aroundEntryId;
+        if (navigation.aroundTurnId) {
+          // A virtualized viewport can contain only tool output. Locate this
+          // Turn's first visible input without walking empty navigation pages.
+          const { rows } = await sql<{ id: string }>`select m.entry_id::text id from
+            ${sql.id(store.schema, "message_root_ranges")}(${tenantId}::uuid,${currentSessionId}::uuid,${session.flow_id}::uuid,true) f
+            join ${sql.id(store.schema, "messages")} m on m.tenant_id=${tenantId}::uuid and m.pi_session_id=f.stream and m.conversation_id=f.lane
+            where m.run_id=${navigation.aroundTurnId}::uuid and m.input_display is not null
+              and m.entry_id between f.lo and f.hi and m.commit_seq<=f.seq order by m.entry_id limit 1`.execute(
+            database,
+          );
+          around = rows[0]?.id;
+        }
         const page = await placedInputNavigation(
           database,
           store.schema,
           tenantId,
           currentSessionId,
-          80,
+          20,
           navigation.beforeEntryId,
+          navigation.afterEntryId,
+          around,
         );
         const children = await childrenAtInputs(
           database,
@@ -401,6 +443,7 @@ export class ConversationTreeService {
               forkedFromTurnId: session.parent_turn_id,
               forkedFromEntryId: session.parent_input_entry,
               current: true,
+              flowId: session.flow_id,
               ...page,
               answerAnchors,
             },
@@ -438,7 +481,14 @@ export class ConversationTreeService {
     tenantId: string,
     currentSessionId: string,
     view: ConversationTreeView,
-    navigation: { branchSessionId?: string; beforeEntryId?: string } = {},
+    navigation: {
+      branchSessionId?: string;
+      beforeEntryId?: string;
+      aroundTurnId?: string;
+      aroundEntryId?: string;
+      afterEntryId?: string;
+      flowId?: string;
+    } = {},
   ): Promise<ConversationTreeResource> {
     const selected = await database
       .selectFrom("sessions")

@@ -751,6 +751,7 @@ export function ConversationTimeline({
       <section
         className="product-chat-scroll"
         ref={scrollerRef as RefObject<HTMLElement>}
+        data-history-has-newer={ownedPages?.at(-1)?.history.hasAfter ?? live.history.hasAfter}
         onScroll={scrolling}
         onWheel={(event) => {
           if (nestedScroll(event.target, scrollerRef.current, event.deltaY)) {
@@ -856,6 +857,7 @@ export function ConversationTimeline({
                   data-index={v.index}
                   ref={virtualizer.measureElement}
                   data-history-row-key={row?.key ?? "inherited"}
+                  data-navigation-entry={row?.navigationEntryId}
                   data-virtual-selection-key={row?.key ?? "inherited"}
                   {...(row ? { "data-conversation-turn-id": row.turn.turnId } : {})}
                   {...(row?.entryId ? { "data-conversation-entry-id": row.entryId } : {})}

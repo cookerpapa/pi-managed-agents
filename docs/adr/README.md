@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0389](0389-retire-gitlab-and-interactive-workspace-access.md) retires the built-in GitLab and interactive workspace integrations and scopes navigation paging.
+
 [ADR-0388](0388-reading-visible-session-history.md) defines branch-based Web paging, indexed Worker context reads and exact-version cache reuse after completion or user Stop.
 
 [ADR-0387](0387-compaction-history-and-audit-only-history-edits.md) places manual compaction outcomes in Session history and removes the history edit audit from ordinary Projector recovery.

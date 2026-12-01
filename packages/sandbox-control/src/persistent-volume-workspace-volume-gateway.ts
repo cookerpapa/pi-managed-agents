@@ -111,7 +111,7 @@ function privateGitHost(hostname: string): boolean {
 
 function trustedGitEnvironment(
   credential?: Readonly<{
-    provider: "github" | "gitlab";
+    provider: "github";
     cloneUrl: string;
     accessToken: string;
   }>,
@@ -150,7 +150,7 @@ function trustedGitEnvironment(
       environment.NO_PROXY = [...noProxy].join(",");
       environment.no_proxy = environment.NO_PROXY;
     }
-    const username = credential.provider === "github" ? "x-access-token" : "oauth2";
+    const username = "x-access-token";
     environment.GIT_CONFIG_COUNT = "2";
     environment.GIT_CONFIG_KEY_0 = `http.${origin}/.extraheader`;
     environment.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(
@@ -163,13 +163,9 @@ function trustedGitEnvironment(
   return environment;
 }
 
-function credentialOriginUrl(
-  provider: "github" | "gitlab",
-  origin: string,
-  accessToken: string,
-): string {
+function credentialOriginUrl(origin: string, accessToken: string): string {
   const url = new URL(origin);
-  url.username = provider === "github" ? "x-access-token" : "oauth2";
+  url.username = "x-access-token";
   url.password = accessToken;
   return url.toString();
 }
@@ -234,9 +230,8 @@ async function storedCredentials(path: string): Promise<URL[]> {
   return credentials;
 }
 
-function credentialProvider(url: URL): "github" | "gitlab" | undefined {
+function credentialProvider(url: URL): "github" | undefined {
   if (url.username === "x-access-token") return "github";
-  if (url.username === "oauth2") return "gitlab";
   return undefined;
 }
 
@@ -244,7 +239,7 @@ export function runTrustedWorkspaceGit(
   args: readonly string[],
   options: {
     credential?: Readonly<{
-      provider: "github" | "gitlab";
+      provider: "github";
       cloneUrl: string;
       accessToken: string;
     }>;
@@ -588,7 +583,7 @@ export class PersistentVolumeWorkspaceVolumeGateway implements WorkspaceVolumeGa
       const directory = await this.#validatedVolume(identity);
       const workspace = join(directory, VOLUME_WORKSPACE_DIRECTORY);
       const credentialPath = join(workspace, WORKSPACE_GIT_CREDENTIALS_FILE);
-      const credentialUrl = credentialOriginUrl(input.provider, input.origin, input.accessToken);
+      const credentialUrl = credentialOriginUrl(input.origin, input.accessToken);
       const retained = (await storedCredentials(credentialPath)).filter(
         (candidate) => credentialOrigin(candidate.toString()) !== input.origin,
       );
@@ -654,7 +649,7 @@ export class PersistentVolumeWorkspaceVolumeGateway implements WorkspaceVolumeGa
 
   async listSourceCredentials(
     input: WorkspaceVolumeGatewaySourceCredentialListInput,
-  ): Promise<{ connections: readonly { provider: "github" | "gitlab"; origin: string }[] }> {
+  ): Promise<{ connections: readonly { provider: "github"; origin: string }[] }> {
     const identity = validatedIdentity(input);
     return this.#withVolumeLock(identity.volumeId, "credentials", async () => {
       const directory = await this.#validatedVolume(identity);
@@ -669,7 +664,7 @@ export class PersistentVolumeWorkspaceVolumeGateway implements WorkspaceVolumeGa
           return provider === undefined ? undefined : { provider, origin: credential.origin };
         })
         .filter(
-          (connection): connection is { provider: "github" | "gitlab"; origin: string } =>
+          (connection): connection is { provider: "github"; origin: string } =>
             connection !== undefined,
         )
         .sort((left, right) => left.origin.localeCompare(right.origin));

@@ -169,7 +169,6 @@ async function build() {
       "workspace-volume-gateway",
       "packages/sandbox-control/Dockerfile.volume-gateway",
     ],
-    sshGateway: ["ssh-gateway", "packages/ssh-gateway/Dockerfile"],
     relay: ["provider-egress-relay", "packages/provider-egress-relay/Dockerfile"],
     provider: ["cli-proxy-api", "deploy/provider-gateway/Dockerfile"],
   };
@@ -310,16 +309,19 @@ function installSecrets() {
     "cube-persistent-state-key",
     "workspace-volume-gateway-token",
     "cubesandbox-api-key",
-    "ssh-host-key.pem",
     "session-image-s3-credentials.json",
     "session-image-s3-server.json",
-    "source-control-credential-master-key",
     "mcp-credential-master-key",
   ];
   if (environment.PI_CLOUD_GITHUB_APP_ID)
     names.push("github-app-private-key.pem", "github-webhook-secret");
   for (const name of names)
     data[name] = readFileSync(resolve(runtimeDirectory, "secrets", name)).toString("base64");
+  // Retired integration keys are no longer required or mounted. Preserve operator-owned originals in an existing installation.
+  for (const name of ["ssh-host-key.pem", "source-control-credential-master-key"]) {
+    const path = resolve(runtimeDirectory, "secrets", name);
+    if (existsSync(path)) data[name] = readFileSync(path).toString("base64");
+  }
   data["database-notification-url"] = data["database-url"];
   const receiptUrl = new URL(Buffer.from(data["database-url"], "base64").toString("utf8").trim());
   receiptUrl.username = "pma_model_receipts";

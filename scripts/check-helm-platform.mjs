@@ -383,20 +383,6 @@ const externalResources = parseAllDocuments(
 )
   .map((document) => document.toJSON())
   .filter(Boolean);
-for (const port of [5432, 4300]) {
-  contract(`SSH Gateway external egress must allow port ${port}`, () =>
-    assert(
-      allows(
-        externalResources.find(
-          (resource) =>
-            resource.kind === "NetworkPolicy" && resource.metadata.name === "pi-cloud-ssh-gateway",
-        ),
-        port,
-        (peer) => peer.ipBlock?.cidr === "203.0.113.16/28",
-      ),
-    ),
-  );
-}
 contract("Distributed example Worker must reach Kafka", () =>
   assert(
     allows(

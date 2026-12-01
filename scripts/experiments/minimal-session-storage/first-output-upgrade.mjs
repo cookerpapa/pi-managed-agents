@@ -83,8 +83,7 @@ export async function verifyFirstOutputUpgrade({
       source_writer_id: null,
     },
   ]);
-  // Collecting a physical Flow may touch history from both topics in one
-  // DELETE. Its retained source evidence belongs to the installed source.
+  // Physical collection preserves the administrative receipt. Source progress uses surviving rows.
   await c.query("begin");
   try {
     const {
@@ -102,12 +101,8 @@ export async function verifyFirstOutputUpgrade({
     );
     await c.query("delete from messages where run_id=$1", [first]);
     assert.deepEqual(
-      (
-        await c.query(
-          "select removed_topic,removed_through from session_history_edits where operation_key='gc-proof'",
-        )
-      ).rows,
-      [{ removed_topic: topic, removed_through: "4" }],
+      (await c.query("select kind from session_history_edits where operation_key='gc-proof'")).rows,
+      [{ kind: "delete" }],
     );
   } finally {
     await c.query("rollback");

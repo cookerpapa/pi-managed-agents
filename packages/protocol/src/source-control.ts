@@ -2,7 +2,7 @@ import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { OpaqueIdSchema, UtcTimestampSchema, UuidSchema } from "./protocol-primitives.ts";
 
-const ProviderSchema = Type.Union([Type.Literal("github"), Type.Literal("gitlab")]);
+const ProviderSchema = Type.Literal("github");
 const SourceControlTokenSchema = Type.String({
   minLength: 16,
   maxLength: 4_096,
@@ -56,7 +56,6 @@ export const SourceControlInstallationResourceSchema = Type.Object(
 export const SourceControlConfigurationResourceSchema = Type.Object(
   {
     githubConfigured: Type.Boolean(),
-    gitlabConfigured: Type.Boolean(),
     installations: Type.Array(SourceControlInstallationResourceSchema, { maxItems: 100 }),
   },
   { additionalProperties: false },
@@ -130,15 +129,6 @@ export const StartSourceControlIssueJobRequestSchema = Type.Union([
     { additionalProperties: false },
   ),
 ]);
-
-export const ConnectGitLabProjectRequestSchema = Type.Object(
-  {
-    baseUrl: ProviderBaseUrlSchema,
-    project: Type.String({ minLength: 1, maxLength: 511 }),
-    accessToken: SourceControlTokenSchema,
-  },
-  { additionalProperties: false },
-);
 
 export const SourceControlIssueJobListResourceSchema = Type.Object(
   { jobs: Type.Array(SourceControlIssueJobResourceSchema, { maxItems: 100 }) },
@@ -319,7 +309,6 @@ export type CodeHostConnectionResource = Static<typeof CodeHostConnectionResourc
 export type CodeHostConnectionListResource = Static<typeof CodeHostConnectionListResourceSchema>;
 export type ConnectCodeHostRequest = Static<typeof ConnectCodeHostRequestSchema>;
 export type DisconnectCodeHostRequest = Static<typeof DisconnectCodeHostRequestSchema>;
-export type ConnectGitLabProjectRequest = Static<typeof ConnectGitLabProjectRequestSchema>;
 export type SourceControlWorkspaceCredentialAuthorizeRequest = Static<
   typeof SourceControlWorkspaceCredentialAuthorizeRequestSchema
 >;
@@ -413,12 +402,6 @@ export const parseStartSourceControlIssueJobRequest = (
   }
   return { ...request, sessionTitle };
 };
-export const parseConnectGitLabProjectRequest = (value: unknown) =>
-  parse<ConnectGitLabProjectRequest>(
-    ConnectGitLabProjectRequestSchema,
-    value,
-    "connect GitLab project request",
-  );
 export const parseSourceControlWorkspaceCredentialRequest = (value: unknown) => {
   if (
     typeof value === "object" &&

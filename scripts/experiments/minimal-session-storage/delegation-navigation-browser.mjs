@@ -55,21 +55,46 @@ export async function verifyDelegationNavigationBrowser(origin, token, root) {
       const select = (text) =>
         "[...document.querySelectorAll(" +
         JSON.stringify(group + " .product-tree-entry") +
-        ")].find(b=>b.lastElementChild.textContent===" +
+        ")].find(b=>b.getClientRects().length && b.lastElementChild.textContent===" +
         JSON.stringify(text) +
         ")";
       async function step(text) {
-        await page.waitFor(select(text));
-        await page.evaluate(select(text) + ".click()");
+        if (await page.evaluate("Boolean(" + select(text) + ")")) {
+          await page.evaluate(select(text) + ".click()");
+          return;
+        }
+        const count = await page.evaluate("document.querySelectorAll('.message-nav-mark').length");
+        for (let i = 0; i < count; i++) {
+          const point = await page.evaluate(
+            "(()=>{const r=document.querySelectorAll('.message-nav-mark')[" +
+              i +
+              "].getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()",
+          );
+          await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+          await page.waitFor(
+            "document.querySelectorAll('.message-nav-mark')[" +
+              i +
+              "].parentElement.querySelector('.message-nav-preview').getClientRects().length",
+          );
+          if (await page.evaluate("Boolean(" + select(text) + ")")) {
+            await page.evaluate(select(text) + ".click()");
+            return;
+          }
+        }
+        throw Error("Missing child " + text);
       }
       async function inputs(expected) {
         await page.waitFor(
-          "JSON.stringify([...document.querySelectorAll('.product-tree-entry-wrap > .product-tree-entry > span:last-child')].map(e=>e.textContent))===" +
+          "JSON.stringify([...document.querySelectorAll('.message-nav-mark')].map(e=>e.getAttribute('aria-label')))===" +
             JSON.stringify(JSON.stringify(expected)),
         );
       }
       async function back() {
-        await page.evaluate("document.querySelector('.product-tree-header button').click()");
+        await page.evaluate(
+          "document.querySelector('.message-nav-mark, .message-nav-action').focus()",
+        );
+        await page.waitFor("document.querySelector('[data-nav-parent]').getClientRects().length");
+        await page.evaluate("document.querySelector('[data-nav-parent]').click()");
       }
       try {
         await page.navigate(
@@ -88,13 +113,17 @@ export async function verifyDelegationNavigationBrowser(origin, token, root) {
         await inputs(["A", "B", "P", "M"]);
         await back();
         await inputs(["A", "B", "P"]);
+        await page.evaluate("document.querySelector('.message-nav-mark[aria-label=B]').focus()");
+        await page.waitFor(
+          "document.querySelector('.product-tree-child-links .product-tree-page')",
+        );
         await page.evaluate(
           "document.querySelector('.product-tree-child-links .product-tree-page').click()",
         );
         await step("Y");
         await inputs(["Y"]);
         await back();
-        await inputs(["A", "B"]);
+        await inputs(["A", "B", "P"]);
       } catch (err) {
         throw new Error(
           "Navigation browser failed " +

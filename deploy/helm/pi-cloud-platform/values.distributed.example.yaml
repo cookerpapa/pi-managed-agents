@@ -31,11 +31,6 @@ images:
     repository: registry.example.com/pi-cloud/sandbox-control
     tag: git-sha-0123456789abcdef
     pullPolicy: IfNotPresent
-  sshGateway:
-    repository: registry.example.com/pi-cloud/ssh-gateway
-    tag: git-sha-0123456789abcdef
-    pullPolicy: IfNotPresent
-
 bootstrap:
   tenantId: 4e0e7b96-4fe4-4f69-aef3-491335662c6f
   userId: c0569a9d-26c6-49ce-a461-b149892f0536
@@ -47,13 +42,6 @@ controlPlane:
   publicOriginBaseUrl: https://pi-cloud.example.com
   platformModelSourceTenantId: 4e0e7b96-4fe4-4f69-aef3-491335662c6f
   platformOperatorTenantId: 4e0e7b96-4fe4-4f69-aef3-491335662c6f
-
-sshGateway:
-  enabled: true
-  advertisedHost: ssh.pi-cloud.example.com
-  port: 2222
-  ticketTtlMs: 86400000
-  serviceType: LoadBalancer
 
 web:
   adminOriginBaseUrl: https://admin.pi-cloud.example.com

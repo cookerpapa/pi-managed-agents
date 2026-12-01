@@ -584,22 +584,6 @@ export const ConversationWorkspaceBindingResourceSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const SshAccessTicketResourceSchema = Type.Object(
-  {
-    ticketId: UuidSchema,
-    sessionId: UuidSchema,
-    environmentId: UuidSchema,
-    host: Type.String({ minLength: 1, maxLength: 253 }),
-    port: Type.Integer({ minimum: 1, maximum: 65_535 }),
-    username: Type.Literal("picloud"),
-    password: Type.String({ minLength: 64, maxLength: 256 }),
-    command: Type.String({ minLength: 16, maxLength: 1_024 }),
-    oneLineCommand: Type.String({ minLength: 64, maxLength: 2_048 }),
-    expiresAt: UtcTimestampSchema,
-  },
-  { additionalProperties: false },
-);
-
 export const DevelopmentEnvironmentStateSchema = Type.Union([
   Type.Literal("recovering"),
   Type.Literal("requested"),
@@ -1013,6 +997,8 @@ export const ConversationTreeBranchResourceSchema = Type.Object(
     sandboxMode: Type.Optional(DelegatedSessionSandboxModeSchema),
     delegatedState: Type.Optional(DelegatedSessionStateSchema),
     earlierEntryId: Type.Optional(PiEntryIdSchema),
+    laterEntryId: Type.Optional(PiEntryIdSchema),
+    flowId: Type.Optional(UuidSchema),
     hasLaterEntries: Type.Optional(Type.Literal(true)),
     entries: Type.Array(ConversationTreeEntryResourceSchema, { maxItems: 10_000 }),
     answerAnchors: Type.Optional(
@@ -1284,7 +1270,6 @@ export type RebindConversationWorkspaceRequest = Static<
 export type ConversationWorkspaceBindingResource = Static<
   typeof ConversationWorkspaceBindingResourceSchema
 >;
-export type SshAccessTicketResource = Static<typeof SshAccessTicketResourceSchema>;
 export type DevelopmentEnvironmentState = Static<typeof DevelopmentEnvironmentStateSchema>;
 export type DevelopmentEnvironmentProfileKey = Static<
   typeof DevelopmentEnvironmentProfileKeySchema
@@ -1584,10 +1569,6 @@ export function parseConversationWorkspaceBindingResource(
     value,
     "conversation Workspace binding resource",
   );
-}
-
-export function parseSshAccessTicketResource(value: unknown): SshAccessTicketResource {
-  return parseSchema(SshAccessTicketResourceSchema, value, "SSH access ticket resource");
 }
 
 export function parseCreateDevelopmentEnvironmentRequest(
