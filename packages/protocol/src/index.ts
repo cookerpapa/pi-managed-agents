@@ -757,3 +757,5 @@ export * from "./resource-retention.ts";
 export * from "./resource-backend.ts";
 
 export * from "./local-tools.ts";
+
+export * from "./granted-workspace-tool.ts";

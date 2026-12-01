@@ -1,5 +1,7 @@
 # Architecture
 
+In candidate v32 the independent Projector projects a logical workspace tool intent and forwards its Kafka dispatch grant to the Tool host. The execution service prepares the frozen target through resource management and hands the original operation to the fixed Guest. The candidate has retired its physical route-span table. [Binding and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
+
 In the v31 independent Session installation the Projector appends an effective seal and uncovered visible text using asynchronous commit. Its scheduler observes certified partition bounds and uses the control connection pool to synchronously settle the matching writer and Turn. A new owner can claim only after that settlement. The control cursor advances with decisions on effective seals. [Serving and failure acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v31-控制侧观察封口).
 
 In v30 the independent Session Worker cold-opens the same Turn from the accepted Pi records up to the effective predecessor seal. The Projector freezes uncovered text and stops the old writer; it retains no family snapshot for the replacement. The winning seal is the native sequence boundary. External effects use their original tool contracts. [PG-only recovery](reports/independent-session-cutover-plan-20261128.zh.md#v30-从封口前的历史接手).

@@ -42,6 +42,7 @@ export const independentSessionImages = [
       "scripts/serving/independent-session/turn-references.sql",
       "scripts/serving/independent-session/execution-scopes.sql",
       "scripts/serving/independent-session/physical-turn-binding.sql",
+      "scripts/serving/independent-session/workspace-compute-grants.sql",
     ],
   ],
   ["subagents", "control", "packages/control-plane/src/independent-session-subagents-main.mjs", []],

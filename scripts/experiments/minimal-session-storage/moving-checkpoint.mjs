@@ -176,6 +176,7 @@ export function foldToolReferences(
   workspaceBatch,
   rootPresentation = false,
   displayThrough,
+  independent = false,
 ) {
   const pending = { ...previous?.pendingTools };
   const writes = fact.commit.writes
@@ -268,9 +269,27 @@ export function foldToolReferences(
                 m.details?.reason === "worker_replaced",
             ),
         );
+      const confirmedTurnUse =
+        independent &&
+        !view.observedTurnAllocation &&
+        !original.mcp &&
+        fact.commit.writes.some(
+          (w) =>
+            w.type === "entry" &&
+            w.value.byTaskId === task.id &&
+            w.value.kind === "pi.tool-result" &&
+            w.value.model?.some(
+              (m) =>
+                m.role === "toolResult" &&
+                m.toolCallId === original.reply.toolCallId &&
+                m.toolName === original.reply.toolName &&
+                m.isError === false,
+            ),
+        );
+      if (confirmedTurnUse) view.observedTurnAllocation = true;
       frame.ops.push({
         kind: "tool-settled",
-        ...(confirmUse ? { confirmUse } : {}),
+        ...(confirmUse || confirmedTurnUse ? { confirmUse: true } : {}),
         args: [
           ...scope,
           task.id,

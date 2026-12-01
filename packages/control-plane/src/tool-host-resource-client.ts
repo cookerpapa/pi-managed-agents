@@ -10,6 +10,9 @@ import type {
 /** Ordinary handlers never take over resources. The current Session owner still
  * admits every data-channel operation and closes it with its binding. */
 export class ToolHostResourceClient {
+  offerWorkspace(grant: import("@pi-cloud/protocol").GrantedWorkspaceTool) {
+    return this.#client.offerWorkspace(grant);
+  }
   readonly #client: SandboxControlClient;
   constructor(readonly options: { baseUrl: string; token: string }) {
     this.#client = new SandboxControlClient({

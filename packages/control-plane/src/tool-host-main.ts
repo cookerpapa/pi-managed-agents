@@ -1,3 +1,4 @@
+import { installWorkspaceToolAdmission } from "./workspace-tool-admission.ts";
 import { loadSessionCommandRoute } from "./session-command-publication.ts";
 import { McpToolHostRuntime, McpInvocationRefused } from "./mcp/tool-host-runtime.ts";
 import { McpCredentialVault } from "./mcp/credential-vault.ts";
@@ -40,6 +41,7 @@ export async function startToolHost(
     mcpTurnAdmittedByProjector?: boolean;
     sessionCommandCatalog?: boolean;
     scopedDirectoryNotices?: boolean;
+    independentWorkspaceGrants?: boolean;
     turnReadUrl?(url: string): string;
     ordinaryTools?: ControlToolRegistry;
     versionRoute?: (serverAddress: string) => string;
@@ -215,6 +217,12 @@ export async function startToolHost(
       if (supplied.length !== credentials.length || !timingSafeEqual(supplied, credentials))
         return reply.code(401).send({ error: "unauthorized" });
     });
+    if (options.independentWorkspaceGrants)
+      installWorkspaceToolAdmission(
+        app,
+        () => accepting,
+        (grant) => data.offerWorkspace(grant),
+      );
     app.get("/health/live", async () => ({ live: true }));
     app.get("/health/ready", async (_request, reply) => {
       const retention = versioned

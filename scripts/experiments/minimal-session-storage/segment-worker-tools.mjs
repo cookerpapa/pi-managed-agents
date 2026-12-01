@@ -1,3 +1,4 @@
+import { segmentBash } from "./segment-bash.mjs";
 // An independent Session sees scoped directory definitions and its own original reply waits.
 import assert from "node:assert/strict";
 import {
@@ -24,6 +25,9 @@ export async function segmentWorkerTools({
   versions,
   scoped,
 }) {
+  const bash = job.workspace_grant?.tools?.includes("bash")
+    ? segmentBash(job, mailbox, codec)
+    : undefined;
   const scope = job.scope;
   const originals = new Map(
     (opened.originalToolIntents ?? []).map((intent) => [intent.taskId, intent]),
@@ -153,6 +157,7 @@ export async function segmentWorkerTools({
   const current = () =>
     source
       .current()
+      .filter(({ tool }) => tool.name !== "bash")
       .filter(
         ({ tool }) =>
           tool.name === "send_message" ||
@@ -192,13 +197,23 @@ export async function segmentWorkerTools({
       platform = latest;
       return true;
     },
-    definitions: { current: () => current().map((b) => b.tool), subscribe: source.subscribe },
-    offered: () =>
-      current()
+    definitions: {
+      current: () => [...current().map((b) => b.tool), ...(bash ? [bash.definition] : [])],
+      subscribe: source.subscribe,
+    },
+    offered: () => [
+      ...(bash ? ["bash"] : []),
+      ...current()
         .filter((b) => b.offered && !b.tool.recoveryOnly)
         .map((b) => b.tool.name),
-    close: () => life.abort(),
+    ],
+    workspacePublication: (commit, effects) => bash?.publication(commit, effects),
+    close: () => {
+      bash?.close();
+      life.abort();
+    },
     async prepare(v) {
+      if (v.toolName === "bash" && bash) return bash.prepare(v);
       const tool = current().find((b) => b.tool.name === v.toolName)?.tool;
       if (!tool) throw Error("Tool is no longer available");
       const point =
@@ -230,7 +245,9 @@ export async function segmentWorkerTools({
 }
 
 export async function segmentControlReferences(commit, effects, scope, replies) {
-  const tools = effects?.tools ?? [];
+  const tools = (effects?.tools ?? []).filter(
+    ({ command }) => command.toolName !== "bash" || command.implementation !== undefined,
+  );
   const position = tools.some(({ command: c }) => c.implementation?.catalogScope)
     ? await replies.mailbox.replyPosition()
     : undefined;

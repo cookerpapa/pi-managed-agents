@@ -1,3 +1,4 @@
+import { EXECUTE_GRANTED_WORKSPACE_TOOL_PATH, type GrantedWorkspaceTool } from "@pi-cloud/protocol";
 import { uploadHttp, readUploadReceipt } from "./upload-http.ts";
 import { fileTransferHttp } from "./workspace-file-transfer-http.ts";
 import {
@@ -175,6 +176,24 @@ export class SandboxControlClient {
     this.#idGenerator = options.idGenerator ?? randomUUID;
   }
 
+  async offerWorkspace(grant: GrantedWorkspaceTool) {
+    const response = await internalFetch(
+      new URL(EXECUTE_GRANTED_WORKSPACE_TOOL_PATH, this.#baseUrl),
+      {
+        dispatcher: internalDispatcher,
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(2000),
+        headers: {
+          authorization: "Bearer " + this.#serviceToken,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(grant),
+      },
+    );
+    await response.body?.cancel();
+    return response.status === 202;
+  }
   async prepareEnvironmentImages(
     environment: import("@pi-cloud/protocol").ToolEnvironmentRequest,
     images: import("@pi-cloud/protocol").ImageAttachmentReference[],

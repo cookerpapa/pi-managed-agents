@@ -24,7 +24,6 @@ import { registerTestWorker } from "../../../packages/control-plane/test/fixture
 import { IndependentSessionRuntime, openSegmentNative } from "./independent-session-runtime.mjs";
 import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
-import { installWorkspaceRoutes } from "./workspace-route-spans.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 
 import { FamilyPresentation } from "./family-presentation.mjs";
@@ -373,7 +372,6 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       await installPagingProjection(pool);
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
-      await installWorkspaceRoutes(pool);
       await installIndependentSessionLeases(pool);
       await rt.store.register(tenant, [root, side]);
       await rt.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);

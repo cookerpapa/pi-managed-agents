@@ -13,7 +13,6 @@ import { readIndependentRecovery } from "./native-recovery.mjs";
 import { verifyTurnSettings } from "./turn-settings-acceptance.mjs";
 import { waitingDelegation, resumeParent } from "./direct-delegation-worker.mjs";
 import { encodeWorkspaceFact } from "./workspace-operations.mjs";
-import { installWorkspaceRoutes } from "./workspace-route-spans.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { it } from "vitest";
@@ -376,8 +375,6 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
     const rt = new IndependentSessionRuntime({
       pool,
       topic,
-      selectSandbox: () => assert.fail(),
-      resolveSandbox: () => assert.fail(),
     });
     const admin = new nativeKafka.KafkaJS.Kafka({
       kafkaJS: { brokers, logLevel: nativeKafka.KafkaJS.logLevel.NOTHING },
@@ -417,7 +414,6 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       await installPagingProjection(pool);
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
-      await installWorkspaceRoutes(pool);
       await installIndependentSessionLeases(pool);
       await pool.query(`alter table turns add constraint test_no_projection_checkpoint
         check (num_nonnulls(projection_first,projection_partition,projection_state,projection_pin)=0)`);

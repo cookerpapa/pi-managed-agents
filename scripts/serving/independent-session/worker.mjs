@@ -186,12 +186,16 @@ export async function startIndependentWorker() {
           const display = presentation.prepare(commit);
           const effects = runtime?.preparePublication(commit);
           const selection = tools?.selectionChange();
+          const workspace = tools?.workspacePublication(commit, effects);
           await emit({
             kind: "durable_commit",
             factId: randomUUID(),
             occurredAt: new Date().toISOString(),
             commit,
-            origins: [],
+            origins: workspace?.origins ?? [],
+            ...(workspace?.workspaceOperations.length
+              ? { workspaceOperations: workspace.workspaceOperations }
+              : {}),
             ...(selection ? { catalogSelection: selection.selection } : {}),
             tools: await segmentControlReferences(commit, effects, scope, {
               mailbox,
@@ -201,6 +205,7 @@ export async function startIndependentWorker() {
             display: display.display,
           });
           selection?.confirmed();
+          workspace?.confirmed();
           effects?.confirmed();
           display.confirmed();
           sequence = commit.seq;

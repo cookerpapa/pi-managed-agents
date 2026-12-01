@@ -1,9 +1,11 @@
+import { GrantedWorkspaceExecution } from "./granted-workspace-execution.ts";
+import { grantedWorkspaceEnvironment } from "./granted-workspace-environment.ts";
 import { ToolRetentionCache } from "./tool-retention-cache.ts";
 import type { Database } from "@pi-cloud/database";
 import { operationalLog, type PiCloudMetrics } from "@pi-cloud/observability";
 import { KafkaToolReplyPublisher, toolReplyTopic } from "@pi-cloud/event-log";
 import { type ConfiguredImageAttachments } from "@pi-cloud/session-attachments";
-import { parseExecutionReference } from "@pi-cloud/protocol";
+import { parseExecutionReference, kafkaProducerLane } from "@pi-cloud/protocol";
 import { sql, type Kysely } from "kysely";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadSandboxExecutionConfig } from "./sandbox-control-config.ts";
@@ -115,23 +117,23 @@ export async function createSandboxSessionRuntime(options: {
     });
     cleanup.push(() => execution.close());
     let nextManagement = 0;
+    const management = {
+      create: (request: Parameters<SandboxControlClient["create"]>[0], signal?: AbortSignal) => {
+        const urls = options.managementBaseUrls ?? [];
+        if (!urls.length) throw Error("Sandbox management endpoint is unavailable");
+        return new SandboxControlClient({
+          baseUrl: urls[nextManagement++ % urls.length]!,
+          serviceToken: config.serviceToken,
+          allowInsecureHttp: true,
+          requestTimeoutMs: 360000,
+        }).create(request, signal);
+      },
+    };
     const environments = new ToolEnvironmentCoordinator({
       bindings: bindingView,
       registered: (scope, id, current) =>
         bindingView.registered(scope, id, current, () => bindings.get(scope, id)),
-      management: {
-        create: (request, signal) => {
-          const urls = options.managementBaseUrls ?? [];
-          if (!urls.length) throw new Error("Sandbox management endpoint is unavailable");
-          const client = new SandboxControlClient({
-            baseUrl: urls[nextManagement++ % urls.length]!,
-            serviceToken: config.serviceToken,
-            allowInsecureHttp: true,
-            requestTimeoutMs: 360_000,
-          });
-          return client.create(request, signal);
-        },
-      },
+      management,
     });
     cleanup.push(() => environments.reset());
 
@@ -213,17 +215,18 @@ export async function createSandboxSessionRuntime(options: {
     });
     const sessionActivity = activity;
     cleanup.push(() => sessionActivity.close());
+    const fixedExecutor = new FixedGuestToolExecutor(
+      client,
+      completion,
+      new ToolRetentionCache(async (targets) => {
+        const manager = retentionManagers[nextRetentionManager++ % retentionManagers.length];
+        if (!manager) throw Error("Resource manager is unavailable");
+        return manager.confirmToolRetention(targets);
+      }),
+    );
     const dispatcher = new ToolCommandDispatcher({
       routes: bindingView,
-      executor: new FixedGuestToolExecutor(
-        client,
-        completion,
-        new ToolRetentionCache(async (targets) => {
-          const manager = retentionManagers[nextRetentionManager++ % retentionManagers.length];
-          if (!manager) throw Error("Resource manager is unavailable");
-          return manager.confirmToolRetention(targets);
-        }),
-      ),
+      executor: fixedExecutor,
       environments,
       metrics,
       onDispatch: (command, route) => probes.rememberTool(command, route),
@@ -234,6 +237,64 @@ export async function createSandboxSessionRuntime(options: {
       },
     });
     cleanup.push(() => dispatcher.close());
+    // An independent Tool host offers only grants from this installation.
+    // The existing execution endpoint retains all provider and completion credentials.
+    const {
+      rows: [installed],
+    } = await sql<{
+      schema: boolean;
+    }>`select to_regclass('pma_segments.installation') is not null as schema`.execute(database);
+    const transport = installed?.schema
+      ? (
+          await sql<{
+            topic: string;
+            partitions: number;
+          }>`select topic,partitions from pma_segments.installation where version>=32`.execute(
+            database,
+          )
+        ).rows[0]
+      : undefined;
+    let workspaceGrants: GrantedWorkspaceExecution | undefined;
+    if (transport) {
+      const prepare = new ToolEnvironmentCoordinator({
+        bindings,
+        management,
+        registered: (scope, id) => bindings.get(scope, id),
+      });
+      cleanup.push(() => prepare.reset());
+      workspaceGrants = new GrantedWorkspaceExecution({
+        original: (scope, id) => bindings.get(scope, id),
+        environment: (op, id) => grantedWorkspaceEnvironment(database, op, id),
+        ensure: (scope, env, _current, signal) =>
+          prepare.ensure(scope, env, () => !closing, signal),
+        executor: fixedExecutor,
+        failed: async (op, error, submittedTo) => {
+          const disposition = submittedTo ? fixedExecutor.handoffFailure(error) : undefined;
+          await replies.publish(op.reply.topic, {
+            operationId: op.operationId,
+            sequence: 1,
+            kind: "execution_failure",
+            toolCallId: op.reply.toolCallId,
+            toolName: op.reply.toolName,
+            failure: disposition?.failure ?? {
+              code: "tool_execution_not_started",
+              effect: "not_started",
+              message:
+                "This delivery could not prepare the selected workspace and did not submit a tool.",
+            },
+          });
+          if (submittedTo && disposition?.quarantine) {
+            const changes = await quarantineExecutionTarget(
+              database,
+              submittedTo.descriptor.target,
+            );
+            await options.publishBindingChanges(changes);
+          }
+        },
+      });
+      const receiver = workspaceGrants;
+      cleanup.push(() => receiver.close());
+    }
     const routeBinding = async (id: string, reference: string) => {
       const local = bindingView.binding(id);
       if (local) {
@@ -360,6 +421,18 @@ export async function createSandboxSessionRuntime(options: {
       },
     });
     const server = new SandboxControlServer({
+      ...(workspaceGrants && transport
+        ? {
+            workspaceGrant: (
+              grant: import("@pi-cloud/protocol").GrantedWorkspaceTool,
+              bytes: number,
+            ) =>
+              grant.source.topic === transport.topic &&
+              grant.source.partition ===
+                kafkaProducerLane(grant.operation.scope.sessionId, transport.partitions) &&
+              workspaceGrants!.offer(grant, bytes),
+          }
+        : {}),
       host: config.host,
       port: config.port,
       serviceToken: config.serviceToken,

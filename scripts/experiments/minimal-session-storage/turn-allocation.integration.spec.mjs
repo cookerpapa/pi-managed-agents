@@ -1,14 +1,25 @@
+import Fastify from "fastify";
+import {
+  GrantedWorkspaceExecution,
+  workspaceToolBindingId,
+} from "../../../packages/sandbox-control/src/granted-workspace-execution.ts";
+import { grantedWorkspaceEnvironment } from "../../../packages/sandbox-control/src/granted-workspace-environment.ts";
+import { installWorkspaceToolAdmission } from "../../../packages/control-plane/src/workspace-tool-admission.ts";
+import { ToolHostResourceClient } from "../../../packages/control-plane/src/tool-host-resource-client.ts";
+import { ToolHostClient } from "../../../packages/control-plane/src/tool-host-client.ts";
+import { nativeBashTrace, nativeBashFact } from "./native-bash-trace.mjs";
+import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
 import { SandboxBindingView } from "../../../packages/sandbox-control/src/sandbox-binding-view.ts";
 import { ToolEnvironmentCoordinator } from "../../../packages/sandbox-control/src/tool-environment-coordinator.ts";
 import { SandboxControlClient } from "../../../packages/sandbox-control/src/sandbox-control-client.ts";
 import { SandboxControlServer } from "../../../packages/sandbox-control/src/sandbox-control-server.ts";
 import { ToolRetentionCache } from "../../../packages/sandbox-control/src/tool-retention-cache.ts";
 import { FixedGuestToolExecutor } from "../../../packages/sandbox-control/src/fixed-guest-tool-executor.ts";
-import { command as fixtureCommand } from "../../../packages/sandbox-supervisor/test/fixtures/durable-command.ts";
 import { it, expect, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { createDatabase } from "@pi-cloud/database";
+import { createDatabase, environmentForImage } from "@pi-cloud/database";
+import { projectFixtureBoundary, observeFixtureSeal } from "./seal-observation-fixture.mjs";
 import { createExecutionReference } from "@pi-cloud/protocol";
 import { migrate } from "../../serving/independent-session/migrate.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
@@ -30,7 +41,8 @@ it.skipIf(!endpoint)(
     url.pathname = "/" + name;
     const topic = "pma.segment.turn-binding-test",
       domain = "sandbox-domain-0001";
-    let db, rt, worker, repo, job, server;
+    let db, rt, worker, repo, job, server, host, hostClient, receiver;
+    const allowCreate = Promise.withResolvers();
     await admin.connect();
     try {
       await admin.query("create database " + name);
@@ -77,13 +89,26 @@ it.skipIf(!endpoint)(
           supervisor_id: workerId,
           boot_id: bootId,
           state: "ready",
-          max_concurrent_sessions: 1,
+          max_concurrent_sessions: 2,
         })
         .execute();
       await registerTestWorker(db, workerId);
-      worker = rt.worker({ workerId, bootId, capacity: 1, leaseDurationMs: 60000 });
+      worker = rt.worker({ workerId, bootId, capacity: 2, leaseDurationMs: 120000 });
       job = await worker.claimNext();
       const s = job.scope;
+      const v1 = job.workspace_grant.environmentVersionId;
+      expect(v1).toMatch(/^[0-9a-f-]{36}$/);
+      const published = await db.transaction().execute((tx) =>
+        environmentForImage(tx, {
+          tenantId: s.tenantId,
+          projectId,
+          imageRevision: "binding-v2",
+          id: randomUUID,
+        }),
+      );
+      expect(published.row.environmentVersionNumber).toBe(2);
+      const v2 = published.row.environmentVersionId;
+      expect(v2).not.toBe(v1);
       const physical = async () =>
         (
           await rt.store.pool.query("select workspace_allocation_id as id from turns where id=$1", [
@@ -98,38 +123,33 @@ it.skipIf(!endpoint)(
         ownerBaseUrl: "http://binding.test",
       });
       await repo.start();
-      await db
-        .insertInto("workspace_runtimes")
-        .values({
-          workspace_runtime_id: allocation,
-          tenant_id: s.tenantId,
-          project_id: projectId,
-          workspace_id: workspaceId,
-          sandbox_domain_id: domain,
-          owner_instance_id: owner,
-          owner_base_url: "http://binding.test",
-          supervisor_id: workerId,
-          boot_id: bootId,
-          sandbox_id: workerId,
-          run_id: s.runId,
-          session_id: sessionId,
-          turn_id: s.turnId,
-          lease_id: s.writerId,
-          fencing_token: String(s.fencingToken),
-          turn_context_sha256: "a".repeat(64),
-          execution_context_sha256: "b".repeat(64),
-          environment_sha256: "c".repeat(64),
-          runtime_id: null,
-          runtime_name: null,
-          state: "materializing",
-          failure_code: null,
-        })
-        .execute();
-      // Emulate the positive provider observation; this exercises a real resource-owner registration without creating a VM.
-      await rt.store.pool.query(
-        "update public.workspace_runtimes set state='allocated',creation_spec=$2,idle_expires_at=now()-interval '1 second' where workspace_runtime_id=$1",
-        [allocation, { retentionWindowMs: 1800000 }],
-      );
+      const reservation = {
+        environmentVersionId: v1,
+        activationId: allocation,
+        computeSessionId: job.workspace_grant.computeSessionId,
+        assignment: {
+          tenantId: s.tenantId,
+          projectId,
+          workspaceId,
+          supervisorId: workerId,
+          sandboxId: workerId,
+          bootId,
+          runId: s.runId,
+          sessionId,
+          turnId: s.turnId,
+          executionReference: createExecutionReference(s.writerId, s.runId, s.fencingToken),
+        },
+        sandboxProfileKey: "standard",
+        turnContextSha256: "a".repeat(64),
+        executionContextSha256: "b".repeat(64),
+        environmentSha256: "c".repeat(64),
+      };
+      await expect(
+        repo.reserve({ ...reservation, computeSessionId: randomUUID() }),
+      ).rejects.toMatchObject({ code: "ownership_lost" });
+      await expect(
+        repo.reserve({ ...reservation, environmentVersionId: v2 }),
+      ).rejects.toMatchObject({ code: "ownership_lost" });
       const bindings = new PostgresSandboxBindings(
         db,
         domain,
@@ -157,7 +177,7 @@ it.skipIf(!endpoint)(
         executionContextSha256: "b".repeat(64),
         sandboxProfileKey: "standard",
       };
-      const binding = randomUUID();
+      const binding = workspaceToolBindingId(s);
       const descriptor = {
         version: 2,
         target: {
@@ -174,7 +194,26 @@ it.skipIf(!endpoint)(
         partitionCount: 1,
       });
       await view.load([0], () => true);
-      const managerCreate = vi.fn(async () => {
+      const managerCreate = vi.fn(async (request) => {
+        expect(request.requestId).toBe(binding);
+        expect(request.environment.environmentVersionId).toBe(v1);
+        await allowCreate.promise;
+        await expect(
+          repo.reserve({
+            ...reservation,
+            assignment: request.assignment,
+            computeSessionId: request.computeSessionId,
+            environmentVersionId: request.environment.environmentVersionId,
+            turnContextSha256: request.turnContextSha256,
+            executionContextSha256: request.executionContextSha256,
+          }),
+        ).resolves.toMatchObject({ status: "reserved" });
+        // Emulate the positive provider observation; this exercises a real resource-owner registration without creating a VM.
+        await rt.store.pool.query(
+          "update public.workspace_runtimes set state='allocated',creation_spec=$2,idle_expires_at=now()-interval '1 second' where workspace_runtime_id=$1",
+          [allocation, { retentionWindowMs: 1800000 }],
+        );
+
         await bindings.register(binding, descriptor, snapshot);
         return { activationId: binding };
       });
@@ -184,22 +223,167 @@ it.skipIf(!endpoint)(
         registered: (scope, id, current) =>
           view.registered(scope, id, current, () => bindings.get(scope, id)),
       });
-      const env = {
-        toolBrokerProtocolVersion: 1,
-        type: "tool_environment",
-        piSessionId: sessionId,
-        conversationId: 1,
-        requestId: binding,
-        assignment: snapshot.assignment,
-        turnContextSha256: snapshot.turnContextSha256,
-        executionContextSha256: snapshot.executionContextSha256,
-        allowedTools: ["bash"],
-        sandboxProfileKey: "standard",
-        executionMode: "elastic",
-        toolRoot: "/workspace",
-        workspaceSeedKind: "empty",
-        environment: fixtureCommand.payload.environment,
-      };
+      const env = await grantedWorkspaceEnvironment(
+        db,
+        { scope: s, reply: { toolName: "bash" }, conversationId: 1 },
+        binding,
+      );
+      const token = randomUUID() + randomUUID();
+      const renew = vi.fn((targets) => confirmElasticToolUse(db, [domain], targets));
+      server = new SandboxControlServer({
+        host: "127.0.0.1",
+        port: 0,
+        serviceToken: token,
+        broker: { checkHealth: async () => {}, close: async () => {} },
+        confirmToolRetention: renew,
+        workspaceGrant: (grant, bytes) => receiver.offer(grant, bytes),
+      });
+      const baseUrl = await server.listen();
+      const http = new SandboxControlClient({
+        baseUrl,
+        serviceToken: token,
+        allowInsecureHttp: true,
+      });
+      const submitTool = vi.fn(async () => {}),
+        prepare = () =>
+          new FixedGuestToolExecutor(
+            { submitTool },
+            { issue: async () => ({}) },
+            new ToolRetentionCache(
+              (t) => http.confirmToolRetention(t),
+              () => 1,
+            ),
+          );
+      const executor = prepare();
+      const failures = [];
+      receiver = new GrantedWorkspaceExecution({
+        original: (scope, key) => bindings.get(scope, key),
+        environment: async (op, id) => {
+          const selected = await grantedWorkspaceEnvironment(db, op, id);
+          expect(selected.computeSessionId).toBe(reservation.computeSessionId);
+          expect(selected.environment.environmentVersionId).toBe(v1);
+          expect(selected.environment.versionNumber).toBe(1);
+          return selected;
+        },
+        ensure: (scope, request, current, signal) =>
+          coordinator.ensure(scope, request, current, signal),
+        executor,
+        failed: async (_op, error) => {
+          failures.push(error);
+        },
+      });
+      const peer = new ToolHostResourceClient({ baseUrl, token });
+      host = Fastify();
+      host.addHook("onRequest", async (req, res) => {
+        if (req.headers.authorization !== "Bearer " + token) return res.code(401).send();
+      });
+      installWorkspaceToolAdmission(
+        host,
+        () => true,
+        (grant) => peer.offerWorkspace(grant),
+      );
+      const hostUrl = await host.listen({ port: 0, host: "127.0.0.1" });
+      hostClient = new ToolHostClient({ baseUrl: hostUrl, token, catalog: () => undefined });
+      rt.workspaceHost = (grant) => hostClient.offerWorkspace(grant);
+      await rt.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);
+      expect(
+        (
+          await rt.store.pool.query(
+            "select to_regclass('pma_segments.workspace_route_spans') as spans",
+          )
+        ).rows[0].spans,
+      ).toBeNull();
+      const input = await rt.inputs.selectAt(s, "start"),
+        opId = randomUUID(),
+        originalTopic = "pi-cloud.tool-replies.v4." + randomUUID();
+      const commits = await nativeBashTrace(s, undefined, { requestId: input.id });
+      let offset = 0n,
+        granted = 0,
+        original;
+      for (const commit of commits) {
+        const raw = nativeBashFact(s, commit, [], opId, originalTopic);
+        const fact = decodeWorkspaceFact(Buffer.from(encodeWorkspaceFact(raw))).fact;
+        const record = { topic, partition: 0, offset: offset++, fact };
+        await rt.consume(
+          record,
+          () => true,
+          async () => {
+            granted++;
+            return true;
+          },
+        );
+        if (raw.workspaceOperations.length) {
+          original = record;
+          break;
+        }
+      }
+      expect(original).toBeDefined();
+      expect(granted).toBe(1);
+      await vi.waitFor(
+        () => {
+          if (failures.length) throw failures[0];
+          expect(managerCreate).toHaveBeenCalledTimes(1);
+        },
+        { timeout: 5000 },
+      );
+      expect(await physical()).toBeNull();
+      expect(submitTool).toHaveBeenCalledTimes(0);
+      // A different Session's native record in this same partition can project
+      // while the physical environment for the first operation is still held.
+      const { sessionId: other } = await control.createSession(
+        projectId,
+        workspaceId,
+        "other",
+        "elastic",
+      );
+      await rt.store.register(account.tenantId, [other]);
+      await rt.inputs.admit({
+        tenant: s.tenantId,
+        session: other,
+        sender: account.ownerUserId,
+        id: randomUUID(),
+        source: "user",
+        mode: "input",
+        text: "hello",
+      });
+      const next = await worker.claimNext();
+      expect(next.scope.sessionId).toBe(other);
+      expect(next.workspace_grant.environmentVersionId).toBe(v2);
+      const otherFact = decodeWorkspaceFact(
+        Buffer.from(
+          encodeWorkspaceFact(
+            nativeBashFact(next.scope, commits[0], [], randomUUID(), originalTopic),
+          ),
+        ),
+      ).fact;
+      expect(
+        await rt.consume(
+          { topic, partition: 0, offset: offset++, fact: otherFact },
+          () => true,
+          () => {
+            throw Error("Unexpected dispatch");
+          },
+        ),
+      ).toBe(true);
+      expect(
+        (
+          await rt.store.pool.query("select count(*)::int as n from messages where run_id=$1", [
+            next.id,
+          ])
+        ).rows[0].n,
+      ).toBeGreaterThan(0);
+      await next.release();
+      await rt.consume(
+        original,
+        () => true,
+        () => {
+          throw Error("A replay obtained another dispatch");
+        },
+      );
+      allowCreate.resolve();
+      await vi.waitFor(() => expect(submitTool).toHaveBeenCalledTimes(1), { timeout: 10000 });
+      expect(failures).toEqual([]);
+      expect(submitTool.mock.calls[0][1].operationId).toBe(opId);
       const [resolved, concurrent] = await Promise.all([
         coordinator.ensure(s, env, () => true),
         coordinator.ensure(s, env, () => true),
@@ -222,32 +406,6 @@ it.skipIf(!endpoint)(
       expect(
         await confirmElasticToolUse(db, [domain], [{ tenantId: s.tenantId, id: allocation }]),
       ).toHaveLength(1);
-      const token = randomUUID() + randomUUID();
-      const renew = vi.fn((targets) => confirmElasticToolUse(db, [domain], targets));
-      server = new SandboxControlServer({
-        host: "127.0.0.1",
-        port: 0,
-        serviceToken: token,
-        broker: { checkHealth: async () => {}, close: async () => {} },
-        confirmToolRetention: renew,
-      });
-      const baseUrl = await server.listen();
-      const http = new SandboxControlClient({
-        baseUrl,
-        serviceToken: token,
-        allowInsecureHttp: true,
-      });
-      const submitTool = vi.fn(async () => {}),
-        prepare = () =>
-          new FixedGuestToolExecutor(
-            { submitTool },
-            { issue: async () => ({}) },
-            new ToolRetentionCache(
-              (t) => http.confirmToolRetention(t),
-              () => 1,
-            ),
-          );
-      const executor = prepare();
       const call = () => ({
         scope: s,
         replyTopic: "fixture",
@@ -264,7 +422,7 @@ it.skipIf(!endpoint)(
       await executor.submit(resolved, call(), position);
       await executor.submit(resolved, call(), position);
       expect(renew).toHaveBeenCalledTimes(1);
-      expect(submitTool).toHaveBeenCalledTimes(2);
+      expect(submitTool).toHaveBeenCalledTimes(3);
       await expect(
         rt.store.pool.query("update turns set workspace_allocation_id=null where id=$1", [s.runId]),
       ).rejects.toThrow("immutable");
@@ -290,11 +448,124 @@ it.skipIf(!endpoint)(
       await expect(prepare().submit(resolved, call(), position)).rejects.toMatchObject({
         code: "execution_not_started",
       });
-      expect(submitTool).toHaveBeenCalledTimes(2);
+      expect(submitTool).toHaveBeenCalledTimes(3);
       await bindings.releaseAfterPhysicalAbsence(allocation);
+      await expect(
+        repo.reserve({ ...reservation, activationId: randomUUID() }),
+      ).rejects.toMatchObject({ code: "ownership_lost" });
       expect(await bindings.get(s, binding)).toBeUndefined();
       expect(await physical()).toBe(allocation);
+      // Finish on accepted history; the next claim in the original Session must
+      // select the active version, even though the previous Turn retained V1.
+      for (const commit of commits.filter((c) => c.seq > original.fact.commit.seq)) {
+        const raw = nativeBashFact(s, commit, [], opId, originalTopic);
+        const record = {
+          topic,
+          partition: 0,
+          offset: offset++,
+          fact: decodeWorkspaceFact(Buffer.from(encodeWorkspaceFact(raw))).fact,
+        };
+        await rt.consume(
+          record,
+          () => true,
+          () => {
+            throw Error("A settled workspace tool cannot be replayed");
+          },
+        );
+      }
+      const end = {
+        topic,
+        partition: 0,
+        offset: offset++,
+        fact: {
+          scope: s,
+          kind: "work_finished",
+          factId: randomUUID(),
+          agentId: "root",
+          occurredAt: new Date().toISOString(),
+          nativeSequence: commits.at(-1).seq,
+          baseSequence: 0,
+          terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
+        },
+      };
+      await rt.consume(
+        end,
+        () => true,
+        () => {
+          throw Error("Unexpected terminal dispatch");
+        },
+      );
+      await observeFixtureSeal(rt.store.db, end);
+      await job.release();
+      await rt.inputs.admit({
+        tenant: s.tenantId,
+        session: sessionId,
+        sender: account.ownerUserId,
+        id: randomUUID(),
+        source: "user",
+        mode: "input",
+        text: "next",
+      });
+      job = await worker.claimNext();
+      expect(job.scope.sessionId).toBe(sessionId);
+      expect(job.workspace_grant.environmentVersionId).toBe(v2);
+      const replacementEnv = await grantedWorkspaceEnvironment(
+        db,
+        { scope: job.scope, reply: { toolName: "bash" }, conversationId: 1 },
+        workspaceToolBindingId(job.scope),
+      );
+      expect(replacementEnv.environment.versionNumber).toBe(2);
+      expect(
+        (
+          await rt.store.pool.query(
+            "select state->'sandbox'->>'continuityId' as physical from conversation_worlds where tenant_id=$1 and pi_session_id=$2 and conversation_id=1",
+            [s.tenantId, sessionId],
+          )
+        ).rows[0]?.physical,
+      ).toBe(allocation);
+      // A fault changes the writer, not the frozen version of this second Turn.
+      const interrupted = job.scope,
+        anotherVersion = await db.transaction().execute((tx) =>
+          environmentForImage(tx, {
+            tenantId: s.tenantId,
+            projectId,
+            imageRevision: "binding-v3",
+            id: randomUUID,
+          }),
+        );
+      expect(anotherVersion.row.environmentVersionNumber).toBe(3);
+      await rt.store.pool.query(
+        "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
+        [interrupted.writerId],
+      );
+      const fault = (await rt.leases.expired()).find(
+        (f) => f.scope.writerId === interrupted.writerId,
+      );
+      expect(fault).toBeDefined();
+      await projectFixtureBoundary(
+        rt.leases,
+        { fact: fault, topic, partition: 0, offset: offset++ },
+        async () => {},
+      );
+      await job.release();
+      job = await worker.claimNext();
+      expect(job.scope.turnId).toBe(interrupted.turnId);
+      expect(job.scope.writerId).not.toBe(interrupted.writerId);
+      expect(job.workspace_grant.environmentVersionId).toBe(v2);
+      expect(
+        (
+          await grantedWorkspaceEnvironment(
+            db,
+            { scope: job.scope, reply: { toolName: "bash" }, conversationId: 1 },
+            workspaceToolBindingId(job.scope),
+          )
+        ).environment.environmentVersionId,
+      ).toBe(v2);
     } finally {
+      allowCreate.resolve();
+      await hostClient?.close();
+      await host?.close();
+      await receiver?.close();
       await server?.close();
       await job?.release();
       await worker?.close();

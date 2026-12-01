@@ -366,6 +366,7 @@ export class ReadyProjection {
             r.workspaceBatch,
             r.rootPresentation,
             this.independentSessions ? stableDisplayCoverage(f) : undefined,
+            this.independentSessions,
           );
           if (this.bashLog || this.capturePrefix) foldBashProposals(view, f, draft.frame);
           if (f.tools?.length && !registered)

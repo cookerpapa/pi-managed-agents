@@ -306,7 +306,7 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if ([27, 28, 29, 30].includes(before) && process.argv.includes("--binding-upgrade")) {
+      if ([27, 28, 29, 30, 31].includes(before) && process.argv.includes("--binding-upgrade")) {
         // Keep a v28 allocation which never produced an entry. Verify only
         // the known allocation floor crosses the upgrade on this old Flow.
         await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
@@ -558,11 +558,22 @@ try {
     toolKey = randomBytes(32).toString("base64url"),
     vaultFile = await file("mcp-key", toolKey),
     resourceFile = await file("resource-token", randomBytes(32).toString("base64url"));
+  let workspacePeer;
+  if (process.argv.includes("--workspace-first-binding")) {
+    const { heldWorkspaceExecution } =
+      await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
+    workspacePeer = await heldWorkspaceExecution(
+      (await readFile(resourceFile, "utf8")).trim(),
+      kafka.brokers,
+    );
+    clean.push(() => workspacePeer.close());
+  }
   role(
     "tool-host",
     "tool-host",
     {
       ...mgEnv,
+      ...(workspacePeer ? { PI_CLOUD_SESSION_EXECUTION_BASE_URL: workspacePeer.url } : {}),
       PI_CLOUD_TOOL_HOST_PORT: toolPort,
       PI_CLOUD_IMAGE_REVISION: tag,
       PI_CLOUD_TOOL_RELEASE_ID: tag,
@@ -969,6 +980,23 @@ try {
       until,
       fake,
       pool,
+    });
+  } else if (load && workspacePeer) {
+    const { checkServingWorkspaceGrant } =
+      await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
+    await checkServingWorkspaceGrant({
+      killWorker: (name) => docker(["kill", name]),
+      peer: workspacePeer,
+      api,
+      project,
+      session,
+      topic,
+      partitions,
+      pool,
+      fake,
+      startWorker,
+      until,
+      claimedInput,
     });
   } else if (load && process.argv.includes("--control-seal-observation")) {
     const { checkControlSealObservation } =

@@ -32,6 +32,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { databaseTime, environmentForImage } from "@pi-cloud/database";
 
 export type WorkspaceRuntimeReservation = {
+  environmentVersionId?: string;
   sandboxProfileKey: DevelopmentEnvironmentProfileKey;
   activationId: string;
   computeSessionId?: string;
@@ -854,15 +855,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
       }
       const authority = await transaction
         .selectFrom("active_execution_scopes")
-        .select(
-          sql<string | null>`case when session_id=${input.assignment.sessionId}::uuid
-            then (select compute_session_id from runs where id=${input.assignment.runId}::uuid)
-            else (select s.compute_session_id from subagent_conversations v join sessions s
-              on s.tenant_id=v.tenant_id and s.id=v.child_session_id
-              where v.tenant_id=${input.assignment.tenantId}::uuid and v.root_run_id=${input.assignment.runId}::uuid
-                and v.child_session_id=${input.assignment.sessionId}::uuid and v.child_turn_id=${input.assignment.turnId}::uuid)
-            end`.as("compute_session_id"),
-        )
         .select([
           "tenant_id",
           "project_id",
@@ -882,10 +874,12 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         .where("fencing_token", "=", String(execution.fencingToken))
         .where("valid_until", ">", sql<Date>`clock_timestamp()`)
         .where(
-          sql<boolean>`((session_id=${input.assignment.sessionId}::uuid and turn_id=${input.assignment.turnId}::uuid)
-          or exists(select 1 from subagent_conversations v where v.tenant_id=${input.assignment.tenantId}::uuid
-            and v.root_run_id=${input.assignment.runId}::uuid and v.child_session_id=${input.assignment.sessionId}::uuid
-            and v.child_turn_id=${input.assignment.turnId}::uuid))`,
+          sql<boolean>`exists(select from public.workspace_execution_compute_grants g
+            where g.tenant_id=active_execution_scopes.tenant_id and g.run_id=active_execution_scopes.run_id
+              and g.session_id=${input.assignment.sessionId}::uuid and g.turn_id=${input.assignment.turnId}::uuid
+              and g.compute_session_id is not distinct from ${input.computeSessionId ?? null}::uuid
+              and (g.allocation_id is null or g.allocation_id=${input.activationId}::uuid)
+              and (g.environment_version_id is null or g.environment_version_id=${input.environmentVersionId ?? null}::uuid))`,
         )
         .executeTakeFirst();
       if (
@@ -894,8 +888,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         authority.project_id !== input.assignment.projectId ||
         authority.workspace_id !== input.assignment.workspaceId ||
         authority.run_id !== input.assignment.runId ||
-        authority.worker_id !== input.assignment.sandboxId ||
-        authority.compute_session_id !== (input.computeSessionId ?? null)
+        authority.worker_id !== input.assignment.sandboxId
       ) {
         throw new WorkspaceRuntimeStateRepositoryError(
           "ownership_lost",

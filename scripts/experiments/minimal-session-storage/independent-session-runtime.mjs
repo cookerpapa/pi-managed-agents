@@ -51,30 +51,18 @@ export class IndependentSessionRuntime {
   #assignments = new Map();
   #prepared = new WeakMap();
   #pullingSealBounds;
-  constructor({ pool, topic, partitions = 1, selectSandbox, resolveSandbox, bashLog = false }) {
+  constructor({ pool, topic, partitions = 1, bashLog = false }) {
     this.store = new ForkStorage(pool);
     this.inputs = this.store.inputs = new SegmentInputs(this.store.db);
     this.topic = topic;
     this.partitions = partitions;
     this.bashLog = bashLog;
     this.leases = new SegmentLeaseProjection(this.store.db, topic, partitions);
-    const selectForTurn = async (scope, lane) => {
-      const owner = this.#owners.get(scope.tenantId + "/" + scope.sessionId);
-      if (!owner || !matches(scope, owner))
-        throw Error("No admitted Turn workspace for tool routing");
-      if (!owner.workspace_grant) {
-        const {
-          rows: [target],
-        } = await this.store.pool.query(
-          "select workspace_grant from turns where tenant_id=$1 and id=$2 and session_id=$3",
-          [scope.tenantId, scope.runId, owner.flow_id],
-        );
-        if (!target?.workspace_grant) throw Error("No frozen execution target for this Turn");
-        owner.workspace_grant = target.workspace_grant;
-      }
-      return selectSandbox(scope, lane, owner.workspace_grant);
-    };
-    this.projection = normalRootProjection(pool, topic, selectForTurn, resolveSandbox, undefined, {
+    this.projection = normalRootProjection(pool, topic, undefined, undefined, undefined, {
+      offerWorkspace: (grant) => {
+        if (!this.workspaceHost) throw Error("Workspace Tool host is not connected");
+        return this.workspaceHost(grant);
+      },
       partitions,
       bashLog,
       namedExecutor: false,
@@ -362,6 +350,7 @@ export class IndependentSessionRuntime {
     });
     const close = async () => {
       this.hostTools = undefined;
+      this.workspaceHost = undefined;
       try {
         await dispatcher.close();
       } finally {
@@ -372,6 +361,13 @@ export class IndependentSessionRuntime {
       await catalog.start();
       await replies.start();
       this.hostTools = dispatcher;
+      this.workspaceHost = async (grant) => {
+        try {
+          await client.offerWorkspace(grant);
+        } catch {
+          console.warn("session.workspace_tool.delivery_unconfirmed");
+        }
+      };
       return { close, catalog: catalog.view };
     } catch (error) {
       await close();
@@ -630,7 +626,6 @@ export class IndependentSessionRuntime {
               if (pending.rows.length)
                 throw Error("Terminal still has an outstanding Bash operation");
             }
-            await sql`delete from workspace_route_spans where run_id=${s.runId}::uuid`.execute(tx);
           }
           if (
             fragments.length &&

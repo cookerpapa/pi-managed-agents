@@ -29,7 +29,6 @@ import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
-import { installWorkspaceRoutes } from "./workspace-route-spans.mjs";
 import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 
 if (process.argv[2] === "host") {
@@ -174,15 +173,12 @@ async function run() {
       pool,
       topic,
       partitions: 1,
-      selectSandbox: () => assert.fail("MCP allocated a VM"),
-      resolveSandbox: () => assert.fail("MCP used a Guest"),
     });
     owned(rt, () => rt.store.db.destroy());
     await pool.query("create schema " + schema);
     await installPagingProjection(pool);
     await installForkTables(pool);
     await setForkLayout(pool, true, false);
-    await installWorkspaceRoutes(pool);
     await installIndependentSessionLeases(pool);
     await rt.store.register(t, [s]);
     const admin = new nativeKafka.KafkaJS.Kafka({

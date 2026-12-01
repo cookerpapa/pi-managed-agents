@@ -22,3 +22,14 @@ export function parseExecutionLogPosition(value: unknown): ExecutionLogPosition 
     throw new Error("Invalid execution log position");
   return source;
 }
+
+export function kafkaProducerLane(sessionId: string, lanes: number): number {
+  if (!Number.isSafeInteger(lanes) || lanes < 1) throw new TypeError("Invalid partition count");
+  const laneCount = lanes;
+  let hash = 2_166_136_261;
+  for (let index = 0; index < sessionId.length; index += 1) {
+    hash ^= sessionId.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return (hash >>> 0) % laneCount;
+}

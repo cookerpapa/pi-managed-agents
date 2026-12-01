@@ -119,7 +119,11 @@ export async function nativeBashTrace(scope, onCommit, options = {}) {
     const m = fake.getModel(),
       root = await h.root(ctx, { agent: { model: { provider: m.provider, modelId: m.id } } });
     const sub = await root.submit(
-      { type: "input", requestId: scope.runId, content: "Run the fixed test tool." },
+      {
+        type: "input",
+        requestId: options.requestId ?? scope.runId,
+        content: "Run the fixed test tool.",
+      },
       ctx,
     );
     await root.waitForIdle(ctx);

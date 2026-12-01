@@ -1,3 +1,4 @@
+import { IndependentWorkspaceProjection } from "./independent-workspace-projection.mjs";
 // Matched source for root Runs and explicitly validated child displays. No legacy
 // native projection. One SessionProjector owns admission, live events and grant.
 import { worldRoutes } from "./conversation-world.mjs";
@@ -49,6 +50,7 @@ export function normalRootProjection(
   {
     delegatedRuns = false,
     independentSessions = false,
+    offerWorkspace,
     partitions = 1,
     bashLog = false,
     namedExecutor = Boolean(process.env.PI_CLOUD_SUBAGENT_EXECUTOR_URL),
@@ -98,7 +100,9 @@ export function normalRootProjection(
     account() {},
     send() {},
   };
-  const router = new WorkspaceOperationRouter({ pool, view, env, select, resolve });
+  const router = independentSessions
+    ? new IndependentWorkspaceProjection(view, env, offerWorkspace)
+    : new WorkspaceOperationRouter({ pool, view, env, select, resolve });
   const deliveries = new WeakMap(),
     childDisplays = new Map();
   async function terminalHistory(tx, f, maintenance = false) {
@@ -159,7 +163,7 @@ export function normalRootProjection(
     projection: {
       reset() {
         view.revoke();
-        router.spans.reset();
+        router.spans?.reset();
         childDisplays.clear();
       },
       statistics() {
@@ -266,7 +270,7 @@ export function normalRootProjection(
         childDisplays.delete(scope.writerId);
         if (view.sessions.get(scope.runId)?.writer === scope.writerId) {
           view.sessions.delete(scope.runId);
-          router.spans.forget(scope);
+          router.spans?.forget(scope);
         }
       },
     },

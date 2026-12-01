@@ -1,3 +1,8 @@
+import {
+  EXECUTE_GRANTED_WORKSPACE_TOOL_PATH,
+  parseGrantedWorkspaceTool,
+  type GrantedWorkspaceTool,
+} from "@pi-cloud/protocol";
 import { Readable } from "node:stream";
 import {
   RESOURCE_RETENTION_PATH,
@@ -60,6 +65,7 @@ const MAXIMUM_TERMINAL_PENDING_INPUT_FRAMES = 128;
 export { SANDBOX_CONTROL_TERMINAL_PATH };
 
 export type SandboxControlServerOptions = {
+  workspaceGrant?(grant: GrantedWorkspaceTool, bytes: number): boolean;
   confirmToolRetention?(targets: ToolRetentionTarget[]): Promise<ToolRetentionCoverage>;
   retainResources?(uses: readonly PhysicalResourceUse[]): Promise<number>;
   environmentRecovery?: {
@@ -346,6 +352,19 @@ export class SandboxControlServer {
     this.#capacityMetrics = setInterval(() => this.#recordCapacityMetrics(), 1_000);
     this.#capacityMetrics.unref();
     this.#installRoutes();
+    if (options.workspaceGrant)
+      this.#server.post(EXECUTE_GRANTED_WORKSPACE_TOOL_PATH, async (request, reply) => {
+        if (!this.#serviceAuthorized(request.headers.authorization)) return reply.code(401).send();
+        if (options.managementOnly || this.#readiness?.() === false) return reply.code(503).send();
+        let grant;
+        try {
+          grant = parseGrantedWorkspaceTool(request.body);
+        } catch {
+          return reply.code(400).send();
+        }
+        const bytes = Buffer.byteLength(JSON.stringify(grant));
+        return reply.code(options.workspaceGrant!(grant, bytes) ? 202 : 503).send();
+      });
     if (options.environmentRecovery)
       this.#server.post(RECOVER_TOOL_ENVIRONMENT_PATH, async (request, reply) => {
         if (!this.#serviceAuthorized(request.headers.authorization)) return reply.code(401).send();

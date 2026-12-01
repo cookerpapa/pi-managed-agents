@@ -114,19 +114,24 @@ process.on("message", async (msg) => {
           sequence = commit.seq;
           const effects = runtime?.preparePublication(commit);
           const selection = tools?.selectionChange();
+          const workspace = tools?.workspacePublication(commit, effects);
           await publish({
             kind: "durable_commit",
             scope,
             commit,
             factId: randomUUID(),
             occurredAt: new Date().toISOString(),
-            origins: [],
+            origins: workspace?.origins ?? [],
+            ...(workspace?.workspaceOperations.length
+              ? { workspaceOperations: workspace.workspaceOperations }
+              : {}),
             ...(selection ? { catalogSelection: selection.selection } : {}),
             display: [],
             tools: await segmentControlReferences(commit, effects, scope, replies),
             cancellations: [],
           });
           selection?.confirmed();
+          workspace?.confirmed();
           effects?.confirmed();
         },
         { modelApi: job.model_snapshot.runtime?.api ?? "independent-child-fixture" },

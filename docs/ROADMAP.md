@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+The v32 independent Projector forwards logical Bash intents to the Tool host after projection and dispatch authorization. Resource management records physical binding. First claim freezes the project environment version. Qualify real provider execution before cutover. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
+
 The v31 independent Session candidate projects Kafka history asynchronously. The scheduler reads certified seal ranges, then settles the original lease, Turn, mailbox and its own progress in a synchronous transaction. v30 replaced the Worker handoff snapshot with accepted Pi history. Shared draft coverage across retention, production ports and the matched release remain open. [Integrated checks](reports/independent-session-cutover-plan-20261128.zh.md#v31-控制侧观察封口).
 
 Integrate message-based Web paging, marker-indexed model context and exact-version continuation caching with the v19 reader migration. Qualify normal completion, user Stop, lost writers, Fork and prune before retiring the Turn history head. [Shared implementation and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#网页分页上下文与热缓存的配套切换).

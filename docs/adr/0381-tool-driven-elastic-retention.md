@@ -14,6 +14,19 @@ For an admitted call that actually needs managed elastic compute, the executor c
 
 Keep the confirmed coverage in bounded execution memory. Merge simultaneous requests for the same allocation and batch different allocations. Expired operations and replay-only projection cannot renew a VM. Eviction, lost acknowledgement and executor replacement require renewed proof from the resource owner. A cache hit grants no permission to use a revoked resource. Human terminal/preview interactions keep their own explicit holds. Ordinary model thinking generates no keepalive; a new human Turn can retain an already allocated environment once under ADR-0346. Pure chat never creates compute. Supersede the periodic Worker resource declaration on the matched path. A recovery deadline or diagnostic probe is not an activity source.
 
+The first Worker claim freezes the project environment version ID in the existing
+Turn workspace grant. An elastic allocation uses that exact version after a
+project image change. A dedicated machine supplies its own pinned version.
+A replacement Worker retains the original grant and the next Turn selects anew.
+
+On the independent Session path a physical route is never required to project
+a workspace tool intent. The granted operation carries its logical Session,
+Turn, writer, original operation and source position across the execution
+boundary. Resource reservation authorizes the frozen compute identity of that
+Turn. An executor may only submit to the allocation confirmed by management.
+A result with uncertain physical effects cannot select another machine. Retain
+the original reply deadline, admission ordering and explicit cancellation.
+
 ## Accounting and integration
 
 Resource management owns available service intervals in compute_service_periods. An idle deadline reserves future availability; recording a reservation produces no usage receipt or advance charge. Use confirmed elapsed service, the frozen capacity contract and the actual lifecycle cutoff, as in ADR-0323. Count a shared physical allocation once, waive unconfirmed gaps and final fractional minutes, and exclude post-cutoff physical cleanup. BYO compute stays exempt. Show physical reclamation timing separately. Distinguish the optional minute of reserved availability from cleanup lag when checking price policy.

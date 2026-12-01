@@ -232,7 +232,7 @@ export class SegmentWorker {
           return sql`select r.id,r.tenant_id,r.session_id as flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
           coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.pi_session_id=r.session_id
-            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,r.workspace_grant,r.environment_snapshot,
+            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,r.environment_snapshot,
           prev.workspace_grant as previous_workspace,
           segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs
@@ -303,11 +303,14 @@ export class SegmentWorker {
           where r.id=g.turn_id and r.tenant_id=g.tenant and r.state='queued' and r.lease_id is null
           and exists(select from supervisor_connections c where c.worker_id=${this.workerId}::uuid
             and c.boot_id=${this.bootId}::uuid and c.supervisor_id=${worker.supervisor_id}
-            and c.state='active' and c.expires_at>clock_timestamp())`.execute(tx);
-        if (Number(attached.numAffectedRows) !== selected.length)
+            and c.state='active' and c.expires_at>clock_timestamp())
+          returning r.id,r.workspace_grant`.execute(tx);
+        if (attached.rows.length !== selected.length)
           throw Error("Worker management connection is unavailable");
+        const grants = new Map(attached.rows.map((r) => [r.id, r.workspace_grant]));
         return selected.map((job, i) => ({
           ...job,
+          workspace_grant: grants.get(job.id),
           turnId: job.id,
           scope: {
             tenantId: job.tenant_id,

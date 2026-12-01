@@ -2,6 +2,10 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Retire Projector-side sandbox binding on the independent path. Verify a delayed first Bash leaves the partition free, the resource owner authorizes the frozen compute identity, and Stop addresses the original operation. [v32 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
+- [x] Pin the environment version on first Turn claim. Verify project rollover before the first Bash, the next Turn selecting the new version and takeover retaining the prior claim.
+- [ ] Qualify the matched execution endpoint with the real Guest and provider lifecycle.
+
 - [x] Remove built-in GitLab credentials and issue intake, Web SSH and workspace terminals in the v20 candidate. Verify retired routes and bounded viewport navigation, including its 20 marks, child links and Flow changes. [v20 checks](reports/independent-session-cutover-plan-20261128.zh.md#v20-候选进展).
 - [ ] Repeat these acceptance checks on the final matched release with the revised transcript paging, Worker recovery and compaction readers. [ADR-0389](adr/0389-retire-gitlab-and-interactive-workspace-access.md).
 

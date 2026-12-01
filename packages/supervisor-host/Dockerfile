@@ -108,6 +108,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/mailbox-claims.mjs \
   scripts/experiments/minimal-session-storage/moving-checkpoint.mjs \
   scripts/experiments/minimal-session-storage/native-recovery.mjs \
+  scripts/experiments/minimal-session-storage/independent-workspace-projection.mjs \
   scripts/experiments/minimal-session-storage/seal-observer.mjs \
   scripts/experiments/minimal-session-storage/open-segment-native.mjs \
   scripts/experiments/minimal-session-storage/projection-statements.mjs \
@@ -122,6 +123,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/segment-wake.mjs \
   scripts/experiments/minimal-session-storage/segment-warm-history.mjs \
   scripts/experiments/minimal-session-storage/segment-worker-tools.mjs \
+  scripts/experiments/minimal-session-storage/segment-bash.mjs \
   scripts/experiments/minimal-session-storage/session-prefix.mjs \
   scripts/experiments/minimal-session-storage/steer-hint.mjs \
   scripts/experiments/minimal-session-storage/turn-binding.mjs \

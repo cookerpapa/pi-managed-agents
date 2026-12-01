@@ -302,7 +302,17 @@ ${
               end if;
               if (snap is not null and snap is distinct from (a->5)) or (op->>'kind'='tool-settled' and snap is null)
                 then raise exception 'Conflicting native task reference' using errcode='PZ002'; end if;
-              if op->'confirmUse'='true'::jsonb and op->>'kind'='tool-settled' then
+              ${
+                independent
+                  ? `if op->'confirmUse'='true'::jsonb and op->>'kind'='tool-settled' then
+                insert into conversation_worlds as w(tenant_id,pi_session_id,conversation_id,seen_offset,state)
+                  select tenant_id,session_id,(snap->>'conversationId')::bigint,(snap->>'offset')::bigint,
+                    jsonb_build_object('sandbox',jsonb_build_object('status','active','continuityId',workspace_allocation_id::text))
+                  from turns where tenant_id=(a->>0)::uuid and session_id=(a->>1)::uuid and id=(a->>2)::uuid and workspace_allocation_id is not null
+                  on conflict(tenant_id,pi_session_id,conversation_id) do update set state=excluded.state,seen_offset=excluded.seen_offset
+                    where (w.seen_offset is null or w.seen_offset<=excluded.seen_offset) and w.state#>>'{sandbox,continuityId}' is distinct from excluded.state#>>'{sandbox,continuityId}';
+              end if;`
+                  : `if op->'confirmUse'='true'::jsonb and op->>'kind'='tool-settled' then
                 insert into conversation_worlds as w (tenant_id,pi_session_id,conversation_id,seen_offset,state)
                 select span.tenant_id,(a->>1)::uuid,span.conversation_id,(snap->>'offset')::bigint,
                   jsonb_build_object('sandbox',jsonb_build_object('status','active','continuityId',span.allocation_id::text))
@@ -312,7 +322,8 @@ ${
                   and span.allocation_id is not null
                 on conflict(tenant_id,pi_session_id,conversation_id) do update set state=excluded.state,seen_offset=excluded.seen_offset
                   where (w.seen_offset is null or w.seen_offset<=excluded.seen_offset) and w.state#>>'{sandbox,continuityId}' is distinct from excluded.state#>>'{sandbox,continuityId}';
-              end if;
+              end if;`
+              }
               ${
                 independent
                   ? `update turns set ${waitAssignment} where id=(a->>2)::uuid;`

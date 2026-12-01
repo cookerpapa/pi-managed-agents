@@ -7,6 +7,8 @@ import { legacyInventory, retireLegacyAndInstall } from "./legacy-retirement.mjs
 import { readFile, writeFile } from "node:fs/promises";
 const physicalTurnBinding = () =>
   readFile(new URL("./physical-turn-binding.sql", import.meta.url), "utf8");
+const workspaceComputeGrants = () =>
+  readFile(new URL("./workspace-compute-grants.sql", import.meta.url), "utf8");
 const executionScopes = () => readFile(new URL("./execution-scopes.sql", import.meta.url), "utf8");
 const turnReferences = () => readFile(new URL("./turn-references.sql", import.meta.url), "utf8");
 import { createDatabase, runMigrations } from "@pi-cloud/database";
@@ -47,7 +49,6 @@ import {
   createFrozenTextIndex,
   installLocalityWakes,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
-import { installWorkspaceRoutes } from "../../experiments/minimal-session-storage/workspace-route-spans.mjs";
 import { pathToFileURL } from "node:url";
 async function migratePublicStore(config) {
   const database = createDatabase({ connectionString: config.url });
@@ -543,6 +544,16 @@ export async function migrate(config) {
         await c.query("update installation set version=31");
         await c.query("commit");
       }
+      if (row.version < 32) {
+        await migratePublicStore(config);
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await c.query(await workspaceComputeGrants());
+        await installPhysicalTurnProjection(c);
+        await c.query("drop table if exists pma_segments.workspace_route_spans");
+        await c.query("update installation set version=32");
+        await c.query("commit");
+      }
       const {
         rows: [append],
       } = await c.query(`select l.lanname from pg_proc p join pg_language l on l.oid=p.prolang
@@ -588,7 +599,6 @@ export async function migrate(config) {
       await installForkTables(c, { turnPaging: false });
       await installForkLayout(c);
       await installForkAttachmentChecks(c);
-      await installWorkspaceRoutes(c);
       await installIndependentSessionLeases(c);
       await c.query("create view " + readSchema + ".sessions as select * from public.sessions");
       await c.query(
@@ -600,6 +610,7 @@ export async function migrate(config) {
       await c.query(await turnReferences());
       await c.query(await physicalTurnBinding());
       await c.query(await executionScopes());
+      await c.query(await workspaceComputeGrants());
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

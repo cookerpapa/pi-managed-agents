@@ -2068,6 +2068,7 @@ export class SandboxController {
     }
     const allowedTools = parseCloudToolCapabilitySnapshot(request.allowedTools);
     const reservationInput: WorkspaceRuntimeReservation = {
+      environmentVersionId: request.environment.environmentVersionId,
       sandboxProfileKey: request.sandboxProfileKey,
       activationId: runtime.physicalActivationId,
       ...(request.computeSessionId === undefined
@@ -2199,6 +2200,7 @@ export class SandboxController {
       );
     }
     const reservationInput: WorkspaceRuntimeReservation = {
+      environmentVersionId: request.environment.environmentVersionId,
       sandboxProfileKey: request.sandboxProfileKey,
       activationId: physicalActivationId,
       assignment: request.assignment,
