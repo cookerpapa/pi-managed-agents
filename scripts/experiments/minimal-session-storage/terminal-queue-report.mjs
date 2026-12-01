@@ -14,19 +14,21 @@ export async function reportTerminalQueue(pool, ids, logs, workerLogs) {
     assert(!acks.has(turn), "Duplicate terminal producer ack");
     acks.set(turn, ack);
   }
-  // Use the exact SQL timestamps of the standard terminal_projection_p99_ms.
-  // The handler can continue after settled_at is set, including transaction commit.
+  // Use the exact SQL timestamps of the standard terminal_settlement_p99_ms.
+  // The control observer can settle after the Projector handler has returned.
   const { rows } = await pool.query(
     `select t.id,
     (extract(epoch from e.occurred_at)*1000)::float8 as emitted,
+    (extract(epoch from b.created_at)*1000)::float8 as history,
     (extract(epoch from t.settled_at)*1000)::float8 as settled
     from pma_segments.turns t join pma_segments.session_terminal_events e on e.run_id=t.id
+    join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset
     where t.id=any($1::uuid[])`,
     [ids],
   );
   assert.equal(rows.length, ids.length);
   const stages = rows
-    .map(({ id, emitted, settled }) => {
+    .map(({ id, emitted, history, settled }) => {
       const s = samples.get(id);
       assert(s, "Missing admitted terminal timing");
       assert(s.queued <= s.batch && s.batch <= s.handler && s.handler <= s.end);
@@ -40,8 +42,9 @@ export async function reportTerminalQueue(pool, ids, logs, workerLogs) {
         beforeLocalQueue: s.queued - emitted,
         inLocalQueue: s.batch - s.queued,
         withinBatch: s.handler - s.batch,
-        handlerToSettlement: settled - s.handler,
-        afterSettlement: s.end - settled,
+        handlerToHistory: history - s.handler,
+        historyToControl: settled - history,
+        handlerReturnAfterHistory: s.end - history,
       };
     })
     .sort((a, b) => b.total - a.total);

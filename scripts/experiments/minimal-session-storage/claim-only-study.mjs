@@ -1,3 +1,4 @@
+import { observeFixtureSeal } from "./seal-observation-fixture.mjs";
 // An optional baseline checkout shares the same disposable PG. Compare the
 // complete claim, including the confirmed lease and inbox bootstrap.
 import assert from "node:assert/strict";
@@ -116,12 +117,9 @@ try {
             occurredAt: new Date().toISOString(),
             terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
           };
-          assert(
-            await runtime.leases.projectBoundary(
-              { fact, topic: "cost", partition: 0, offset: offset++ },
-              async () => {},
-            ),
-          );
+          const record = { fact, topic: "cost", partition: 0, offset: offset++ };
+          assert(await runtime.leases.projectBoundary(record, async () => {}));
+          if (arm.label === "candidate") await observeFixtureSeal(runtime.store.db, record);
           await job.release();
         }
       }

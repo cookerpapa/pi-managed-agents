@@ -165,7 +165,7 @@ export async function openRecordRace(url, order) {
     dispatchers.push(executor);
     rt.hostTools = executor;
   }
-  async function run({ a, member, producer, jobs, admin, topic }) {
+  async function run({ a, member, producer, jobs, admin, topic, claimAfter }) {
     const scope = jobs.find((j) => kafkaProducerLane(j.scope.sessionId, 4) === partition).scope;
     const input = await a.rt.inputs.selectAt(scope, "start");
     assert(input);
@@ -310,17 +310,21 @@ export async function openRecordRace(url, order) {
     const {
       rows: [coverage],
     } = await c.query(
-      `select r.output_display_seq,m.display_through as sealed,
-      (m.content::jsonb->>'nativeSequence')::bigint as cutoff from runs r join messages m on m.run_id=r.id
-      and m.sealed_writer_id=r.lease_id where r.id=$1`,
-      [scope.runId],
+      `select m.display_through as sealed,
+      (m.content::jsonb->>'nativeSequence')::bigint as cutoff from messages m where m.run_id=$1 and m.sealed_writer_id=$2`,
+      [scope.runId, scope.writerId],
     );
     assert.deepEqual(coverage, {
-      output_display_seq: String(terminal.baseSequence + 1),
       sealed: String(terminal.baseSequence + 1),
       cutoff: String(last.seq),
     });
     assert.deepEqual(requests, ["/" + operationId]);
+    await wait(
+      "independent control observed effective seal",
+      async () =>
+        (await c.query("select 1 from turns where id=$1 and state='completed'", [scope.runId]))
+          .rowCount,
+    );
     const seal = (
       await c.query(
         `select state,(select count(*)::int from messages where run_id=t.id and role='pma.writer-seal') as seals from turns t where t.id=$1`,
@@ -372,6 +376,48 @@ export async function openRecordRace(url, order) {
       const cold = await member("projector-c");
       await cold.reader.waitForPartition(partition, 45000);
       assert.equal(cold.rt.projection.view.next.get(partition), BigInt(next));
+      const later = await claimAfter(scope.sessionId);
+      await c.query("update session_leases set valid_until=clock_timestamp() where lease_id=$1", [
+        later.writerId,
+      ]);
+      const fault = (await cold.rt.leases.expired()).find(
+        (s) => s.scope.writerId === later.writerId,
+      );
+      assert(fault);
+      await send(fault);
+      await cold.reader.waitForPartition(partition, 30000, BigInt(next));
+      const proof = await cold.rt.sealBounds();
+      const bound = proof.partitions.find((p) => p.partition === partition);
+      assert.equal(bound.throughSealOffset, String(next));
+      assert.equal(bound.replayFrom, String(next));
+      await assert.rejects(
+        c.query("select settle_session_seals($1,$2,$3,$4,$5,64)", [
+          topic,
+          partition,
+          bound.replayFrom,
+          bound.throughSealOffset,
+          proof.databaseStart,
+        ]),
+        /Uncertified control seal prefix/,
+      );
+      assert.equal(
+        (
+          await c.query(
+            "select through_offset from control_seal_positions where topic=$1 and partition=$2",
+            [topic, partition],
+          )
+        ).rows[0].through_offset,
+        String(offset + 1),
+      );
+      assert.equal(
+        (
+          await c.query("select released_at from session_leases where lease_id=$1", [
+            later.writerId,
+          ])
+        ).rows[0].released_at,
+        null,
+      );
+
       console.log(
         JSON.stringify({
           scenario: "retired-duplicate-suffix",
@@ -380,6 +426,8 @@ export async function openRecordRace(url, order) {
           pgNext: next - 1,
           kafkaLow: next,
           coldReady: true,
+          nextFault: next,
+          controlAwaitingPrefix: true,
         }),
       );
     }

@@ -1,3 +1,4 @@
+import { projectFixtureBoundary, consumeFixtureRecord } from "./seal-observation-fixture.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
 import { openPageApi } from "./flow-page-api.mjs";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
@@ -249,7 +250,8 @@ it.skipIf(!endpoint)(
               display: presented.display,
               cancellations: [],
             };
-            await rt.consume(
+            await consumeFixtureRecord(
+              rt,
               { fact, topic: "mail", partition: 0, offset: offset++ },
               () => true,
               async () => true,
@@ -742,7 +744,8 @@ it.skipIf(!endpoint)(
       const during = await agentMail("during stop");
       assert.equal(during.state, "held");
       const sealStop = (scope, seq) =>
-        rt.consume(
+        consumeFixtureRecord(
+          rt,
           {
             topic: "mail",
             partition: 0,
@@ -848,7 +851,8 @@ it.skipIf(!endpoint)(
         assert.equal(newer.turnId, null);
         // This lease-only claimant has no native harness or model.
         assert(
-          await rt.leases.projectBoundary(
+          await projectFixtureBoundary(
+            rt.leases,
             {
               topic: "mail",
               partition: 0,
@@ -911,7 +915,8 @@ it.skipIf(!endpoint)(
           1,
         );
         assert(
-          await rt.leases.projectBoundary(
+          await projectFixtureBoundary(
+            rt.leases,
             {
               topic: "mail",
               partition: 0,

@@ -1,5 +1,7 @@
 # Architecture
 
+In the v31 independent Session installation the Projector appends an effective seal and uncovered visible text using asynchronous commit. Its scheduler observes certified partition bounds and uses the control connection pool to synchronously settle the matching writer and Turn. A new owner can claim only after that settlement. The control cursor advances with decisions on effective seals. [Serving and failure acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v31-控制侧观察封口).
+
 In v30 the independent Session Worker cold-opens the same Turn from the accepted Pi records up to the effective predecessor seal. The Projector freezes uncovered text and stops the old writer; it retains no family snapshot for the replacement. The winning seal is the native sequence boundary. External effects use their original tool contracts. [PG-only recovery](reports/independent-session-cutover-plan-20261128.zh.md#v30-从封口前的历史接手).
 
 In the v29 #52 candidate, accepted task and submission writes share their source commit with entries in PG. Internal rows retain Pi object IDs, including a generation cancelled before its first model request. Continuation uses the effective seal, visible compaction marker and indexed native IDs. The Worker, Projector, scheduler and Fork functions use the physical Turn table. The candidate has neither a Turn history-head column nor a `runs` SQL view. [Storage and read contract](adr/0388-reading-visible-session-history.md).
@@ -26,7 +28,7 @@ The #52 Session command executor owns schedule commands and due mailbox delivery
 
 [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) sets the #52 target for first-real-output fencing and multiplexed Session API subscriptions. [Implementation status and retirement order](reports/independent-session-cutover-plan-20261128.zh.md).
 
-[ADR-0383](adr/0383-observe-ordered-session-seals.md) defines the #52 target for asynchronous Kafka projection and independent, synchronous control settlement. The v17 Projector exposes each ready partition’s inclusive seal bound on its authenticated management port. A PG restart or change of partition owner requires fresh source replay. Lease settlement still runs in the boundary transaction. [Serving evidence and retention limit](reports/independent-session-cutover-plan-20261128.zh.md#控制侧读取已处理的封口位置).
+[ADR-0383](adr/0383-observe-ordered-session-seals.md) defines the #52 target for asynchronous Kafka projection and independent, synchronous control settlement. The v17 Projector exposes each ready partition’s inclusive seal bound on its authenticated management port. A PG restart or change of partition owner requires fresh source replay. v31 moved lease settlement to the scheduler. [Serving evidence and retention limit](reports/independent-session-cutover-plan-20261128.zh.md#控制侧读取已处理的封口位置).
 
 The independent Session cutover follows [ADR-0381](adr/0381-tool-driven-elastic-retention.md) for Turn binding, tool-driven elastic retention and usage ownership. Its release checks distinguish retained capacity from observed service minutes and actual model usage from customer eligibility.
 

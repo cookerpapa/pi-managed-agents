@@ -6,6 +6,7 @@ const sqlAssets = [
   "fork-layout",
   "fork-pin",
   "writer-seals",
+  "seal-settlement",
   "catalog-history",
   "fork-maintenance",
   "flow-transcript-points",

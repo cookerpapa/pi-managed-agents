@@ -48,6 +48,11 @@ export async function installIndependentSessionLeases(db) {
   await installSettledHistoryBoundary(db);
   await retireTurnHistoryHead(db);
   await db.query("alter table turns drop column native_work_handoff");
+  await installSealSettlement(db);
+}
+
+export async function installSealSettlement(db) {
+  await db.query(await readFile(new URL("seal-settlement.sql", import.meta.url), "utf8"));
 }
 
 /** A drained predecessor only exposes the last observed status of old commands.
@@ -578,6 +583,7 @@ export class SegmentLeaseProjection {
         await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,segment_display_seq(r.tenant_id,r.id,r.projection_tools) as output_display_seq
         from session_leases l join turns r on r.tenant_id=l.tenant_id and r.lease_id=l.lease_id join sessions s on s.id::text=l.pi_session_id and s.tenant_id=r.tenant_id and s.flow_id=r.session_id
         where r.state in ('running','cancel_requested') and l.released_at is null and l.valid_until<=clock_timestamp() and (r.seal_offer_after is null or r.seal_offer_after<=clock_timestamp())
+          and not exists(select from messages b where b.run_id=r.id and b.sealed_writer_id=r.lease_id)
         order by l.valid_until,r.id limit ${limit} for update of r,l skip locked`.execute(tx);
       const seals = [];
       for (const r of rows) {
@@ -653,7 +659,7 @@ export class SegmentLeaseProjection {
     const recover = fact.kind === "execution_seal" && fact.recover === true;
     if (!recover && fact.kind !== "work_finished") throw Error("Unexpected Session boundary");
     return this.db.transaction().execute(async (tx) => {
-      await sql`set local synchronous_commit=on`.execute(tx);
+      await sql`set local synchronous_commit=off`.execute(tx);
       const {
         rows: [r],
       } =
@@ -667,6 +673,17 @@ export class SegmentLeaseProjection {
       // The PG expiry intent already revokes new tool effects. Retirement of
       // the writer itself is ordered by this partition's first valid boundary.
       if (!r || (recover && (r.output_seal_id !== fact.factId || !r.writer_failed_at)))
+        return false;
+      // The control lease may remain open until the next range sweep. Recheck
+      // after taking its lock so concurrent, previously dispatched SQL observes
+      // the winner under READ COMMITTED.
+      if (
+        (
+          await sql`select from messages where run_id=${s.runId}::uuid and sealed_writer_id=${s.writerId}::uuid`.execute(
+            tx,
+          )
+        ).rows.length
+      )
         return false;
       const through = Math.max(fact.baseSequence ?? 0, observedThrough) + (recover ? 0 : 1);
       const stopped = r.state === "cancel_requested" || r.stop_on_resume || r.stop_request !== null;
@@ -707,28 +724,6 @@ export class SegmentLeaseProjection {
           ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint,${through}::bigint)`.execute(
         tx,
       );
-      await sql`update session_leases set writer_seal_offset=${String(offset)}::bigint,writer_sealed_at=clock_timestamp(),
-        tool_bindings_closed_at=coalesce(tool_bindings_closed_at,clock_timestamp()),released_at=clock_timestamp()
-        where lease_id=${s.writerId}::uuid`.execute(tx);
-      if (recover) {
-        // All admitted publications of this writer precede this seal. A remaining
-        // reservation has no canonical entry and can safely be returned to PG.
-        await sql`update user_or_agent_messages set state=case when withdrawing then 'withdrawn' else 'pending' end,
-          withdrawing=false,boundary_task=null where tenant_id=${s.tenantId}::uuid and session_id=${s.sessionId}::uuid
-          and turn_id=${s.runId}::uuid and state='sending'`.execute(tx);
-        await sql`update user_or_agent_messages set steer_seen_epoch=null where turn_id=${s.runId}::uuid and
-          mode='steer' and state='pending' and steer_seen_epoch=${s.fencingToken}`.execute(tx);
-        await sql`update turns set stop_on_resume=(stop_on_resume or state='cancel_requested'),state='queued',lease_id=null,fencing_token=null,recovery_requested_at=null,seal_offer_after=null,output_seal_id=null,
-          output_sealed_at=null,output_seal_offset=null,
-          projection_first=null,projection_partition=null,projection_pin=null,projection_state=null where id=${s.runId}::uuid`.execute(
-          tx,
-        );
-      } else {
-        await sql`update turns set state=${outcome},stop_reason=case when operation_kind='compact' then ${terminal?.payload.stopReason ?? null} else stop_reason end,settled_at=clock_timestamp(),output_seal_id=${fact.factId}::uuid,
-          output_sealed_at=clock_timestamp(),output_seal_offset=${String(offset)}::bigint,recovery_requested_at=null,seal_offer_after=null,
-          projection_first=null,projection_partition=null,projection_pin=null,
-          projection_state=null,cancel_positions='{}'::jsonb where id=${s.runId}::uuid`.execute(tx);
-      }
       return true;
     });
   }

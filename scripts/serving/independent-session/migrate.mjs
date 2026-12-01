@@ -1,3 +1,4 @@
+import { installSealSettlement } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installForkSql } from "../../experiments/minimal-session-storage/fork-sql.mjs";
 import { configureReceiptWriter } from "../../../packages/control-plane/src/model-receipt-writer.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -528,6 +529,18 @@ export async function migrate(config) {
         await installPhysicalTurnProjection(c);
         await c.query("alter table turns drop column native_work_handoff");
         await c.query("update installation set version=30");
+        await c.query("commit");
+      }
+      if (row.version < 31) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installPhysicalTurnProjection(c);
+        await installSealSettlement(c);
+        // All previous boundaries settled in their own projection transaction.
+        await c.query(`insert into control_seal_positions(topic,partition,through_offset)
+          select source_topic,source_partition,max(source_offset) from messages where sealed_writer_id is not null
+          group by source_topic,source_partition on conflict do nothing`);
+        await c.query("update installation set version=31");
         await c.query("commit");
       }
       const {

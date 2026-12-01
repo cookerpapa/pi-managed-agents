@@ -1,3 +1,4 @@
+import { observeSessionSeals } from "./seal-observer.mjs";
 import { readSessionCompaction } from "../../../packages/control-plane/src/session-compaction-read.ts";
 import { isSessionCommandTool } from "@pi-cloud/protocol";
 import { reopenIndependentProjection } from "./native-recovery.mjs";
@@ -273,11 +274,37 @@ export class IndependentSessionRuntime {
   installInputApi(app, authorize) {
     installSegmentInputApi(app, this.inputs, authorize);
   }
-  serveScheduler(options) {
-    return serveSegmentScheduler(this.store.pool, {
+  startSealObserver(options = {}) {
+    if (this.sealObserver) throw Error("Session seals already have a local observer");
+    this.sealObserver = observeSessionSeals({
+      db: this.store.db,
+      pull: () => this.sealBounds(),
+      current: (b) =>
+        this.#assignments.get(b.partition)?.assignment === b.assignment &&
+        this.consumer?.initialReplayComplete(b.partition, BigInt(b.throughSealOffset)),
+      onError: (error, partition) =>
+        console.warn("session.seal_observer.retry", {
+          partition,
+          reason: error.code === "PZS01" ? "unproven_retained_prefix" : (error.code ?? error.name),
+        }),
+      ...options,
+    });
+    return this.sealObserver;
+  }
+  async serveScheduler({ sealControl, ...options }) {
+    const scheduler = await serveSegmentScheduler(this.store.pool, {
       ...options,
       onDatabaseLost: () => this.consumer?.reloadRecoveryState(),
     });
+    const observer = this.sealObserver ? undefined : this.startSealObserver(sealControl);
+    return {
+      ...scheduler,
+      close: async () => {
+        await observer?.close();
+        if (observer) this.sealObserver = undefined;
+        await scheduler.close();
+      },
+    };
   }
   worker(registration) {
     return new SegmentWorker({ database: this.store.db, ...registration });
@@ -473,8 +500,10 @@ export class IndependentSessionRuntime {
       current() &&
       this.#assignments.get(partition) === term &&
       (term.throughSealOffset === null || offset > term.throughSealOffset)
-    )
+    ) {
       term.throughSealOffset = offset;
+      this.sealObserver?.hint();
+    }
   }
   async #observeClosedWriter({ fact, topic, partition, offset }) {
     const s = fact.scope;
@@ -488,7 +517,9 @@ export class IndependentSessionRuntime {
       reason: "writer_already_sealed",
       ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
     };
-    const { rows } = await sql`with effective as materialized (
+    const { rows } = await this.store.db.transaction().execute(async (tx) => {
+      await sql`set local synchronous_commit=off`.execute(tx);
+      return sql`with effective as materialized (
       select tenant_id,pi_session_id,run_id,source_offset,content::jsonb->>'sealId' as seal_id
       from messages where run_id=${s.runId}::uuid and sealed_writer_id=${s.writerId}::uuid and tenant_id=${s.tenantId}::uuid
         and source_topic=${topic} and source_partition=${partition}
@@ -500,8 +531,9 @@ export class IndependentSessionRuntime {
       from effective b where b.source_offset<${String(offset)}::bigint and b.seal_id<>${fact.factId}
       on conflict do nothing)
       select from effective where source_offset=${String(offset)}::bigint and seal_id=${fact.factId}`.execute(
-      this.store.db,
-    );
+        tx,
+      );
+    });
     return rows.length === 1;
   }
   // Call once per record in the assigned partition, with the group's existing

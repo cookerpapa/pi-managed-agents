@@ -1,3 +1,4 @@
+import { projectFixtureBoundary } from "./seal-observation-fixture.mjs";
 // All wake sockets have a PG-registered Worker identity. The pool counts the
 // actual queue SELECTs; one successful claim also runs its normal lease SQL.
 import assert from "node:assert/strict";
@@ -87,7 +88,8 @@ it.skipIf(!endpoint)(
           occurredAt: new Date().toISOString(),
         };
         assert(
-          await runtime.leases.projectBoundary(
+          await projectFixtureBoundary(
+            runtime.leases,
             { fact, topic: "wake", partition: 0, offset: offset++ },
             async () => {},
           ),

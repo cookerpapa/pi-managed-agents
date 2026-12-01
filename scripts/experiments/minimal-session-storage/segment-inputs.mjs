@@ -152,7 +152,8 @@ export class SegmentInputs extends SegmentMailReader {
       const {
         rows: [target],
       } =
-        await sql`select state,started_at,stop_request,output_seal_id,scheduled_origin from turns where tenant_id=${tenant}::uuid and session_id=${window.flow_id}::uuid and id=${turn}::uuid for no key update`.execute(
+        await sql`select state,started_at,stop_request,output_seal_id,scheduled_origin,(select b.content::jsonb->>'outcome'
+          from messages b where b.run_id=turns.id and b.sealed_writer_id=turns.lease_id) as effective_seal from turns where tenant_id=${tenant}::uuid and session_id=${window.flow_id}::uuid and id=${turn}::uuid for no key update`.execute(
           tx,
         );
       if (scheduleId && target?.scheduled_origin?.scheduleId !== scheduleId)
@@ -160,6 +161,7 @@ export class SegmentInputs extends SegmentMailReader {
       if (
         !target ||
         target.stop_request ||
+        (target.effective_seal && target.effective_seal !== "worker_lost") ||
         !["queued", "running", "settling"].includes(target.state)
       )
         throw new InputConflict("Turn is not available for Stop");

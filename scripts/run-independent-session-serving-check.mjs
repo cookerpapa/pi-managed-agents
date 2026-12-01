@@ -104,7 +104,10 @@ try {
         [256, 1024].includes(queueRecords)),
     "Use a separate native queue capacity comparison",
   );
-  const pgFix = await testPostgres({}, { statementStats: profileSql });
+  const pgFix = await testPostgres(
+    {},
+    { statementStats: profileSql, crashable: process.argv.includes("--control-seal-observation") },
+  );
   clean.push(() => pgFix.close());
   if (load && process.env.PI_CLOUD_CHECK_PG_CPUS)
     await pgFix.setCpuLimit(Number(process.env.PI_CLOUD_CHECK_PG_CPUS));
@@ -303,7 +306,7 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if ([27, 28, 29].includes(before) && process.argv.includes("--binding-upgrade")) {
+      if ([27, 28, 29, 30].includes(before) && process.argv.includes("--binding-upgrade")) {
         // Keep a v28 allocation which never produced an entry. Verify only
         // the known allocation floor crosses the upgrade on this old Flow.
         await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
@@ -967,6 +970,25 @@ try {
       fake,
       pool,
     });
+  } else if (load && process.argv.includes("--control-seal-observation")) {
+    const { checkControlSealObservation } =
+      await import("./experiments/minimal-session-storage/check-control-seal-observation.mjs");
+    await checkControlSealObservation({
+      pool,
+      startWorker,
+      claimedInput,
+      session,
+      api,
+      fake,
+      until,
+      pgFix,
+      partition: kafkaProducerLane(session, partitions),
+      readBounds: async () => {
+        const res = await fetch(runtimeUrl + "/internal/session/seal-bounds", { headers });
+        assert(res.ok);
+        return res.json();
+      },
+    });
   } else if (load && process.argv.includes("--compact-mail")) {
     const { checkCompactMail } =
       await import("./experiments/minimal-session-storage/check-compact-mail.mjs");
@@ -1516,6 +1538,7 @@ try {
       pool,
       session,
       stopAfterLoss: process.argv.includes("--stop-after-loss"),
+      holdControl: process.argv.includes("--stop-before-control"),
       observedRequests: offeredDirectories,
       fake,
       until,
@@ -1734,8 +1757,11 @@ try {
       `select count(*) filter(where t.state='completed')::int completed,
      percentile_cont(0.95) within group(order by extract(epoch from t.started_at-coalesce(opener.accepted_at,t.created_at))*1000) queue_to_grant_p95_ms,
      percentile_cont(0.95) within group(order by extract(epoch from e.occurred_at-t.started_at)*1000) grant_to_terminal_p95_ms,
-     percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-e.occurred_at)*1000) terminal_projection_p99_ms
-     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key join pma_segments.session_terminal_events e on e.run_id=t.id where t.id=any($1::uuid[])`,
+     percentile_cont(0.99) within group(order by extract(epoch from b.created_at-e.occurred_at)*1000) terminal_history_insert_p99_ms,
+     percentile_cont(0.95) within group(order by extract(epoch from t.settled_at-b.created_at)*1000) observer_settlement_p95_ms,
+     percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-b.created_at)*1000) observer_settlement_p99_ms,
+     percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-e.occurred_at)*1000) terminal_settlement_p99_ms
+     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key join pma_segments.session_terminal_events e on e.run_id=t.id join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])`,
       [ids],
     );
     // Reconstruct the stages from recorded clocks after the load. No extra

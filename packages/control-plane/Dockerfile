@@ -104,6 +104,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/moving-checkpoint.mjs \
   scripts/experiments/minimal-session-storage/normal-root-projection.mjs \
   scripts/experiments/minimal-session-storage/native-recovery.mjs \
+  scripts/experiments/minimal-session-storage/seal-observer.mjs \
   scripts/experiments/minimal-session-storage/open-segment-native.mjs \
   scripts/experiments/minimal-session-storage/project-record.mjs \
   scripts/experiments/minimal-session-storage/projection-statements.mjs \
@@ -148,7 +149,8 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/workspace-operation-router.mjs \
   scripts/experiments/minimal-session-storage/workspace-operations.mjs \
   scripts/experiments/minimal-session-storage/workspace-route-spans.mjs \
-  scripts/experiments/minimal-session-storage/writer-seals.sql scripts/experiments/minimal-session-storage/
+  scripts/experiments/minimal-session-storage/writer-seals.sql \
+  scripts/experiments/minimal-session-storage/seal-settlement.sql scripts/experiments/minimal-session-storage/
 COPY scripts/serving/independent-session/execution-scopes.sql \
   scripts/serving/independent-session/physical-turn-binding.sql \
   scripts/serving/independent-session/legacy-retirement.mjs \

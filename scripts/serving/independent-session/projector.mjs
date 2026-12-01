@@ -1,3 +1,4 @@
+import { recoveryConnectionError } from "../../experiments/minimal-session-storage/ready-projection.mjs";
 import { WatchedSessionView } from "../../../packages/control-plane/src/input-queue-view.ts";
 import { readSessionCompactionView } from "../../../packages/control-plane/src/session-compaction-read.ts";
 import { newerCompactObservation } from "@pi-cloud/protocol";
@@ -28,7 +29,7 @@ import {
 } from "../../../packages/control-plane/src/http-supervisor-management.ts";
 import { IndependentSessionRuntime } from "../../experiments/minimal-session-storage/independent-session-runtime.mjs";
 import { encodeWorkspaceFact } from "../../experiments/minimal-session-storage/workspace-operations.mjs";
-import { installation, openStore, integer, secret, required } from "./config.mjs";
+import { installation, openStore, integer, secret, required, schema } from "./config.mjs";
 
 export async function startIndependentProjector() {
   const config = await installation(),
@@ -286,6 +287,7 @@ export async function startIndependentProjector() {
     await reader.start();
     await reader.waitForAssignedReplay();
     scheduler = await rt.serveScheduler({
+      sealControl: { db, schema },
       onCompactView: compactChanged,
       connectionString: config.write,
       host: process.env.HOST ?? "127.0.0.1",
@@ -293,6 +295,10 @@ export async function startIndependentProjector() {
       token,
     });
     reconcile = rt.leases.reconcile({
+      onError(error) {
+        if (!recoveryConnectionError(error)) throw error;
+        reader.reloadRecoveryState();
+      },
       signal: stop.signal,
       publish: (partition, f) =>
         writer.append(partition, {

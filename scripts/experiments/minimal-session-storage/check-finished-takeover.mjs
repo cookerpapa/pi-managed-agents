@@ -125,6 +125,16 @@ export async function checkFinishedTakeover({
     ["worker_lost", action === "stop" ? "cancelled" : "completed"],
   );
   assert.equal(both[1].seal.fencingToken, both[0].seal.fencingToken + 1);
+  await until(
+    "control observer settled the effective terminal",
+    async () =>
+      (
+        await pool.query(
+          "select 1 from pma_segments.turns where id=$1 and output_sealed_at is not null and output_seal_id=$2",
+          [turnId, both[1].seal.sealId],
+        )
+      ).rowCount === 1,
+  );
   const {
     rows: [cache],
   } = await pool.query(

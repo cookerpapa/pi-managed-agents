@@ -277,6 +277,7 @@ async function run() {
     );
     await reader.start();
     await reader.waitForPartition(0);
+    owned(rt.startSealObserver());
     const producer = owned(new KafkaWorkerProducer({ brokers, topic, clientId: "seal-" + topic }));
     await producer.start();
     const stop = new AbortController(),

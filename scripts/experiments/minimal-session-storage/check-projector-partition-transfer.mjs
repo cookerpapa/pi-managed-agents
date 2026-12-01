@@ -28,6 +28,7 @@ assert(
       "after-seal",
       "observed-seal-window",
       "draft-first",
+      "quiet-native-cut",
     ].includes(order),
   "Unknown handoff trial",
 );
@@ -54,7 +55,7 @@ try {
   await admin.createTopics({
     topics: [{ topic, numPartitions: partitions.length, replicationFactor: 3 }],
   });
-  if (order && !["observed-seal-window", "draft-first"].includes(order)) {
+  if (order && !["observed-seal-window", "draft-first", "quiet-native-cut"].includes(order)) {
     const { openRecordRace } = await import("./projector-record-race.mjs");
     race = await openRecordRace(dbFixture.url, order);
   }
@@ -111,6 +112,7 @@ try {
       displayed,
       owned: () => partitions.filter((p) => reader.ownsPartition(p)),
     };
+    if (race) rt.startSealObserver();
     members.push(m);
     await reader.start();
     return m;
@@ -127,7 +129,7 @@ try {
     sessions.set(kafkaProducerLane(id, 4), id);
   }
   const sessionIds = [...sessions.values()];
-  if (order === "draft-first") {
+  if (["draft-first", "quiet-native-cut"].includes(order)) {
     const p = kafkaProducerLane(sessionIds[0], 4);
     do {
       sessionIds[1] = randomUUID();
@@ -187,7 +189,94 @@ try {
       cancellations: [],
     };
   }
-  if (order === "draft-first") {
+  if (order === "quiet-native-cut") {
+    const partition = kafkaProducerLane(sessionIds[0], 4);
+    const writes = [];
+    for (const id of sessionIds.slice(0, 2)) {
+      const { scope } = jobs.find((j) => j.scope.sessionId === id);
+      const input = await a.rt.inputs.selectAt(scope, "start");
+      const { commits } = await captureNativeUsage(input.id, 1);
+      const display = new FamilyPresentation();
+      display.bind(1, scope);
+      writes.push(async (n) => {
+        const commit = commits[n - 1],
+          view = display.prepare(commit);
+        if (n === 5) {
+          assert.deepEqual(
+            commit.writes.map((w) => [w.type, w.content?.ops]),
+            [["document.change", [["s", ["generation"], { attempt: 1 }]]]],
+          );
+          assert(
+            !view.display.some((d) =>
+              d.events.some((e) => e.event.type === "assistant.text.delta"),
+            ),
+          );
+        }
+        await publish(scope, { ...nativeCommit(scope, commit), display: view.display });
+        view.confirmed();
+      });
+    }
+    for (let n = 1; n <= 3; n++) {
+      await writes[0](n);
+      await writes[1](n);
+    }
+    await writes[0](4);
+    await writes[0](5);
+    await writes[1](4);
+    await a.reader.waitForPartition(partition, 30000, 8n);
+    const inspect = () =>
+      a.rt.store.pool.query(
+        `select t.id,max(m.commit_seq)::int as stable_seq,
+        count(*) filter(where m.role='pma.interrupted-text')::int as interrupted
+      from turns t join messages m on m.run_id=t.id where t.session_id=any($1::uuid[]) group by t.id`,
+        [sessionIds.slice(0, 2)],
+      );
+    const before = (await inspect()).rows;
+    assert.equal(before.length, 2);
+    assert(before.every((r) => r.stable_seq === 4 && r.interrupted === 0));
+    assert.equal(
+      (
+        await a.rt.store.pool.query("select retained_projection_next($1,$2)::int as n", [
+          topic,
+          partition,
+        ])
+      ).rows[0].n,
+      9,
+    );
+    await a.reader.close();
+    const b = await member("projector-b");
+    await b.reader.waitForAssignedReplay();
+    const measured = jobs.filter((j) => sessionIds.slice(0, 2).includes(j.scope.sessionId));
+    await b.rt.store.pool.query(
+      "update session_leases set valid_until=clock_timestamp() where lease_id=any($1::uuid[])",
+      [measured.map((j) => j.scope.writerId)],
+    );
+    for (const seal of await b.rt.leases.expired()) await publish(seal.scope, seal);
+    await b.reader.waitForPartition(partition, 30000, 10n);
+    const values = Object.fromEntries(
+      (
+        await b.rt.store.pool.query(
+          `select content::jsonb->>'sessionId' as session,(content::jsonb->>'nativeSequence')::int as seq
+        from messages where sealed_writer_id=any($1::uuid[])`,
+          [measured.map((j) => j.scope.writerId)],
+        )
+      ).rows.map((r) => [r.session, r.seq]),
+    );
+    assert.deepEqual(
+      sessionIds.slice(0, 2).map((id) => values[id]),
+      [5, 4],
+    );
+    console.log(
+      JSON.stringify({
+        scenario: order,
+        pgNative: [4, 4],
+        visibleText: [0, 0],
+        pgNext: 9,
+        quietSource: 7,
+        cutoffs: [5, 4],
+      }),
+    );
+  } else if (order === "draft-first") {
     const scope = jobs.find((j) => j.scope.sessionId === sessionIds[0]).scope;
     const other = jobs.find((j) => j.scope.sessionId === sessionIds[1]).scope;
     const partition = kafkaProducerLane(scope.sessionId, 4);
@@ -469,7 +558,29 @@ try {
         }),
       );
     } else if (race) {
-      await race.run({ a, member, producer, jobs, admin, topic });
+      await race.run({
+        a,
+        member,
+        producer,
+        jobs,
+        admin,
+        topic,
+        claimAfter: async (id) => {
+          await jobs.find((j) => j.scope.sessionId === id).release();
+          await a.rt.inputs.admit({
+            tenant: tenantId,
+            session: id,
+            sender: ownerUserId,
+            id: randomUUID(),
+            source: "user",
+            mode: "input",
+            text: "After retention",
+          });
+          const [job] = await registration.claimBatch(1);
+          assert.equal(job.scope.sessionId, id);
+          return job.scope;
+        },
+      });
     } else {
       const before = a.resets.length,
         bootstrap = a.recoveries.length;
@@ -535,6 +646,7 @@ try {
   }
 } finally {
   await race?.release();
+  await Promise.allSettled(members.map((m) => m.rt.sealObserver?.close()));
   await Promise.allSettled(members.map((m) => m.reader.close()));
   await registration?.close();
   await producer?.close();

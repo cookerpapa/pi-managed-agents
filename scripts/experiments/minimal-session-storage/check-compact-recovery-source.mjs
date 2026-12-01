@@ -56,6 +56,7 @@ async function exercise() {
     clientId: "compact-source",
     groupId: topic + "-projector",
   });
+  rt.startSealObserver();
   await reader.start();
   await reader.waitForPartition(0);
   const account = await createPrivateTenant(db, {
@@ -571,6 +572,7 @@ try {
   releaseRead.resolve();
   await harness?.close();
   await worker?.close();
+  await rt?.sealObserver?.close();
   await reader?.close();
   await producer?.close();
   await admin?.disconnect();

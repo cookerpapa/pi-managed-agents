@@ -1,22 +1,22 @@
 # Implementation roadmap
 
-The v29 independent Session candidate reads committed Pi object allocations and settled history directly. The terminal history head and the candidate SQL `runs` view have been removed. The v30 Worker recovers active native work from accepted records and the effective seal. Shared draft recovery and independent seal observation still need matched acceptance. [Integrated checks](reports/independent-session-cutover-plan-20261128.zh.md#v30-从封口前的历史接手).
+The v31 independent Session candidate projects Kafka history asynchronously. The scheduler reads certified seal ranges, then settles the original lease, Turn, mailbox and its own progress in a synchronous transaction. v30 replaced the Worker handoff snapshot with accepted Pi history. Shared draft coverage across retention, production ports and the matched release remain open. [Integrated checks](reports/independent-session-cutover-plan-20261128.zh.md#v31-控制侧观察封口).
 
 Integrate message-based Web paging, marker-indexed model context and exact-version continuation caching with the v19 reader migration. Qualify normal completion, user Stop, lost writers, Fork and prune before retiring the Turn history head. [Shared implementation and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#网页分页上下文与热缓存的配套切换).
 
-Candidate v22 reads manual compaction and summary placement from immutable task history. Session snapshots and multiplexed updates supply command progress. Existing receipts survive a drained upgrade and the Turn aggregate is removed. The broader native handoff and terminal history head still have other readers. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#v22-手动压缩).
+Candidate v22 reads manual compaction and summary placement from immutable task history. Session snapshots and multiplexed updates supply command progress. Existing receipts survive a drained upgrade and the Turn aggregate is removed. v29 and v30 subsequently removed the terminal head and native handoff. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#v22-手动压缩).
 
-Continue the #52 cutover on the integrated candidate. Sender admission and the schedule executor share the v18 cutover. Retire the remaining native handoff state and switch control settlement with its readers and collection. Performance tuning follows functional integration. [ADR-0385](adr/0385-sender-tool-admission-and-schedule-execution.md).
+Continue the #52 cutover on the integrated candidate. Sender admission and the schedule executor share the v18 cutover. The observer and cold Worker reader are now integrated. Qualify their recovery with shared drafts and physical collection. Performance tuning follows functional integration. [ADR-0385](adr/0385-sender-tool-admission-and-schedule-execution.md).
 
 [ADR-0384](adr/0384-first-output-and-session-stream-multiplexing.md) sets the #52 target for first-real-output fencing and multiplexed Session API subscriptions. [Implementation status and retirement order](reports/independent-session-cutover-plan-20261128.zh.md).
 
-Integrate [ADR-0383](adr/0383-observe-ordered-session-seals.md) on the same #52 Projector, control and Worker paths. The serving candidate now certifies ready-owner seal positions across PG restart and cooperative handover. Resolve the expired duplicate suffix, retire mutable Worker handoff and switch seal settlement with its readers and GC before the matched release.
+Integrate [ADR-0383](adr/0383-observe-ordered-session-seals.md) on the same #52 Projector, control and Worker paths. The serving candidate now certifies ready-owner seal positions across PG restart and cooperative handover. Qualify the expired duplicate suffix and shared draft coverage with observed seal settlement before the matched release.
 
 #52 adopts native librdkafka partition queues in the independent Session Projector. Qualify the matched release image, cooperative handoff and terminal latency on the same serving path. [Cutover sequence](reports/independent-session-cutover-plan-20261128.zh.md).
 
 The integrated #52 candidate captures model receipts directly in PG and applies a bounded idle range for elastic tool activity. Personal statement optimization and administrator aggregates are deferred. [Source and lifecycle decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).
 
-The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. Validate all remaining cold-open inputs, beyond the verified manual compaction command and selected range, before retiring the native handoff payload. The independent per-batch projection cursor has already been retired. Then implement draft changelog recovery and measure the matched serving roles. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
+The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. v30 retired the handoff payload after cold-open acceptance. The independent per-batch projection cursor has already been retired. Then implement draft changelog recovery and measure the matched serving roles. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
 
 The [independent Session integration record](reports/independent-session-reconciliation-20261128.md) tracks the November storage decisions against the serving roles and fixed mixed trace.
 

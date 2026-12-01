@@ -1,3 +1,4 @@
+import { consumeFixtureRecord } from "./seal-observation-fixture.mjs";
 import { DurableRemoteTools } from "../../../packages/sandbox-supervisor/src/durable/remote-tools.ts";
 import { fixedRemoteToolDefinitions } from "../../../packages/sandbox-supervisor/src/fixed-remote-tool-definitions.ts";
 // Compare two legal admission orders for the same parallel send_message proposal.
@@ -354,7 +355,8 @@ try {
           }),
         ).fact;
         assert(
-          await rt.consume(
+          await consumeFixtureRecord(
+            rt,
             { fact, topic, partition: 0, offset: BigInt(i) },
             () => true,
             async () => {
@@ -373,7 +375,8 @@ try {
       }
       assert.deepEqual(offered, [ops[first]]);
       assert(
-        await rt.consume(
+        await consumeFixtureRecord(
+          rt,
           { fact: seal, topic, partition: 0, offset: BigInt(frames.length) },
           () => true,
           async () => true,

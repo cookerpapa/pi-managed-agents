@@ -1,3 +1,5 @@
+import { settleSealRange } from "./seal-observer.mjs";
+import { projectFixtureBoundary, observeFixtureSeal } from "./seal-observation-fixture.mjs";
 import { historyScope } from "./open-segment-native.mjs";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
@@ -107,7 +109,7 @@ it.skipIf(!endpoint)(
     }
     let offset = 0n;
     const consume = (fact, apply = async () => {}) =>
-      projection.projectBoundary({ fact, topic, partition: 0, offset: offset++ }, apply);
+      projectFixtureBoundary(projection, { fact, topic, partition: 0, offset: offset++ }, apply);
     const finish = (s) => ({
       kind: "work_finished",
       factId: randomUUID(),
@@ -236,8 +238,9 @@ it.skipIf(!endpoint)(
         create trigger fail_control before update of state on turns for each row
         when (old.lease_id is not null and new.state='queued') execute function reject_handoff()`);
       const position = { fact: seals[0], topic, partition: 0, offset };
+      assert.equal(await projection.projectBoundary(position, async () => {}), true);
       await assert.rejects(
-        projection.projectBoundary(position, async () => {}),
+        observeFixtureSeal(store.db, position),
         /control settlement interrupted/,
       );
       assert.equal(
@@ -247,7 +250,7 @@ it.skipIf(!endpoint)(
             p.writerId,
           ])
         ).rowCount,
-        0,
+        1,
       );
       assert.equal(
         (
@@ -259,7 +262,12 @@ it.skipIf(!endpoint)(
       );
       assert.equal((await spare.ask({ op: "claim" })).scope, null);
       await pool.query("drop trigger fail_control on turns");
-      assert.equal(await consume(seals[0]), true);
+      assert(
+        !(await projection.expired()).some((f) => f.scope.writerId === p.writerId),
+        "A visible seal does not need another publication",
+      );
+      await observeFixtureSeal(store.db, position);
+      offset++;
       assert.equal(await consume(seals[0]), false);
       const parent2 = (await spare.ask({ op: "claim" })).scope;
       assert.equal(parent2.runId, turn);
@@ -283,7 +291,8 @@ it.skipIf(!endpoint)(
       assert.equal(second.sessionId, child);
       assert.equal(second.fencingToken, first.fencingToken + 1);
       assert.equal(await consume(finish(first)), false);
-      assert.equal(await consume(finish(parent2)), true);
+      const firstTerminal = { fact: finish(parent2), topic, partition: 0, offset: offset++ };
+      assert.equal(await projection.projectBoundary(firstTerminal, async () => {}), true);
       const reply = await d.ask({ op: "answer" });
       assert(reply.history.includes("parent evidence"));
       assert(reply.history.includes("child task"));
@@ -295,7 +304,39 @@ it.skipIf(!endpoint)(
         second.turnId,
         JSON.stringify([reply.placement]),
       ]);
-      assert.equal(await consume(finish(second)), true);
+      const lastTerminal = { fact: finish(second), topic, partition: 0, offset: offset++ };
+      assert.equal(await projection.projectBoundary(lastTerminal, async () => {}), true);
+      const dbStart = (
+        await pool.query(
+          "select (extract(epoch from pg_postmaster_start_time())*1000000)::bigint::text as started",
+        )
+      ).rows[0].started;
+      const snapshot = { topic, databaseStart: dbStart };
+      const bound = {
+        partition: 0,
+        replayFrom: "0",
+        throughSealOffset: String(lastTerminal.offset),
+      };
+      const page = () => settleSealRange(store.db, snapshot, bound, () => true, 1);
+      assert.equal(await page(), firstTerminal.offset);
+      assert.equal(
+        (
+          await pool.query("select released_at from session_leases where lease_id=$1", [
+            second.writerId,
+          ])
+        ).rows[0].released_at,
+        null,
+      );
+      assert.equal(await page(), lastTerminal.offset);
+      assert.equal(
+        await settleSealRange(
+          store.db,
+          snapshot,
+          { ...bound, throughSealOffset: String(firstTerminal.offset) },
+          () => true,
+        ),
+        lastTerminal.offset,
+      );
       assert.deepEqual(
         (await pool.query("select state from turns order by id")).rows.map((r) => r.state),
         ["completed", "completed"],
@@ -422,6 +463,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
             failed = e;
           },
         });
+      rt.startSealObserver();
       reader = newReader(topic);
       await reader.start();
       await reader.waitForPartition(0);
@@ -922,6 +964,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       await reconciliation;
       await parent?.close();
       await nativeParent?.close();
+      await rt.sealObserver?.close();
       await reader?.close();
       await rt.subagents?.close();
       await returns?.close();
@@ -978,7 +1021,8 @@ it.skipIf(!endpoint)(
         occurredAt: new Date().toISOString(),
       };
       assert(
-        await runtime.leases.projectBoundary(
+        await projectFixtureBoundary(
+          runtime.leases,
           { fact, topic: "slots", partition: 0, offset: offset++ },
           async (tx) => {
             const value = {

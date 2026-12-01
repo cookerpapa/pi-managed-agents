@@ -1,3 +1,4 @@
+import { consumeFixtureRecord } from "./seal-observation-fixture.mjs";
 // Real PG queue/leases, two independent slot pools, a real Pi context and a
 // deterministic local model. Seed image bodies directly to time the read leg.
 import assert from "node:assert/strict";
@@ -180,7 +181,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         images = 0;
       const publish = async (fact) => {
         assert(
-          await rt.consume(
+          await consumeFixtureRecord(
+            rt,
             { topic, partition: 0, offset: offset++, fact },
             () => true,
             async () => true,
@@ -423,6 +425,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       await add("pi.assistant", fauxAssistantMessage("3"));
       const cutThree = id - 1;
       const seedOffset = String(offset++);
+      await pool.query("insert into control_seal_positions values($1,0,$2)", [topic, seedOffset]);
       await pool.query(
         `insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,source_topic,source_partition,source_offset)
         values($1,$2,$3,'pma.writer-seal',$4,$5,$6,0,$7)`,

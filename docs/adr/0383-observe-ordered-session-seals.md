@@ -30,6 +30,16 @@ PostgreSQL redoes its own durable WAL. After PG is writable the existing Kafka p
 
 Integrate from the #52 serving entry. First establish cold fencing and ordered-prefix proof across loss of PG and partition ownership. Replace native handoff and terminal readers that currently require a mutable Turn or an already-released lease. Then switch async projection, control settlement, claim/readiness and GC together; remove the former settlement path. Test the matched installation, browser reconnection and on-disk PG crash before rollout. [Implementation and verification matrix](../reports/independent-session-cutover-plan-20261128.zh.md) · [PG recovery semantics](https://www.postgresql.org/docs/17/wal-async-commit.html) · [LISTEN startup reconciliation](https://www.postgresql.org/docs/17/sql-listen.html) · [Controller workqueue coalescing](https://pkg.go.dev/k8s.io/client-go/util/workqueue).
 
-The serving candidate projects a terminal history head from the accepted Pi state while the Turn is still open. It inserts the effective seal before releasing the lease. The current synchronous boundary transaction commits both phases together. A cold Worker obtains its sequence from the effective seal and reconstructs presentation and model-task positions from applied Pi storage commits. The adapter still has native state to replace before the independent observer can own settlement.
+Before the independent observer cutover the serving candidate projected a terminal history head from the accepted Pi state while the Turn is still open. It inserts the effective seal before releasing the lease. Through v30 the synchronous boundary transaction committed both phases together. A cold Worker obtains its sequence from the effective seal and reconstructs presentation and model-task positions from applied Pi storage commits. v30 replaced the native handoff package; v31 splits history projection from control settlement.
 
 The v18 collector defers a due Flow while its current writer has an effective seal without matching control settlement. A settled fault detaches its old writer. A terminal Turn that retains its writer must match the recorded seal identity and position. This guard is also applied when selecting the next due Flow.
+
+The serving scheduler observes the certified bounds of its colocated partition
+owner through the existing management read. Each owner has a scheduler. A seal
+hint schedules a sweep; the independent timer recovers missed hints on a quiet
+partition. Only the observer changes control ownership. Hold the logical
+Session lock while choosing between Stop and the effective boundary. A Stop
+arriving after effective normal termination cannot cancel that Turn. A Stop
+between fault closure and settlement still targets the successor of the same
+Turn. Both the projected outcome and its original source coordinate are
+immutable during the observation delay.

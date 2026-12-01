@@ -1,3 +1,4 @@
+import { projectFixtureBoundary } from "./seal-observation-fixture.mjs";
 // Compare the index on identical logical lifecycles. Both schemas use the
 // current Worker SELECT, so the only difference is index maintenance/access.
 import assert from "node:assert/strict";
@@ -108,7 +109,8 @@ try {
             terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
           };
           assert(
-            await arm.runtime.leases.projectBoundary(
+            await projectFixtureBoundary(
+              arm.runtime.leases,
               { fact, topic, partition: 0, offset: arm.offset++ },
               async () => {},
             ),

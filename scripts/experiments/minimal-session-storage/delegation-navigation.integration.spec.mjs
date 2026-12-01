@@ -1,3 +1,4 @@
+import { projectFixtureBoundary } from "./seal-observation-fixture.mjs";
 import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -197,7 +198,8 @@ it.skipIf(!endpoint)(
           occurredAt: new Date().toISOString(),
         };
         assert(
-          await rt.leases.projectBoundary(
+          await projectFixtureBoundary(
+            rt.leases,
             { fact, topic: "nav", partition: 0, offset: BigInt(id) },
             async () => ({ version: key, seq: id, nextId: id + 1 }),
           ),

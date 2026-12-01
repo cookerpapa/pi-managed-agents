@@ -681,11 +681,12 @@ export class ReadyProjection {
       try {
         if (!owned()) return kept.length;
         const relaxed =
-          (this.policy === "selective" ||
+          this.independentSessions ||
+          ((this.policy === "selective" ||
             this.policy === "replay-finish" ||
             this.policy === "recorded-history") &&
-          !draft.frames.some((f) => f.strict) &&
-          operations.every((f) => f.history);
+            !draft.frames.some((f) => f.strict) &&
+            operations.every((f) => f.history));
         const moving = this.policy !== "fixed";
         const usageCount = draft.frames.reduce((n, f) => n + (f.usage?.length ?? 0), 0);
         const grouped = this.bulkUsage && moving && canGroupUsage(draft.frames, usageCount);

@@ -13,8 +13,10 @@ export async function checkStreamHandoff({
   kill,
   prune,
   stopAfterLoss,
+  holdControl,
   observedRequests,
 }) {
+  assert(!holdControl || stopAfterLoss);
   const first = await startWorker(0);
   if (prune) {
     let anchor;
@@ -80,8 +82,37 @@ export async function checkStreamHandoff({
       30000,
     );
     const visibleBytes = Buffer.byteLength(visible);
-    await kill(first);
-    if (stopAfterLoss) await api.cancelTurn(session, turn, "stop:" + randomUUID());
+    const controlLock = holdControl ? await pool.connect() : undefined;
+    try {
+      if (controlLock) {
+        await controlLock.query("begin");
+        await controlLock.query(
+          "lock table pma_segments.control_seal_positions in access exclusive mode",
+        );
+      }
+      await kill(first);
+      if (controlLock)
+        await until(
+          "fault seal visible before user Stop",
+          async () =>
+            (
+              await pool.query(
+                `select from pma_segments.messages b
+        join public.session_leases l on l.lease_id=b.sealed_writer_id where b.run_id=$1 and b.content::jsonb->>'outcome'='worker_lost' and l.released_at is null`,
+                [turn],
+              )
+            ).rowCount,
+        );
+      if (stopAfterLoss) await api.cancelTurn(session, turn, "stop:" + randomUUID());
+    } finally {
+      if (controlLock) {
+        try {
+          await controlLock.query("rollback");
+        } finally {
+          controlLock.release();
+        }
+      }
+    }
     const seal = await until(
       "old writer sealed",
       async () =>
@@ -169,6 +200,7 @@ export async function checkStreamHandoff({
         JSON.stringify({
           event: "session.stop.during_handoff",
           visibleBytes,
+          ...(holdControl ? { stopBeforeControl: true } : {}),
           beforeTakeover,
           entriesWithPartial: saved.native,
           nextModelSawPartial: next.sawInterrupted,
