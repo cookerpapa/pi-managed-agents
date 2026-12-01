@@ -317,6 +317,18 @@ async function exerciseCompactMail(
       ).rowCount,
       0,
     );
+    const retained = [];
+    let cursor;
+    do {
+      const page = await api.getConversation(session, cursor ? { before: cursor } : {});
+      retained.push(...page.turns);
+      cursor = page.history.hasBefore ? page.history.before : null;
+    } while (cursor);
+    assert(retained.some((t) => t.turnId === result.turnId && t.operation?.state === "applied"));
+    assert(
+      retained.some((t) => t.turnId === running.id && t.prompt === prompt),
+      "Web history must cross the model compaction marker",
+    );
     await until(
       "applied summary observed",
       () => observed.some((c) => c.commandId === result.commandId && c.state === "applied"),

@@ -416,17 +416,17 @@ export class ConversationTreeService {
         const { rows: answerAnchors } = await sql<{
           turnId: string;
           entryId: string;
-        }>`select t.id as "turnId",answer.entry_id as "entryId"
-          from ${sql.id(store.schema, "flow_read_ranges")}(${tenantId}::uuid,${currentSessionId}::uuid) f
-          join ${sql.id(store.schema, "turns")} t on t.tenant_id=${tenantId}::uuid and t.session_id=f.physical
-            and t.id=any(${turnIds}::uuid[]) and t.mailbox_position<=f.through_position and t.state='completed'
-            and (f.tail_coverage is null or t.mailbox_position<>f.through_position)
-            and (t.output_seal_id is null or t.output_sealed_at is not null)
-          cross join lateral (select m.entry_id from ${sql.id(store.schema, "messages")} m where
-            m.tenant_id=t.tenant_id and m.pi_session_id=f.physical and m.run_id=t.id and m.conversation_id=f.source_lane
-            and m.role='assistant' and m.navigation_caption is not null
-            and (f.cut_seq is null or m.commit_seq<=f.cut_seq) and m.entry_id between coalesce(f.entry_lo,1) and coalesce(f.entry_hi,9007199254740991)
-            order by m.commit_seq desc,m.ordinal desc limit 1) answer`.execute(database);
+        }>`select distinct on (m.run_id) m.run_id as "turnId",m.entry_id as "entryId"
+          from ${sql.id(store.schema, "chat_history_ranges")}(${tenantId}::uuid,${currentSessionId}::uuid) f
+          join ${sql.id(store.schema, "messages")} m on m.tenant_id=${tenantId}::uuid and m.pi_session_id=f.physical
+            and m.run_id=any(${turnIds}::uuid[]) and m.conversation_id=f.source_lane and m.role='assistant'
+            and m.navigation_caption is not null and m.entry_id between f.entry_lo and f.entry_hi and m.commit_seq<=f.cut_seq
+          where exists(select from ${sql.id(store.schema, "messages")} b where b.tenant_id=m.tenant_id and b.run_id=m.run_id
+            and b.sealed_writer_id is not null and b.content::jsonb->>'outcome'='completed')
+          and (f.tail_coverage is null or not exists(select from ${sql.id(store.schema, "messages")} tail
+            where tail.tenant_id=m.tenant_id and tail.pi_session_id=f.physical and tail.conversation_id=f.source_lane
+            and tail.entry_id=f.entry_hi and tail.run_id=m.run_id))
+          order by m.run_id,m.commit_seq desc,m.ordinal desc`.execute(database);
         return {
           rootSessionId: session.family_id,
           currentSessionId,

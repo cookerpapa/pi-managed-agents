@@ -675,6 +675,7 @@ export const ConversationTranscriptItemResourceSchema = Type.Union([
     {
       historyCursor: Type.Optional(HistoryCursorSchema),
       kind: Type.Literal("user"),
+      scheduledOrigin: Type.Optional(ScheduledOriginSchema),
       messageId: OpaqueIdSchema,
       inputId: Type.String({ minLength: 1, maxLength: 128 }),
       text: Type.String({ maxLength: MAX_AGENT_INPUT_CHARACTERS }),

@@ -467,6 +467,15 @@ export function ConversationTurn({
                       key={row.key}
                     >
                       <div className="product-user-message-body">
+                        {row.item.scheduledOrigin && (
+                          <div
+                            className="product-scheduled-origin"
+                            data-scheduled-origin={row.item.scheduledOrigin.scheduleId}
+                            title={new Date(row.item.scheduledOrigin.scheduledAt).toLocaleString()}
+                          >
+                            {t("schedule.origin")} · {row.item.scheduledOrigin.name}
+                          </div>
+                        )}
                         <UploadCards
                           {...(api ? { api } : {})}
                           {...(row.item.uploads ? { uploads: row.item.uploads } : {})}

@@ -1,5 +1,7 @@
 # Architecture
 
+The #52 v25 Session API pages visible messages across frozen and writable Flow ranges, with native coordinates and byte limits. The API obtains adopted input and schedule provenance from the shared entry, and closure from effective history. Queue and execution controls retain their separate authority. [Web history](adr/0388-reading-visible-session-history.md).
+
 The #52 candidate reuses Worker memory and SSD history after an accepted user Stop. The claim returns the preceding effective seal ID together with the previous Workspace. A forced closure, a different winning seal, or interrupted text saved only by the Projector selects a cold read. [History reader and cache contract](adr/0388-reading-visible-session-history.md).
 
 In #52 v23 a manual compact waits for the current tool round or final text response. The Worker settles foreground chat before native compaction. A successful summary enters the Session log directly. [Serial manual compaction](adr/0390-serial-manual-compaction.md).

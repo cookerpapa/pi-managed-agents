@@ -8,6 +8,8 @@ Page the visible history by message coordinates and the existing record and byte
 
 Keep subscribe-before-snapshot and the existing multiplexed Session stream. For stable output, projection commits before Projector settles the corresponding message draft and publishes its display events. Ordinary tool events carry the call identity and display payload. Keep per-viewer transcript reads independent of the number of live tool events.
 
+An adopted input owns its original display text, upload references and schedule provenance. A scheduled steer belongs to its own entry. On the opening input, retain the public Turn position and creation time needed by existing clients. The Worker obtains these in its existing reservation transaction. Adoption clears the transient mailbox copy after projection. A dedicated compact command supplies its own opening record. The control-plane check for a destructive edit stays on the mutation path. The history cursor names the visible Flow, original stream, Turn and committed message coordinate.
+
 ## Worker context and cache
 
 Locate the newest visible compaction or reset marker at the requested tail using indexed coordinates before fetching bodies. Apply the range's commit ceiling at marker lookup and body lookup, including when the marker or its first retained entry is in an ancestor. Pi constructs the context from the marker followed by its retained original entries and newer entries, preserving its native edit, reset and tool-result semantics. With no marker the whole visible prefix is eligible. Take a consistent snapshot of the branch and bounds across reads.

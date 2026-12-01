@@ -233,6 +233,10 @@ try {
         await pool.query(
           await readFile(new URL("./serial-compact-inbox.sql", import.meta.url), "utf8"),
         );
+        await pool.query("alter table user_or_agent_messages add column scheduled_origin jsonb");
+        await pool.query(
+          await readFile(new URL("./history-input-display.sql", import.meta.url), "utf8"),
+        );
         if (compareInputHistory && !layout) {
           // Keep receipt confirmation, Turn layout, Kafka tape and synchronous
           // boundaries identical. Vary only the new canonical input metadata.
@@ -262,7 +266,7 @@ try {
       );
       if (segmentInputs) {
         await pool.query(
-          "insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,fingerprint,turn_id,state,request_key) select tenant_id,session_id,id,tenant_id,'user','input',initial_input,'fixture',id,'sending',id::text from runs",
+          "insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,fingerprint,turn_id,state,request_key,opening_display) select tenant_id,session_id,id,tenant_id,'user','input',initial_input,'fixture',id,'sending',id::text,jsonb_build_object('initial',true,'position',mailbox_position,'acceptedAt',created_at) from runs",
         );
       }
       if (checkBoundaries) {

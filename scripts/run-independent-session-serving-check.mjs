@@ -491,7 +491,9 @@ try {
   await until("Tool host ready", () => health(toolPort), 45000);
   let external;
   if (load) {
-    const remote = await httpMcpFixture({});
+    const remote = await httpMcpFixture(
+      process.argv.includes("--schedule-history-only") ? { holdCallNumber: 1 } : {},
+    );
     clean.push(() => remote.close());
     const connections = new McpConnectionService(db, new McpCredentialVault(toolKey));
     const actor = { tenantId: identity.tenantId, userId: identity.ownerUserId, role: "owner" },
@@ -1010,6 +1012,7 @@ try {
       startWorker,
       until,
       tool: external.name,
+      remote: external.remote,
     });
   } else if (load && process.argv.includes("--terminal-order")) {
     assert(!mixed && !profileClaims);

@@ -1,3 +1,4 @@
+import { ScheduledOriginSchema } from "./scheduled-origin.ts";
 import { MAX_AGENT_INPUT_CHARACTERS } from "./agent-input-budget.ts";
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
@@ -106,6 +107,7 @@ export const InputPlacedSchema = Type.Object(
     entryId: PositiveSafeIntegerSchema,
     sequence: PositiveSafeIntegerSchema,
     text: Text,
+    scheduledOrigin: Type.Optional(ScheduledOriginSchema),
     uploads: UserUploadsSchema,
   },
   options,

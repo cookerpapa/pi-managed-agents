@@ -43,6 +43,7 @@ export async function installIndependentSessionLeases(db) {
   await installCompactMail(db);
   await installRetainedProjection(db);
   await retireCompactAggregate(db);
+  await installWebHistory(db);
 }
 
 /** A drained predecessor only exposes the last observed status of old commands.
@@ -69,6 +70,11 @@ export async function retireCompactAggregate(db) {
   await db.query("drop view runs");
   await db.query("alter table turns drop column root_compacts");
   await db.query(await readFile(new URL("turn-read-view.sql", import.meta.url), "utf8"));
+}
+
+export async function installWebHistory(db) {
+  await db.query(await readFile(new URL("history-input-display.sql", import.meta.url), "utf8"));
+  await db.query(await readFile(new URL("web-history.sql", import.meta.url), "utf8"));
 }
 
 export async function installSerialInbox(db) {

@@ -52,14 +52,17 @@ export class SegmentMailReader {
       const {
         rows: [m],
       } = await sql`with candidate as (
-          select m.id from user_or_agent_messages m join turns r on r.id=m.turn_id
+          select m.id,case when m.starts_turn or ${at === "start"} or
+            (${at === "idle"} and not exists(select from messages h where h.run_id=r.id and h.input_display ? 'initial'))
+            then jsonb_build_object('initial',true,'position',r.mailbox_position,'acceptedAt',r.created_at) end as opening_display
+          from user_or_agent_messages m join turns r on r.id=m.turn_id
           where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.turn_id=${s.runId}::uuid and
             r.session_id=${locked.rows[0].flow_id}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken}
             and r.state='running' and r.output_seal_id is null and m.state='pending' ${mode}
             and (${taskId}::bigint is null or not exists(select from user_or_agent_messages prev
               where prev.turn_id=m.turn_id and prev.boundary_task=${taskId}::bigint))
           order by ${at === "start" ? sql`m.starts_turn desc,m.position` : sql`m.position`} limit 1)
-        update user_or_agent_messages m set state='sending',boundary_task=${taskId}::bigint from candidate c
+        update user_or_agent_messages m set state='sending',opening_display=c.opening_display,boundary_task=${taskId}::bigint from candidate c
          where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.id=c.id returning m.*,
            ${
              at === "postTools"

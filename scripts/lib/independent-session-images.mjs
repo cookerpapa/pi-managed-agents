@@ -22,6 +22,8 @@ const sqlAssets = [
   "session-inputs",
   "serial-compact-inbox",
   "cache-seal",
+  "web-history",
+  "history-input-display",
   "locality-wakes",
   "turn-ready",
   "mailbox-claims",

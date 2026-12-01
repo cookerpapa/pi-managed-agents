@@ -1,3 +1,4 @@
+import { visibleMessagePage } from "./visible-message-page.ts";
 import { readSessionCompaction } from "./session-compaction-read.ts";
 import {
   rootMessageHeaders,
@@ -145,26 +146,35 @@ export class ConversationReader {
       )
       .innerJoinLateral(
         (query) =>
-          query
-            .selectFrom(
-              sql<
-                Database["conversation_turns"]
-              >`${this.rootMessageHistory ? sql`runs` : sql`conversation_turns`}`.as("counted_run"),
-            )
-            .select((expression) => expression.fn.countAll<string>().as("count"))
-            .whereRef("counted_run.tenant_id", "=", "session_row.tenant_id")
-            .whereRef("counted_run.session_id", "=", "session_row.id")
-            .where("counted_run.pruned_at", "is", null)
-            .where(
-              this.rootMessageHistory
-                ? sql<boolean>`(counted_run.state<>'queued' or counted_run.started_at is not null)`
-                : sql<boolean>`counted_run.state<>'queued'`,
-            )
-            .where("counted_run.operation_kind", "=", "chat")
-            .where(
-              sql<boolean>`not (counted_run.state='cancelled' and counted_run.started_at is null)`,
-            )
-            .as("turn_count"),
+          this.placedInputHistory && this.flowRootHistory
+            ? sql<{
+                count: string;
+              }>`(select count(*) as count from chat_history_ranges(${this.#tenantId}::uuid,session_row.id) f
+              join messages m on m.tenant_id=session_row.tenant_id and m.pi_session_id=f.physical and m.conversation_id=f.source_lane
+                and m.entry_id between f.entry_lo and f.entry_hi and m.commit_seq<=f.cut_seq
+              where m.input_display ? 'initial' and m.role='user')`.as("turn_count")
+            : query
+                .selectFrom(
+                  sql<
+                    Database["conversation_turns"]
+                  >`${this.rootMessageHistory ? sql`runs` : sql`conversation_turns`}`.as(
+                    "counted_run",
+                  ),
+                )
+                .select((expression) => expression.fn.countAll<string>().as("count"))
+                .whereRef("counted_run.tenant_id", "=", "session_row.tenant_id")
+                .whereRef("counted_run.session_id", "=", "session_row.id")
+                .where("counted_run.pruned_at", "is", null)
+                .where(
+                  this.rootMessageHistory
+                    ? sql<boolean>`(counted_run.state<>'queued' or counted_run.started_at is not null)`
+                    : sql<boolean>`counted_run.state<>'queued'`,
+                )
+                .where("counted_run.operation_kind", "=", "chat")
+                .where(
+                  sql<boolean>`not (counted_run.state='cancelled' and counted_run.started_at is null)`,
+                )
+                .as("turn_count"),
         (join) => join.onTrue(),
       )
       .select([
@@ -362,7 +372,7 @@ export class ConversationReader {
         "workspace.seed_kind as workspaceSeedKind",
         "session_row.next_event_seq as nextEventSequence",
         (this.flowRootHistory
-          ? sql<string>`coalesce((select f.flow_id::text from flow_session_tips f where f.tenant_id=session_row.tenant_id and f.id=session_row.id),session_row.pi_session_id)`
+          ? sql<string>`coalesce((select f.flow_id::text from ${this.placedInputHistory ? sql`chat_history_windows` : sql`flow_session_tips`} f where f.tenant_id=session_row.tenant_id and f.id=session_row.id),session_row.pi_session_id)`
           : sql<string>`session_row.pi_session_id`
         ).as("piSessionId"),
         // A Fork may have no Runs of its own but still own a shared history root.
@@ -384,13 +394,102 @@ export class ConversationReader {
       throw new ControlPlaneStoreError("not_found", "Conversation was not found");
     }
 
-    const independent = this.placedInputHistory && this.flowRootHistory;
-    const childMessages =
-      this.rootMessageHistory && conversation.sessionKind === "subagent" && !independent;
+    const independent = !!(
+      this.rootMessageHistory &&
+      this.placedInputHistory &&
+      this.flowRootHistory
+    );
+    const page = independent
+      ? await visibleMessagePage(
+          this.#database,
+          this.#tenantId,
+          sessionId,
+          conversation.piSessionId,
+          query,
+          filters,
+        )
+      : await this.#historyDirectoryPage(sessionId, query, filters, conversation);
+    const { turns, history } = page;
+    const canonicalThroughSequence = Math.max(
+      page.coverage,
+      nonNegativeSafeInteger(conversation.nextEventSequence, "Conversation next event sequence") -
+        1,
+    );
+    const environment = await this.#loadActiveProjectEnvironment(conversation.projectId);
+    const inheritedContext =
+      conversation.sessionKind === "subagent" &&
+      !independent &&
+      !(query.before || query.after || query.at || query.turnId)
+        ? await this.#delegatedInheritedMessages(sessionId)
+        : { inheritedMessages: [] };
+    return {
+      ...(this.flowRootHistory ? { historyFlow: conversation.piSessionId } : {}),
+      canonicalThroughSequence,
+      conversation: {
+        project: {
+          projectId: conversation.projectId,
+          workspaceId: conversation.workspaceId,
+          name: conversation.projectName,
+          createdAt: isoTimestamp(conversation.projectCreatedAt),
+          source: workspaceSourceResource(conversation.workspaceSeedKind),
+          environment,
+        },
+        session: {
+          sessionId: conversation.sessionId,
+          title: conversation.sessionTitle,
+          projectId: conversation.projectId,
+          workspaceId: conversation.workspaceId,
+          ...(conversation.developmentEnvironmentId === null
+            ? {}
+            : { developmentEnvironmentId: conversation.developmentEnvironmentId }),
+          workspaceState: conversation.workspaceDeletedAt === null ? "attached" : "missing",
+          state: conversation.sessionState,
+          executionMode: conversation.executionMode,
+          sandboxProfileKey: conversation.sandboxProfileKey,
+          workingDirectory: conversation.workingDirectory,
+          ...(conversation.workingDirectoryMissing
+            ? { workingDirectoryMissing: true as const }
+            : {}),
+          modelProfileId: conversation.modelProfileId,
+          createdAt: isoTimestamp(conversation.sessionCreatedAt),
+          updatedAt: isoTimestamp(conversation.sessionUpdatedAt),
+          lastActiveAt: isoTimestamp(conversation.lastActiveAt),
+          ...(conversation.parentSessionId === null
+            ? {}
+            : {
+                forkSource: {
+                  sessionId: conversation.parentSessionId,
+                  turnId: conversation.forkTurnId!,
+                  entryId: conversation.forkEntryId!,
+                  title: conversation.forkSourceTitle,
+                },
+              }),
+        },
+        ...inheritedContext,
+        turns,
+        history,
+      },
+    };
+  }
+
+  async #historyDirectoryPage(
+    sessionId: string,
+    query: ConversationHistoryQuery,
+    filters: { completedOnly?: boolean; stopAtTurnId?: string },
+    conversation: {
+      sessionKind: string;
+      sessionState: SessionState;
+      piSessionId: string;
+      parentSessionId: string | null;
+      emptyHistory: boolean;
+      nextEventSequence: string | number | bigint;
+    },
+  ) {
+    const childMessages = this.rootMessageHistory && conversation.sessionKind === "subagent";
     const flows =
       this.flowRootHistory &&
       this.rootMessageHistory &&
-      (conversation.sessionKind === "conversation" || !!independent);
+      conversation.sessionKind === "conversation";
     const rootMessages =
       this.rootMessageHistory &&
       (flows ||
@@ -676,59 +775,7 @@ export class ConversationReader {
         )
         .map((r) => Number(r.coverage)),
     );
-    const environment = await this.#loadActiveProjectEnvironment(conversation.projectId);
-    const inheritedContext =
-      conversation.sessionKind === "subagent" && !independent && position === undefined
-        ? await this.#delegatedInheritedMessages(sessionId)
-        : { inheritedMessages: [] };
-    return {
-      ...(this.flowRootHistory ? { historyFlow: conversation.piSessionId } : {}),
-      canonicalThroughSequence,
-      conversation: {
-        project: {
-          projectId: conversation.projectId,
-          workspaceId: conversation.workspaceId,
-          name: conversation.projectName,
-          createdAt: isoTimestamp(conversation.projectCreatedAt),
-          source: workspaceSourceResource(conversation.workspaceSeedKind),
-          environment,
-        },
-        session: {
-          sessionId: conversation.sessionId,
-          title: conversation.sessionTitle,
-          projectId: conversation.projectId,
-          workspaceId: conversation.workspaceId,
-          ...(conversation.developmentEnvironmentId === null
-            ? {}
-            : { developmentEnvironmentId: conversation.developmentEnvironmentId }),
-          workspaceState: conversation.workspaceDeletedAt === null ? "attached" : "missing",
-          state: conversation.sessionState,
-          executionMode: conversation.executionMode,
-          sandboxProfileKey: conversation.sandboxProfileKey,
-          workingDirectory: conversation.workingDirectory,
-          ...(conversation.workingDirectoryMissing
-            ? { workingDirectoryMissing: true as const }
-            : {}),
-          modelProfileId: conversation.modelProfileId,
-          createdAt: isoTimestamp(conversation.sessionCreatedAt),
-          updatedAt: isoTimestamp(conversation.sessionUpdatedAt),
-          lastActiveAt: isoTimestamp(conversation.lastActiveAt),
-          ...(conversation.parentSessionId === null
-            ? {}
-            : {
-                forkSource: {
-                  sessionId: conversation.parentSessionId,
-                  turnId: conversation.forkTurnId!,
-                  entryId: conversation.forkEntryId!,
-                  title: conversation.forkSourceTitle,
-                },
-              }),
-        },
-        ...inheritedContext,
-        turns,
-        history,
-      },
-    };
+    return { turns, history, coverage: canonicalThroughSequence };
   }
 
   async #delegatedInheritedMessages(sessionId: string): Promise<InheritedContextPreview> {

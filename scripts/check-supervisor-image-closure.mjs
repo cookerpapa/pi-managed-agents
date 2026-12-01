@@ -1,20 +1,18 @@
 import assert from "node:assert/strict";
-import { access, readFile, readdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { access, readFile, glob } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkRoleSourceClosure } from "./lib/role-source-closure.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
 const packagesDirectory = resolve(repositoryRoot, "packages");
-const packageDirectories = await readdir(packagesDirectory, { withFileTypes: true });
 const workspaces = new Map();
 
-for (const entry of packageDirectories) {
-  if (!entry.isDirectory()) continue;
-  const directory = resolve(packagesDirectory, entry.name);
-  const manifest = JSON.parse(await readFile(resolve(directory, "package.json"), "utf8"));
-  assert.equal(typeof manifest.name, "string", `${entry.name} has no package name`);
-  workspaces.set(manifest.name, { directory: entry.name, manifest });
+for await (const relative of glob("*/package.json", { cwd: packagesDirectory })) {
+  const directory = dirname(relative);
+  const manifest = JSON.parse(await readFile(resolve(packagesDirectory, relative), "utf8"));
+  assert.equal(typeof manifest.name, "string", `${directory} has no package name`);
+  workspaces.set(manifest.name, { directory, manifest });
 }
 
 const rootName = "@pi-cloud/supervisor-host";
@@ -133,9 +131,9 @@ await access(resolve(packagesDirectory, "supervisor-host", "src/tools/worker-too
 const dockerfileCandidates = [
   resolve(repositoryRoot, "deploy", "cubesandbox", "Dockerfile.tool"),
   resolve(packagesDirectory, "sandbox-control", "Dockerfile.volume-gateway"),
-  ...packageDirectories
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => resolve(packagesDirectory, entry.name, "Dockerfile")),
+  ...(await Array.fromAsync(glob("*/Dockerfile", { cwd: packagesDirectory }), (path) =>
+    resolve(packagesDirectory, path),
+  )),
 ];
 let verifiedCopySources = 0;
 let verifiedDockerfiles = 0;

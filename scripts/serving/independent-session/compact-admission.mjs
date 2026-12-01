@@ -59,8 +59,8 @@ export async function acceptSessionCompact(db, tenant, session, sender, id, key,
         );
       if (turn?.stop_request || turn?.state === "cancel_requested")
         throw new ControlPlaneStoreError("conflict", "The Agent is stopping");
-      await sql`insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,request_key,body,fingerprint,turn_id)
-          values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,'command','compact',${key},${instructions},${hash},${turn?.operation_kind === "compact" ? null : (turn?.id ?? null)}::uuid)`.execute(
+      await sql`insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,request_key,body,fingerprint,command_flow,turn_id)
+          values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,'command','compact',${key},${instructions},${hash},${owner.flow_id}::uuid,${turn?.operation_kind === "compact" ? null : (turn?.id ?? null)}::uuid)`.execute(
         tx,
       );
     }

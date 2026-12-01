@@ -24,7 +24,7 @@ export async function installForkMaintenance(db) {
   await db.query(await readFile(new URL("fork-maintenance.sql", import.meta.url), "utf8"));
 }
 
-export async function installForkTables(pool) {
+export async function installForkTables(pool, { turnPaging = true } = {}) {
   for (const file of [
     "flow-segments.sql",
     "fork-layout.sql",
@@ -33,6 +33,7 @@ export async function installForkTables(pool) {
   ])
     await pool.query(await readFile(new URL(file, import.meta.url), "utf8"));
   await installForkMaintenance(pool);
+  if (!turnPaging) return;
   const paging = await readFile(new URL("flow-page-turns.sql", import.meta.url), "utf8");
   for (const order of ["asc", "desc"]) await pool.query(paging.replaceAll("PAGE_ORDER", order));
 }

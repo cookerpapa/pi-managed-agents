@@ -100,6 +100,16 @@ export async function checkStreamHandoff({
     assert.equal(seal.seal.sessionId, session);
     assert(Number.isSafeInteger(seal.seal.fencingToken) && seal.seal.fencingToken > 0);
     const published = Math.max(...positions);
+    const refresher = await api.getConversation(session);
+    const displayed =
+      refresher.turns
+        .find((t) => t.turnId === turn)
+        ?.transcript?.items.filter((i) => i.kind === "text") ?? [];
+    assert.equal(
+      displayed.filter((i) => i.text.startsWith(visible)).length,
+      1,
+      "Reload before takeover lost or duplicated frozen text",
+    );
     let beforeTakeover;
     if (stopAfterLoss) {
       const {
@@ -131,6 +141,15 @@ export async function checkStreamHandoff({
         `select count(*)::int as native from pma_segments.messages
         where run_id=$1 and entry_id is not null and content like '%PMA_DONE handoff_text%'`,
         [turn],
+      );
+      const afterStop = await api.getConversation(session);
+      const shown = afterStop.turns
+        .find((t) => t.turnId === turn)
+        ?.transcript?.items.filter((i) => i.kind === "text" && i.text.startsWith(visible));
+      assert.equal(
+        shown?.length,
+        1,
+        "The restored native answer and the frozen draft appeared twice",
       );
       const before = observedRequests.length;
       await api.acceptTurn(session, fake.prompt("after_interruption"), "turn:" + randomUUID());

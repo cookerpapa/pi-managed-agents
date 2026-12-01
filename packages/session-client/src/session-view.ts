@@ -25,6 +25,7 @@ export type TurnViewStatus =
 export type TranscriptItem = { historyCursor?: string; pageKey?: string } & (
   | {
       kind: "user";
+      scheduledOrigin?: import("@pi-cloud/protocol").ScheduledOrigin;
       key: string;
       messageId: string;
       inputId: string;
@@ -782,7 +783,13 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
       ...state,
       turns: updateTurn(state.turns, p.turnId, (turn) => {
         if (p.initial)
-          return { ...turn, mailboxInputId: p.inputId, prompt: p.text, uploads: p.uploads };
+          return {
+            ...turn,
+            mailboxInputId: p.inputId,
+            prompt: p.text,
+            uploads: p.uploads,
+            ...(p.scheduledOrigin ? { scheduledOrigin: p.scheduledOrigin } : {}),
+          };
         if (turn.items.some((i) => i.kind === "user" && i.inputId === p.inputId)) return turn;
         const seq = p.sequence;
         return {
@@ -796,6 +803,7 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
               inputId: p.inputId,
               text: p.text,
               uploads: p.uploads,
+              ...(p.scheduledOrigin ? { scheduledOrigin: p.scheduledOrigin } : {}),
               firstSequence: seq,
               lastSequence: seq,
             },

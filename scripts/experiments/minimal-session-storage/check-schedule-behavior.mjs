@@ -17,6 +17,7 @@ export async function checkScheduleBehavior({
   startWorker,
   until,
   tool,
+  remote,
   executor,
   host,
   headers,
@@ -36,6 +37,8 @@ export async function checkScheduleBehavior({
   const timers = new SessionScheduleService({ ...configured.options, clock: () => now });
   if (process.argv.includes("--schedule-history-only"))
     return checkScheduledForkHistory({
+      tool,
+      remote,
       api,
       pool,
       project,
@@ -149,6 +152,15 @@ export async function checkScheduleBehavior({
     },
     30000,
   );
+  for (const plan of plans) {
+    const [m] = await mail(plan);
+    const detail = await api.getConversation(plan.sessionId);
+    const turn = detail.turns.find((t) => t.turnId === m.turn_id);
+    assert.equal(turn?.scheduledOrigin, undefined);
+    const item = turn?.transcript?.items.find((i) => i.kind === "user" && i.inputId === m.id);
+    assert.equal(item?.scheduledOrigin?.scheduleId, plan.id);
+    assert.equal(item.scheduledOrigin.name, plan.behavior);
+  }
   await minute(3, 1);
   assert.equal((await mail(plans[0])).length, 2);
   assert.equal((await mail(plans[1])).length, 1);
@@ -339,6 +351,8 @@ export async function checkScheduleBehavior({
 }
 
 async function checkScheduledForkHistory({
+  tool,
+  remote,
   api,
   pool,
   project,
@@ -355,28 +369,77 @@ async function checkScheduledForkHistory({
     "schedule history",
     "elastic",
   );
+  await startWorker(0);
+  const { upload } = await readyTextUpload(pool, identity.tenantId, sessionId);
+  const userText = fake.prompt("before_scheduled_history");
+  const accepted = await api.acceptTurn(sessionId, userText, "upload:" + randomUUID(), undefined, [
+    upload,
+  ]);
+  const prior = await until(
+    "completed chat with uploaded input",
+    async () =>
+      (
+        await pool.query(
+          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.role='assistant'
+      where t.idempotency_key=$1 and t.state='completed' order by m.commit_seq desc limit 1`,
+          [accepted.inputId],
+        )
+      ).rows[0],
+    45000,
+  );
   const planId = randomUUID(),
     scope = { tenantId: identity.tenantId, sessionId };
   await timers.create(scope, planId, {
     name: "Daily review",
-    prompt: fake.prompt("scheduled_history"),
+    prompt: fake.prompt("scheduled_history", {
+      kind: "mcp",
+      toolName: tool,
+      rounds: 32,
+      toolDelayMs: 50,
+    }),
     timing: { kind: "cron", expression: "* * * * *", timezone: "Asia/Shanghai" },
     behavior: "non_overlapping",
   });
   advance();
   assert.equal((await timers.dispatchDue()).admitted, 1);
-  await startWorker(0);
+  const pending = await until(
+    "MCP received first admitted tool and the page can reload its arguments",
+    async () => {
+      if (!remote.state.calls.length) return;
+      const detail = await api.getConversation(sessionId);
+      return detail.turns
+        .flatMap((t) => t.transcript?.items ?? [])
+        .find(
+          (i) =>
+            i.kind === "tool" &&
+            i.status === "running" &&
+            i.toolName === tool &&
+            i.input?.text?.includes("PMA_TOOL"),
+        );
+    },
+    30000,
+  );
+  const intentCursor = pending.historyCursor;
+  remote.release("PMA_TOOL scheduled_history 1");
   const row = await until(
     "settled scheduled opening",
     async () =>
       (
         await pool.query(
           `select t.id,m.entry_id,t.scheduled_origin from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id
-        where t.session_id=$1 and t.state='completed' and m.role='assistant' and m.entry_id is not null`,
+        where t.session_id=$1 and t.scheduled_origin is not null and t.state='completed' and m.role='assistant' and m.entry_id is not null order by m.commit_seq desc,m.ordinal desc limit 1`,
           [sessionId],
         )
       ).rows[0],
     45000,
+  );
+  const sinceIntent = await api.getConversation(sessionId, { after: intentCursor });
+  assert(
+    sinceIntent.turns
+      .flatMap((t) => t.transcript?.items ?? [])
+      .some(
+        (i) => i.kind === "tool" && i.toolCallId === pending.toolCallId && i.status === "completed",
+      ),
   );
   const fork = (
     await api.forkConversation(
@@ -387,13 +450,39 @@ async function checkScheduledForkHistory({
       "fork:" + randomUUID(),
     )
   ).session.sessionId;
-  const before = await api.getConversation(fork);
+  const joined = async (session) => {
+    let page = await api.getConversation(session),
+      all = [page];
+    const cursors = new Set();
+    while (page.history.hasBefore) {
+      assert(!cursors.has(page.history.before), "History page cursor repeated");
+      cursors.add(page.history.before);
+      page = await api.getConversation(session, { before: page.history.before });
+      all.unshift(page);
+    }
+    return all;
+  };
+  const pages = await joined(fork);
+  assert(pages.length >= 2, "A single long Turn must span pages");
+  const before = pages[0];
   assert.deepEqual(
     before.turns.find((t) => t.turnId === row.id)?.scheduledOrigin,
     row.scheduled_origin,
   );
   await api.deleteConversation(sessionId);
-  const after = await api.getConversation(fork);
+  const afterPages = await joined(fork);
+  const after = afterPages[0];
+  const retainedUpload = afterPages
+    .flatMap((p) => p.turns)
+    .find((t) => t.turnId === prior.id && t.prompt);
+  assert.equal(retainedUpload?.prompt, userText);
+  assert.equal(retainedUpload?.uploads?.[0].id, upload);
+  const allTools = afterPages
+    .flatMap((p) => p.turns.flatMap((t) => t.transcript?.items ?? []))
+    .filter((i) => i.kind === "tool");
+  assert.equal(allTools.length, 32);
+  assert.equal(new Set(allTools.map((i) => i.toolCallId)).size, 32);
+  assert(allTools.every((i) => i.status === "completed" && i.input !== null));
   assert.deepEqual(
     after.turns.find((t) => t.turnId === row.id)?.scheduledOrigin,
     row.scheduled_origin,
@@ -408,6 +497,18 @@ async function checkScheduledForkHistory({
     [row.id, planId],
   );
   assert.equal(source.mail, 0);
+  assert.deepEqual(source.input_display.scheduledOrigin, row.scheduled_origin);
+  assert.equal(source.plans, 0);
+  await verifyRestrictedHistoryReader(pool, identity.tenantId, fork, afterPages, row.id);
+  const oldCursor = after.history.after;
+  await api.pruneConversation(fork, prior.id, String(prior.entry_id), "prune:" + randomUUID());
+  await assert.rejects(api.getConversation(fork, { after: oldCursor }), (e) => e.status === 404);
+  const pruned = await api.getConversation(fork);
+  assert.deepEqual(
+    pruned.turns.map((t) => t.turnId),
+    [prior.id],
+  );
+  assert.equal(pruned.turns[0].uploads[0].id, upload);
   console.log(
     JSON.stringify({
       event: "session.schedule_fork",
@@ -417,6 +518,80 @@ async function checkScheduledForkHistory({
       plansAfterDelete: source.plans,
       openingContainsPlanId: JSON.stringify(source).includes(planId),
       forkShowsOrigin: true,
+      pages: afterPages.length,
+      acceptedTools: allTools.length,
+      pendingToolRestored: true,
+      verifiedWithoutTurnGrants: true,
+      retainedAttachment: true,
+      staleCursorRejected: true,
     }),
   );
+}
+
+// A view with an unused Turn join can look correct in SQL snapshots. An
+// invoker with no access to either control relation exercises the real reader.
+async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn) {
+  const { createDatabase } = await import("@pi-cloud/database");
+  const { ConversationReader } =
+    await import("../../../packages/control-plane/src/conversation-reader.ts");
+  const { ConversationTreeService } =
+    await import("../../../packages/control-plane/src/conversation-tree-service.ts");
+  const { segmentHistoryTransactions } =
+    await import("../../../packages/control-plane/src/segment-history-transactions.ts");
+  const name = "history_" + randomUUID().replaceAll("-", "");
+  await pool.query("create role " + name);
+  let db;
+  try {
+    await pool.query("grant usage on schema pma_session_reads,pma_segments to " + name);
+    await pool.query(
+      "grant select on pma_session_reads.sessions,public.sessions,public.projects,public.workspaces,public.environment_versions,public.environment_validations,pma_segments.messages,pma_segments.sessions,pma_segments.flow_segments,pma_segments.chat_history_windows,pma_segments.chat_history_records,pma_segments.session_terminal_events,pma_segments.user_or_agent_messages to " +
+        name,
+    );
+    const url = new URL(pool.options.connectionString);
+    url.searchParams.set(
+      "options",
+      "-c role=" + name + " -c search_path=pma_session_reads,pma_segments,public",
+    );
+    db = createDatabase({ connectionString: url.href });
+    const { sql } = await import("kysely");
+    for (const rel of ["turns", "runs"])
+      await assert.rejects(sql`select id from ${sql.id("pma_segments", rel)} limit 1`.execute(db), {
+        code: "42501",
+      });
+    const dependencies = await sql`with recursive used(oid) as (
+      values ('pma_session_reads.sessions'::regclass::oid),('pma_segments.chat_history_windows'::regclass::oid),
+        ('pma_segments.chat_history_records'::regclass::oid)
+      union select d.refobjid from used u join pg_rewrite r on r.ev_class=u.oid
+        join pg_depend d on d.classid='pg_rewrite'::regclass and d.objid=r.oid and d.refclassid='pg_class'::regclass)
+      select oid from used where oid in ('pma_segments.turns'::regclass,'pma_segments.runs'::regclass)`.execute(
+      db,
+    );
+    assert.equal(
+      dependencies.rows.length,
+      0,
+      "A history view still depends on a scheduling relation",
+    );
+    const reader = new ConversationReader(db, tenant, true, true, true);
+    const view = await reader.getConversationView(session, {}, { includeCompact: true });
+    assert.deepEqual(view.conversation.turns, pages.at(-1).turns);
+    assert((await reader.listConversations()).conversations.some((s) => s.sessionId === session));
+    const exported = [];
+    for await (const page of reader.completedHistoryPages(session)) exported.push(page);
+    const keys = (all) =>
+      all
+        .flatMap((page) => page.turns.flatMap((t) => t.transcript?.items ?? []))
+        .map((i) => i.historyCursor);
+    assert.deepEqual(keys(exported), keys(pages));
+    const tree = new ConversationTreeService({
+      database: db,
+      readDatabase: db,
+      messageHistoryMutations: segmentHistoryTransactions("pma_segments", true),
+    });
+    const treePage = await tree.tree(tenant, session, "focus", { aroundTurnId: turn });
+    assert(treePage.branches.some((b) => b.entries.some((e) => e.turnId === turn)));
+  } finally {
+    await db?.destroy();
+    await pool.query("drop owned by " + name);
+    await pool.query("drop role " + name);
+  }
 }

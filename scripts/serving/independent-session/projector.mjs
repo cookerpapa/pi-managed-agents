@@ -183,10 +183,10 @@ export async function startIndependentProjector() {
       if (!ids.length) return;
       try {
         const { rows } =
-          await sql`select m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,u.body,u.uploads
-          from messages m join user_or_agent_messages u on u.tenant_id=m.tenant_id and u.session_id=${scope.sessionId}::uuid and u.turn_id=m.run_id and u.id::text=m.source_input_id
+          await sql`select m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
+          from messages m
           where m.tenant_id=${scope.tenantId}::uuid and m.pi_session_id=${flow}::uuid and m.conversation_id=1 and m.run_id=${scope.runId}::uuid
-          and m.entry_id=any(${ids}::bigint[]) and u.state='placed' and u.source='user' order by m.commit_seq,m.ordinal`.execute(
+          and m.entry_id=any(${ids}::bigint[]) and m.input_display->>'source' in ('user','schedule') order by m.commit_seq,m.ordinal`.execute(
             rt.store.db,
           );
         for (const r of rows)
@@ -201,6 +201,7 @@ export async function startIndependentProjector() {
               sequence: Number(r.commit_seq),
               initial: r.initial,
               text: r.body,
+              ...(r.origin ? { scheduledOrigin: r.origin } : {}),
               uploads: r.uploads,
             },
             flow,

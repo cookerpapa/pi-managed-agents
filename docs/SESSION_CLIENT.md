@@ -1,5 +1,9 @@
 # Session clients
 
+## Independent Session history pages
+
+The public response groups visible messages by Turn ID. A long Turn can span several pages. Cursors identify a position in the current branch and expire when pruning changes its Flow. The client reloads the latest window after an obsolete cursor response. Adopted attachments and scheduled inputs retain their original display information across Fork and source deletion. A scheduled opening supplies the Turn's `scheduledOrigin`. A scheduled steer or follow-up supplies `scheduledOrigin` on that user transcript item and its `input.placed` observation. Inputs awaiting adoption continue to appear in the queue.
+
 ## Compaction receipts in the independent Session candidate
 
 Submit a manual compact command at `POST /v1/conversations/{session}/compact` with an idempotency key. An idle Session immediately returns a durable `commandId`, `queued`, a native sequence of zero, and null Turn and Run IDs. During an active chat the command stays queued through the current tool round or text response. At the tool boundary the Worker ends foreground generation before summarizing. A final text response also allows command adoption. Intermediate text blocks and progress events do not acknowledge adoption. A maintenance Turn can finish with `no_op` on short history or `applied` after its summary enters the context.

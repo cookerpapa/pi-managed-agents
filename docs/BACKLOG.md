@@ -6,7 +6,8 @@
 - [ ] Repeat these acceptance checks on the final matched release with the revised transcript paging, Worker recovery and compaction readers. [ADR-0389](adr/0389-retire-gitlab-and-interactive-workspace-access.md).
 
 - [x] Use the effective predecessor seal for cache locality on the #52 serving Worker, including a settled user Stop. Verify cold, memory and SSD context equality, Fork range checks, expired snapshots and fault-winning closure. [Candidate results](reports/independent-session-cutover-plan-20261128.zh.md#v24-用户-stop-后的续聊).
-- [ ] Switch transcript paging, indexed model-context reads, Fork bounds and the remaining terminal history head readers. Retire the terminal history head after verifying Pi numbering, cached versus cold context equivalence and branch visibility. [History reader contract](adr/0388-reading-visible-session-history.md).
+- [x] Page #52 Web transcripts by visible committed message coordinates, preserve adopted input and schedule provenance across Fork/source deletion, and qualify reads with no access to Turn control relations. [v25 checks](reports/independent-session-cutover-plan-20261128.zh.md#v25-网页读取会话历史).
+- [ ] Retire the remaining terminal history head after verifying Pi numbering, ordinary continuation, Fork admission and cold takeover. [History reader contract](adr/0388-reading-visible-session-history.md).
 
 - [x] Serialize manual compaction at the tool or answer boundary and retire native Inbox payload storage on the #52 candidate. [ADR-0390](adr/0390-serial-manual-compaction.md).
 - [x] Switch manual compaction projection, admission, Worker recovery, maintenance completion and Web observation in candidate v22. Drop the Turn aggregate, keep original selection and backoff on takeover, and observe command outcomes over the snapshot and SSE. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#v22-手动压缩).

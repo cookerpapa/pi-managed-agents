@@ -1,5 +1,5 @@
 import { isSessionCommandTool, durableControlIntent } from "@pi-cloud/protocol";
-import { isOrdinaryHostReference } from "./workspace-operations.mjs";
+import { isMcpReference, isOrdinaryHostReference } from "./workspace-operations.mjs";
 import { bashLogFrames, foldBashProposals } from "./bash-intent-log.mjs";
 import { projectWorld } from "./conversation-world.mjs";
 import { projectChildOutcomes } from "./child-outcomes.mjs";
@@ -503,14 +503,28 @@ export class ReadyProjection {
         !draft.frame.rejected &&
         view?.writer === f.scope.writerId
       ) {
-        for (const ref of r.nativeDispatches ?? []) {
+        const admitted = new Map((r.nativeDispatches ?? []).map((ref) => [ref.taskId, ref]));
+        for (const item of f.tools ?? []) {
+          if (item.target === "cube" && !(this.bashLog && item.request.toolName === "bash"))
+            admitted.set(item.taskId, {
+              taskId: item.taskId,
+
+              toolName: item.request.toolName,
+              operationId: item.request.operationId,
+              guest: true,
+            });
+        }
+        for (const ref of admitted.values()) {
           const point = ref.delegationPoint;
           if (
             ref.recovery ||
-            (!isSessionCommandTool(ref.toolName) && !isOrdinaryHostReference(ref))
+            (!ref.guest &&
+              !isMcpReference(ref) &&
+              !isSessionCommandTool(ref.toolName) &&
+              !isOrdinaryHostReference(ref))
           )
             continue;
-          // Guest and MCP have pending references in the preceding fold.
+          // Execution keeps its private reply route. History carries only the public call identity.
           if (ref.toolName === "subagent" && !point)
             throw Error("Missing delegation admission point");
           const native = durableControlIntent(f.commit, ref);
@@ -527,7 +541,7 @@ export class ReadyProjection {
             nativeCallId: native.callId,
             operationId: ref.operationId,
             sequence: f.commit.seq,
-            conversationId: ref.conversationId,
+            conversationId: f.commit.writes[ordinal].value.conversationId,
             taskId: ref.taskId,
             assistantEntry: assistant,
             ...(point

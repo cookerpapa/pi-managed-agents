@@ -38,6 +38,7 @@ import {
   installRetainedProjection,
   installTurnQueue,
   installCacheLocality,
+  installWebHistory,
   installLocalityWakes,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installWorkspaceRoutes } from "../../experiments/minimal-session-storage/workspace-route-spans.mjs";
@@ -457,6 +458,26 @@ export async function migrate(config) {
         await c.query("update installation set version=24");
         await c.query("commit");
       }
+      if (row.version < 25) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installWebHistory(c);
+        await c.query(
+          "drop function if exists flow_page_turns_asc(uuid,uuid,bigint,bigint,boolean,integer),flow_page_turns_desc(uuid,uuid,bigint,bigint,boolean,integer)",
+        );
+        await c.query(`update user_or_agent_messages m set command_flow=coalesce(
+          (select t.session_id from turns t where t.tenant_id=m.tenant_id and t.id=m.turn_id),s.flow_id)
+          from sessions s where m.mode='compact' and s.id=m.session_id and s.tenant_id=m.tenant_id`);
+        await c.query(`update messages m set input_display=coalesce(m.input_display,'{}'::jsonb)||
+          jsonb_strip_nulls(jsonb_build_object('initial',true,'position',t.mailbox_position,'acceptedAt',t.created_at,
+          'source',case when m.role='pma.compact-request' then 'command' else m.input_display->>'source' end,'scheduledOrigin',t.scheduled_origin)) from turns t where m.tenant_id=t.tenant_id and m.run_id=t.id
+          and (m.input_display ? 'initial' or (m.compact_request_id=t.idempotency_key and t.operation_kind='compact'))`);
+        await c.query(`update messages m set input_display=m.input_display||jsonb_build_object('scheduledOrigin',u.scheduled_origin)
+          from user_or_agent_messages u where m.tenant_id=u.tenant_id and m.run_id=u.turn_id and m.source_input_id=u.id::text
+          and u.source='schedule' and m.input_display->>'source'='schedule' and not(m.input_display ? 'scheduledOrigin')`);
+        await c.query("update installation set version=25");
+        await c.query("commit");
+      }
       const {
         rows: [append],
       } = await c.query(`select l.lanname from pg_proc p join pg_language l on l.oid=p.prolang
@@ -499,7 +520,7 @@ export async function migrate(config) {
       );
       await installSessionTables(c);
       await installPrefixSql(c, projectionTemplates);
-      await installForkTables(c);
+      await installForkTables(c, { turnPaging: false });
       await installForkLayout(c);
       await installForkAttachmentChecks(c);
       await installWorkspaceRoutes(c);
