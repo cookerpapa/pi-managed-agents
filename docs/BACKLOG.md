@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Ship and cold-restore the shared draft changelog in the independent Projector. Verify an asynchronous suffix, source execution replay, interrupted text, fresh Web subscription and the previously expired duplicate-seal range. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
+
 - [x] Retire Projector-side sandbox binding on the independent path. Verify a delayed first Bash leaves the partition free, the resource owner authorizes the frozen compute identity, and Stop addresses the original operation. [v32 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
 - [x] Pin the environment version on first Turn claim. Verify project rollover before the first Bash, the next Turn selecting the new version and takeover retaining the prior claim.
 - [ ] Qualify the matched execution endpoint with the real Guest and provider lifecycle.

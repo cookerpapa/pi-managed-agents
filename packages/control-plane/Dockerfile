@@ -96,6 +96,8 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/independent-session-leases.mjs \
   scripts/experiments/minimal-session-storage/independent-session-leases.sql \
   scripts/experiments/minimal-session-storage/writer-text.mjs \
+  scripts/experiments/minimal-session-storage/kafka-draft-log.mjs \
+  scripts/experiments/minimal-session-storage/draft-changelog.mjs \
   scripts/experiments/minimal-session-storage/independent-session-runtime.mjs \
   scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \
   scripts/experiments/minimal-session-storage/mailbox-claims.mjs \

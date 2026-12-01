@@ -10,10 +10,11 @@ export async function settleSealRange(db, snapshot, bound, current, pageSize = 6
     const settle = schema ? sql.id(schema, "settle_session_seals") : sql.id("settle_session_seals");
     const {
       rows: [row],
-    } = await sql`select ${settle}(${snapshot.topic},${bound.partition},${bound.replayFrom}::bigint,
+    } =
+      await sql`select ${settle}(${snapshot.topic},${bound.partition},${bound.certifiedFrom ?? bound.replayFrom}::bigint,
       ${bound.throughSealOffset}::bigint,${snapshot.databaseStart},${pageSize}) as settled`.execute(
-      tx,
-    );
+        tx,
+      );
     if (!current()) throw Error("Partition changed during control settlement");
     return BigInt(row.settled);
   });

@@ -14,6 +14,7 @@ export type ExecutionLogTopicOptions = Readonly<{
   replicas: number;
   manageTopic?: boolean;
   independentSessionLog?: boolean;
+  compacted?: boolean;
 }>;
 
 function alreadyCreated(error: unknown): boolean {
@@ -34,6 +35,7 @@ export class ExecutionLogTopic {
   readonly #replicas: number;
   readonly #manageTopic: boolean;
   readonly #independentSessionLog: boolean;
+  readonly #compacted: boolean;
   #started = false;
   constructor(
     options: ExecutionLogTopicOptions,
@@ -48,6 +50,7 @@ export class ExecutionLogTopic {
       throw new TypeError("Kafka brokers are invalid");
     for (const n of [options.partitions, options.replicas])
       if (!Number.isSafeInteger(n) || n < 1) throw new TypeError("Invalid topic sizing");
+    this.#compacted = options.compacted === true;
     this.#topic = options.topic ?? ACCEPTED_FACT_TOPIC;
     this.#partitions = options.partitions;
     this.#replicas = options.replicas;
@@ -65,7 +68,14 @@ export class ExecutionLogTopic {
       ...(this.#independentSessionLog
         ? [{ name: "max.message.bytes", value: String(SESSION_LOG_KAFKA_BATCH_BYTES) }]
         : []),
-      { name: "cleanup.policy", value: "delete" },
+      { name: "cleanup.policy", value: this.#compacted ? "compact" : "delete" },
+      ...(this.#compacted
+        ? [
+            { name: "segment.bytes", value: String(16 * 1024 * 1024) },
+            { name: "segment.ms", value: "600000" },
+            { name: "max.compaction.lag.ms", value: "86400000" },
+          ]
+        : []),
       { name: "retention.ms", value: String(this.brokerRetentionMs) },
       { name: "retention.bytes", value: "-1" },
       { name: "message.timestamp.type", value: "LogAppendTime" },
@@ -131,6 +141,21 @@ export class ExecutionLogTopic {
       });
     }
     this.#started = true;
+  }
+
+  async identity(): Promise<string> {
+    if (!this.#started) throw Error("Execution log topic is unavailable");
+    const meta = await this.#admin.metadata({ topics: [this.#topic], forceUpdate: true });
+    const info = meta.topics.get(this.#topic);
+    if (
+      !meta.id ||
+      !info?.id ||
+      /^0+(?:-0+)*$/.test(info.id) ||
+      /^A{22}={0,2}$/.test(info.id) ||
+      info.partitionsCount !== this.#partitions
+    )
+      throw Error("Missing Kafka topic identity");
+    return JSON.stringify([meta.id, info.id]);
   }
 
   async checkHealth(): Promise<void> {

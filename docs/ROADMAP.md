@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+The integrated candidate restores and verifies Kafka-backed draft chunks on partition transfer. It keeps execution recovery on the retained source. Include multi-owner backlog, late writes and actual provider acceptance in the final matched gate. [Shared draft acceptance](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
+
 The v32 independent Projector forwards logical Bash intents to the Tool host after projection and dispatch authorization. Resource management records physical binding. First claim freezes the project environment version. Qualify real provider execution before cutover. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
 
 The v31 independent Session candidate projects Kafka history asynchronously. The scheduler reads certified seal ranges, then settles the original lease, Turn, mailbox and its own progress in a synchronous transaction. v30 replaced the Worker handoff snapshot with accepted Pi history. Shared draft coverage across retention, production ports and the matched release remain open. [Integrated checks](reports/independent-session-cutover-plan-20261128.zh.md#v31-控制侧观察封口).
@@ -18,7 +20,7 @@ Integrate [ADR-0383](adr/0383-observe-ordered-session-seals.md) on the same #52 
 
 The integrated #52 candidate captures model receipts directly in PG and applies a bounded idle range for elastic tool activity. Personal statement optimization and administrator aggregates are deferred. [Source and lifecycle decision](adr/0382-source-model-receipts-and-elastic-idle-window.md).
 
-The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. v30 retired the handoff payload after cold-open acceptance. The independent per-batch projection cursor has already been retired. Then implement draft changelog recovery and measure the matched serving roles. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
+The #52 candidate now stores display coverage on retained history, and native execution cutoffs on ordered writer seals. v30 retired the handoff payload after cold-open acceptance. The independent per-batch projection cursor has already been retired. Measure the matched serving roles with the shared draft changelog. [Integrated cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
 
 The [independent Session integration record](reports/independent-session-reconciliation-20261128.md) tracks the November storage decisions against the serving roles and fixed mixed trace.
 

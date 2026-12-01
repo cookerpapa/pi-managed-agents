@@ -767,6 +767,19 @@ export class KafkaLogConsumer<T> {
     return this.#ready && this.#assigned.has(partition);
   }
 
+  /** Fence an auxiliary materialization with this member, reusing only the
+   * already confirmed dispatch offset. Never advance it for a cache write. */
+  async commitSideOutput(
+    partition: number,
+    producer: import("@confluentinc/kafka-javascript").Producer,
+    send: () => Promise<void>,
+  ) {
+    const reader = this.#reader;
+    if (!reader || !this.ownsPartition(partition))
+      throw Error("Side output partition is unavailable");
+    await reader.commitPublication(partition, producer, send);
+  }
+
   async openPublicationWriter(
     partition: number,
     current: () => boolean,

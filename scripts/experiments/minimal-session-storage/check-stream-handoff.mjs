@@ -274,14 +274,19 @@ export async function checkStreamReplay({
   let connected = false,
     prefix = "",
     completed = false,
-    latestSnapshot;
+    turnId;
+  const currentText = (s) =>
+    (s?.conversation.turns.find((t) => t.turnId === turnId)?.transcript?.items ?? [])
+      .filter((i) => i.kind === "text")
+      .map((i) => i.text)
+      .join("");
   const connection = api.streamSession({
     sessionId: session,
     signal: abort.signal,
     onStatus() {},
     onSnapshot(s) {
       connected = true;
-      latestSnapshot = s;
+      if (turnId) prefix = currentText(s);
     },
     onEvent(e) {
       if (e.type === "assistant.text.delta")
@@ -299,7 +304,7 @@ export async function checkStreamReplay({
     );
     await until("first text", () => prefix.length >= 48, 20000);
     const before = prefix;
-    const turnId = (
+    turnId = (
       await pool.query(
         "select turn_id from pma_segments.user_or_agent_messages where session_id=$1 and id=$2",
         [session, slow.inputId],
@@ -331,22 +336,34 @@ export async function checkStreamReplay({
       ).rowCount,
       0,
     );
-    latestSnapshot = undefined;
-    await restartProjector();
-    const text = await until(
-      "reopened SSE view contains the original uncommitted text",
-      () => {
-        const items =
-          latestSnapshot?.conversation.turns.find((t) => t.turnId === turnId)?.transcript?.items ??
-          [];
-        const value = items
-          .filter((i) => i.kind === "text")
-          .map((i) => i.text)
-          .join("");
-        return value.startsWith(before) && value;
+    await restartProjector(partition);
+    // The already-open viewer may resume directly at its cursor. A newly
+    // opened tab has no cursor and must get a complete snapshot without M2.
+    const fresh = new AbortController();
+    let snapshot;
+    const freshStream = api.streamSession({
+      sessionId: session,
+      signal: fresh.signal,
+      onStatus() {},
+      onEvent() {},
+      onSnapshot(s) {
+        snapshot = s;
       },
-      15000,
-    );
+    });
+    let text;
+    try {
+      text = await until(
+        "fresh SSE snapshot contains the original uncommitted text",
+        () => {
+          const value = currentText(snapshot);
+          return value.startsWith(before) && value;
+        },
+        15000,
+      );
+    } finally {
+      fresh.abort();
+      await freshStream;
+    }
     resume(worker);
     paused = false;
     await until("stream completed on the original writer", () => completed, 50000);

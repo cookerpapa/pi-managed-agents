@@ -366,6 +366,13 @@ export async function openRecordRace(url, order) {
         ),
         next - 1,
       );
+      if (b.rt.draftLog)
+        await wait(
+          "duplicate suffix committed to the shared changelog",
+          async () =>
+            (await b.rt.sealBounds()).partitions.find((p) => p.partition === partition)
+              ?.draftThrough === String(next - 1),
+        );
       await a.reader.close();
       await b.reader.close();
       await admin.deleteTopicRecords({ topic, partitions: [{ partition, offset: String(next) }] });
@@ -390,33 +397,54 @@ export async function openRecordRace(url, order) {
       const bound = proof.partitions.find((p) => p.partition === partition);
       assert.equal(bound.throughSealOffset, String(next));
       assert.equal(bound.replayFrom, String(next));
-      await assert.rejects(
-        c.query("select settle_session_seals($1,$2,$3,$4,$5,64)", [
-          topic,
-          partition,
-          bound.replayFrom,
-          bound.throughSealOffset,
-          proof.databaseStart,
-        ]),
-        /Uncertified control seal prefix/,
-      );
-      assert.equal(
-        (
-          await c.query(
-            "select through_offset from control_seal_positions where topic=$1 and partition=$2",
-            [topic, partition],
-          )
-        ).rows[0].through_offset,
-        String(offset + 1),
-      );
-      assert.equal(
-        (
-          await c.query("select released_at from session_leases where lease_id=$1", [
-            later.writerId,
-          ])
-        ).rows[0].released_at,
-        null,
-      );
+      if (cold.rt.draftLog) {
+        assert.equal(bound.certifiedFrom, String(offset + 2));
+        await wait(
+          "range observer settled beyond the expired duplicate",
+          async () =>
+            (
+              await c.query(
+                "select through_offset from control_seal_positions where topic=$1 and partition=$2",
+                [topic, partition],
+              )
+            ).rows[0]?.through_offset === String(next),
+        );
+        assert(
+          (
+            await c.query("select released_at from session_leases where lease_id=$1", [
+              later.writerId,
+            ])
+          ).rows[0].released_at,
+        );
+      } else {
+        await assert.rejects(
+          c.query("select settle_session_seals($1,$2,$3,$4,$5,64)", [
+            topic,
+            partition,
+            bound.replayFrom,
+            bound.throughSealOffset,
+            proof.databaseStart,
+          ]),
+          /Uncertified control seal prefix/,
+        );
+        assert.equal(
+          (
+            await c.query(
+              "select through_offset from control_seal_positions where topic=$1 and partition=$2",
+              [topic, partition],
+            )
+          ).rows[0].through_offset,
+          String(offset + 1),
+        );
+        assert.equal(
+          (
+            await c.query("select released_at from session_leases where lease_id=$1", [
+              later.writerId,
+            ])
+          ).rows[0].released_at,
+          null,
+        );
+      }
 
       console.log(
         JSON.stringify({
@@ -427,7 +455,7 @@ export async function openRecordRace(url, order) {
           kafkaLow: next,
           coldReady: true,
           nextFault: next,
-          controlAwaitingPrefix: true,
+          controlAwaitingPrefix: !cold.rt.draftLog,
         }),
       );
     }

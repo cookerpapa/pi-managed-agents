@@ -1,3 +1,4 @@
+import { KafkaDraftLog } from "../../experiments/minimal-session-storage/kafka-draft-log.mjs";
 import { recoveryConnectionError } from "../../experiments/minimal-session-storage/ready-projection.mjs";
 import { WatchedSessionView } from "../../../packages/control-plane/src/input-queue-view.ts";
 import { readSessionCompactionView } from "../../../packages/control-plane/src/session-compaction-read.ts";
@@ -250,6 +251,7 @@ export async function startIndependentProjector() {
     } finally {
       await scheduler?.close();
       await reader.close();
+      await rt.closeDrafts();
       await delegations.close();
       await hosted?.close();
       const { commits, recordsInTransactions, maxRecords, syncTransactions, asyncTransactions } =
@@ -264,6 +266,7 @@ export async function startIndependentProjector() {
           asyncTransactions,
           pinOnlyWrites: rt.projection.view.stats.pinOnlyWrites,
           zeroWritePrefixes: rt.projection.view.stats.zeroWritePrefixes,
+          sharedDrafts: rt.draftLog?.stats,
         }),
       );
       await control.close();
@@ -277,6 +280,10 @@ export async function startIndependentProjector() {
   };
   try {
     await logTopic.start();
+    rt.draftLog = await KafkaDraftLog.start(logTopic, {
+      ...config,
+      replicas: integer("PI_CLOUD_KAFKA_REPLICAS", 3),
+    });
     await writer.start();
     hosted = await rt.connectToolHost({
       url: required("PI_CLOUD_TOOL_HOST_URL"),

@@ -1538,10 +1538,42 @@ try {
       startWorker,
       pause: (name) => docker(["pause", name]),
       resume: (name) => docker(["unpause", name]),
-      restartProjector: async () => {
+      restartProjector: async (partition) => {
+        const proof = async () => {
+          const reply = await fetch(runtimeUrl + "/internal/session/seal-bounds", { headers });
+          if (!reply.ok) return;
+          return (await reply.json()).partitions.find((p) => p.partition === partition);
+        };
+        const previous = await until(
+          "interrupted draft in broker checkpoint",
+          async () => {
+            const b = await proof();
+            return b?.durableDraftChunks > 0 && b;
+          },
+          15000,
+        );
         docker(["kill", projectorRole]);
-        docker(["start", projectorRole]);
-        await until("replacement Projector", () => health(projectorPort), 20000);
+        launchProjector("projector-replacement", projectorPort, wakePort);
+        await until("fresh Projector container ready", () => health(projectorPort), 45000);
+        const next = await until(
+          "fresh container adopted shared draft",
+          async () => {
+            const b = await proof();
+            return b?.restoredDraftThrough != null && b.adoptedDraftBlocks > 0 && b;
+          },
+          15000,
+        );
+        assert.notEqual(next.assignment, previous.assignment);
+        assert(BigInt(next.restoredDraftThrough) >= BigInt(previous.draftThrough));
+        console.log(
+          JSON.stringify({
+            event: "draft.broker_restore",
+            partition,
+            sourceReplay: next.replayFrom,
+            sharedThrough: next.restoredDraftThrough,
+            adoptedBlocks: next.adoptedDraftBlocks,
+          }),
+        );
       },
     });
   } else if (load && process.argv.includes("--schedule-steer")) {

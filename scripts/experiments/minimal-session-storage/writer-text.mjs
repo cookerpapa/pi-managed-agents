@@ -1,6 +1,6 @@
 // This tail is owned by one admitted writer. Coverage is per visible text
 // block: a concurrent user Entry or a result from another Tool cannot settle it.
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { resolveDurableText, SESSION_LOG_KAFKA_BATCH_BYTES } from "@pi-cloud/protocol";
 import native from "@confluentinc/kafka-javascript";
 
@@ -10,7 +10,7 @@ export class WriterText {
     this.blocks = new Map();
     this.bytes = 0;
   }
-  accept(fact, offset) {
+  accept(fact, offset, change) {
     for (const display of fact.display)
       for (const d of display.events) {
         if (d.event.type !== "assistant.text.delta") continue;
@@ -30,17 +30,56 @@ export class WriterText {
           this.blocks.delete(id);
           block = undefined;
         }
-        if (payload.settledMessageId) continue;
+        if (payload.settledMessageId) {
+          change?.({ id, clear: true, settled: true });
+          continue;
+        }
         const {
           payload: { text },
         } = resolveDurableText(fact.commit, d, () => {
           throw Error("Streaming text depends on an earlier native document");
         });
+        if (text || payload.replace)
+          change?.({ id, clear: !!payload.replace, text, eventId, seq, phase: payload.phase });
         if (!text) continue;
-        if (!block) this.blocks.set(id, (block = { first: offset, parts: [], bytes: 0 }));
+        if (!block) {
+          const saved = this.seeds?.get(id);
+          block = { first: offset, parts: [], bytes: 0 };
+          // While replaying native state verify the accepted prefix without
+          // building a second copy of a remotely recovered text block.
+          if (saved?.first === offset && saved.contentHash) {
+            block.verifier = createHash("sha256");
+            block.saved = saved;
+            block.parts = undefined;
+          }
+          this.blocks.set(id, block);
+        }
+        block.lastOffset = offset;
         block.seq = seq;
         block.eventId = eventId;
         block.phase = payload.phase;
+        if (block.verifier) {
+          block.verifier.update(text, "utf16le");
+          if (offset >= block.saved.lastOffset && seq >= block.saved.seq) {
+            if (
+              offset === block.saved.lastOffset &&
+              seq === block.saved.seq &&
+              eventId === block.saved.eventId &&
+              block.verifier.digest("hex") === block.saved.contentHash &&
+              block.phase === block.saved.phase
+            ) {
+              block.verifiedSeed = block.saved;
+              if (block.saved.parts && this.bytes + block.saved.bytes <= this.limit) {
+                block.parts = [...block.saved.parts];
+                block.bytes = block.saved.bytes;
+                this.bytes += block.bytes;
+              }
+            }
+            delete block.verifier;
+            delete block.saved;
+          }
+          continue;
+        }
         if (!block.parts) continue;
         const bytes = Buffer.byteLength(text);
         if (this.bytes + bytes > this.limit) {
@@ -56,6 +95,69 @@ export class WriterText {
           this.bytes += bytes;
         }
       }
+  }
+  // Compaction can return surviving keys in a different order from chunk
+  // indices. The journal verifies the complete key set before exposing a block.
+  loadChunk(id, index, part) {
+    const first = BigInt(part.first),
+      last = BigInt(part.last);
+    let b = this.blocks.get(id);
+    if (!b) this.blocks.set(id, (b = { first, parts: [], bytes: 0 }));
+    if (first < b.first) b.first = first;
+    if (
+      b.lastOffset === undefined ||
+      last > b.lastOffset ||
+      (last === b.lastOffset && part.displaySeq >= b.seq)
+    )
+      Object.assign(b, {
+        lastOffset: last,
+        seq: part.displaySeq,
+        eventId: part.eventId,
+        phase: part.phase,
+      });
+    if (
+      !this.last ||
+      last > this.last.offset ||
+      (last === this.last.offset && part.displaySeq > this.last.seq)
+    )
+      this.last = { offset: last, seq: part.displaySeq };
+    (b.restoreHash ??= createHash("sha256")).update(part.text, "utf16le");
+    if (!b.parts) return;
+    const size = Buffer.byteLength(part.text);
+    if (this.bytes + size > this.limit) {
+      this.bytes -= b.bytes;
+      b.parts = undefined;
+      b.bytes = 0;
+      return;
+    }
+    b.parts[index] = part.text;
+    b.bytes += size;
+    this.bytes += size;
+  }
+  adoptBlock(id, snapshot) {
+    const actual = this.blocks.get(id),
+      saved = snapshot.blocks.get(id);
+    if (
+      !actual ||
+      !saved ||
+      actual.first !== saved.first ||
+      actual.lastOffset !== saved.lastOffset ||
+      actual.seq !== saved.seq ||
+      actual.eventId !== saved.eventId ||
+      actual.phase !== saved.phase
+    )
+      return false;
+    if (
+      actual.verifiedSeed !== saved &&
+      (!actual.parts || !saved.parts || actual.parts.join("") !== saved.parts.join(""))
+    )
+      return false;
+    delete actual.verifiedSeed;
+    if (saved.parts && this.bytes - actual.bytes + saved.bytes <= this.limit) {
+      this.bytes += saved.bytes - actual.bytes;
+      this.blocks.set(id, saved);
+    }
+    return true;
   }
   async freeze(replay) {
     if (!this.blocks.size) return [];

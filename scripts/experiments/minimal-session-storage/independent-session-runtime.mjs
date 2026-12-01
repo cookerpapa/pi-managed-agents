@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { observeSessionSeals } from "./seal-observer.mjs";
 import { readSessionCompaction } from "../../../packages/control-plane/src/session-compaction-read.ts";
 import { isSessionCommandTool } from "@pi-cloud/protocol";
@@ -51,6 +52,18 @@ export class IndependentSessionRuntime {
   #assignments = new Map();
   #prepared = new WeakMap();
   #pullingSealBounds;
+  #retiringDrafts = new Set();
+  async closeDrafts() {
+    for (const t of this.#assignments.values()) if (t.drafts) this.#retireDrafts(t);
+    await Promise.allSettled([...this.#retiringDrafts]);
+    await this.draftLog?.close();
+  }
+  #retireDrafts(term) {
+    const p = term.drafts.close().finally(() => this.#retiringDrafts.delete(p));
+    this.#retiringDrafts.add(p);
+    p.catch(() => {});
+    term.drafts = undefined;
+  }
   constructor({ pool, topic, partitions = 1, bashLog = false }) {
     this.store = new ForkStorage(pool);
     this.inputs = this.store.inputs = new SegmentInputs(this.store.db);
@@ -84,6 +97,7 @@ export class IndependentSessionRuntime {
       this.#assignments.set(partition, term);
       return term;
     });
+    if (this.draftLog) await this.draftLog.verify();
     const { rows } = await this.store.pool.query(
       `select p as partition,${postmasterStart} as database_start,retained_projection_next($1,p) as next_offset,
          (select min(m.source_first_offset) from messages m
@@ -99,12 +113,91 @@ export class IndependentSessionRuntime {
     );
     const heads = new Map(rows.map((r) => [r.partition, r]));
     const starts = new Map();
-    for (const bound of bounds) {
+    for (const [index, bound] of bounds.entries()) {
       const row = heads.get(bound.partition);
       const next = row && BigInt(row.next_offset);
       // A draft-only incarnation can precede another Session's latest PG row.
-      // Until a verified changelog is installed, rebuild volatile state from the retained source.
-      const first = bound.low;
+      // Shared drafts have their own coverage. Quiet native commits still require source replay.
+      const first = bound.low; // Also reconstruct quiet native progress from the original source.
+      const term = terms[index];
+      if (this.draftLog && row && next <= bound.high && row.opening === null) {
+        const current = () =>
+          this.#assignments.get(bound.partition) === term && !term.controller.signal.aborted;
+        try {
+          const drafts = await this.draftLog.open({
+            partition: bound.partition,
+            current,
+            commit: (...args) => this.consumer.commitSideOutput(...args),
+            onError: () => {
+              if (current()) this.consumer.reloadRecoveryState();
+            },
+            sourceLow: first,
+            canWrite: () => this.consumer.ownsPartition(bound.partition),
+            confirmRetirement: () => this.confirmDraftRetirement(row.database_start, current),
+          });
+          if (!current()) {
+            await drafts.close();
+            throw Error("Draft assignment changed during restore");
+          }
+          term.drafts = drafts;
+          if (drafts.restoredThrough !== null && drafts.restoredThrough >= bound.high)
+            throw Error("Shared draft position exceeds retained source");
+          if (
+            first > 0n &&
+            (drafts.restoredThrough === null || drafts.restoredThrough < first - 1n)
+          ) {
+            const { rowCount } = await this.store.pool.query(
+              `select from public.session_leases
+              where released_at is null and public.pi_cloud_session_hash(pi_session_id)%$1=$2 limit 1`,
+              [this.partitions, bound.partition],
+            );
+            if (rowCount)
+              throw Error("Cannot certify initial shared drafts for an active rotated partition");
+          }
+          if (first > 0n) {
+            const missing = drafts
+              .seedWriters()
+              .filter((w) => w.first < first)
+              .map(({ identity: [tenant, session, flow, turn, writer] }) => ({
+                tenant,
+                session,
+                flow,
+                turn,
+                writer,
+              }));
+            if (missing.length) {
+              const { rowCount } = await this.store.pool.query(
+                `select from jsonb_to_recordset($1::jsonb) x(tenant uuid,session uuid,flow uuid,turn uuid,writer uuid)
+                join turns t on t.tenant_id=x.tenant and t.id=x.turn and t.session_id=x.flow and t.lease_id=x.writer
+                join sessions s on s.tenant_id=x.tenant and s.id=x.session and s.flow_id=x.flow
+                where t.state in ('running','cancel_requested')
+                  and not exists(select from messages b where b.run_id=t.id and b.sealed_writer_id=x.writer) limit 1`,
+                [JSON.stringify(missing)],
+              );
+              if (rowCount) throw Error("Required native writer prefix before Kafka floor");
+            }
+          }
+          const gap = drafts.duplicateRange;
+          // Every delivered record in this precise interval was an ineffectual
+          // duplicate of an existing seal. The synchronous control cursor must
+          // already cover its left endpoint before settlement can bridge it.
+          if (gap && BigInt(gap.after) + 1n < first && BigInt(gap.through) >= first - 1n)
+            term.certifiedFrom = BigInt(gap.after) + 1n;
+          term.draftCut =
+            drafts.restoredThrough !== null && drafts.restoredThrough >= first
+              ? drafts.restoredThrough
+              : null;
+          if (drafts.restoredThrough !== null && term.draftCut === null)
+            await drafts.reconcile([], () => {
+              throw Error("Unexpected draft source request");
+            });
+        } catch (e) {
+          if (term.drafts) this.#retireDrafts(term);
+          if (recoveryConnectionError(e) || (typeof e.code === "number" && e.code < 0)) throw e;
+          starts.set(bound.partition, e);
+          continue;
+        }
+      }
       if (!row || next > bound.high || row.opening !== null) {
         starts.set(
           bound.partition,
@@ -153,10 +246,45 @@ export class IndependentSessionRuntime {
         partition,
         assignment: term.assignment,
         replayFrom: String(term.replayFrom),
+        ...(term.certifiedFrom !== undefined ? { certifiedFrom: String(term.certifiedFrom) } : {}),
         throughSealOffset: term.throughSealOffset?.toString() ?? null,
+        ...(term.drafts
+          ? {
+              draftThrough: term.drafts.durableThrough?.toString() ?? null,
+              durableDraftChunks: term.drafts.durableChunks,
+              restoredDraftThrough: term.drafts.restoredThrough?.toString() ?? null,
+              restoredDraftBlocks: term.drafts.restoredBlocks,
+              adoptedDraftBlocks: term.drafts.adoptedBlocks,
+              draftRebuiltFromSource: term.drafts.repaired,
+            }
+          : {}),
       });
     }
     return { topic: this.topic, databaseStart, partitions };
+  }
+  // An async history commit may still be lost on primary restart. Observe its
+  // WAL durability before dropping the broker's previous recoverable text.
+  async confirmDraftRetirement(databaseStart, current) {
+    const {
+      rows: [anchor],
+    } = await this.store.pool.query(
+      "select " + postmasterStart + " as started,pg_current_wal_insert_lsn()::text as lsn",
+    );
+    if (anchor.started !== databaseStart) throw Error("Database changed before draft retirement");
+    while (current()) {
+      const {
+        rows: [proof],
+      } = await this.store.pool.query(
+        "select " +
+          postmasterStart +
+          " as started,pg_current_wal_flush_lsn()>=$1::pg_lsn as durable",
+        [anchor.lsn],
+      );
+      if (proof.started !== databaseStart) throw Error("Database changed during draft retirement");
+      if (proof.durable) return;
+      await delay(50);
+    }
+    throw Error("Draft assignment revoked during retirement");
   }
   reader({ brokers, clientId, groupId, onError, readPartitionOwners }) {
     this.brokers = brokers;
@@ -195,7 +323,41 @@ export class IndependentSessionRuntime {
       },
       handler: async (record, current, grant) => {
         try {
-          return await this.consume(record, current, grant);
+          const term = this.#assignments.get(record.partition),
+            drafts = term?.drafts,
+            edits = drafts ? [] : undefined;
+          const result = await this.consume(record, current, grant, edits);
+          if (drafts && current()) {
+            if (record.offset === term.draftCut) {
+              const owners = [...this.#owners.values()].filter(
+                (o) => kafkaProducerLane(o.session, this.partitions) === record.partition,
+              );
+              await drafts.reconcile(owners, (o) =>
+                o.text.freeze((first, last, accept) =>
+                  readWriterText(
+                    this.brokers,
+                    this.topic,
+                    record.partition,
+                    {
+                      tenantId: o.tenant,
+                      sessionId: o.session,
+                      writerId: o.writer,
+                      runId: o.run,
+                      fencingToken: o.epoch,
+                    },
+                    first,
+                    last,
+                    current,
+                    decodeWorkspaceFact,
+                    accept,
+                  ),
+                ),
+              );
+              term.draftCut = null;
+            }
+            if (current()) await drafts.record(record.offset, edits, edits.duplicateOf);
+          }
+          return result;
         } catch (error) {
           return failed(error, current);
         }
@@ -386,7 +548,9 @@ export class IndependentSessionRuntime {
   reset(partitions) {
     const moved = new Set(partitions ?? this.#assignments.keys());
     for (const p of moved) {
-      this.#assignments.get(p)?.controller.abort();
+      const term = this.#assignments.get(p);
+      term?.controller.abort();
+      if (term?.drafts) this.#retireDrafts(term);
       this.#assignments.delete(p);
     }
     if (partitions) {
@@ -486,6 +650,9 @@ export class IndependentSessionRuntime {
       displayThrough: Number(meta.sealed_display),
       text: new WriterText(),
     };
+    const term = this.#assignments.get(partition);
+    if (term?.draftCut != null && offset <= term.draftCut)
+      owner.text.seeds = term.drafts.seedFor(owner);
     this.#closedFences.delete(key);
     this.#owners.set(key, owner);
     return owner;
@@ -526,15 +693,15 @@ export class IndependentSessionRuntime {
         ${topic},${partition},${String(offset)}::bigint
       from effective b where b.source_offset<${String(offset)}::bigint and b.seal_id<>${fact.factId}
       on conflict do nothing)
-      select from effective where source_offset=${String(offset)}::bigint and seal_id=${fact.factId}`.execute(
+      select pi_session_id as flow_id,source_offset from effective where source_offset<=${String(offset)}::bigint and seal_id=${fact.factId}`.execute(
         tx,
       );
     });
-    return rows.length === 1;
+    return rows[0];
   }
   // Call once per record in the assigned partition, with the group's existing
   // dispatch grant. Revocation must call reset before another assignment.
-  async consume(record, current, grant) {
+  async consume(record, current, grant, draftEdits) {
     const { fact, topic, partition, offset } = record,
       s = fact.scope;
     if (
@@ -550,8 +717,23 @@ export class IndependentSessionRuntime {
     const owner = await this.#admitted(s, partition, offset, current);
     if (!current()) throw Error("Session partition revoked");
     if (!owner) {
-      if (boundary && (await this.#observeClosedWriter(record)))
-        this.#noteEffectiveSeal(term, partition, offset, current);
+      if (boundary) {
+        const prior = await this.#observeClosedWriter(record);
+        if (prior && BigInt(prior.source_offset) === offset) {
+          this.#noteEffectiveSeal(term, partition, offset, current);
+          draftEdits?.push({
+            kind: "close",
+            owner: {
+              tenant: s.tenantId,
+              session: s.sessionId,
+              flow_id: prior.flow_id,
+              run: s.runId,
+              writer: s.writerId,
+              epoch: s.fencingToken,
+            },
+          });
+        } else if (prior && draftEdits) draftEdits.duplicateOf = BigInt(prior.source_offset);
+      }
       if (!current()) return false;
       this.projection.nativeStore.controlProjected(record);
       return false;
@@ -658,8 +840,11 @@ export class IndependentSessionRuntime {
       );
       if (!current()) return false;
       if (!changed) {
-        if (await this.#observeClosedWriter(record))
+        const prior = await this.#observeClosedWriter(record);
+        if (prior && BigInt(prior.source_offset) === offset) {
           this.#noteEffectiveSeal(term, partition, offset, current);
+          draftEdits?.push({ kind: "close", owner });
+        } else if (prior && draftEdits) draftEdits.duplicateOf = BigInt(prior.source_offset);
         if (!current()) return false;
         this.projection.nativeStore.controlProjected(record);
         return false;
@@ -674,6 +859,7 @@ export class IndependentSessionRuntime {
       await this.hostTools?.consume(record, current);
       if (!current()) return false;
       this.#noteEffectiveSeal(term, partition, offset, current);
+      draftEdits?.push({ kind: "close", owner });
       const key = s.tenantId + "/" + s.sessionId;
       this.#closedFence(key, s.fencingToken, partition);
       this.#owners.delete(key);
@@ -705,7 +891,11 @@ export class IndependentSessionRuntime {
       ));
     if (!current()) return false;
     if (result.admitted || (!prepared && covered)) {
-      owner.text.accept(mapped, offset);
+      owner.text.accept(
+        mapped,
+        offset,
+        draftEdits ? (change) => draftEdits.push({ ...change, owner }) : undefined,
+      );
       owner.nativeSequence = Math.max(owner.nativeSequence ?? 0, fact.commit.seq);
       for (const d of mapped.display) {
         owner.displayThrough = Math.max(

@@ -1,3 +1,5 @@
+import { KafkaDraftLog } from "./kafka-draft-log.mjs";
+import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
 // The default trial measures assignment and cold replay. Ordered race trials also count a loopback Tool call.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -28,6 +30,8 @@ assert(
       "after-seal",
       "observed-seal-window",
       "draft-first",
+      "shared-drafts",
+      "shared-rotated-seal",
       "quiet-native-cut",
     ].includes(order),
   "Unknown handoff trial",
@@ -36,7 +40,8 @@ assert(process.argv.length <= (order ? 3 : 2));
 const dbFixture = await testPostgres({}, { crashable: order === "observed-seal-window" });
 let holdBeforeProjection;
 let race;
-let cluster, db, registration, producer, admin;
+let cluster, db, registration, producer, admin, sourceLog;
+let holdDraft, unblockDraft, uncertainDraftProducer;
 const members = [];
 const topic = "pma.segment.transfer-" + randomUUID();
 const partitions = [0, 1, 2, 3];
@@ -52,12 +57,32 @@ try {
     kafkaJS: { brokers: cluster.brokers, logLevel: native.KafkaJS.logLevel.NOTHING },
   }).admin();
   await admin.connect();
-  await admin.createTopics({
-    topics: [{ topic, numPartitions: partitions.length, replicationFactor: 3 }],
-  });
-  if (order && !["observed-seal-window", "draft-first", "quiet-native-cut"].includes(order)) {
+  if (["shared-drafts", "shared-rotated-seal"].includes(order)) {
+    sourceLog = new ExecutionLogTopic(
+      {
+        topic,
+        brokers: cluster.brokers,
+        partitions: 4,
+        replicas: 3,
+        clientId: "draft-source",
+        independentSessionLog: true,
+      },
+      7 * 86400000,
+    );
+    await sourceLog.start();
+  } else
+    await admin.createTopics({
+      topics: [{ topic, numPartitions: partitions.length, replicationFactor: 3 }],
+    });
+  if (
+    order &&
+    !["observed-seal-window", "draft-first", "quiet-native-cut", "shared-drafts"].includes(order)
+  ) {
     const { openRecordRace } = await import("./projector-record-race.mjs");
-    race = await openRecordRace(dbFixture.url, order);
+    race = await openRecordRace(
+      dbFixture.url,
+      order === "shared-rotated-seal" ? "after-seal" : order,
+    );
   }
   async function member(id) {
     const pool = new pg.Pool({
@@ -65,8 +90,26 @@ try {
       application_name: id,
     });
     const rt = new IndependentSessionRuntime({ pool, topic, partitions: partitions.length });
+    if (sourceLog) {
+      rt.draftLog = await KafkaDraftLog.start(sourceLog, {
+        topic,
+        brokers: cluster.brokers,
+        partitions: 4,
+        replicas: 3,
+      });
+      const open = rt.draftLog.open.bind(rt.draftLog);
+      rt.draftLog.open = (options) =>
+        open({
+          ...options,
+          commit: async (...args) => {
+            if (id === "projector-a" && holdDraft) await holdDraft;
+            if (!options.current()) throw Error("Test retired draft owner");
+            return options.commit(...args);
+          },
+        });
+    }
     const displayed = new Map();
-    if (order === "draft-first")
+    if (["draft-first", "shared-drafts"].includes(order))
       rt.browser = {
         accept: (_tenant, e) => {
           if (e.type === "assistant.text.delta")
@@ -129,7 +172,7 @@ try {
     sessions.set(kafkaProducerLane(id, 4), id);
   }
   const sessionIds = [...sessions.values()];
-  if (["draft-first", "quiet-native-cut"].includes(order)) {
+  if (["draft-first", "quiet-native-cut", "shared-drafts"].includes(order)) {
     const p = kafkaProducerLane(sessionIds[0], 4);
     do {
       sessionIds[1] = randomUUID();
@@ -276,57 +319,143 @@ try {
         cutoffs: [5, 4],
       }),
     );
-  } else if (order === "draft-first") {
+  } else if (["draft-first", "shared-drafts"].includes(order)) {
     const scope = jobs.find((j) => j.scope.sessionId === sessionIds[0]).scope;
     const other = jobs.find((j) => j.scope.sessionId === sessionIds[1]).scope;
     const partition = kafkaProducerLane(scope.sessionId, 4);
-    // Construct an independent native live document using a real captured Pi
-    // model response. Its first publication has visible text and no Entry.
+    const present = new FamilyPresentation();
+    present.bind(1, scope);
+    const send = async (commit) => {
+      const d = present.prepare(commit);
+      await publish(scope, { ...nativeCommit(scope, commit), display: d.display });
+      d.confirmed();
+    };
+    const init = commits[0];
+    await send(init);
+    await a.reader.waitForPartition(partition, 30000, 0n);
+    const count = async () =>
+      (
+        await a.rt.store.pool.query("select count(*)::int as n from messages where run_id=$1", [
+          scope.runId,
+        ])
+      ).rows[0].n;
+    const baseRows = await count();
     const answer = commits
       .flatMap((c) => c.writes)
       .findLast((w) => w.type === "entry" && w.value.kind === "pi.assistant").value;
-    const live = {
-      run: { taskId: answer.byTaskId },
-      generation: { attempt: 1, message: answer.model[0] },
-    };
-    const template = commits[0].writes.find(
-      (w) => w.type === "document.create" && w.record.kind === "pi.live",
+    const liveId = init.writes.find((w) => w.record?.kind === "pi.live").record.id;
+    function partial(seq, text) {
+      return {
+        seq,
+        nextId: init.nextId,
+        writes: [
+          {
+            type: "document.change",
+            id: liveId,
+            content: {
+              kind: "base",
+              version: 1,
+              value: {
+                run: { taskId: answer.byTaskId },
+                generation: {
+                  attempt: 1,
+                  message: { ...answer.model[0], content: [{ type: "text", text }] },
+                },
+              },
+            },
+          },
+        ],
+      };
+    }
+    await send(partial(2, "支付"));
+    await a.reader.waitForPartition(partition, 30000, 1n);
+    const bounds = async (m) =>
+      (await m.rt.sealBounds()).partitions.find((b) => b.partition === partition);
+    if (sourceLog) {
+      await until(async () => (await bounds(a))?.draftThrough === "1");
+      const gate = Promise.withResolvers();
+      holdDraft = gate.promise;
+      unblockDraft = gate.resolve;
+    }
+    await send(partial(3, "支付成功"));
+    await publish(other, nativeCommit(other, init));
+    await a.reader.waitForPartition(partition, 30000, 3n);
+    assert.equal(await count(), baseRows);
+    assert.equal(
+      (
+        await a.rt.store.pool.query("select retained_projection_next($1,$2)::int as n", [
+          topic,
+          partition,
+        ])
+      ).rows[0].n,
+      4,
     );
-    const commit = {
-      seq: 1,
-      nextId: commits.at(-1).nextId,
-      writes: [
-        { type: "conversation", value: { id: 1 } },
-        { ...template, content: { ...template.content, value: live } },
-      ],
-    };
-    const presentation = new FamilyPresentation();
-    presentation.bind(1, scope);
-    const draft = { ...nativeCommit(scope, commit), display: presentation.prepare(commit).display };
-    await publish(scope, draft);
-    await publish(other, nativeCommit(other, commits[0]));
-    await until(() => a.counts.has(partition + "/1"));
-    const inspect = () =>
-      a.rt.store.pool.query(
-        `select retained_projection_next($1,$2)::int as head,
-      (select count(*)::int from messages where run_id=$3) as draft_rows`,
-        [topic, partition, scope.runId],
-      );
-    assert.deepEqual((await inspect()).rows[0], { head: 2, draft_rows: 0 });
-    const expected = a.displayed.get(scope.sessionId);
-    assert(expected);
     await a.reader.close();
+    unblockDraft?.();
+    await a.rt.closeDrafts();
+    if (sourceLog) {
+      // A broker-delivered chunk in an uncommitted transaction survives its
+      // producer process long enough for the new incarnation to fence it.
+      const tx = new native.Producer({
+        "metadata.broker.list": cluster.brokers.join(","),
+        "transactional.id": a.rt.draftLog.name + "-" + partition,
+        acks: -1,
+      });
+      uncertainDraftProducer = tx;
+      tx.on("event.error", () => {});
+      const call = (f) => new Promise((ok, fail) => f((e, v) => (e ? fail(e) : ok(v))));
+      await call((cb) => tx.connect({ timeout: 10000 }, cb));
+      await call((cb) => tx.initTransactions(10000, cb));
+      tx.setPollInterval(5);
+      await call((cb) => tx.beginTransaction(cb));
+      tx.produce(
+        a.rt.draftLog.name,
+        partition,
+        Buffer.from("incomplete chunk"),
+        Buffer.from("aborted"),
+      );
+      await call((cb) => tx.flush(10000, cb));
+    }
     const b = await member("projector-b");
     await b.reader.waitForAssignedReplay();
-    assert.equal(b.displayed.get(scope.sessionId), expected);
-    assert.deepEqual((await inspect()).rows[0], { head: 2, draft_rows: 0 });
+    assert.equal(b.displayed.get(scope.sessionId), "支付成功");
+    assert.equal(await count(), baseRows);
+    const bound = await bounds(b);
+    if (sourceLog) {
+      assert.equal(bound.restoredDraftThrough, "1");
+      assert.equal(bound.restoredDraftBlocks, 1);
+      assert.equal(bound.adoptedDraftBlocks, 1);
+      await b.rt.store.pool.query(
+        "update session_leases set valid_until=clock_timestamp() where lease_id=$1",
+        [scope.writerId],
+      );
+      const seal = (await b.rt.leases.expired()).find((f) => f.scope.writerId === scope.writerId);
+      assert(seal);
+      await publish(scope, seal);
+      await b.reader.waitForPartition(partition, 30000, 4n);
+      const { rows } = await b.rt.store.pool.query(
+        "select content from messages where run_id=$1 and role='pma.interrupted-text'",
+        [scope.runId],
+      );
+      assert.equal(rows.length, 1);
+      assert.equal(JSON.parse(rows[0].content).blocks[0].text, "支付成功");
+      await until(async () => (await bounds(b))?.draftThrough === "4");
+      await b.reader.close();
+      await b.rt.closeDrafts();
+      const c = await member("projector-c");
+      await c.reader.waitForAssignedReplay();
+      assert.equal((await bounds(c)).restoredDraftBlocks, 0);
+    }
     console.log(
       JSON.stringify({
         scenario: order,
-        pgNext: 2,
-        draftSource: 0,
-        pgDraftRows: 0,
-        recoveredBytes: Buffer.byteLength(expected),
+        sharedThrough: bound.restoredDraftThrough ?? null,
+        adopted: bound.adoptedDraftBlocks ?? 0,
+        pgNext: 4,
+        nativeReplayFrom: bound.replayFrom,
+        draftPgWrites: 0,
+        text: "支付成功",
+        frozenAndRetired: !!sourceLog,
       }),
     );
   } else {
@@ -645,9 +774,14 @@ try {
     }
   }
 } finally {
+  unblockDraft?.();
+  if (uncertainDraftProducer)
+    await new Promise((r) => uncertainDraftProducer.disconnect(() => r()));
   await race?.release();
   await Promise.allSettled(members.map((m) => m.rt.sealObserver?.close()));
   await Promise.allSettled(members.map((m) => m.reader.close()));
+  await Promise.allSettled(members.map((m) => m.rt.closeDrafts()));
+  await sourceLog?.close();
   await registration?.close();
   await producer?.close();
   await admin?.disconnect();

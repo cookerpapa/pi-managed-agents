@@ -1,5 +1,7 @@
 # Architecture
 
+#52 Projectors now restore public drafts from the broker, verify the committed source coverage, and replay the original Session records for native execution progress. The cache stores no per-writer Pi submission counter. [Changelog and recovery](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
+
 In candidate v32 the independent Projector projects a logical workspace tool intent and forwards its Kafka dispatch grant to the Tool host. The execution service prepares the frozen target through resource management and hands the original operation to the fixed Guest. The candidate has retired its physical route-span table. [Binding and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
 
 In the v31 independent Session installation the Projector appends an effective seal and uncovered visible text using asynchronous commit. Its scheduler observes certified partition bounds and uses the control connection pool to synchronously settle the matching writer and Turn. A new owner can claim only after that settlement. The control cursor advances with decisions on effective seals. [Serving and failure acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v31-控制侧观察封口).
