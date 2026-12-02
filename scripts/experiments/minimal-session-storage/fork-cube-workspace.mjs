@@ -20,11 +20,15 @@ import {
 import { studyCubeConfig } from "./study-cube-config.mjs";
 import { until } from "./family-process.mjs";
 
-export async function withForkWorkspace(study) {
+export const withForkWorkspace = (study) => withStudyWorkspace(study);
+export const withMountedFileGuest = (config, study) => withStudyWorkspace(study, config);
+
+async function withStudyWorkspace(study, fileConfig) {
   assert.equal(process.env.PI_CLOUD_RUNTIME_LOAD_CHECK, "1");
   const secret = async (name) =>
     (await readFile(runtimeDirectory + "/secrets/" + name, "utf8")).trim();
-  const config = await studyCubeConfig();
+  const config = fileConfig ?? (await studyCubeConfig());
+  const mountPath = fileConfig ? "/workspace" : "/home/user";
   const cube = new OfficialCubeSandboxRuntimeClient(config.client);
   const storage = new HttpWorkspaceVolumeGateway({
     baseUrl: "http://" + serviceAddress("workspace-volume-gateway") + ":4500",
@@ -61,7 +65,7 @@ export async function withForkWorkspace(study) {
         "study-generation": generation,
       },
       allowPublicTraffic: false,
-      volumeMounts: [{ name: volume, path: "/home/user" }],
+      volumeMounts: [{ name: volume, path: mountPath }],
     });
     const observed = await cube.read(vm.sandboxId);
     assert.equal(observed?.metadata["study-generation"], generation);
@@ -120,6 +124,24 @@ export async function withForkWorkspace(study) {
     await cube.ensureVolume(volume, "picloud-posix");
     const firstBoot = await start(),
       first = generation;
+    if (fileConfig) {
+      const { FixedGuestToolExecutor } =
+        await import("../../../packages/sandbox-control/src/fixed-guest-tool-executor.ts");
+      const { ToolCompletionIssuer } =
+        await import("../../../packages/sandbox-control/src/tool-completion-issuer.ts");
+      const target = await cube.executionTarget(vm.sandboxId, vm.nodeId, vm);
+      return await study({
+        target,
+        allocationId: first,
+        command,
+        executor: new FixedGuestToolExecutor(
+          cube,
+          new ToolCompletionIssuer(config.issuer),
+          undefined,
+          "logical",
+        ),
+      });
+    }
     await command("printf '%s' '" + marker + "' > /home/user/fork-marker");
     await startSite();
     let replaced = false;

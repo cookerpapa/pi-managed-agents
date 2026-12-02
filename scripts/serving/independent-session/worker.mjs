@@ -8,7 +8,11 @@ import { FamilyModelPermits } from "../../../packages/supervisor-host/src/family
 import { MODEL_RETRY_COUNT } from "../../../packages/sandbox-supervisor/src/durable/model-wait-policy.ts";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { ToolCatalogReader } from "@pi-cloud/runtime-core/tool-catalog-reader";
-import { configuredImageAttachments } from "@pi-cloud/session-attachments";
+import {
+  configuredImageAttachments,
+  decodeSessionImages,
+  encodeSessionImages,
+} from "@pi-cloud/session-attachments";
 import {
   segmentWorkerTools,
   segmentControlReferences,
@@ -191,7 +195,12 @@ export async function startIndependentWorker() {
             kind: "durable_commit",
             factId: randomUUID(),
             occurredAt: new Date().toISOString(),
-            commit,
+            commit: await encodeSessionImages(
+              images?.codec,
+              { tenantId: scope.tenantId, runId: scope.runId },
+              commit,
+              job.authority.signal,
+            ),
             origins: workspace?.origins ?? [],
             ...(workspace?.workspaceOperations.length
               ? { workspaceOperations: workspace.workspaceOperations }
@@ -213,6 +222,13 @@ export async function startIndependentWorker() {
         },
         {
           modelApi: binding.model.api,
+          decodeImages: (value) =>
+            decodeSessionImages(
+              images?.codec,
+              { tenantId: scope.tenantId, runId: scope.runId },
+              value,
+              job.authority.signal,
+            ),
           onRestoreCommit(commit) {
             trackModelTasks(commit);
             presentation.restore({ commit });
@@ -233,7 +249,7 @@ export async function startIndependentWorker() {
       });
       runtime = await DurableAgentSession.open(opened.storage, {
         independentSession: true,
-        isInterruptedBash: opened.isInterruptedBash,
+        isInterruptedWorkspaceTool: opened.isInterruptedWorkspaceTool,
         models: registry.models,
         remoteTools: tools.definitions.current(),
         remoteToolUpdates: tools.definitions,

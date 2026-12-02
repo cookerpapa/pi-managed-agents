@@ -132,6 +132,18 @@ try {
     enroll = await file("enroll", randomBytes(40).toString("base64url"));
   let fake;
   const offeredDirectories = [];
+  const pictureCheck = process.argv.includes("--workspace-image-reply");
+  let picture, imageFixture, imageKey;
+  const sightings = [];
+  if (pictureCheck) {
+    const { testImageStore } = await import("./lib/test-image-store.mjs");
+    const { fixturePng } = await import("./lib/fixture-png.mjs");
+    picture = fixturePng(1200);
+    imageFixture = await testImageStore();
+    clean.push(() => imageFixture.close());
+    const { accessKeyId, secretAccessKey } = imageFixture.options;
+    imageKey = await file("image-key", JSON.stringify({ accessKeyId, secretAccessKey }));
+  }
   if (load) {
     const key = randomBytes(32).toString("hex");
     fake = await servingLoadFixture(
@@ -149,7 +161,9 @@ try {
               sawOriginalMcp: JSON.stringify(body.input).includes("RECOVER_ORIGINAL_MCP"),
             });
           }
-        : undefined,
+        : pictureCheck
+          ? (body) => sightings.push(JSON.stringify(body.input).includes(picture))
+          : undefined,
       { rejectFirstRequest: process.argv.includes("--after-failed-turn") },
     );
     clean.push(() => fake.close());
@@ -184,6 +198,17 @@ try {
       "--user",
       process.getuid() + ":" + process.getgid(),
       ...Object.entries({ ...config, ...env }).flatMap(([k, v]) => ["-e", k + "=" + v]),
+      ...(imageFixture && ["worker", "api"].includes(roleName)
+        ? [
+            "-e",
+            "PI_CLOUD_IMAGE_S3_ENDPOINT=" + imageFixture.options.endpoint,
+            "-e",
+            "PI_CLOUD_IMAGE_S3_BUCKET=" + imageFixture.options.bucket,
+            "-e",
+            "PI_CLOUD_IMAGE_S3_CREDENTIALS_FILE=/run/pma/image-key",
+            ...mount(imageKey, "image-key"),
+          ]
+        : []),
       ...mount(dbFile, "database"),
       ...files,
       (roleName === "projector" &&
@@ -581,7 +606,23 @@ try {
     vaultFile = await file("mcp-key", toolKey),
     resourceFile = await file("resource-token", randomBytes(32).toString("base64url"));
   let workspacePeer;
-  if (process.argv.includes("--workspace-first-binding")) {
+  const realCube = process.argv.includes("--owned-cube-files");
+  if (realCube) {
+    const { startOwnedCubeFiles } =
+      await import("./experiments/minimal-session-storage/check-serving-cube-files.mjs");
+    workspacePeer = await startOwnedCubeFiles({
+      tmp,
+      db,
+      brokers: kafka.brokers,
+      token: (await readFile(resourceFile, "utf8")).trim(),
+      address: process.env.PI_CLOUD_CHECK_COMPLETION_ADDRESS,
+    });
+    clean.push(() => workspacePeer.close());
+  } else if (
+    pictureCheck ||
+    process.argv.includes("--workspace-first-binding") ||
+    process.argv.includes("--workspace-files-handoff")
+  ) {
     const { heldWorkspaceExecution } =
       await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
     workspacePeer = await heldWorkspaceExecution(
@@ -1007,6 +1048,55 @@ try {
       until,
       fake,
       pool,
+    });
+  } else if (load && realCube) {
+    const { checkOwnedCubeFiles } =
+      await import("./experiments/minimal-session-storage/check-serving-cube-files.mjs");
+    await checkOwnedCubeFiles({
+      peer: workspacePeer,
+      api,
+      session,
+      fake,
+      pool,
+      startWorker,
+      claimedInput,
+      until,
+    });
+  } else if (load && pictureCheck) {
+    const { checkWorkspaceImageReply } =
+      await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
+    const { PostgresAttachmentStore } = await import("@pi-cloud/session-attachments");
+    await checkWorkspaceImageReply({
+      peer: workspacePeer,
+      store: new PostgresAttachmentStore(db, imageFixture.blobs, db, "pma_segments"),
+      pool,
+      session,
+      identity,
+      fake,
+      startWorker,
+      claimedInput,
+      until,
+      api,
+      killWorker: (name) => docker(["kill", name]),
+      picture,
+      sightings,
+      brokers: kafka.brokers,
+      topic,
+      partitions,
+      admin,
+    });
+  } else if (load && process.argv.includes("--workspace-files-handoff")) {
+    const { checkFileToolHandoff } =
+      await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
+    await checkFileToolHandoff({
+      peer: workspacePeer,
+      session,
+      pool,
+      startWorker,
+      claimedInput,
+      fake,
+      until,
+      killWorker: (name) => docker(["kill", name]),
     });
   } else if (load && workspacePeer) {
     const { checkServingWorkspaceGrant } =

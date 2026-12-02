@@ -659,6 +659,19 @@ export class FakeResponsesServer {
               { text: `PMA_TOOL ${plan.id} ${n} ` + "r".repeat(plan.toolResultBytes ?? 1024) },
               n,
             );
+          else if (plan.kind === "guest" && plan.toolName === "workspace_files") {
+            const path = "/workspace/pma-check.txt";
+            if (n === 0) await tool("write", { path, content: "original-line\n" }, n);
+            else if (n === 1)
+              await tool(
+                "edit",
+                { path, edits: [{ oldText: "original-line", newText: "edited-line" }] },
+                n,
+              );
+            else if (n === 2) await tool("read", { path }, n);
+            else await tool("bash", { command: "cat /workspace/pma-check.txt", timeout: 30 }, n);
+          } else if (plan.kind === "guest" && plan.toolName === "read")
+            await tool("read", { path: "/workspace/fixture.png" }, n);
           else if (n % 2 === 1) await tool("read", { path: "/etc/os-release", limit: 40 }, n);
           else
             await tool(

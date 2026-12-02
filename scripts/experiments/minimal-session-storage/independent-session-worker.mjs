@@ -255,7 +255,7 @@ process.on("message", async (msg) => {
       });
       runtime = await DurableAgentSession.open(opened.storage, {
         independentSession: true,
-        isInterruptedBash: opened.isInterruptedBash,
+        isInterruptedWorkspaceTool: opened.isInterruptedWorkspaceTool,
         models,
         remoteTools: tools.definitions.current(),
         remoteToolUpdates: tools.definitions,

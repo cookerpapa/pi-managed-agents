@@ -676,12 +676,14 @@ export async function hydrateSealedFamily(
 export async function hydrateNativeHistory(
   state: NativeHistory,
   store: Pick<MemoryStorage, "prepareCommit" | "mintId">,
+  decode?: (writes: readonly StorageWrite[]) => Promise<readonly StorageWrite[]>,
 ) {
   const positions = new Map<number, number>();
   let highestId = 1,
     lastSeq = 0;
   for (const [seq, raw] of nativeHistoryWrites(state)) {
-    const writes = raw as unknown as readonly StorageWrite[];
+    const stored = raw as unknown as readonly StorageWrite[];
+    const writes = decode ? await decode(stored) : stored;
     for (const w of writes) {
       const id = "value" in w ? w.value.id : "record" in w ? w.record.id : w.id;
       if (!Number.isSafeInteger(id) || id < 1 || id >= state.nextId)

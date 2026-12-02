@@ -1,7 +1,8 @@
-import { segmentBash } from "./segment-bash.mjs";
+import { segmentWorkspaceTools } from "./segment-workspace-tools.mjs";
 // An independent Session sees scoped directory definitions and its own original reply waits.
 import assert from "node:assert/strict";
 import {
+  CLOUD_TOOL_NAMES,
   createExecutionReference,
   durableControlIntent,
   MCP_TOOL_TIMEOUT_MS,
@@ -25,9 +26,7 @@ export async function segmentWorkerTools({
   versions,
   scoped,
 }) {
-  const bash = job.workspace_grant?.tools?.includes("bash")
-    ? segmentBash(job, mailbox, codec)
-    : undefined;
+  const workspace = segmentWorkspaceTools(job, mailbox, codec);
   const scope = job.scope;
   const originals = new Map(
     (opened.originalToolIntents ?? []).map((intent) => [intent.taskId, intent]),
@@ -157,7 +156,7 @@ export async function segmentWorkerTools({
   const current = () =>
     source
       .current()
-      .filter(({ tool }) => tool.name !== "bash")
+      .filter(({ tool }) => !CLOUD_TOOL_NAMES.includes(tool.name))
       .filter(
         ({ tool }) =>
           tool.name === "send_message" ||
@@ -198,22 +197,22 @@ export async function segmentWorkerTools({
       return true;
     },
     definitions: {
-      current: () => [...current().map((b) => b.tool), ...(bash ? [bash.definition] : [])],
+      current: () => [...current().map((b) => b.tool), ...workspace.definitions],
       subscribe: source.subscribe,
     },
     offered: () => [
-      ...(bash ? ["bash"] : []),
+      ...workspace.definitions.map((t) => t.name),
       ...current()
         .filter((b) => b.offered && !b.tool.recoveryOnly)
         .map((b) => b.tool.name),
     ],
-    workspacePublication: (commit, effects) => bash?.publication(commit, effects),
+    workspacePublication: (commit, effects) => workspace.publication(commit, effects),
     close: () => {
-      bash?.close();
+      workspace.close();
       life.abort();
     },
     async prepare(v) {
-      if (v.toolName === "bash" && bash) return bash.prepare(v);
+      if (CLOUD_TOOL_NAMES.includes(v.toolName)) return workspace.prepare(v);
       const tool = current().find((b) => b.tool.name === v.toolName)?.tool;
       if (!tool) throw Error("Tool is no longer available");
       const point =
@@ -246,7 +245,8 @@ export async function segmentWorkerTools({
 
 export async function segmentControlReferences(commit, effects, scope, replies) {
   const tools = (effects?.tools ?? []).filter(
-    ({ command }) => command.toolName !== "bash" || command.implementation !== undefined,
+    ({ command }) =>
+      !CLOUD_TOOL_NAMES.includes(command.toolName) || command.implementation !== undefined,
   );
   const position = tools.some(({ command: c }) => c.implementation?.catalogScope)
     ? await replies.mailbox.replyPosition()

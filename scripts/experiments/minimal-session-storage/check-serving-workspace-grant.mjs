@@ -25,15 +25,15 @@ export async function heldWorkspaceExecution(token, brokers) {
     return {
       url: await server.listen(),
       grants,
-      reply: ({ operation: op }) =>
+      reply: ({ operation: op }, content = [{ type: "text", text: "GRANTED_WORKSPACE_RESULT" }]) =>
         replies.publish(op.reply.topic, {
           kind: "tool_result",
           operationId: op.operationId,
           sequence: 1,
           result: {
             toolCallId: op.reply.toolCallId,
-            toolName: "bash",
-            result: { content: [{ type: "text", text: "GRANTED_WORKSPACE_RESULT" }] },
+            toolName: op.reply.toolName,
+            result: { content },
             isError: false,
           },
         }),
@@ -209,6 +209,171 @@ export async function checkServingWorkspaceGrant({
       originalCancel: true,
       lostBash: "unknown without redelivery",
       projectorRouteTable: false,
+    }),
+  );
+}
+
+// The controlled execution peer returns exactly the format emitted by the
+// HTTPS completion receiver. The Worker, Pi, Kafka, PG and object store are real.
+export async function checkWorkspaceImageReply({
+  peer,
+  store,
+  pool,
+  session,
+  identity,
+  fake,
+  startWorker,
+  claimedInput,
+  until,
+  api,
+  killWorker,
+  picture,
+  sightings,
+  brokers,
+  topic,
+  partitions,
+  admin,
+}) {
+  const { readRetained } = await import("./check-derived-projection-position.mjs");
+  const { kafkaProducerLane } = await import("@pi-cloud/protocol");
+  const a = await startWorker(0);
+  const { turnId } = await claimedInput(
+    session,
+    fake.prompt("picture_reply", { kind: "guest", rounds: 1, toolName: "read" }),
+    randomUUID(),
+  );
+  const grant = await until("image tool admitted", () => peer.grants[0]);
+  assert.equal(grant.operation.reply.toolName, "read");
+  const ref = await store.put(
+    { tenantId: identity.tenantId, runId: turnId },
+    Buffer.from(picture, "base64"),
+    "image/png",
+  );
+  await peer.reply(grant, [
+    { type: "text", text: "picture from test guest" },
+    { type: "pi_cloud_image_v1", attachment: ref },
+  ]);
+  async function finished(id) {
+    return until(
+      "completed Turn with an accepted final answer",
+      async () =>
+        (
+          await pool.query(
+            "select m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.role='assistant' where t.id=$1 and t.state='completed' order by m.commit_seq desc limit 1",
+            [id],
+          )
+        ).rows[0]?.entry_id,
+      90000,
+    );
+  }
+  const anchor = await finished(turnId);
+  const history = (
+    await pool.query(
+      "select content,attachment_refs from pma_segments.messages where run_id=$1 and role='toolResult'",
+      [turnId],
+    )
+  ).rows;
+  assert.equal(history.length, 1);
+  assert(!history[0].content.includes(picture));
+  assert.deepEqual(history[0].attachment_refs[ref.id], ref);
+  const lane = kafkaProducerLane(session, partitions);
+  const bounds = (await admin.fetchTopicOffsets(topic)).find((p) => p.partition === lane);
+  const records = await readRetained(brokers, topic, lane, Number(bounds.low), Number(bounds.high));
+  assert(records.some((r) => r.value.includes(ref.id)));
+  const maxRecord = Math.max(...records.map((r) => r.bytes));
+  assert(maxRecord < 65536);
+  assert(
+    sightings.includes(true),
+    "The Worker must restore the image before the next model request",
+  );
+  killWorker(a);
+  await startWorker(1);
+  const fork = (
+    await api.forkConversation(session, turnId, String(anchor), undefined, randomUUID())
+  ).session.sessionId;
+  const before = sightings.length;
+  const child = await claimedInput(fork, fake.prompt("picture_fork"), randomUUID());
+  await finished(child.turnId);
+  assert(
+    sightings.slice(before).includes(true),
+    "The cold Fork model request must carry the same bytes",
+  );
+  console.log(
+    JSON.stringify({
+      event: "workspace.image_reply",
+      imageBytes: ref.byteLength,
+      maxRecord,
+      bodyBytes: Buffer.byteLength(history[0].content),
+      coldFork: true,
+      requests: fake.metrics().completed,
+    }),
+  );
+}
+
+// A confirmed write with an unknown physical outcome must never be resent.
+// Pi can continue with a different tool after the same Turn changes Worker.
+export async function checkFileToolHandoff({
+  peer,
+  session,
+  pool,
+  startWorker,
+  claimedInput,
+  fake,
+  until,
+  killWorker,
+}) {
+  const a = await startWorker(0);
+  const { turnId } = await claimedInput(
+    session,
+    fake.prompt("file_handoff", { kind: "guest", toolName: "workspace_files", rounds: 4 }),
+    randomUUID(),
+  );
+  const first = await until("first file write accepted", () => peer.grants[0]);
+  assert.equal(first.operation.reply.toolName, "write");
+  await killWorker(a);
+  await pool.query(
+    "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
+    [first.operation.scope.writerId],
+  );
+  await startWorker(1);
+  for (const [index, name] of ["edit", "read", "bash"].entries()) {
+    const grant = await until(
+      "next distinct file intent " + name,
+      () => peer.grants[index + 1],
+      90000,
+    );
+    assert.equal(grant.operation.reply.toolName, name);
+    assert.equal(grant.operation.scope.turnId, turnId);
+    assert(grant.operation.scope.fencingToken > first.operation.scope.fencingToken);
+    await peer.reply(grant);
+  }
+  await until(
+    "file Turn finished after takeover",
+    async () =>
+      (
+        await pool.query("select from pma_segments.turns where id=$1 and state='completed'", [
+          turnId,
+        ])
+      ).rowCount,
+    90000,
+  );
+  const { rows } = await pool.query(
+    "select content::jsonb as entry from pma_segments.messages where run_id=$1 and role='toolResult' order by commit_seq,ordinal",
+    [turnId],
+  );
+  assert.equal(rows.length, 4);
+  assert(rows[0].entry.model[0].isError);
+  assert(JSON.stringify(rows[0].entry).includes("previous Worker stopped"));
+  assert.deepEqual(
+    peer.grants.map((g) => g.operation.reply.toolName),
+    ["write", "edit", "read", "bash"],
+  );
+  console.log(
+    JSON.stringify({
+      event: "workspace.file_takeover",
+      writeOffers: 1,
+      unknownResults: 1,
+      totalOffers: peer.grants.length,
     }),
   );
 }

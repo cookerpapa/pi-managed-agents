@@ -1,13 +1,19 @@
+import {
+  ImageAttachmentCodec,
+  PostgresAttachmentStore,
+  encodeSessionImages,
+  decodeSessionImages,
+} from "@pi-cloud/session-attachments";
 import { consumeFixtureRecord } from "./seal-observation-fixture.mjs";
 // Real PG queue/leases, two independent slot pools, a real Pi context and a
 // deterministic local model. Seed image bodies directly to time the read leg.
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { crc32, deflateSync } from "node:zlib";
+import { fixturePng as png } from "../../lib/fixture-png.mjs";
 import pg from "pg";
 import { it } from "vitest";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
@@ -29,32 +35,6 @@ import { installPagingProjection } from "./flow-paging-fixture.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
 import { preserveInterruptedText } from "../../../packages/sandbox-supervisor/src/durable/interrupted-text.ts";
 
-function png() {
-  const chunk = (name, data) => {
-    const body = Buffer.concat([Buffer.from(name), data]),
-      length = Buffer.alloc(4),
-      sum = Buffer.alloc(4);
-    length.writeUInt32BE(data.length);
-    sum.writeUInt32BE(crc32(body));
-    return Buffer.concat([length, body, sum]);
-  };
-  const side = 512,
-    stride = 1 + side * 3,
-    pixels = randomBytes(side * stride);
-  for (let row = 0; row < side; row++) pixels[row * stride] = 0;
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(side);
-  header.writeUInt32BE(side, 4);
-  header[8] = 8;
-  header[9] = 2;
-  return Buffer.concat([
-    Buffer.from("89504e470d0a1a0a", "hex"),
-    chunk("IHDR", header),
-    chunk("IDAT", deflateSync(pixels, { level: 0 })),
-    chunk("IEND", Buffer.alloc(0)),
-  ]).toString("base64");
-}
-
 const endpoint = process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL;
 it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
   "uses verified %s image history and bounds Worker affinity",
@@ -72,6 +52,20 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
     const pool = new pg.Pool({ connectionString: url.href, max: 12 }),
       topic = "warm";
     const rt = new IndependentSessionRuntime({ pool, topic });
+    const blobs = new Map();
+    let imageReads = 0;
+    const codec = new ImageAttachmentCodec(
+      new PostgresAttachmentStore(admin, {
+        async put(key, bytes) {
+          blobs.set(key, Buffer.from(bytes));
+        },
+        async *readStream(key) {
+          imageReads++;
+          yield blobs.get(key);
+        },
+      }),
+    );
+
     const root = randomUUID(),
       side = randomUUID(),
       token = randomUUID() + randomUUID();
@@ -205,10 +199,19 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
           }
           seq = commit.seq;
           const display = userStop && presenter.prepare(commit);
+          const stored = await encodeSessionImages(
+            codec,
+            { tenantId: tenant, runId: job.id },
+            commit,
+          );
+          if (stored !== commit) {
+            assert(JSON.stringify(stored).includes("pi_cloud_image_v1"));
+            assert(Buffer.byteLength(JSON.stringify(stored)) < 65536);
+          }
           await publish({
             kind: "durable_commit",
             scope: job.scope,
-            commit,
+            commit: stored,
             factId: randomUUID(),
             occurredAt: new Date().toISOString(),
             display: display ? display.display : [],
@@ -217,6 +220,10 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
             origins: [],
           });
           if (display) display.confirmed();
+        },
+        {
+          decodeImages: (writes) =>
+            decodeSessionImages(codec, { tenantId: tenant, runId: job.id }, writes),
         },
       );
       const models = createModels(),
@@ -237,7 +244,19 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         const loadMs = Math.round(performance.now() - started);
         const hash = createHash("sha256");
         for (const m of messages) {
-          hash.update(JSON.stringify(m));
+          // Key order is not part of Pi's image content. Include every field
+          // and every byte, across both native memory and decoded references.
+          hash.update(
+            JSON.stringify(m, (_key, part) =>
+              part?.type === "image"
+                ? Object.fromEntries(
+                    Object.keys(part)
+                      .sort()
+                      .map((key) => [key, part[key]]),
+                  )
+                : part,
+            ),
+          );
           if (Array.isArray(m.content))
             images += m.content.filter((b) => b.type === "image").length;
         }
@@ -387,7 +406,11 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         entries = 0;
       async function add(kind, message) {
         const value = { id, conversationId: 1, kind, model: [message] },
-          body = JSON.stringify(value);
+          body = JSON.stringify(
+            id === 3
+              ? await encodeSessionImages(codec, { tenantId: tenant, runId: first }, value)
+              : value,
+          );
         await pool.query(
           "insert into messages(tenant_id,pi_session_id,entry_id,conversation_id,run_id,role,content,commit_seq,ordinal) values($1,$2,$3,1,$4,$5,$6,$3,0)",
           [tenant, root, id, first, message.role, body],
@@ -533,6 +556,13 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       }
       assert.equal(initial.bytes, totalBytes);
       assert.equal(initial.images, count - 1);
+      assert(imageReads > 0);
+      const storedMedia = await pool.query(
+        "select octet_length(content) n from messages where run_id=$1 and role='user' and attachment_refs is not null",
+        [two.job.id],
+      );
+      assert(storedMedia.rows.length > 0 && storedMedia.rows.every((row) => row.n < 65536));
+
       const b = await worker();
       await until(() => scheduler.snapshot().waiting === 1);
       if (tier === "ssd") {

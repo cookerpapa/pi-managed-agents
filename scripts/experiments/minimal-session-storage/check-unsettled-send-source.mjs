@@ -168,7 +168,7 @@ async function resume(rt) {
       bash &&
       new DurableRemoteTools({
         definitions: [definition],
-        isInterruptedBash: opened.isInterruptedBash,
+        isInterruptedWorkspaceTool: opened.isInterruptedWorkspaceTool,
         prepare: () => assert.fail("An already admitted Bash cannot be dispatched twice"),
         recover: () => assert.fail("Bash recovery must not reopen the predecessor mailbox"),
       }).definitions[0];
@@ -181,7 +181,15 @@ async function resume(rt) {
           {
             ...definition,
             execute: async (args, api, context) => {
-              if (bash && opened.isInterruptedBash(api.taskId, api.conversationId, api.callId))
+              if (
+                bash &&
+                opened.isInterruptedWorkspaceTool(
+                  api.taskId,
+                  api.conversationId,
+                  api.callId,
+                  "bash",
+                )
+              )
                 return restoredBash.execute(args, api, context);
               sent.push(bash ? args.command : args.text);
               return { content: [{ type: "text", text: "delivered" }] };

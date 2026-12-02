@@ -28,7 +28,12 @@ export type RemoteInvocation = {
   context: Context;
   recovery?: true;
 };
-export type BashWaitLookup = (taskId: number, conversationId: number, callId: string) => boolean;
+export type WorkspaceWaitLookup = (
+  taskId: number,
+  conversationId: number,
+  callId: string,
+  tool: string,
+) => boolean;
 export type PreparedRemoteInvocation = {
   command: CandidateToolEffect;
   result(): Promise<ToolExecutionResult>;
@@ -55,7 +60,7 @@ export class DurableRemoteTools {
     readonly options: {
       definitions: readonly Omit<ToolRegistration, "execute">[];
       prepare(invocation: RemoteInvocation): Promise<PreparedRemoteInvocation>;
-      isInterruptedBash?: BashWaitLookup;
+      isInterruptedWorkspaceTool?: WorkspaceWaitLookup;
       onBashCancelCommitted?(conversationId: number, taskId: number): void;
       recover?(invocation: RemoteInvocation): Promise<PreparedRemoteInvocation>;
     },
@@ -119,8 +124,12 @@ export class DurableRemoteTools {
         let pending = this.#pending.get(api.taskId);
         if (
           !pending &&
-          definition.name === "bash" &&
-          options.isInterruptedBash?.(api.taskId, api.conversationId, api.callId)
+          options.isInterruptedWorkspaceTool?.(
+            api.taskId,
+            api.conversationId,
+            api.callId,
+            definition.name,
+          )
         ) {
           context.abortSignal?.throwIfAborted();
           return {
@@ -128,7 +137,7 @@ export class DurableRemoteTools {
             content: [
               {
                 type: "text",
-                text: "The previous Worker stopped before this Bash result was recorded. The command may have run. Check its effects or logs before deciding whether to run it again.",
+                text: `The previous Worker stopped before this ${definition.name === "bash" ? "Bash" : definition.name} result was recorded. The operation may have run. Check its effects before deciding whether to repeat it.`,
               },
             ],
             details: {

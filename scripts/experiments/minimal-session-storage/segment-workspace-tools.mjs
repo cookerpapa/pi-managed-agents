@@ -11,19 +11,25 @@ import { restoreToolReply } from "../../../packages/supervisor-host/src/tool-rep
 
 // A native prepared call uses a logical identity even before its Pi execute
 // intent exists. Only a confirmed durable commit authorizes external handoff.
-export function segmentBash(job, mailbox, codec) {
+export function segmentWorkspaceTools(job, mailbox, codec) {
   const tasks = new Map();
-  const definition = fixedRemoteToolDefinitions().find((t) => t.name === "bash");
+  const definitions = fixedRemoteToolDefinitions().filter((t) =>
+    job.workspace_grant?.tools?.includes(t.name),
+  );
   return {
-    definition,
+    definitions,
     async prepare(v) {
-      if (v.recovery) throw Error("A replacement Worker cannot resubmit an admitted Bash");
+      if (v.recovery || !definitions.some((t) => t.name === v.toolName))
+        throw Error("Workspace tool is unavailable for new dispatch");
       const operationId = randomUUID(),
-        timeoutMs = Math.ceil((v.args.timeout ?? MAX_TOOL_EXECUTION_TIMEOUT_MS / 1000) * 1000);
+        timeoutMs =
+          v.toolName === "bash" && v.args.timeout !== undefined
+            ? Math.ceil(v.args.timeout * 1000)
+            : MAX_TOOL_EXECUTION_TIMEOUT_MS;
       const abort = new AbortController(),
         reply = {
           ...(await mailbox.replyPosition()),
-          toolName: "bash",
+          toolName: v.toolName,
           toolCallId: v.callId,
           deadlineAt: Date.now() + timeoutMs + TOOL_REPLY_DELIVERY_MARGIN_MS,
         };
@@ -34,7 +40,7 @@ export function segmentBash(job, mailbox, codec) {
         ...(v.context.abortSignal ? [v.context.abortSignal] : []),
       ]);
       const waiting = restoreToolReply(
-        mailbox.wait(operationId, v.callId, "bash", signal),
+        mailbox.wait(operationId, v.callId, v.toolName, signal),
         codec,
         { tenantId: job.scope.tenantId, runId: job.id },
         signal,
@@ -49,7 +55,7 @@ export function segmentBash(job, mailbox, codec) {
         operationId,
         toolCallId: "task:" + v.taskId,
         nativeCallId: v.callId,
-        toolName: "bash",
+        toolName: v.toolName,
         arguments: v.args,
         contextAnchor: null,
         conversationId: v.conversationId,

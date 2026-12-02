@@ -39,13 +39,7 @@ export async function withFamilyGuest(config, run) {
     }
     // Ordinary results in the candidate carry only logical Tool correlation.
     // The execution-owned probe below still receives its physical evidence.
-    const executor = new FixedGuestToolExecutor(client, {
-      issue({ context, ...grant }) {
-        const { execution, ...reply } = context;
-        assert(execution);
-        return issuer.issue({ ...grant, context: reply });
-      },
-    });
+    const executor = new FixedGuestToolExecutor(client, issuer, undefined, "logical");
     function submitAt(attachment, r, cmd, ref, deliveryExpiry = ref.deadlineAt) {
       assert.equal(attachment.binding, cmd.request.activationId);
       return executor.submit(

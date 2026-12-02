@@ -163,7 +163,8 @@ try {
   const fixed = fixedRemoteToolDefinitions().filter((t) => t.name === "bash");
   remote = new DurableRemoteTools({
     definitions: fixed,
-    isInterruptedBash: handle?.isInterruptedBash,
+    isInterruptedWorkspaceTool: (id, lane, call, name) =>
+      name === "bash" && handle?.isInterruptedBash?.(id, lane, call),
     async prepare(i) {
       count++;
       const operationId = randomUUID(),

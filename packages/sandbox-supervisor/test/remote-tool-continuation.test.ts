@@ -16,16 +16,28 @@ import { fixedRemoteToolDefinitions } from "../src/fixed-remote-tool-definitions
 it.each([
   { toolName: "bash", sealed: false },
   { toolName: "bash", sealed: true },
+  { toolName: "read", sealed: true },
+  { toolName: "write", sealed: true },
+  { toolName: "edit", sealed: true },
   { toolName: "android_tap", sealed: true },
 ])(
-  "Pi settles $toolName with sealed Bash policy $sealed without another effect",
+  "Pi settles $toolName with sealed workspace policy $sealed without another effect",
   async ({ toolName, sealed }) => {
     const models = createModels(),
       provider = fauxProvider({ tokensPerSecond: 1_000_000 });
     models.setProvider(provider.provider);
     provider.setResponses([
       fauxAssistantMessage(
-        fauxToolCall(toolName, toolName === "bash" ? { command: "echo once" } : { x: 2, y: 3 }),
+        fauxToolCall(
+          toolName,
+          {
+            bash: { command: "echo once" },
+            read: { path: "notes" },
+            write: { path: "notes", content: "once" },
+            edit: { path: "notes", edits: [{ oldText: "one", newText: "two" }] },
+            android_tap: { x: 2, y: 3 },
+          }[toolName]!,
+        ),
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage("DONE"),
@@ -54,8 +66,8 @@ it.each([
       bindingId = randomUUID(),
       runId = randomUUID();
     const definition =
-      toolName === "bash"
-        ? fixedRemoteToolDefinitions().find((tool) => tool.name === "bash")!
+      toolName !== "android_tap"
+        ? fixedRemoteToolDefinitions().find((tool) => tool.name === toolName)!
         : {
             ...androidToolDefinitions().find((tool) => tool.name === toolName)!,
             replay: "safe" as const,
@@ -123,7 +135,7 @@ it.each([
                     operationId,
                     activationId: bindingId,
                     toolCallId: invocation.callId,
-                    toolName: "bash",
+                    toolName,
                     args: invocation.args,
                   },
                   ...(invocation.recovery
@@ -134,7 +146,7 @@ it.each([
                           offset: "0",
                           deadlineAt: Date.now() + 10000,
                           toolCallId: invocation.callId,
-                          toolName: "bash",
+                          toolName,
                         },
                       }
                     : {}),
@@ -199,14 +211,20 @@ it.each([
       }
     })();
     for (const writes of prefix) await restored.commit(writes, context);
-    const unknown = sealed && toolName === "bash";
+    const unknown = sealed && toolName !== "android_tap";
     let matches = 0;
     runtime = await DurableAgentSession.open(restored, {
       ...options,
       ...(sealed
         ? {
-            isInterruptedBash: (taskId: number, lane: number, callId: string) => {
-              expect(toolName).toBe("bash");
+            isInterruptedWorkspaceTool: (
+              taskId: number,
+              lane: number,
+              callId: string,
+              name: string,
+            ) => {
+              if (name === "android_tap") return false;
+              expect(toolName).toBe(name);
               const task = prefix
                 .flat()
                 .findLast((w) => w.type === "task" && Number(w.value.id) === taskId);

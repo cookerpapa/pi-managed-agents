@@ -3,18 +3,14 @@ import { join } from "node:path";
 import { kubectl, runtimeDirectory, serviceAddress } from "../../lib/production-kubernetes.mjs";
 import { nativeCubeLifecycleOptions } from "../../lib/cube-native-lifecycle-options.mjs";
 
-export async function studyCubeConfig() {
+export async function studyCubeConfig(isolatedIssuer) {
   const cfg = JSON.parse(
     await readFile(join(runtimeDirectory, "cubesandbox/cluster.json"), "utf8"),
   );
   const template = JSON.parse(
     await readFile(join(runtimeDirectory, "cubesandbox/template.json"), "utf8"),
   ).agent.templateId;
-  const runtime = JSON.parse(kubectl(["get", "deployment/pi-cloud-session-runtime", "-o", "json"]));
-  const completionUrl = runtime.spec.template.spec.containers[0].env.find(
-    (e) => e.name === "PI_CLOUD_TOOL_COMPLETION_URL",
-  ).value;
-  const completionIp = serviceAddress("tool-completion");
+  const completionIp = isolatedIssuer?.address ?? serviceAddress("tool-completion");
   const secret = async (name) =>
     (await readFile(join(runtimeDirectory, "secrets", name), "utf8")).trim();
   return {
@@ -30,8 +26,11 @@ export async function studyCubeConfig() {
       egressProxyIp: "10.255.255.254",
       completionIp,
     },
-    issuer: {
-      url: completionUrl,
+    issuer: isolatedIssuer ?? {
+      url: JSON.parse(
+        kubectl(["get", "deployment/pi-cloud-session-runtime", "-o", "json"]),
+      ).spec.template.spec.containers[0].env.find((e) => e.name === "PI_CLOUD_TOOL_COMPLETION_URL")
+        .value,
       address: completionIp,
       secret: await secret("supervisor-management-token"),
       ca: Buffer.from(

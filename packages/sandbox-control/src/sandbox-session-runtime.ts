@@ -267,7 +267,12 @@ export async function createSandboxSessionRuntime(options: {
         environment: (op, id) => grantedWorkspaceEnvironment(database, op, id),
         ensure: (scope, env, _current, signal) =>
           prepare.ensure(scope, env, () => !closing, signal),
-        executor: fixedExecutor,
+        executor: new FixedGuestToolExecutor(
+          client,
+          completion,
+          fixedExecutor.retention,
+          "logical",
+        ),
         failed: async (op, error, submittedTo) => {
           const disposition = submittedTo ? fixedExecutor.handoffFailure(error) : undefined;
           await replies.publish(op.reply.topic, {

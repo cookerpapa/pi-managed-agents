@@ -62,7 +62,7 @@ import {
 } from "./scoped-models.ts";
 import {
   DurableRemoteTools,
-  type BashWaitLookup,
+  type WorkspaceWaitLookup,
   type PreparedRemoteInvocation,
   type RemoteInvocation,
 } from "./remote-tools.ts";
@@ -178,7 +178,7 @@ export class DurableAgentSession {
     options: {
       independentSession?: boolean;
       models: Models;
-      isInterruptedBash?: BashWaitLookup;
+      isInterruptedWorkspaceTool?: WorkspaceWaitLookup;
       remoteTools: readonly Omit<ToolRegistration, "execute">[];
       infrastructureTools?: readonly ToolRegistration[];
       publicEgress?: () => GuestPublicEgress;
@@ -216,7 +216,9 @@ export class DurableAgentSession {
       definitions: options.remoteTools,
       onBashCancelCommitted: (lane, task) =>
         this.#bindings.get(lane)?.onBashCancelCommitted?.(task),
-      ...(options.isInterruptedBash ? { isInterruptedBash: options.isInterruptedBash } : {}),
+      ...(options.isInterruptedWorkspaceTool
+        ? { isInterruptedWorkspaceTool: options.isInterruptedWorkspaceTool }
+        : {}),
       prepare: (invocation) => this.#prepareRemote(invocation),
       recover: async (invocation) => {
         const prepared = await this.#prepareRemote(invocation);
@@ -471,7 +473,7 @@ export class DurableAgentSession {
     options: {
       independentSession?: boolean;
       models: Models;
-      isInterruptedBash?: BashWaitLookup;
+      isInterruptedWorkspaceTool?: WorkspaceWaitLookup;
       remoteTools: readonly Omit<ToolRegistration, "execute">[];
       infrastructureTools?: readonly ToolRegistration[];
       publicEgress?: () => GuestPublicEgress;

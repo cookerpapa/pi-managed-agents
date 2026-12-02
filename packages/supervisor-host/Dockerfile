@@ -123,7 +123,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/segment-wake.mjs \
   scripts/experiments/minimal-session-storage/segment-warm-history.mjs \
   scripts/experiments/minimal-session-storage/segment-worker-tools.mjs \
-  scripts/experiments/minimal-session-storage/segment-bash.mjs \
+  scripts/experiments/minimal-session-storage/segment-workspace-tools.mjs \
   scripts/experiments/minimal-session-storage/session-prefix.mjs \
   scripts/experiments/minimal-session-storage/steer-hint.mjs \
   scripts/experiments/minimal-session-storage/turn-binding.mjs \

@@ -2,6 +2,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { hydrateNativeHistory } from "@pi-cloud/pi-session-postgres/durable";
 import { readIndependentRecovery } from "./native-recovery.mjs";
+import { record } from "./session-prefix.mjs";
+import { containsImage } from "@pi-cloud/session-attachments";
 import { loadPriorRoot } from "./retained-family-read.mjs";
 export const historyScope = (s, flow) => ({
   ...s,
@@ -40,7 +42,7 @@ export async function openSegmentNative(
   job,
   topic,
   publish,
-  { onRestoreCommit, modelApi } = {},
+  { onRestoreCommit, modelApi, decodeImages } = {},
 ) {
   const s = historyScope(job.scope, job.flow_id);
   const capture =
@@ -61,6 +63,17 @@ export async function openSegmentNative(
     }
   }
   const mem = new Published();
+  // The hot cache keeps model-ready entries, including their full byte cost.
+  // Imported references are resolved after the history read transaction ends.
+  async function openRecords(records) {
+    if (!decodeImages || !records.some((r) => containsImage(r.entry, true))) return records;
+    const opened = [];
+    for (const r of records) {
+      const value = await decodeImages(r.entry);
+      opened.push(value === r.entry ? r : { ...r, ...record(value, r.seq) });
+    }
+    return opened;
+  }
   if (job.recovering || Number(job.mailbox_position) > 1) {
     let entries = [];
     const importEntries = (rows) => {
@@ -94,17 +107,19 @@ export async function openSegmentNative(
         readInherited: (tx, floor) =>
           store.coldRecords(tx, s.tenantId, { flow_id: job.flow_id }, true, undefined, floor),
       });
-      importEntries(family.inherited);
-      await hydrateNativeHistory(family, restored);
-      const interruptedBash = new Map(family.bash.map((t) => [t.taskId, t]));
+      importEntries(await openRecords(family.inherited));
+      await hydrateNativeHistory(family, restored, decodeImages);
+      const interrupted = new Map(family.interruptedTools.map((t) => [t.taskId, t]));
       return {
         storage: mem,
         resumed: true,
         catalogSelection: family.catalogSelection,
         sealedSequence: family.seq,
-        isInterruptedBash: (id, lane, call) => {
-          const original = interruptedBash.get(id);
-          return original?.conversationId === lane && original.callId === call;
+        isInterruptedWorkspaceTool: (id, lane, call, name) => {
+          const original = interrupted.get(id);
+          return (
+            original?.conversationId === lane && original.callId === call && original.name === name
+          );
         },
         originalToolIntents: family.intents.flatMap((item) =>
           item.original ? [item.original] : [],
@@ -175,8 +190,10 @@ export async function openSegmentNative(
             },
             head.floor,
           ));
-        importEntries(inherited);
-        capture?.seed(inherited, prefix.records, head.floor, prefix.hit ? head.version : null);
+        const ancestors = await openRecords(inherited);
+        prefix.records = await openRecords(prefix.records);
+        importEntries(ancestors);
+        capture?.seed(ancestors, prefix.records, head.floor, prefix.hit ? head.version : null);
         load.diskEntryBytes = prefix.hit?.diskReadBytes ?? 0;
         load.path =
           prefix.hit?.diskReadBytes !== undefined
@@ -189,6 +206,7 @@ export async function openSegmentNative(
     });
   } else {
     const imported = [];
+    let forkRecords;
     await store.hydrate(
       s.tenantId,
       job.logical_id,
@@ -202,13 +220,22 @@ export async function openSegmentNative(
           load.path = hit.diskBytes ? "fork-disk" : "fork-warm";
           load.diskEntryBytes = hit.diskBytes;
         }
-        capture?.seed(records);
+        forkRecords = records;
         load.pgEntryBytes = received;
       },
       job.warmHistory,
     );
     if (imported.length) {
-      const batch = mem.prepareCommit(imported, 1);
+      const opened = await openRecords(forkRecords);
+      capture?.seed(opened);
+      let local = imported;
+      if (opened !== forkRecords) {
+        const entries = new Map(opened.map((r) => [r.entry.id, r.entry]));
+        local = imported.map((w) =>
+          w.type === "entry" ? { ...w, value: entries.get(w.value.id) } : w,
+        );
+      }
+      const batch = mem.prepareCommit(local, 1);
       job.authority.assertActive();
       const nextId =
         Math.max(

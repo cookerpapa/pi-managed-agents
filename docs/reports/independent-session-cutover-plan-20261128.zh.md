@@ -10,6 +10,14 @@ Session API 在原工作的锁下归并两个浏览器不同的 Stop 请求键�
 
 附件实测复现了一项与 Flow 代际回收无关的丢失。对象已上传，来源是仍在运行的物理 Turn，正式正文尚无引用。提前执行附件回收，旧查询只看旧业务库的 Run，删除了该对象。修正后先查同租户的物理 Turn；同轮接手等待阶段继续保留，最终结算后无引用的对象可以释放。匹配部署里的 Session API 负责附件回收，会话命令执行器负责定时投信。资源管理进程在该安装上关闭其旧版两项后台任务。切换时须排空并重启旧资源管理进程。保留原文件和共享 Fork 引用仍有独立的引用检查。
 
+### 固定文件工具、图片与真实 Guest
+
+独立 Worker 使用 Pi 同一套固定工具定义，在 Turn 已获准的集合内提供 read、write、edit、bash。四个工具共用原操作 ID 的派发与取消路径。接手时逐项匹配已执行阶段的原生任务号、Conversation、调用 ID 和工具名。实测 A 的 write 已获准且没有结果时终止 A，B 给模型一次结果未知，继续后面的 edit、read、bash。整个 Turn 的 write 仅派发一次。
+
+Pi 和本机热缓存保留模型可用的图片。Worker 在写 Kafka 时用已有的租户附件编码器替换图像数据；冷加载在 PG 读取结束后解析引用，再把相同字节交给 Pi。热缓存按解码后的字节计入容量。受控执行端给正式 read 返回 4,321,918 字节的 PNG，实际 Worker 通过对象服务读图。该次实测 Session Kafka 最大单条记录为 13,375 字节，PG 中正式 Tool Result 为 518 字节；杀掉 A 后，新 Worker 上的 Fork 首个模型请求带有同一张图。该项检验使用真实 SeaweedFS 和本机模拟模型上游。运行 `--load --workspace-image-reply` 和 `--load --workspace-files-handoff` 可复现。
+
+真实 Cube 的另一次检查使用专门创建的测试 Workspace、挂载卷、一次性 VM、独立 TLS 接收器和隔离 Kafka。模型依次调用 write、edit、read、bash，收到四份 Guest HTTPS 回包，后两项读取的文件内容都是 edited-line，公共会话历史一致。执行入口复用获准工具执行器和实际 Turn 环境查询，由测试夹具提供物理绑定。只建空目录的首次演练被 Guest 以 workspace_attach_invalid 拒绝；通过正常卷注册和挂载后验证成功。结束时确认 VM 物理删除、卷注册和测试 Workspace 清理完成。该项覆盖 Guest 文件和回包路径，正式资源管理器的首次分配和换主须另验。`--load --owned-cube-files` 需使用现有操作员验收配置、`PI_CLOUD_RUNTIME_LOAD_CHECK=1` 及 Guest 可达的临时 HTTPS 接收地址 `PI_CLOUD_CHECK_COMPLETION_ADDRESS`。
+
 ### 留待共同审校
 
 会话裁剪后第 2 代封口可能被回收，而 Kafka 仍可重放第 2 代。候选继续使用原有保护；本次未决定是否保留最近封口、修改发布协议或改变分区起点。普通提交已有 occurredAt，Session 日志使用 broker 的 LogAppendTime，两者均不能证明某个代际仍有写入权。

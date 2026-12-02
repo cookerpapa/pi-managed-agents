@@ -27,6 +27,7 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
     readonly client: Pick<GuestRuntimeClient, "submitTool" | "cancelTool">,
     readonly completion: Pick<ToolCompletionIssuer, "issue">,
     readonly retention?: Pick<ToolRetentionCache, "admit">,
+    readonly replyScope: "physical" | "logical" = "physical",
   ) {}
 
   async submit(
@@ -36,13 +37,17 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
     current: () => boolean = () => true,
   ): Promise<void> {
     const context = {
-      execution: {
-        bindingId: binding.bindingId,
-        targetId: executionTargetId(binding.descriptor.target),
-        bootId: binding.descriptor.target.bootId,
-        continuityId: binding.snapshot.physicalActivationId,
-        ...(binding.snapshot.continuity ? { continuity: binding.snapshot.continuity } : {}),
-      },
+      ...(this.replyScope === "physical"
+        ? {
+            execution: {
+              bindingId: binding.bindingId,
+              targetId: executionTargetId(binding.descriptor.target),
+              bootId: binding.descriptor.target.bootId,
+              continuityId: binding.snapshot.physicalActivationId,
+              ...(binding.snapshot.continuity ? { continuity: binding.snapshot.continuity } : {}),
+            },
+          }
+        : {}),
       scope: command.scope,
       replyTopic: command.replyTopic!,
       toolCallId: command.toolCallId,

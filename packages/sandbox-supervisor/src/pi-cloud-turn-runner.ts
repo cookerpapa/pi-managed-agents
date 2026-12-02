@@ -486,7 +486,16 @@ export class PiCloudTurnRunner {
               owner.storage,
               {
                 models: registry.models,
-                ...(owner.isInterruptedBash ? { isInterruptedBash: owner.isInterruptedBash } : {}),
+                ...(owner.isInterruptedBash
+                  ? {
+                      isInterruptedWorkspaceTool: (
+                        task: number,
+                        lane: number,
+                        call: string,
+                        name: string,
+                      ) => name === "bash" && owner.isInterruptedBash!(task, lane, call),
+                    }
+                  : {}),
                 remoteTools: [
                   ...fixedRemoteToolDefinitions(),
                   ...(options.trustedToolDefinitions?.current() ?? []).filter(

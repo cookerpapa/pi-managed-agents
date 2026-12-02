@@ -1,3 +1,4 @@
+import { CLOUD_TOOL_NAMES } from "@pi-cloud/protocol";
 // Reopen one independent root at its ordered predecessor seal. The repeatable
 // read covers the native writes, visible entry ranges and original tool routes.
 import assert from "node:assert/strict";
@@ -418,19 +419,20 @@ export async function readIndependentRecovery(
           )
         : cut.projection_tools;
       const intents = projection ? [] : pendingReferences({ records }, refs);
-      const bash = tasks
-        .filter(
-          (t) =>
-            active(t) &&
-            t.kind === "pi.tool" &&
-            t.state.checkpoint?.phase === "execute" &&
-            values
-              .find((e) => e.id === t.input.assistant)
-              ?.model?.[0]?.content?.some(
-                (b) => b.type === "toolCall" && b.id === t.input.callId && b.name === "bash",
-              ),
-        )
-        .map((t) => ({ taskId: t.id, conversationId: t.conversationId, callId: t.input.callId }));
+      const interruptedTools = [];
+      for (const t of tasks) {
+        if (!active(t) || t.kind !== "pi.tool" || t.state.checkpoint?.phase !== "execute") continue;
+        const call = values
+          .find((e) => e.id === t.input.assistant)
+          ?.model?.[0]?.content?.find((b) => b.type === "toolCall" && b.id === t.input.callId);
+        if (call && CLOUD_TOOL_NAMES.includes(call.name))
+          interruptedTools.push({
+            taskId: t.id,
+            conversationId: t.conversationId,
+            callId: t.input.callId,
+            name: call.name,
+          });
+      }
       return {
         seq,
         nextId,
@@ -442,7 +444,7 @@ export async function readIndependentRecovery(
         inherited: readInherited ? await readInherited(tx, floor) : [],
         queues,
         intents,
-        bash,
+        interruptedTools,
         settledThrough: prior,
         floor,
         refs,
