@@ -204,7 +204,8 @@ try {
     "migrate",
     priorImage &&
       !process.argv.includes("--mailbox-upgrade") &&
-      !process.argv.includes("--binding-upgrade")
+      !process.argv.includes("--binding-upgrade") &&
+      !process.argv.includes("--receipt-upgrade")
       ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" }
       : {},
     [],
@@ -306,7 +307,28 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if ([27, 28, 29, 30, 31].includes(before) && process.argv.includes("--binding-upgrade")) {
+      if (before === 33 && process.argv.includes("--receipt-upgrade")) {
+        const { checkReadReceiptUpgrade } =
+          await import("./experiments/minimal-session-storage/check-control-seal-observation.mjs");
+        await checkReadReceiptUpgrade({
+          c,
+          tenant: identity.tenantId,
+          actor: identity.ownerUserId,
+          topic,
+          logical,
+          turn: first,
+          migrate: async () => {
+            await c.query(
+              "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+              [owner],
+            );
+            assert.equal(docker(["wait", role("receipt-upgrade", "migrate", {}, [])]).trim(), "0");
+          },
+        });
+      } else if (
+        [27, 28, 29, 30, 31].includes(before) &&
+        process.argv.includes("--binding-upgrade")
+      ) {
         // Keep a v28 allocation which never produced an entry. Verify only
         // the known allocation floor crosses the upgrade on this old Flow.
         await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
@@ -1003,6 +1025,10 @@ try {
       until,
       claimedInput,
     });
+  } else if (load && process.argv.includes("--input-read-before-seal")) {
+    const { checkLiveReadReceipt } =
+      await import("./experiments/minimal-session-storage/check-control-seal-observation.mjs");
+    await checkLiveReadReceipt({ pool, api, session, startWorker, claimedInput, fake, until });
   } else if (load && process.argv.includes("--control-seal-observation")) {
     const { checkControlSealObservation } =
       await import("./experiments/minimal-session-storage/check-control-seal-observation.mjs");

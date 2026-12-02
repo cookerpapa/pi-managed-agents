@@ -157,6 +157,10 @@ export async function checkScheduleBehavior({
     const detail = await api.getConversation(plan.sessionId);
     const turn = detail.turns.find((t) => t.turnId === m.turn_id);
     assert.equal(turn?.scheduledOrigin, undefined);
+    await assert.rejects(
+      api.cancelTurn(plan.sessionId, m.turn_id, "stop:" + randomUUID(), { scheduleId: plan.id }),
+      /schedule did not open the Turn/i,
+    );
     const item = turn?.transcript?.items.find((i) => i.kind === "user" && i.inputId === m.id);
     assert.equal(item?.scheduledOrigin?.scheduleId, plan.id);
     assert.equal(item.scheduledOrigin.name, plan.behavior);
@@ -176,8 +180,18 @@ export async function checkScheduleBehavior({
       ).rowCount,
     30000,
   );
-  // Delete the steer plan: it injected into a human Turn and confers no Stop.
-  assert.equal((await api.deleteSchedule(plans[0].sessionId, plans[0].id, "1")).activeRun, null);
+  // The second tick may have opened its own Turn after the human Turn ended.
+  // The schedule page can only offer Stop for that independently opened work.
+  const [firstSteer, secondSteer] = await mail(plans[0]);
+  const deletion = await api.deleteSchedule(plans[0].sessionId, plans[0].id, "1");
+  if (deletion.activeRun) {
+    const [original, latest] = await mail(plans[0]);
+    assert.equal(latest.id, secondSteer.id);
+    assert(latest.starts_turn);
+    assert.equal(deletion.activeRun.turnId, latest.turn_id);
+    assert.notEqual(deletion.activeRun.turnId, original.turn_id);
+  }
+  assert.equal(firstSteer.starts_turn, false);
   await minute(4, 1);
   assert.equal((await mail(plans[1])).length, 2);
   for (const behavior of ["steer", "non_overlapping"]) {

@@ -44,7 +44,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
           return await handle(req, { ...a, session }, res);
         } catch (e) {
           if (e instanceof ControlPlaneApiValidationError)
-            return res.code(400).send({ message: e.message });
+            return res.code(400).send({ error: { code: "invalid_request", message: e.message } });
           if (e instanceof ControlPlaneStoreError) {
             const status =
               { not_found: 404, conflict: 409, idempotency_conflict: 409, invalid_request: 400 }[
@@ -52,7 +52,8 @@ export function installSegmentInputApi(app, inputs, authorize) {
               ] ?? 503;
             return res.code(status).send({ error: { code: e.code, message: e.message } });
           }
-          if (e instanceof InputConflict) return res.code(409).send({ message: e.message });
+          if (e instanceof InputConflict)
+            return res.code(409).send({ error: { code: "conflict", message: e.message } });
           throw e;
         }
       },

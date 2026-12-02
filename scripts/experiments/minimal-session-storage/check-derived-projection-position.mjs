@@ -147,8 +147,6 @@ export async function checkCursorGc({
     assert.equal(facts.rows[0].anchor_entry_id, anchor);
     assert.notEqual(facts.rows[0].new_flow_id, other);
     assert(facts.rows[0].grace);
-    await api.deleteConversation(other);
-    await api.deleteConversation(other);
     const afterHide = await pos();
     assert.equal(afterHide, high);
     await restartCollector();
@@ -177,6 +175,86 @@ export async function checkCursorGc({
     assert((await stored(first)) > 0);
     assert.equal(await stored(last), 0);
     assert(JSON.stringify(await api.getConversation(fork)).includes("PMA_DONE retired1"));
+    // The logical Session survives a prune. Exercise an old publication after
+    // its Turn and seal have been collected, while the broker still retains it.
+    const retainedBeforeDelete = await bounds();
+    const retainedPublications = await readRetained(
+      brokers,
+      topic,
+      partition,
+      Number(retainedBeforeDelete.low),
+      Number(retainedBeforeDelete.high),
+    );
+    async function replayRetired(watermarks, records, shouldSkip) {
+      const overlap = new IndependentSessionRuntime({
+        pool: new pg.Pool({ connectionString: paths(pool.options.connectionString).write }),
+        topic,
+        partitions,
+      });
+      try {
+        await overlap.replayOffsets([
+          { partition, low: BigInt(watermarks.low), high: BigInt(watermarks.high) },
+        ]);
+        let examined = 0;
+        for (const item of records) {
+          const fact = decodeWorkspaceFact(item.value).fact;
+          if (!shouldSkip(fact)) continue;
+          examined++;
+          assert.equal(
+            await overlap.consume(
+              { fact, topic, partition, offset: BigInt(item.offset) },
+              () => true,
+              () => assert.fail("Retired operation requested dispatch permission"),
+            ),
+            false,
+          );
+        }
+        assert(examined > 0);
+      } finally {
+        await overlap.store.db.destroy();
+      }
+    }
+    await replayRetired(retainedBeforeDelete, retainedPublications, (f) => f.scope.runId === last);
+    assert.equal(await stored(last), 0);
+    const stale = retainedPublications
+      .map((item) => decodeWorkspaceFact(item.value).fact)
+      .find((f) => f.kind === "durable_commit" && f.scope.runId === last);
+    assert(stale);
+    const originalFlow = facts.rows[0].old_flow_id;
+    const {
+      rows: [current],
+    } = await c.query("select flow_id from sessions where tenant_id=$1 and id=$2", [
+      identity.tenantId,
+      other,
+    ]);
+    const {
+      rows: [retainedFence],
+    } = await c.query(
+      `select max(epoch)::int as epoch from (
+      select source_generation as epoch from messages where tenant_id=$1 and source_session_id=$2
+      union all select (content::jsonb->>'fencingToken')::bigint from messages where tenant_id=$1
+        and sealed_writer_id is not null and content::jsonb->>'sessionId'=$2::text
+    ) fences`,
+      [identity.tenantId, other],
+    );
+    assert.equal(current.flow_id, facts.rows[0].new_flow_id);
+    assert.notEqual(current.flow_id, originalFlow);
+    assert.equal(stale.scope.piSessionId, other);
+    assert.equal(stale.scope.sessionId, other);
+    assert(stale.scope.fencingToken > (retainedFence.epoch ?? 0));
+    console.log(
+      JSON.stringify({
+        event: "prune.retained_publication",
+        originalFlow,
+        liveFlow: current.flow_id,
+        retainedFence: retainedFence.epoch,
+        replayedEpoch: stale.scope.fencingToken,
+        scopeKeys: Object.keys(stale.scope).sort(),
+      }),
+    );
+    await api.deleteConversation(other);
+    await api.deleteConversation(other);
+    await collectDue();
     const shared = await pos();
     await api.deleteConversation(fork);
     await collectDue();
@@ -191,36 +269,10 @@ export async function checkCursorGc({
     // The collector's grace may expire while Kafka still retains the retired
     // publications. Replay them with a fresh owner before advancing the broker floor.
     const before = await bounds();
-    const overlap = new IndependentSessionRuntime({
-      pool: new pg.Pool({ connectionString: paths(pool.options.connectionString).write }),
-      topic,
-      partitions,
-    });
-    try {
-      await overlap.replayOffsets([
-        { partition, low: BigInt(before.low), high: BigInt(before.high) },
-      ]);
-      const tail = await readRetained(brokers, topic, partition, afterGc, Number(before.high));
-      let examined = 0;
-      for (const item of tail) {
-        const fact = decodeWorkspaceFact(item.value).fact;
-        if (fact.scope.sessionId !== other) continue;
-        examined++;
-        assert.equal(
-          await overlap.consume(
-            { fact, topic, partition, offset: BigInt(item.offset) },
-            () => true,
-            () => assert.fail("Retired operation requested dispatch permission"),
-          ),
-          false,
-        );
-      }
-      assert(examined > 0);
-      assert.equal(await stored(first), 0);
-      assert.equal(await stored(last), 0);
-    } finally {
-      await overlap.store.db.destroy();
-    }
+    const tail = await readRetained(brokers, topic, partition, afterGc, Number(before.high));
+    await replayRetired(before, tail, (fact) => fact.scope.sessionId === other);
+    assert.equal(await stored(first), 0);
+    assert.equal(await stored(last), 0);
     const cut = Number(before.high) - 3;
     assert(cut > afterGc);
     await admin.deleteTopicRecords({ topic, partitions: [{ partition, offset: String(cut) }] });
