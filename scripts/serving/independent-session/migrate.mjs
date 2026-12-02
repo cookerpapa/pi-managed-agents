@@ -1,4 +1,7 @@
-import { installSealSettlement } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
+import {
+  installSealSettlement,
+  installSessionMailBoundaries,
+} from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installForkSql } from "../../experiments/minimal-session-storage/fork-sql.mjs";
 import { configureReceiptWriter } from "../../../packages/control-plane/src/model-receipt-writer.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -552,6 +555,15 @@ export async function migrate(config) {
         await installPhysicalTurnProjection(c);
         await c.query("drop table if exists pma_segments.workspace_route_spans");
         await c.query("update installation set version=32");
+        await c.query("commit");
+      }
+      if (row.version < 33) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installLocalityWakes(c);
+        await installSessionMailBoundaries(c);
+        await installSealSettlement(c);
+        await c.query("update installation set version=33");
         await c.query("commit");
       }
       const {

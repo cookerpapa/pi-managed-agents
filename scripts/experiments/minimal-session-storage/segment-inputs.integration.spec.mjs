@@ -299,6 +299,7 @@ it.skipIf(!endpoint)(
               hooks: [
                 hook(GenerationTask, {
                   afterTools: (_a, _r, api, context) => pump.postTools(api.taskId, context),
+                  onYield: (_answer, api) => pump.onYield(api.taskId),
                 }),
               ],
             }),
@@ -714,6 +715,20 @@ it.skipIf(!endpoint)(
       );
       // Stop the active Turn with both kinds of unadopted input. The API
       // returns the human's draft and keeps placed entries navigable.
+      for (const otherSource of ["agent", "schedule"]) {
+        await assert.rejects(
+          rt.inputs.admit({
+            tenant,
+            session,
+            sender,
+            source: otherSource,
+            id: randomUUID(),
+            mode: "input",
+            text: "strict",
+          }),
+          /Invalid input kind/,
+        );
+      }
       const pendingAtStop = await put("draft at stop");
       const agentAtStop = await rt.inputs.admit({
         tenant,
@@ -724,10 +739,9 @@ it.skipIf(!endpoint)(
         mode: "follow_up",
         text: "agent report at stop",
       });
-      const reservedAtStop = await rt.inputs.selectAt(job.scope, "idle");
-      // The previous human input may precede the agent report in the queue.
-      if (reservedAtStop.id !== agentAtStop.id)
-        assert.equal((await rt.inputs.selectAt(job.scope, "idle")).id, agentAtStop.id);
+      const reservedAtStop = await rt.inputs.selectAt(job.scope, "yield", 777);
+      assert.equal(reservedAtStop.id, pendingAtStop.inputId);
+      assert.equal((await rt.inputs.reservedFollowUp(job.scope)).id, pendingAtStop.inputId);
       const stopKey = "stop:" + randomUUID();
       assert(!(await api.cancelTurn(session, job.id, stopKey)).replayed);
       assert((await api.cancelTurn(session, job.id, stopKey)).replayed);
@@ -844,10 +858,20 @@ it.skipIf(!endpoint)(
       });
       try {
         const nextJob = await racer.claimNext();
-        assert.deepEqual(await carried(), expectedMail("pending", nextJob.id));
+        assert.deepEqual(await carried(), expectedMail("pending", null));
         await api.cancelTurn(session, nextJob.id, "stop:" + randomUUID());
         const late = await agentMail("while closing again");
-        const newer = await api.acceptTurn(session, "next instruction", "turn:" + randomUUID());
+        await assert.rejects(
+          api.acceptTurn(session, "strict while stopping", "turn:" + randomUUID()),
+        );
+        const newer = await api.acceptTurn(
+          session,
+          "next instruction",
+          "turn:" + randomUUID(),
+          undefined,
+          undefined,
+          "follow_up",
+        );
         assert.equal(newer.turnId, null);
         // This lease-only claimant has no native harness or model.
         assert(
@@ -902,13 +926,13 @@ it.skipIf(!endpoint)(
         );
         const active = await racer.claimNext([tenant, sid, t17, randomUUID(), sid, sid]);
         assert.equal(active.id, t17);
-        assert.equal(await rt.inputs.selectAt(active.scope, "idle"), undefined);
+        assert.equal(await rt.inputs.selectAt(active.scope, "yield", 801), undefined);
         const admit = (id, text, mode) =>
           rt.inputs.admit({ id, session: sid, tenant, sender, source: "user", text, mode });
         const m = await admit(randomUUID(), "late message", "follow_up"),
           n = await admit(randomUUID(), "urgent", "steer");
-        assert.equal(m.turn_id, t17);
-        assert.equal(n.turn_id, t17);
+        assert.equal(m.turn_id, null);
+        assert.equal(n.turn_id, null);
         assert.equal(
           (await pool.query("select count(*)::int n from turns where session_id=$1", [sid])).rows[0]
             .n,

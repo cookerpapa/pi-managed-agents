@@ -454,7 +454,7 @@ export class ForkStorage extends SegmentHistoryReader {
           id: key,
           sender: source,
           source: "agent",
-          mode: point ? "steer" : "input",
+          mode: point ? "steer" : "follow_up",
           text: child.task,
         });
       } else {

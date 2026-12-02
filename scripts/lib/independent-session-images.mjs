@@ -31,6 +31,7 @@ const sqlAssets = [
   "turn-ready",
   "mailbox-claims",
   "compact-mail",
+  "session-mail-boundaries",
 ].map((n) => segment + n + ".sql");
 export const independentSessionImages = [
   [

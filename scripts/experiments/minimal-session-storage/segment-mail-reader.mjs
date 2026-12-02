@@ -17,27 +17,46 @@ export class SegmentMailReader {
       await sql`select id from sessions where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid for no key update`.execute(
         tx,
       );
-      await sql`update user_or_agent_messages m set state=case when m.withdrawing then 'withdrawn' else 'pending' end,withdrawing=false,boundary_task=null
+      await sql`update user_or_agent_messages m set state=case when m.withdrawing then 'withdrawn' else 'pending' end,withdrawing=false,boundary_task=case when m.withdrawing and m.mode='follow_up' then m.boundary_task end,
+        turn_id=case when m.starts_turn or m.mode='compact' or (m.withdrawing and m.mode='follow_up') then m.turn_id end
       from turns r where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.id=${id}::uuid and m.turn_id=r.id
       and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken} and r.output_seal_id is null and m.state='sending'`.execute(
         tx,
       );
     });
   }
+  // A reserved follow-up stays with its answer across a change of writer.
+  async reservedFollowUp(s, id) {
+    const { rows } =
+      await sql`select m.* from user_or_agent_messages m join turns r on r.id=m.turn_id
+      where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.turn_id=${s.runId}::uuid
+        and m.mode='follow_up' and m.state='sending' and m.boundary_task is not null
+        ${id ? sql`and m.id=${id}::uuid` : sql``}
+        and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken} and r.state='running'
+        and r.output_seal_id is null`.execute(this.db);
+    if (rows.length > 1) throw Error("Multiple reserved follow-ups on one Turn");
+    return rows[0];
+  }
   async selectAt(s, at, taskId = null, onEmpty) {
+    const tool = at === "postTools",
+      yieldPoint = at === "yield";
     if (
-      !["start", "idle", "postTools", "compact"].includes(at) ||
-      (at === "postTools") !== Number.isSafeInteger(taskId)
+      !["start", "postTools", "yield", "compact"].includes(at) ||
+      (tool || yieldPoint) !== Number.isSafeInteger(taskId)
     )
       throw Error("Invalid Session input boundary");
-    const mode =
-      at === "postTools"
-        ? sql`and m.mode='steer'`
+    const mode = tool
+      ? sql`m.mode='steer'`
+      : yieldPoint
+        ? sql`m.mode='follow_up'`
         : at === "compact"
-          ? sql`and m.mode='compact'`
-          : sql`and m.mode<>'compact'`;
-    const maybe = await sql`select 1 from user_or_agent_messages m where m.turn_id=${s.runId}::uuid
-      and m.state='pending' ${mode} limit 1`.execute(this.db);
+          ? sql`m.mode='compact'`
+          : sql`m.mode<>'compact'`;
+    const belongs = tool || yieldPoint ? sql`m.turn_id is null` : sql`m.turn_id=${s.runId}::uuid`;
+    const eligible = sql`m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid
+      and ${belongs} and m.state='pending' and ${mode}`;
+    const maybe =
+      await sql`select 1 from user_or_agent_messages m where ${eligible} limit 1`.execute(this.db);
     if (!maybe.rows.length) {
       onEmpty?.();
       return;
@@ -52,21 +71,20 @@ export class SegmentMailReader {
       const {
         rows: [m],
       } = await sql`with candidate as (
-          select m.id,case when m.starts_turn or ${at === "start"} or
-            (${at === "idle"} and not exists(select from messages h where h.run_id=r.id and h.input_display ? 'initial'))
+          select m.id,case when m.starts_turn
             then jsonb_build_object('initial',true,'position',r.mailbox_position,'acceptedAt',r.created_at) end as opening_display
-          from user_or_agent_messages m join turns r on r.id=m.turn_id
-          where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.turn_id=${s.runId}::uuid and
+          from user_or_agent_messages m join turns r on r.id=${s.runId}::uuid and r.tenant_id=m.tenant_id
+          where ${eligible} and
             r.session_id=${locked.rows[0].flow_id}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken}
-            and r.state='running' and r.output_seal_id is null and m.state='pending' ${mode}
+            and r.state='running' and r.output_seal_id is null
             and (${taskId}::bigint is null or not exists(select from user_or_agent_messages prev
-              where prev.turn_id=m.turn_id and prev.boundary_task=${taskId}::bigint))
+              where prev.turn_id=r.id and prev.mode=m.mode and prev.boundary_task=${taskId}::bigint))
           order by ${at === "start" ? sql`m.starts_turn desc,m.position` : sql`m.position`} limit 1)
-        update user_or_agent_messages m set state='sending',opening_display=c.opening_display,boundary_task=${taskId}::bigint from candidate c
+        update user_or_agent_messages m set state='sending',turn_id=${s.runId}::uuid,opening_display=c.opening_display,boundary_task=${taskId}::bigint from candidate c
          where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.id=c.id returning m.*,
            ${
              at === "postTools"
-               ? sql`exists(select from user_or_agent_messages more where more.turn_id=m.turn_id
+               ? sql`exists(select from user_or_agent_messages more where (more.tenant_id,more.session_id)=(m.tenant_id,m.session_id) and more.turn_id is null
              and more.state='pending' and more.mode='steer' and more.id<>m.id)`
                : sql`false`
            } as more_steers`.execute(tx);

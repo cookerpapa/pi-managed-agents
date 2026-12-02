@@ -143,6 +143,7 @@ export type DurableRunConfiguration = {
   ): Promise<void>;
   beforeYield?: (
     answer: AssistantMessage,
+    generation: number,
   ) => Promise<import("@earendil-works/pi-durable").UserInput | undefined>;
 };
 
@@ -360,7 +361,7 @@ export class DurableAgentSession {
             },
             onYield: async (answer, api) => {
               const run = this.#bindings.get(api.conversationId);
-              const next = await run?.beforeYield?.(answer);
+              const next = await run?.beforeYield?.(answer, api.taskId);
               return next === undefined ? undefined : { continue: next };
             },
           }),

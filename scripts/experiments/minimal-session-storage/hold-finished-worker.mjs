@@ -13,6 +13,35 @@ if (observeWait) {
     return waiter;
   };
 }
+const followupCut = process.env.PMA_FIXTURE_FOLLOWUP_CUT;
+let selected;
+if (followupCut) {
+  const original = SegmentMailReader.prototype.selectAt;
+  SegmentMailReader.prototype.selectAt = async function (scope, at, ...rest) {
+    if (at !== "yield" || selected) return original.call(this, scope, at, ...rest);
+    await writeFile("/tmp/before-yield", scope.runId);
+    while (true) {
+      try {
+        await access("/tmp/allow-yield");
+        break;
+      } catch (e) {
+        if (e.code !== "ENOENT") throw e;
+      }
+      await delay(20);
+    }
+    selected = await original.call(this, scope, at, ...rest);
+    if (!selected) throw Error("Missing follow-up at controlled boundary");
+    if (followupCut === "before-answer") return holdFollowup(scope);
+    return selected;
+  };
+}
+async function holdFollowup(scope) {
+  await writeFile(
+    "/tmp/followup-cut.json",
+    JSON.stringify({ turn: scope.turnId, writer: scope.writerId, input: selected.id }),
+  );
+  return new Promise(() => {});
+}
 const holdInput = process.env.PMA_FIXTURE_STOP_BEFORE_INPUT === "1";
 if (holdInput) {
   const select = SegmentMailReader.prototype.selectAt;
@@ -37,6 +66,22 @@ const append = KafkaWorkerProducer.prototype.append;
 KafkaWorkerProducer.prototype.append = async function (partition, record) {
   if (observeWait) return append.call(this, partition, record);
   const fact = JSON.parse(record.value);
+  if (followupCut) {
+    const result = await append.call(this, partition, record);
+    if (
+      selected &&
+      fact.commit?.writes.some((w) =>
+        followupCut === "after-answer"
+          ? w.type === "entry" && w.value.kind === "pi.assistant"
+          : followupCut === "after-placement" &&
+            w.type === "submission" &&
+            w.value.requestId === selected.id &&
+            w.value.status === "placed",
+      )
+    )
+      return holdFollowup(fact.scope);
+    return result;
+  }
   if (process.env.PMA_FIXTURE_STOP_AT_PLACEMENT === "1") {
     const result = await append.call(this, partition, record);
     if (fact.commit?.writes.some((w) => w.type === "submission" && w.value.status === "placed")) {

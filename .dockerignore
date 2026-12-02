@@ -85,6 +85,7 @@
 !scripts/experiments/minimal-session-storage/mailbox-claims.mjs
 !scripts/experiments/minimal-session-storage/mailbox-claims.sql
 !scripts/experiments/minimal-session-storage/compact-mail.sql
+!scripts/experiments/minimal-session-storage/session-mail-boundaries.sql
 !scripts/experiments/minimal-session-storage/moving-checkpoint.mjs
 !scripts/experiments/minimal-session-storage/normal-root-projection.mjs
 !scripts/experiments/minimal-session-storage/native-recovery.mjs

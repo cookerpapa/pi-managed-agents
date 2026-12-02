@@ -4,8 +4,8 @@
 
 [December 2 implementation order and combined acceptance](reports/independent-session-cutover-plan-20261128.zh.md#12-月-2-日统筹实施顺序).
 
-- [ ] Move pending ordinary mail to Session ownership, enforce the seven sender/mode combinations and migrate all first-input paths including fresh child creation.
-- [ ] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
+- [x] Move pending ordinary mail to Session ownership, enforce the seven sender/mode combinations and migrate all first-input paths including fresh child creation.
+- [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
 - [ ] Extend the partition control observer to settle adopted inputs, Stop and seals. Deliver public read receipts after the control commit, including reconnect and PG restart.
 - [ ] Scope Stop to the work displayed when clicked. Coalesce two clients and retries, stop a successor on the same unfinished work and leave the next Turn eligible after a late Stop for completed work.
 - [ ] Remove Worker, Turn and lease authority checks from the #52 Projector. Verify the matched serving roles together with control-table reads denied to the projection path.

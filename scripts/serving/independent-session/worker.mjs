@@ -270,7 +270,8 @@ export async function startIndependentWorker() {
           assertCurrent: () => job.authority.assertCurrent(),
           prepareRemote: tools.prepare,
           toolHostVersion: tools.version,
-          beforeYield: async () => {
+          beforeYield: async (_answer, generation) => {
+            await pump.onYield(generation);
             if (await tools.refresh())
               await runtime.refreshRemoteTools(tools.definitions.current());
           },

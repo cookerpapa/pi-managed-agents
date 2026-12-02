@@ -43,6 +43,7 @@ it.each(["ordinary", "terminate", "handoff", "reset"])(
         hooks: [
           hook(GenerationTask, {
             afterTools: (_a, _r, api, c) => boundary.postTools(api.taskId, c),
+            onYield: (_answer, api) => boundary.onYield(api.taskId),
           }),
         ],
         tools: [
@@ -97,7 +98,7 @@ it.each(["ordinary", "terminate", "handoff", "reset"])(
         job: { scope: {}, steerHint: new SteerHint(), authority: { assertActive() {} } },
         inputs: {
           async selectAt(_s, at) {
-            if (mail.state !== "pending") return;
+            if (mail.state !== "pending" || at !== "postTools") return;
             mail.state = "sending";
             decisions.push(at);
             return mail;
@@ -126,14 +127,15 @@ it.each(["ordinary", "terminate", "handoff", "reset"])(
         );
       release.resolve();
       await boundary.finish();
-      assert.equal(seen.length, 1);
-      assert.equal(JSON.stringify(seen[0]).split("steer-once").length - 1, 1);
-      assert.deepEqual(decisions, mode === "ordinary" ? ["postTools"] : ["postTools", "idle"]);
+      assert.equal(seen.length, mode === "ordinary" ? 1 : 0);
+      if (mode === "ordinary")
+        assert.equal(JSON.stringify(seen[0]).split("steer-once").length - 1, 1);
+      assert.deepEqual(decisions, ["postTools"]);
       const result = await store.submissionByRequest(root.id, "external", ctx);
-      assert.equal(result.status, "done");
+      assert.equal(result?.status, mode === "ordinary" ? "done" : undefined);
       const initial = await first.wait(ctx);
       if (mode === "ordinary") assert.equal(result.answer, initial.answer);
-      else assert.notEqual(result.answer, initial.answer);
+      else assert.equal(mail.state, "pending");
       assert.deepEqual((await h.snapshot(InboxDoc, root.id, ctx)).items, []);
     } finally {
       release.resolve();

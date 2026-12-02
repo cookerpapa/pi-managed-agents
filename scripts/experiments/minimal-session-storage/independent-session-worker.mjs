@@ -271,15 +271,12 @@ process.on("message", async (msg) => {
           runId: job.id,
           initialRequestId,
           trackFreshDelegationOrigin: true,
-          ...(cfg.versionedTools
-            ? {
-                toolHostVersion: tools.version,
-                beforeYield: async () => {
-                  if (tools.advance())
-                    await runtime.refreshRemoteTools(tools.definitions.current());
-                },
-              }
-            : {}),
+          ...(cfg.versionedTools ? { toolHostVersion: tools.version } : {}),
+          beforeYield: async (_answer, generation) => {
+            await inputPump.onYield(generation);
+            if (cfg.versionedTools && tools.advance())
+              await runtime.refreshRemoteTools(tools.definitions.current());
+          },
           afterToolRound: async (task, context) => {
             await inputPump.postTools(task, context);
             if (tools.advance()) await runtime.refreshRemoteTools(tools.definitions.current());

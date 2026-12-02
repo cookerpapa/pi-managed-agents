@@ -20,7 +20,17 @@ export function connectSessionInputs({
 }) {
   let closed = false,
     failure,
-    lastSubmission;
+    lastSubmission,
+    selectedFollowUp,
+    recoveredReservation;
+  const recoverReservation = () => {
+    if (job.recovering) {
+      recoveredReservation ??= inputs.reservedFollowUp(job.scope).then((m) => {
+        selectedFollowUp = m;
+      });
+    }
+    return recoveredReservation;
+  };
   const abort = () => {
     void conversation.abort(ctx).catch((error) => {
       failure = error;
@@ -94,12 +104,24 @@ export function connectSessionInputs({
       throw error;
     }
   }
-  async function admitIdle(at) {
-    if (closed || job.stopSignal?.aborted) return false;
+  async function onYield(taskId) {
+    if (closed || job.stopSignal?.aborted) return;
+    try {
+      await recoverReservation();
+      job.authority.assertActive();
+      selectedFollowUp ??= await inputs.selectAt(job.scope, "yield", taskId);
+    } catch (error) {
+      failure = error;
+      throw error;
+    }
+  }
+  async function admit(m) {
+    if (!m || closed || job.stopSignal?.aborted) return false;
     if (failure) throw failure;
-    job.authority.assertActive();
-    const m = await inputs.selectAt(job.scope, at);
-    if (!m) return false;
+    if (m.withdrawing) {
+      await inputs.releaseBeforePlacement(job.scope, m.id);
+      return false;
+    }
     let value;
     try {
       value = await content(m);
@@ -121,10 +143,15 @@ export function connectSessionInputs({
   if (job.stopSignal?.aborted) abort();
   return {
     postTools,
+    onYield,
     assertHealthy() {
       if (failure) throw failure;
     },
-    start: () => admitIdle("start"),
+    async start() {
+      if (closed || job.stopSignal?.aborted) return false;
+      job.authority.assertActive();
+      return admit(await inputs.selectAt(job.scope, "start"));
+    },
     async finish() {
       if (!lastSubmission) {
         const active = await harness.snapshot(LiveDoc, conversation.id, ctx);
@@ -139,14 +166,28 @@ export function connectSessionInputs({
           if (!lastSubmission) throw Error("Restored native input is missing");
         }
       }
+      await recoverReservation();
       let receipt;
-      do {
+      for (;;) {
         await conversation.waitForIdle(ctx);
         if (failure) throw failure;
         receipt = await lastSubmission?.status(ctx);
         if (await atIdle?.(receipt)) break;
         if (receipt?.status === "unanswered" && receipt.reason !== "reset") break;
-      } while (await admitIdle("idle"));
+        if (!selectedFollowUp || job.stopSignal?.aborted) break;
+        const reserved = await inputs.reservedFollowUp(job.scope, selectedFollowUp.id);
+        const selected = selectedFollowUp;
+        selectedFollowUp = undefined;
+        if (!reserved || reserved.id !== selected.id) break;
+        // The same sealed answer must precede this submission even when a new
+        // Worker inherited the reservation before Pi committed its answer.
+        const task = await storage.task(Number(reserved.boundary_task), ctx);
+        if (!receipt?.answer || task?.state.outcome?.result?.entryId !== receipt.answer) {
+          await inputs.releaseBeforePlacement(job.scope, reserved.id);
+          break;
+        }
+        if (!(await admit(reserved))) break;
+      }
       return receipt;
     },
     close() {

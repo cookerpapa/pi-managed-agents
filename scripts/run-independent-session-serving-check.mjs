@@ -852,10 +852,14 @@ try {
     mixedFile = await file("mixed-trace", tape);
   }
   const finishTakeover = load && process.argv.includes("--finish-takeover");
+  const followupCut = ["before-answer", "after-answer", "after-placement"].find((at) =>
+    process.argv.includes("--followup-" + at),
+  );
   const startWorker = async (i) => {
     const finishProbe = "scripts/experiments/minimal-session-storage/hold-finished-worker.mjs";
     const holdFinish =
       (finishTakeover ||
+        followupCut ||
         process.argv.includes("--compact-mail-handoff") ||
         process.argv.includes("--branch-proposal-handoff") ||
         process.argv.includes("--stop-before-adoption") ||
@@ -868,6 +872,7 @@ try {
       {
         ...mgEnv,
         ...enEnv,
+        ...(followupCut && i === 0 ? { PMA_FIXTURE_FOLLOWUP_CUT: followupCut } : {}),
         ...(observeWait ? { PMA_FIXTURE_OBSERVE_WAITER: "1" } : {}),
         HOST: "127.0.0.1",
         PI_CLOUD_SUPERVISOR_ID: "pma-segment-" + suffix + "-" + i,
@@ -1034,6 +1039,20 @@ try {
       topic,
       brokers: kafka.brokers,
       docker,
+    });
+  } else if (followupCut) {
+    const { checkFollowupCut } =
+      await import("./experiments/minimal-session-storage/check-finished-takeover.mjs");
+    await checkFollowupCut({
+      api,
+      pool,
+      fake,
+      session,
+      startWorker,
+      claimedInput,
+      until,
+      docker,
+      cut: followupCut,
     });
   } else if (finishTakeover) {
     const { checkFinishedTakeover } =

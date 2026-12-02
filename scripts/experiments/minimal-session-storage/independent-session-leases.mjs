@@ -49,6 +49,11 @@ export async function installIndependentSessionLeases(db) {
   await retireTurnHistoryHead(db);
   await db.query("alter table turns drop column native_work_handoff");
   await installSealSettlement(db);
+  await installSessionMailBoundaries(db);
+}
+
+export async function installSessionMailBoundaries(db) {
+  await db.query(await readFile(new URL("session-mail-boundaries.sql", import.meta.url), "utf8"));
 }
 
 export async function installSealSettlement(db) {
@@ -413,7 +418,8 @@ export class SegmentWorker {
     const owners = [...tickets.keys()];
     const { rows } =
       await sql`(select distinct on(r.lease_id) r.lease_id,m.steer_notice,'steer' as kind
-      from turns r join user_or_agent_messages m on m.turn_id=r.id and m.tenant_id=r.tenant_id
+      from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id
+      join user_or_agent_messages m on m.session_id=s.id and m.tenant_id=r.tenant_id and m.turn_id is null
       where r.lease_id=any(${owners}::uuid[]) and r.state='running' and r.output_seal_id is null
         and m.state='pending' and m.mode='steer' and m.steer_notice is not null ${outstanding}
       order by r.lease_id,m.steer_notice desc) union all select r.lease_id,null::bigint,'compact' from turns r

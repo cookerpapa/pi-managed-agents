@@ -53,7 +53,10 @@ begin
         where lease_id=b.sealed_writer_id;
       if result='worker_lost' then
         update user_or_agent_messages set state=case when withdrawing then 'withdrawn' else 'pending' end,
-          withdrawing=false,boundary_task=null where tenant_id=b.tenant_id and session_id=(b.seal->>'sessionId')::uuid and turn_id=b.run_id and state='sending';
+          withdrawing=false,boundary_task=case when withdrawing and mode='follow_up' then boundary_task end,
+          turn_id=case when starts_turn or mode='compact' or (withdrawing and mode='follow_up') then turn_id end
+          where tenant_id=b.tenant_id and session_id=(b.seal->>'sessionId')::uuid and turn_id=b.run_id and state='sending'
+            and (mode<>'follow_up' or boundary_task is null or withdrawing);
         update user_or_agent_messages set steer_seen_epoch=null where turn_id=b.run_id and mode='steer' and state='pending'
           and steer_seen_epoch=owner.fencing_token;
         update turns set stop_on_resume=(stop_on_resume or state='cancel_requested'),state='queued',lease_id=null,fencing_token=null,

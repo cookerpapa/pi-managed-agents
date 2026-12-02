@@ -144,7 +144,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
         return {
           sessionId: a.session,
           revision,
-          activeTurnId: rows[0]?.turn_id ?? null,
+          activeTurnId: rows[0]?.active_turn ?? null,
           takeBackToEdit: true,
           latestRead: latest ?? null,
           hasReturnedInputs: Boolean(await returns(a, undefined, tx)),
@@ -163,7 +163,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
             acceptedAt: r.accepted_at.toISOString(),
             status: r.withdrawing
               ? "withdrawing"
-              : r.turn_id !== null && r.mode === "steer"
+              : r.active_turn != null && r.mode === "steer"
                 ? r.owner_notified
                   ? "steering"
                   : "sending"

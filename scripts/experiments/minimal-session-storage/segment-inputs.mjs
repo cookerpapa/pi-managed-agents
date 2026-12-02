@@ -34,7 +34,8 @@ export class SegmentInputs extends SegmentMailReader {
   ) {
     if (
       !["user", "agent", "schedule"].includes(source) ||
-      !["input", "steer", "follow_up"].includes(mode)
+      !["input", "steer", "follow_up"].includes(mode) ||
+      (mode === "input" && source !== "user")
     )
       throw new InputConflict("Invalid input kind");
     if (
@@ -78,33 +79,17 @@ export class SegmentInputs extends SegmentMailReader {
       if (old.fingerprint !== hash) throw new InputConflict("Input identity changed");
       return { ...old, replayed: true };
     }
-    // Only the active writer can take a steer. A later queued Turn may
-    // already exist but cannot receive input on that writer's tool boundary.
-    const {
-      rows: [current],
-    } = await sql`select id,state,operation_kind from turns
-      where tenant_id=${tenant}::uuid and session_id=${s.flow_id}::uuid
-        and state not in ('completed','failed','timed_out','cancelled')
-      order by (state='cancel_requested'),mailbox_position limit 1`.execute(tx);
-    const busy = current !== undefined;
-    // A new message after an explicit Stop waits behind that closing Turn.
     const held = source === "agent" && s.agent_mail_paused;
-    const open =
-      busy &&
-      current.operation_kind !== "compact" &&
-      current.state !== "cancel_requested" &&
-      !s.agent_mail_paused;
-    const waiting =
-      strict &&
-      (
-        await sql`select from user_or_agent_messages
-      where tenant_id=${tenant}::uuid and session_id=${session}::uuid and turn_id is null and state='pending' limit 1`.execute(
-          tx,
-        )
-      ).rows.length > 0;
-    if (strict && ((busy && !s.agent_mail_paused) || waiting))
-      throw new InputConflict("Session is busy");
-    if (open && mode === "input") throw new InputConflict("A Turn is already open");
+    // Only strict user input requires an idle Session. The other delivery
+    // modes belong to the Session until a Worker selects a native boundary.
+    if (strict || mode === "input") {
+      const { rows } = await sql`select 1 where exists(select from turns
+        where tenant_id=${tenant}::uuid and session_id=${s.flow_id}::uuid
+          and state not in ('completed','failed','timed_out','cancelled'))
+        or exists(select from user_or_agent_messages where tenant_id=${tenant}::uuid
+          and session_id=${session}::uuid and turn_id is null and state='pending')`.execute(tx);
+      if (rows.length) throw new InputConflict("Session is busy");
+    }
     if (
       source === "user" &&
       (
@@ -114,12 +99,11 @@ export class SegmentInputs extends SegmentMailReader {
       ).rows.length
     )
       throw new InputConflict("Too many pending user messages");
-    const turn = !held && open ? current.id : null;
     const {
       rows: [row],
     } =
       await sql`insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,uploads,fingerprint,turn_id,request_key,state,scheduled_origin)
-      values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${mode},${text},${JSON.stringify(uploads)}::jsonb,${hash},${turn}::uuid,${requestKey},${held ? "held" : "pending"},${scheduledOrigin ? JSON.stringify(scheduledOrigin) : null}::jsonb) returning *`.execute(
+      values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${mode},${text},${JSON.stringify(uploads)}::jsonb,${hash},null,${requestKey},${held ? "held" : "pending"},${scheduledOrigin ? JSON.stringify(scheduledOrigin) : null}::jsonb) returning *`.execute(
         tx,
       );
     return row;
@@ -165,6 +149,12 @@ export class SegmentInputs extends SegmentMailReader {
         !["queued", "running", "settling"].includes(target.state)
       )
         throw new InputConflict("Turn is not available for Stop");
+      const {
+        rows: [cut],
+      } = await sql`select coalesce(max(arrival_position),0)::text as position
+        from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid`.execute(
+        tx,
+      );
       const receipt = {
         controlRequestId: randomUUID(),
         targetRunId: turn,
@@ -183,7 +173,7 @@ export class SegmentInputs extends SegmentMailReader {
         : target.state === "queued"
           ? "cancelled"
           : "cancel_requested";
-      await sql`update turns set stop_request=${JSON.stringify({ key, gracePeriodMs, scheduleId, receipt })}::jsonb,state=${state},stop_on_resume=stop_on_resume or ${recovering},
+      await sql`update turns set stop_request=${JSON.stringify({ key, gracePeriodMs, scheduleId, receipt, mailThrough: cut.position })}::jsonb,state=${state},stop_on_resume=stop_on_resume or ${recovering},
         settled_at=case when ${state}='cancelled' then clock_timestamp() else settled_at end where id=${turn}::uuid`.execute(
         tx,
       );
@@ -268,11 +258,15 @@ export class SegmentInputs extends SegmentMailReader {
   }
   async queue(tenant, session, sender, tx = this.db, after = 0, limit = 64) {
     return (
-      await sql`select m.id,m.mode,m.body,m.uploads,m.state,m.withdrawing,m.position,m.turn_id,m.accepted_at,m.starts_turn,
-     (m.turn_id is null and m.state='pending' and not exists(select from user_or_agent_messages prior where prior.tenant_id=m.tenant_id and prior.session_id=m.session_id and prior.turn_id is null and prior.state='pending' and prior.position<m.position)) as pending_opener,
+      await sql`select m.id,m.mode,m.body,m.uploads,m.state,m.withdrawing,m.position,m.turn_id,m.accepted_at,m.starts_turn,r.id as active_turn,
+     (r.id is null and m.turn_id is null and m.state='pending' and not exists(select from user_or_agent_messages prior where prior.tenant_id=m.tenant_id and prior.session_id=m.session_id and prior.turn_id is null and prior.state='pending' and prior.position<m.position)) as pending_opener,
      case when m.starts_turn and r.state='queued' then r.mailbox_position end as initial_position,
      (m.steer_seen_epoch=r.fencing_token and r.state='running' and r.output_seal_id is null and l.released_at is null and l.writer_failed_at is null and l.valid_until>statement_timestamp()) as owner_notified
-     from user_or_agent_messages m left join turns r on r.id=m.turn_id left join session_leases l on l.lease_id=r.lease_id where m.tenant_id=${tenant}::uuid and m.session_id=${session}::uuid and m.sender_id=${sender}::uuid and m.source='user'
+     from user_or_agent_messages m join sessions s on s.tenant_id=m.tenant_id and s.id=m.session_id
+     left join lateral (select t.* from turns t where t.tenant_id=m.tenant_id and t.session_id=s.flow_id
+       and ((m.turn_id is not null and t.id=m.turn_id) or (m.turn_id is null and t.state in ('running','cancel_requested')))
+       order by t.mailbox_position limit 1) r on true
+     left join session_leases l on l.lease_id=r.lease_id where m.tenant_id=${tenant}::uuid and m.session_id=${session}::uuid and m.sender_id=${sender}::uuid and m.source='user'
      and m.state in ('pending','sending') and m.position>${after} order by m.position limit ${limit}`.execute(
         tx,
       )

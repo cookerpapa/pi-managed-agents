@@ -40,13 +40,16 @@ export async function openMailboxTurns(tx, heads) {
     returning id`.execute(tx);
   if (!turns.length) return [];
   const ids = turns.map((t) => t.id);
-  await sql`update user_or_agent_messages m set turn_id=t.id,state='pending', starts_turn=(m.id=t.idempotency_key)
-    from turns t join sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
-    join user_or_agent_messages opener on opener.tenant_id=t.tenant_id and opener.session_id=s.id and opener.id=t.idempotency_key
-    where t.id=any(${ids}::uuid[]) and (m.tenant_id,m.session_id)=(s.tenant_id,s.id) and m.turn_id is null
-      and (opener.mode<>'compact' or m.id=opener.id) and (m.state='pending' or (m.state='held' and opener.source='user'))`.execute(
+  await sql`update user_or_agent_messages m set turn_id=t.id,starts_turn=true
+    from turns t where t.id=any(${ids}::uuid[]) and m.tenant_id=t.tenant_id
+      and m.id=t.idempotency_key and m.turn_id is null and m.state='pending'
+      and exists(select from sessions s where s.tenant_id=t.tenant_id and s.flow_id=t.session_id and s.id=m.session_id)`.execute(
     tx,
   );
+  await sql`update user_or_agent_messages held set state='pending'
+    from user_or_agent_messages opener where opener.turn_id=any(${ids}::uuid[])
+      and opener.starts_turn and opener.source='user' and held.state='held'
+      and (held.tenant_id,held.session_id)=(opener.tenant_id,opener.session_id)`.execute(tx);
   await sql`update sessions s set agent_mail_paused=false from user_or_agent_messages m
     where s.agent_mail_paused and (s.tenant_id,s.id)=(m.tenant_id,m.session_id) and m.turn_id=any(${ids}::uuid[])
       and m.starts_turn and m.source='user'`.execute(tx);

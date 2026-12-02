@@ -101,6 +101,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/independent-session-runtime.mjs \
   scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \
   scripts/experiments/minimal-session-storage/mailbox-claims.mjs \
+  scripts/experiments/minimal-session-storage/session-mail-boundaries.sql \
   scripts/experiments/minimal-session-storage/compact-mail.sql \
   scripts/experiments/minimal-session-storage/mailbox-claims.sql \
   scripts/experiments/minimal-session-storage/moving-checkpoint.mjs \
