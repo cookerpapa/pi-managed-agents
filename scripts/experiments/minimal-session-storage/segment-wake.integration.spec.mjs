@@ -213,6 +213,48 @@ it.skipIf(!endpoint)(
           await settle(job);
           await job.release();
         }
+        // One lease can expire after the atomic batch claim and before the
+        // coalesced authority read. Delay only that handle in this fixture.
+        const lostSession = randomUUID(),
+          readySession = randomUUID();
+        await runtime.store.register(t, [lostSession, readySession]);
+        const lostTurn = await enqueue(lostSession),
+          readyTurn = await enqueue(readySession);
+        const trigger = "expire_claim_" + randomUUID().replaceAll("-", "");
+        await pool.query(`create function ${trigger}() returns trigger language plpgsql as $$
+          begin update public.session_leases set acquired_at=clock_timestamp()-interval '2 seconds',
+            valid_until=clock_timestamp()-interval '1 second' where lease_id=new.lease_id; return null; end $$;
+          create constraint trigger ${trigger} after insert on public.session_leases deferrable initially deferred
+          for each row when(new.pi_session_id='${lostSession}' and new.fencing_token=1) execute function ${trigger}()`);
+        try {
+          const accepted = await bulk[0].claimBatch(2);
+          assert.deepEqual(
+            accepted.map((j) => j.id),
+            [readyTurn],
+          );
+          accepted[0].authority.assertActive();
+          assert.equal(await bulk[1].claimNext(), undefined);
+          const [fault] = await runtime.leases.expired();
+          assert.equal(fault.scope.turnId, lostTurn);
+          assert(
+            await projectFixtureBoundary(
+              runtime.leases,
+              { topic: "wake", partition: 0, offset: offset++, fact: fault },
+              async () => {},
+            ),
+          );
+          const replacement = await bulk[1].claimNext();
+          assert.equal(replacement.id, lostTurn);
+          assert.equal(replacement.scope.fencingToken, 2);
+          for (const job of [...accepted, replacement]) {
+            await settle(job);
+            await job.release();
+          }
+        } finally {
+          await pool.query(
+            `drop trigger ${trigger} on public.session_leases;drop function ${trigger}()`,
+          );
+        }
       } finally {
         for (const w of bulk) await w.close();
       }

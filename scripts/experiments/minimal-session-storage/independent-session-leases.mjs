@@ -13,7 +13,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { sql } from "kysely";
 import { SessionLeaseCoordinator } from "@pi-cloud/runtime-core/session-lease-coordinator";
-import { PostgresSessionLeaseObserver } from "../../../packages/pi-session-postgres/src/postgres-session-lease-observer.ts";
+import {
+  InactiveSessionLeaseError,
+  PostgresSessionLeaseObserver,
+} from "../../../packages/pi-session-postgres/src/postgres-session-lease-observer.ts";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 
 export function createUnsettledTurnIndex(db, concurrently = false) {
@@ -378,18 +381,26 @@ export class SegmentWorker {
       });
       try {
         // Open every handle before the observer performs its coalesced PG refresh.
-        await Promise.all(
+        const checks = await Promise.allSettled(
           claimed.map(async (job) => {
             await job.authority.assertCurrent();
             job.authority.start();
           }),
         );
+        const ready = [];
+        for (const [i, check] of checks.entries()) {
+          const job = claimed[i];
+          if (check.status === "fulfilled") ready.push(job);
+          else if (!this.#closed && check.reason instanceof InactiveSessionLeaseError)
+            await job.release();
+          else throw check.reason;
+        }
         this.#schedule();
         await this.#syncSteers(
-          claimed.map((j) => this.#active.get(j.scope.writerId)).filter(Boolean),
+          ready.map((j) => this.#active.get(j.scope.writerId)).filter(Boolean),
           true,
         ).catch(() => console.warn("segment.steer_bootstrap_deferred"));
-        return claimed;
+        return ready;
       } catch (error) {
         await Promise.all(claimed.map((job) => job.release()));
         throw error;

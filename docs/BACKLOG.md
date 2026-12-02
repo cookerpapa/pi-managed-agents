@@ -4,6 +4,7 @@
 
 [December 2 implementation order and combined acceptance](reports/independent-session-cutover-plan-20261128.zh.md#12-月-2-日统筹实施顺序).
 
+- [x] Isolate a demonstrably inactive Session at the first authority read of a batch; verify healthy claims execute and takeover still requires the ordered fault boundary.
 - [x] Move pending ordinary mail to Session ownership, enforce the seven sender/mode combinations and migrate all first-input paths including fresh child creation.
 - [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
 - [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).

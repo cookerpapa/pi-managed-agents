@@ -380,10 +380,10 @@ describe.skipIf(!endpoint)("PostgreSQL authority decision time", () => {
       sandboxDomainId: "sandbox-domain-0001",
       instanceId,
       ownerBaseUrl: `http://broker-${instanceId}.internal:4300`,
-      leaseMs: 1000,
+      leaseMs: 4000,
       heartbeatMs: 100,
     });
-    const locked = Promise.withResolvers<void>(),
+    const locked = Promise.withResolvers<number>(),
       release = Promise.withResolvers<void>();
     let blocker: Promise<void> | undefined;
     try {
@@ -395,23 +395,27 @@ describe.skipIf(!endpoint)("PostgreSQL authority decision time", () => {
           .where("instance_id", "=", instanceId)
           .forUpdate()
           .execute();
-        locked.resolve();
+        const owner = await sql<{ pid: number }>`select pg_backend_pid() as pid`.execute(tx);
+        locked.resolve(owner.rows[0]!.pid);
         await release.promise;
       });
-      await locked.promise;
+      const holder = await locked.promise;
       const beforeRenewal = await db
         .selectFrom("sandbox_control_instances")
         .select("lease_expires_at")
         .where("instance_id", "=", instanceId)
         .executeTakeFirstOrThrow();
-      await vi.waitFor(async () => {
-        const waiting = await sql<{
-          n: number;
-        }>`select count(*)::int as n from pg_stat_activity where application_name=${name} and wait_event_type='Lock'`.execute(
-          db,
-        );
-        expect(waiting.rows[0]!.n).toBeGreaterThan(0);
-      });
+      await vi.waitFor(
+        async () => {
+          const waiting = await sql<{
+            n: number;
+          }>`select count(*)::int as n from pg_stat_activity where application_name=${name} and wait_event_type='Lock' and ${holder}::int=any(pg_blocking_pids(pid))`.execute(
+            db,
+          );
+          expect(waiting.rows[0]!.n).toBeGreaterThan(0);
+        },
+        { timeout: 3000, interval: 10 },
+      );
       await vi.waitFor(
         async () => {
           const row = await db
@@ -421,7 +425,7 @@ describe.skipIf(!endpoint)("PostgreSQL authority decision time", () => {
             .executeTakeFirstOrThrow();
           expect(row.expired).toBe(true);
         },
-        { timeout: 3000, interval: 20 },
+        { timeout: 6500, interval: 20 },
       );
       release.resolve();
       await blocker;

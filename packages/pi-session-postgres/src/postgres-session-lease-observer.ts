@@ -22,6 +22,14 @@ const key = (identity: Identity) =>
     identity.fencingToken,
   ]);
 
+/** Loss of this single Session's grant, established by PG or its confirmed
+ * monotonic deadline. Connection errors retain their original type. */
+export class InactiveSessionLeaseError extends NativeSessionError {
+  constructor(message: string) {
+    super("storage", message);
+  }
+}
+
 /** Cold PG authorization and committed direct-renewal evidence share one local
  * deadline. Active owners do not poll PG in parallel with their renewer. */
 export class PostgresSessionLeaseObserver {
@@ -144,8 +152,7 @@ export class PostgresSessionLeaseObserver {
     const deadline = remaining === undefined ? NaN : requestedAt + remaining;
     if (!Number.isFinite(deadline) || deadline <= this.#now()) {
       owner.abort.abort(
-        new NativeSessionError(
-          "storage",
+        new InactiveSessionLeaseError(
           "Pi Session mutation was rejected by a stale ExecutionReference",
         ),
       );
@@ -155,7 +162,7 @@ export class PostgresSessionLeaseObserver {
   #expire(owner: Observation): void {
     if (owner.watching && owner.deadline !== undefined && owner.deadline <= this.#now())
       owner.abort.abort(
-        new NativeSessionError("storage", "Pi Session confirmed lease lifetime expired"),
+        new InactiveSessionLeaseError("Pi Session confirmed lease lifetime expired"),
       );
   }
 
