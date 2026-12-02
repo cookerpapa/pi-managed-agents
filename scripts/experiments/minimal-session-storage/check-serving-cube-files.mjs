@@ -78,9 +78,15 @@ export async function startOwnedCubeFiles({ tmp, token, brokers, db, address }) 
         "/workspace",
       );
       const bindings = new Map(),
-        failures = [];
+        failures = [],
+        submissions = [],
+        cancellations = [];
+      let bindingReads = 0;
       const work = new GrantedWorkspaceExecution({
-        original: async (_scope, id) => bindings.get(id),
+        original: async (_scope, id) => {
+          bindingReads++;
+          return bindings.get(id);
+        },
         environment: (op, id) => grantedWorkspaceEnvironment(db, op, id),
         ensure: async (_scope, env) => {
           assert.equal(env.toolRoot, "/workspace");
@@ -99,7 +105,20 @@ export async function startOwnedCubeFiles({ tmp, token, brokers, db, address }) 
           bindings.set(env.requestId, binding);
           return binding;
         },
-        executor: guest.executor,
+        executor: {
+          async submit(binding, command, position, current) {
+            await guest.executor.submit(binding, command, position, current);
+            submissions.push({
+              turn: command.scope.turnId,
+              operation: command.request.operationId,
+              boot: binding.descriptor.target.bootId,
+            });
+          },
+          async cancel(target, request) {
+            await guest.executor.cancel(target, request);
+            cancellations.push({ operation: request.operationId, boot: target.bootId });
+          },
+        },
         failed: async (op, e) => {
           failures.push({ tool: op.reply.toolName, reason: e.message });
         },
@@ -116,6 +135,9 @@ export async function startOwnedCubeFiles({ tmp, token, brokers, db, address }) 
           url: await admission.listen(),
           completed,
           failures,
+          submissions,
+          cancellations,
+          bindingReads: () => bindingReads,
           readFile: () => guest.command("cat /workspace/pma-check.txt"),
         });
         await done.promise;
@@ -208,9 +230,34 @@ export async function checkOwnedCubeFiles({
   for (const r of rows.slice(2))
     assert(r.message.content.some((block) => block.text?.includes("edited-line")));
   assert(JSON.stringify(await api.getConversation(session)).includes("edited-line"));
+  const next = await claimedInput(
+    session,
+    fake.prompt("cube_stop", { kind: "guest", rounds: 1, toolDelayMs: 10000 }),
+    randomUUID(),
+  );
+  const running = await until("Guest accepted the long Bash", () =>
+    peer.submissions.find((op) => op.turn === next.turnId),
+  );
+  const reads = peer.bindingReads();
+  await api.cancelTurn(session, next.turnId, randomUUID());
+  await until("cancellation addressed the original operation", () =>
+    peer.cancellations.some((c) => c.operation === running.operation && c.boot === running.boot),
+  );
+  assert.equal(peer.bindingReads(), reads);
+  await until(
+    "Worker settled user Stop",
+    async () =>
+      (
+        await pool.query("select from pma_segments.turns where id=$1 and state='cancelled'", [
+          next.turnId,
+        ])
+      ).rowCount,
+  );
   console.log(
     JSON.stringify({
       event: "workspace.cube_file_tools",
+      cancelOriginalBoot: true,
+      cancelBindingReads: peer.bindingReads() - reads,
       tools: rows.map((r) => r.message.toolName),
       httpsResults: peer.completed.length,
       file: "edited-line",

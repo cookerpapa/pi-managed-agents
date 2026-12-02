@@ -18,6 +18,10 @@ Pi 和本机热缓存保留模型可用的图片。Worker 在写 Kafka 时用已
 
 真实 Cube 的另一次检查使用专门创建的测试 Workspace、挂载卷、一次性 VM、独立 TLS 接收器和隔离 Kafka。模型依次调用 write、edit、read、bash，收到四份 Guest HTTPS 回包，后两项读取的文件内容都是 edited-line，公共会话历史一致。执行入口复用获准工具执行器和实际 Turn 环境查询，由测试夹具提供物理绑定。只建空目录的首次演练被 Guest 以 workspace_attach_invalid 拒绝；通过正常卷注册和挂载后验证成功。结束时确认 VM 物理删除、卷注册和测试 Workspace 清理完成。该项覆盖 Guest 文件和回包路径，正式资源管理器的首次分配和换主须另验。`--load --owned-cube-files` 需使用现有操作员验收配置、`PI_CLOUD_RUNTIME_LOAD_CHECK=1` 及 Guest 可达的临时 HTTPS 接收地址 `PI_CLOUD_CHECK_COMPLETION_ADDRESS`。
 
+### 热取消按原操作寻址
+
+执行侧在一次已获准的工具派发前记下原 Guest 的目标与启动 ID，最多保留 4,096 个绑定，按最近使用顺序淘汰。只有取消读取这个缓存；缺失时查该代原绑定，新的执行仍检查授权。真实 Cube 接下一个长 Bash 后按 Stop，取消到达同一次操作与同一个 Guest boot，这次取消对绑定库的读取次数为 0。检查了 Worker 最终记录已停止；物理进程的最终状态不能从用户 Stop 回执单独推断。该缓存不涉及 Session 历史回收或 fencing 准入。
+
 ### 资源管理接手原绑定
 
 在已有物理绑定的运行中 Turn 上执行资源管理的 adopt，以前查旧 Run 表时真实 PG 返回 closed=true。该结果会让管理器将一条仍在使用的绑定送去关闭。在独立安装上，管理器按现有 active_execution_scopes 的租户、工作、writer 及逻辑 Session 匹配活动绑定。管理进程重启只重建内存中的活动绑定。已关闭的原操作路由继续按绑定 ID 可查，显式资源撤权和物理消失后的清理沿用原流程。测试核对了活动绑定恢复、显式关闭后不重新启用、按原地址仍能定位、物理回收后清除。该查询只在资源管理接手时执行，未改 Pi 正文投影或每条工具调用的授权。

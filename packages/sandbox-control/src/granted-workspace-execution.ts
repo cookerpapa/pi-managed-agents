@@ -5,6 +5,7 @@ import type {
   ToolEnvironmentRequest,
 } from "@pi-cloud/protocol";
 import { parseExecutionReference, parseToolSandboxOperationRequest } from "@pi-cloud/protocol";
+import type { SandboxExecutionTarget } from "./sandbox-execution.ts";
 import type { SandboxBinding } from "./sandbox-bindings.ts";
 import type { SandboxToolExecutor } from "./tool-executor.ts";
 
@@ -48,6 +49,15 @@ export class GrantedWorkspaceExecution {
   readonly #work = new Map<string, { abort: AbortController; done: Promise<void> }>();
   readonly #tails = new Map<string, Promise<void>>();
   readonly #cancels = new Map<string, Promise<void>>();
+  // Only cancellation uses this bounded map. A later execute still checks
+  // admission and reachability through the authoritative binding.
+  readonly #cancelTargets = new Map<string, SandboxExecutionTarget>();
+  #rememberCancelTarget(key: string, target: SandboxExecutionTarget) {
+    this.#cancelTargets.delete(key);
+    this.#cancelTargets.set(key, target);
+    if (this.#cancelTargets.size > maxPending)
+      this.#cancelTargets.delete(this.#cancelTargets.keys().next().value!);
+  }
   #bytes = 0;
   #closed = false;
   constructor(readonly ports: GrantedWorkspacePorts) {}
@@ -59,20 +69,26 @@ export class GrantedWorkspaceExecution {
       op.operationId,
     ]);
     const id = workspaceToolBindingId(op.scope);
+    const routeKey = id + "/" + op.scope.runId + "/" + op.scope.fencingToken;
     if (this.#closed) return false;
     if (op.action === "cancel") {
       this.#work.get(key)?.abort.abort();
       if (this.#cancels.has(key)) return true;
       if (this.#cancels.size >= maxPending) return false;
       const done = (async () => {
-        const original = await this.ports.original(op.scope, id);
-        if (original && belongs(original, op.scope, id))
-          await this.ports.executor.cancel(original.descriptor.target, {
-            source,
-            executionScopeId: id,
-            writerId: op.scope.writerId,
-            operationId: op.operationId,
-          });
+        let target = this.#cancelTargets.get(routeKey);
+        if (!target) {
+          const original = await this.ports.original(op.scope, id);
+          if (!original || !belongs(original, op.scope, id)) return;
+          target = original.descriptor.target;
+        }
+        this.#rememberCancelTarget(routeKey, target);
+        await this.ports.executor.cancel(target, {
+          source,
+          executionScopeId: id,
+          writerId: op.scope.writerId,
+          operationId: op.operationId,
+        });
       })()
         .catch(() => console.warn("workspace_tool.cancel_unconfirmed"))
         .finally(() => this.#cancels.delete(key));
@@ -125,6 +141,7 @@ export class GrantedWorkspaceExecution {
           timeoutMs: op.timeoutMs,
           maximumOutputBytes: op.maximumOutputBytes,
         });
+        this.#rememberCancelTarget(routeKey, binding.descriptor.target);
         submittedTo = binding;
         await this.ports.executor.submit(
           binding,
@@ -160,6 +177,7 @@ export class GrantedWorkspaceExecution {
     await Promise.all(
       [...this.#work.values()].map((p) => p.done).concat([...this.#cancels.values()]),
     );
+    this.#cancelTargets.clear();
   }
 }
 function belongs(b: SandboxBinding, s: Scope, id: string) {

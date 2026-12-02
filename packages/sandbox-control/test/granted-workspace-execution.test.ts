@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { it, expect, vi } from "vitest";
 import type { GrantedWorkspaceTool, ToolEnvironmentRequest } from "@pi-cloud/protocol";
-import { GrantedWorkspaceExecution } from "../src/granted-workspace-execution.ts";
+import { createExecutionReference } from "@pi-cloud/protocol";
+import {
+  GrantedWorkspaceExecution,
+  workspaceToolBindingId,
+} from "../src/granted-workspace-execution.ts";
 import type { SandboxBinding } from "../src/sandbox-bindings.ts";
 
 it("accepts an exact cancellation during cold preparation without starting or rerouting the command", async () => {
@@ -80,4 +84,100 @@ it("accepts an exact cancellation during cold preparation without starting or re
   expect(submit).not.toHaveBeenCalled();
   expect(cancel).not.toHaveBeenCalled();
   expect(failed).not.toHaveBeenCalled();
+});
+
+it("retains the original boot for hot cancellation and rechecks new grants after revocation", async () => {
+  const session = randomUUID(),
+    turn = randomUUID(),
+    writer = randomUUID(),
+    operationId = randomUUID();
+  const scope = {
+    tenantId: randomUUID(),
+    sessionId: session,
+    piSessionId: session,
+    runId: turn,
+    turnId: turn,
+    writerId: writer,
+    fencingToken: 4,
+  };
+  const source = { topic: "grants", partition: 0, offset: "20" };
+  const target = {
+    apiUrl: "https://sandbox.invalid",
+    nodeId: "original",
+    bootId: randomUUID(),
+    sandboxId: randomUUID(),
+  };
+  const id = workspaceToolBindingId(scope);
+  const binding = {
+    bindingId: id,
+    dispatchClosed: false,
+    snapshot: {
+      assignment: { ...scope, executionReference: createExecutionReference(writer, turn, 4) },
+      allowedTools: ["write"],
+    },
+    descriptor: { target },
+  } as unknown as SandboxBinding;
+  let closed = false;
+  const original = vi.fn(async () => ({ ...binding, dispatchClosed: closed }));
+  const submit = vi.fn(async () => {}),
+    cancel = vi.fn(async () => {}),
+    failed = vi.fn();
+  const receiver = new GrantedWorkspaceExecution({
+    original,
+    executor: { submit, cancel },
+    failed,
+    environment: async () => {
+      throw Error("unexpected allocation");
+    },
+    ensure: async () => {
+      throw Error("unexpected allocation");
+    },
+  });
+  const identity = { scope, operationId, conversationId: 1, taskId: 6 };
+  const execute = {
+    ...identity,
+    action: "execute",
+    args: { path: "x", content: "first" },
+    reply: {
+      topic: "pi-cloud.tool-replies.v4." + randomUUID(),
+      partition: 0,
+      offset: "0",
+      deadlineAt: Date.now() + 30000,
+      toolName: "write",
+      toolCallId: "call",
+    },
+    timeoutMs: 1000,
+    maximumOutputBytes: 4096,
+  } as const;
+  try {
+    expect(receiver.offer({ source, operation: execute }, 100)).toBe(true);
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    closed = true;
+    expect(
+      receiver.offer(
+        { source: { ...source, offset: "21" }, operation: { ...identity, action: "cancel" } },
+        100,
+      ),
+    ).toBe(true);
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(original).toHaveBeenCalledTimes(1);
+    expect(cancel.mock.calls[0]).toEqual([
+      target,
+      { source: { ...source, offset: "21" }, executionScopeId: id, writerId: writer, operationId },
+    ]);
+    expect(
+      receiver.offer(
+        {
+          source: { ...source, offset: "22" },
+          operation: { ...execute, operationId: randomUUID() },
+        },
+        100,
+      ),
+    ).toBe(true);
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    expect(original).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenCalledOnce();
+  } finally {
+    await receiver.close();
+  }
 });

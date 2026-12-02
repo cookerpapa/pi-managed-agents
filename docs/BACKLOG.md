@@ -17,6 +17,7 @@
 
 - [x] Retire Projector-side sandbox binding on the independent path. Verify a delayed first Bash leaves the partition free, the resource owner authorizes the frozen compute identity, and Stop addresses the original operation. [v32 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
 - [x] Pin the environment version on first Turn claim. Verify project rollover before the first Bash, the next Turn selecting the new version and takeover retaining the prior claim.
+- [x] Cache original Guest targets only for exact operation cancellation. Verify a warm Stop with zero binding lookups and a revoked route rejecting a new execution.
 - [x] Run granted read, write, edit and bash in the fixed Guest. Verify a lost write is not sent again, packed image transport and a cold Fork on another Worker.
 - [x] Reconstruct active #52 bindings from the current execution scope on resource-manager adoption, preserving the original address for outstanding cancellation after explicit closure.
 - [ ] Qualify first allocation and management takeover through the deployed execution/management roles; the real-Guest transport test supplies the physical binding.
