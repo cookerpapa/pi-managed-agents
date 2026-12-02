@@ -183,7 +183,16 @@ export async function checkStreamHandoff({
         "The restored native answer and the frozen draft appeared twice",
       );
       const before = observedRequests.length;
-      await api.acceptTurn(session, fake.prompt("after_interruption"), "turn:" + randomUUID());
+      // The browser posts its chosen delivery mode even if the projected
+      // cancellation is visible before the synchronous control sweep finishes.
+      await api.acceptTurn(
+        session,
+        fake.prompt("after_interruption"),
+        "turn:" + randomUUID(),
+        undefined,
+        undefined,
+        "follow_up",
+      );
       await until(
         "actual next model request after Stop",
         () => observedRequests.length > before,

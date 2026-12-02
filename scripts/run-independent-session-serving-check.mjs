@@ -41,6 +41,7 @@ import { withChromePage } from "./lib/chrome-cdp.mjs";
 import { testKafka } from "./lib/test-kafka.mjs";
 const tag = process.argv[2],
   load = process.argv[3] === "--load",
+  browserFixture = process.argv.includes("--browser-fixture"),
   capacity = load ? Number(process.env.PI_CLOUD_CHECK_WORKER_SLOTS ?? 64) : 4;
 if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 64)
   throw Error("Invalid load Worker capacity");
@@ -49,7 +50,7 @@ const profileClaims = load && process.argv.includes("--profile-claims");
 const probe = "scripts/experiments/minimal-session-storage/claim-timing-probe.mjs";
 let provider = process.env.PI_CLOUD_PROVIDER_GATEWAY_URL,
   keyFile = process.env.PI_CLOUD_PROVIDER_GATEWAY_API_KEY_FILE;
-if (!tag || (!load && (!provider || !keyFile)))
+if (!tag || (!load && !browserFixture && (!provider || !keyFile)))
   throw Error("Specify the image tag and upstream URL/key file");
 const clean = [],
   names = [],
@@ -144,7 +145,7 @@ try {
     const { accessKeyId, secretAccessKey } = imageFixture.options;
     imageKey = await file("image-key", JSON.stringify({ accessKeyId, secretAccessKey }));
   }
-  if (load) {
+  if (load || browserFixture) {
     const key = randomBytes(32).toString("hex");
     fake = await servingLoadFixture(
       key,
@@ -1037,6 +1038,10 @@ try {
     );
     return { ...receipt, turnId };
   }
+  const restartCollector = async () => {
+    docker(["restart", "-t", "3", commandRole]);
+    await until("command executor restarted", () => health(executorPort), 30000);
+  };
   if (receiptGateway) {
     const { checkServingGatewayReceipts } =
       await import("./experiments/minimal-session-storage/check-serving-gateway-receipts.mjs");
@@ -1080,6 +1085,11 @@ try {
       killWorker: (name) => docker(["kill", name]),
       picture,
       sightings,
+      restartCollector,
+      readImage: (sessionId, imageId) =>
+        fetch(new URL("/v1/sessions/" + sessionId + "/images/" + imageId, apiUrl), {
+          headers: { authorization: "Bearer " + identity.credential.token },
+        }),
       brokers: kafka.brokers,
       topic,
       partitions,
@@ -1436,10 +1446,7 @@ try {
       topic,
       brokers: kafka.brokers,
       partitions,
-      restartCollector: async () => {
-        docker(["restart", "-t", "3", commandRole]);
-        await until("command executor restarted", () => health(executorPort), 30000);
-      },
+      restartCollector,
     });
   } else if (load && process.argv.includes("--large-answer")) {
     await startWorker(0);
@@ -2566,7 +2573,11 @@ try {
           assert.equal(ack.path, "/v1/sessions/" + session + "/turns");
           assert(ack.status < 300, "Browser admission status " + ack.status);
         }
-        await send("Reply with exactly this code: " + token);
+        await send(
+          browserFixture
+            ? fake.prompt(token, { chunkMs: 20 })
+            : "Reply with exactly this code: " + token,
+        );
         await page.waitFor(
           "document.querySelector('[data-receipt=delivered]') && !document.querySelector('[data-receipt=read]')",
           12000,
@@ -2579,6 +2590,8 @@ try {
         await page.waitFor(hasCount(1));
         docker(["stop", "-t", "10", first]);
         await startWorker(1);
+        // The fixture's second request can only find its benchmark plan if B
+        // loaded the earlier user input. The follow-up has no embedded answer.
         await send("Repeat just the code from my previous message.");
         t2 = await terminal(2);
         await page.waitFor(hasCount(2));

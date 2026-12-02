@@ -87,9 +87,11 @@
 
 - [x] Package the candidate serving entrypoints in the matched Dockerfiles and rehearse inventory-bound legacy retirement with transactional rollback and reference-checked attachment cleanup. Production traffic still uses its prior deployment. [Cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
 
-- [ ] Integrate versioned `subagent` and `send_message` declarations into the existing platform catalog and route them to the Session command executor. Record the first and changed catalog selections in internal history. Verify ordinary-message Turn writes on the final release; v30 has retired the independent handoff writer and readers. Verify same-Turn cold takeover before any tool intent exists, in-flight versioned dispatch and idempotent creation and mail. [Integrated acceptance order](reports/independent-session-cutover-plan-20261128.zh.md).
+- [x] Route versioned subagent, send_message and schedule commands through the Session command executor. Verify selection before any intent, takeover, hard disable, expiry and duplicate delivery with the matched images.
+- [ ] Recheck ordinary-message Turn writes with the final fencing and ordered-Stop layout.
 
-- [ ] Share scoped Skill and MCP refresh notices over Worker management connections. Verify per-tool MCP admission and refresh hints, immutable Skill reads, personal uninstall and cold takeover on the integrated candidate. [Cutover plan](reports/independent-session-cutover-plan-20261128.zh.md).
+- [x] Reconcile scoped Skill and MCP directories over existing Worker management connections. Verify two Workers, per-tool MCP refresh, uninstall, takeover and a single remote execution.
+- [ ] Connect workspace-backed Skill materialization through the execution endpoint and qualify its frozen package version on the final serving image.
 
 - [x] Compare duplicate final-answer projection in both commit orders and after sealing, with and without the stored partition cursor. [Handoff matrix](reports/independent-session-cutover-plan-20261128.zh.md#两任-projector-重放同一条回答).
 

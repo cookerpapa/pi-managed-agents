@@ -2044,20 +2044,9 @@ try {
       "window.deferTrees=true;window.confirm=()=>true;document.querySelector('.product-prune-action').click()",
     );
     await page.waitFor("treeRequests.length===1");
-    await page.evaluate("document.querySelectorAll('.product-tree-view-switch button')[1].click()");
-    await page.waitFor("treeRequests.length===2");
-    await page.evaluate("treeRequests[1].resolve('Current full tree')");
+    await page.evaluate("treeRequests[0].resolve('After pruning')");
     await page.waitFor(
-      "document.querySelector('.product-tree-panel').textContent.includes('Current full tree')",
-    );
-    await page.evaluate("treeRequests[0].resolve('Stale focus tree')");
-    await page.wait(50);
-    assert.equal(
-      await page.evaluate(
-        "document.querySelector('.product-tree-panel').textContent.includes('Current full tree')",
-      ),
-      true,
-      "A late refresh from the old tree view must not replace the current tree",
+      "document.querySelector('.message-nav-mark[aria-label*=\"After pruning\"]')",
     );
     // Exercise ChatApp's actual parent/child selection and snapshot path, not
     // just a ConversationTurn rendered with an already-disabled prop.
@@ -2075,6 +2064,22 @@ try {
       ".product-conversation-row:not(.product-delegated-session) > button:first-child";
     await page.evaluate(`document.querySelector(${JSON.stringify(parentButton)}).click()`);
     await page.waitFor("document.querySelector('.product-prune-action')?.disabled===false");
+    await page.evaluate(
+      "window.deferTrees=true;document.querySelectorAll('.product-delegated-session button')[0].click()",
+    );
+    await page.waitFor("treeRequests.length===1");
+    await page.evaluate(`document.querySelector(${JSON.stringify(parentButton)}).click()`);
+    await page.waitFor("treeRequests.length===2");
+    await page.evaluate("treeRequests[1].resolve('Current parent input')");
+    const latestMark =
+      "document.querySelector('.message-nav-mark[aria-label*=\"Current parent input\"]')";
+    await page.waitFor(latestMark);
+    await page.evaluate("treeRequests[0].resolve('Stale child input');window.deferTrees=false");
+    await page.wait(50);
+    assert(
+      await page.evaluate("!!" + latestMark),
+      "The previous child's late response replaced the parent's navigation window",
+    );
     assert.equal(await page.evaluate(`${forkButton}.disabled`), false);
     for (const width of [1280, 390]) {
       await page.send("Emulation.setDeviceMetricsOverride", {

@@ -229,6 +229,8 @@ export async function checkWorkspaceImageReply({
   killWorker,
   picture,
   sightings,
+  restartCollector,
+  readImage,
   brokers,
   topic,
   partitions,
@@ -291,6 +293,29 @@ export async function checkWorkspaceImageReply({
   const fork = (
     await api.forkConversation(session, turnId, String(anchor), undefined, randomUUID())
   ).session.sessionId;
+  async function collectDue() {
+    await pool.query(
+      "update pma_segments.fork_gc set not_before=clock_timestamp() where tenant_id=$1",
+      [identity.tenantId],
+    );
+    await restartCollector();
+    await until(
+      "due Flow collection completed",
+      async () =>
+        !(
+          await pool.query(
+            "select from pma_segments.fork_gc where tenant_id=$1 and not_before<=clock_timestamp() limit 1",
+            [identity.tenantId],
+          )
+        ).rowCount,
+    );
+    await store.reap(0);
+  }
+  await api.deleteConversation(session);
+  await collectDue();
+  const download = await readImage(fork, ref.id);
+  assert.equal(download.status, 200);
+  assert.equal(Buffer.from(await download.arrayBuffer()).toString("base64"), picture);
   const before = sightings.length;
   const child = await claimedInput(fork, fake.prompt("picture_fork"), randomUUID());
   await finished(child.turnId);
@@ -298,9 +323,22 @@ export async function checkWorkspaceImageReply({
     sightings.slice(before).includes(true),
     "The cold Fork model request must carry the same bytes",
   );
+  await api.deleteConversation(fork);
+  await collectDue();
+  assert.equal(
+    (
+      await pool.query(
+        "select from public.session_attachment_objects where tenant_id=$1 and id=$2",
+        [identity.tenantId, ref.id],
+      )
+    ).rowCount,
+    0,
+  );
   console.log(
     JSON.stringify({
       event: "workspace.image_reply",
+      readableAfterSourceGC: true,
+      reclaimedAfterLastFork: true,
       imageBytes: ref.byteLength,
       maxRecord,
       bodyBytes: Buffer.byteLength(history[0].content),
