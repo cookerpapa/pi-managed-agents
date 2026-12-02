@@ -10,8 +10,6 @@
 - [ ] Scope Stop to the work displayed when clicked. Coalesce two clients and retries, stop a successor on the same unfinished work and leave the next Turn eligible after a late Stop for completed work.
 - [ ] Remove Worker, Turn and lease authority checks from the #52 Projector. Verify the matched serving roles together with control-table reads denied to the projection path.
 
-- [ ] Project the latest native Pi cumulative usage value per Conversation on the integrated candidate. Verify same-Session continuation, fault takeover, native fresh usage after Fork, replay and comparable PG write cost. [Usage scope and prior measurements](reports/independent-session-cutover-plan-20261128.zh.md#12-月-2-日统筹实施顺序).
-
 - [x] Ship and cold-restore the shared draft changelog in the independent Projector. Verify an asynchronous suffix, source execution replay, interrupted text, fresh Web subscription and the previously expired duplicate-seal range. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 
 - [x] Retire Projector-side sandbox binding on the independent path. Verify a delayed first Bash leaves the partition free, the resource owner authorizes the frozen compute identity, and Stop addresses the original operation. [v32 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
