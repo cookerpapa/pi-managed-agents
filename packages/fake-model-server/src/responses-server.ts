@@ -8,7 +8,7 @@ import { WebSocketServer, WebSocket } from "ws";
 export const BENCHMARK_MARKER = "PMA_BENCH_V1:";
 export type BenchmarkPlan = {
   id: string;
-  kind: "text" | "mcp" | "guest" | "children" | "mail" | "probe" | "schedule";
+  kind: "text" | "mcp" | "guest" | "children" | "mail" | "probe" | "schedule" | "skill";
   behavior?: "steer" | "non_overlapping";
   pauseScheduleId?: string;
   pauseScheduleRevision?: string;
@@ -18,6 +18,7 @@ export type BenchmarkPlan = {
   outputBytes?: number;
   rounds?: number;
   toolName?: string;
+  skillName?: string;
   toolDelayMs?: number;
   toolResultBytes?: number;
   children?: number;
@@ -67,7 +68,7 @@ export function parseBenchmarkPlan(value: unknown): BenchmarkPlan {
     !p ||
     typeof p.id !== "string" ||
     !/^[A-Za-z0-9_-]{1,80}$/.test(p.id) ||
-    !["text", "mcp", "guest", "children", "mail", "probe", "schedule"].includes(p.kind)
+    !["text", "mcp", "guest", "children", "mail", "probe", "schedule", "skill"].includes(p.kind)
   )
     throw new Error("Invalid benchmark plan");
   for (const [key, max] of Object.entries({
@@ -93,6 +94,13 @@ export function parseBenchmarkPlan(value: unknown): BenchmarkPlan {
       !/^[1-9][0-9]{0,18}$/.test(p.pauseScheduleRevision ?? ""))
   )
     throw Error("Invalid benchmark schedule pause");
+  if (
+    p.kind === "skill" &&
+    (typeof p.skillName !== "string" ||
+      p.skillName.length > 64 ||
+      !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(p.skillName))
+  )
+    throw new Error("Invalid benchmark Skill name");
   if (p.toolName !== undefined && !/^[a-z][a-z0-9_]{0,63}$/.test(p.toolName))
     throw new Error("Invalid benchmark tool");
   if (p.fault !== undefined && !["rate_limit_once", "disconnect_once", "hold"].includes(p.fault))
@@ -652,6 +660,8 @@ export class FakeResponsesServer {
                   },
               n,
             );
+          else if (plan.kind === "skill")
+            await tool("skill", { action: "read", name: plan.skillName }, n);
           else if (plan.kind === "probe") await tool("catalog_probe", {}, n);
           else if (plan.kind === "mcp")
             await tool(

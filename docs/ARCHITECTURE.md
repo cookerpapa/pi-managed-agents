@@ -1,6 +1,8 @@
 # Architecture
 
-The December 2 #52 target assigns read receipts and Stop settlement to the control observer. The serving candidate still uses the earlier mailbox and seal paths. [Implementation order](reports/independent-session-cutover-plan-20261128.zh.md#12-月-2-日统筹实施顺序).
+The #52 serving candidate admits mail to a Session. Its Worker reserves a follow-up at Pi's onYield boundary and adopts that input after the answer commits. The partition control observer synchronously settles adopted input and seal evidence, then the public API can report read receipts. The first authorized Stop fixes a work-scoped operation ID and mailbox cutoff. Ordering Stop against a normal finish and retiring the Projector's Turn/lease checks remain cutover work. Physical pruning can remove the latest fence while the broker retains older records. [Integrated status and remaining decisions](reports/independent-session-cutover-plan-20261128.zh.md#12-月-3-日可独立实施的入口).
+
+On schema v35, the transcript and shared attachment reader use the same visible Flow coordinates. Image-bearing Guest results travel as tenant-scoped object references. Pi receives verified image bytes on cold load and keeps model-ready entries in the Worker cache. Fixed read, write, edit and bash use the frozen Turn capabilities. Execution addresses cancellation by original operation and Guest boot. [Guest and image acceptance](reports/independent-session-cutover-plan-20261128.zh.md#固定文件工具图片与真实-guest).
 
 #52 Projectors now restore public drafts from the broker, verify the committed source coverage, and replay the original Session records for native execution progress. The cache stores no per-writer Pi submission counter. [Changelog and recovery](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 

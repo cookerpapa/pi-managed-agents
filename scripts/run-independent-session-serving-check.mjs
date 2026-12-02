@@ -136,10 +136,11 @@ try {
   const pictureCheck = process.argv.includes("--workspace-image-reply");
   let picture, imageFixture, imageKey;
   const sightings = [];
-  if (pictureCheck) {
+  const skillCheck = process.argv.includes("--skill-read");
+  if (pictureCheck || skillCheck) {
     const { testImageStore } = await import("./lib/test-image-store.mjs");
     const { fixturePng } = await import("./lib/fixture-png.mjs");
-    picture = fixturePng(1200);
+    if (pictureCheck) picture = fixturePng(1200);
     imageFixture = await testImageStore();
     clean.push(() => imageFixture.close());
     const { accessKeyId, secretAccessKey } = imageFixture.options;
@@ -199,7 +200,7 @@ try {
       "--user",
       process.getuid() + ":" + process.getgid(),
       ...Object.entries({ ...config, ...env }).flatMap(([k, v]) => ["-e", k + "=" + v]),
-      ...(imageFixture && ["worker", "api"].includes(roleName)
+      ...(imageFixture && ["worker", "api", "tool-host"].includes(roleName)
         ? [
             "-e",
             "PI_CLOUD_IMAGE_S3_ENDPOINT=" + imageFixture.options.endpoint,
@@ -231,7 +232,8 @@ try {
     priorImage &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
-      !process.argv.includes("--receipt-upgrade")
+      !process.argv.includes("--receipt-upgrade") &&
+      !process.argv.includes("--attachment-read-upgrade")
       ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" }
       : {},
     [],
@@ -333,7 +335,23 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 33 && process.argv.includes("--receipt-upgrade")) {
+      if (before === 34 && process.argv.includes("--attachment-read-upgrade")) {
+        assert.equal(
+          docker(["wait", role("attachment-read-upgrade", "migrate", {}, [])]).trim(),
+          "0",
+        );
+        const result = (await c.query("select version,topic from installation")).rows[0];
+        assert.equal(result.version, installationVersion);
+        assert.equal(result.topic, topic);
+        console.log(
+          JSON.stringify({
+            event: "session.attachment_read_upgrade",
+            from: before,
+            to: result.version,
+            sameTopic: true,
+          }),
+        );
+      } else if (before === 33 && process.argv.includes("--receipt-upgrade")) {
         const { checkReadReceiptUpgrade } =
           await import("./experiments/minimal-session-storage/check-control-seal-observation.mjs");
         await checkReadReceiptUpgrade({
@@ -1054,6 +1072,10 @@ try {
       fake,
       pool,
     });
+  } else if (load && skillCheck) {
+    const { checkPlainSkill } =
+      await import("./experiments/minimal-session-storage/check-scoped-directories.mjs");
+    await checkPlainSkill({ api, session, pool, identity, fake, startWorker, claimedInput, until });
   } else if (load && realCube) {
     const { checkOwnedCubeFiles } =
       await import("./experiments/minimal-session-storage/check-serving-cube-files.mjs");

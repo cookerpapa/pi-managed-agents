@@ -384,7 +384,7 @@ async function checkScheduledForkHistory({
     "elastic",
   );
   await startWorker(0);
-  const { upload } = await readyTextUpload(pool, identity.tenantId, sessionId);
+  const { upload, object } = await readyTextUpload(pool, identity.tenantId, sessionId);
   const userText = fake.prompt("before_scheduled_history");
   const accepted = await api.acceptTurn(sessionId, userText, "upload:" + randomUUID(), undefined, [
     upload,
@@ -521,7 +521,7 @@ async function checkScheduledForkHistory({
   assert.equal(source.mail, 0);
   assert.deepEqual(source.input_display.scheduledOrigin, row.scheduled_origin);
   assert.equal(source.plans, 0);
-  await verifyRestrictedHistoryReader(pool, identity.tenantId, fork, afterPages, row.id);
+  await verifyRestrictedHistoryReader(pool, identity.tenantId, fork, afterPages, row.id, object);
   const added = await api.acceptTurn(fork, fake.prompt("nested_history"), "nested:" + randomUUID());
   const last = await until(
     "original source and branch-local Turn are both visible",
@@ -556,7 +556,7 @@ async function checkScheduledForkHistory({
   const nestedTurns = nestedPages.flatMap((p) => p.turns);
   assert(nestedTurns.some((t) => t.turnId === row.id && t.scheduledOrigin?.scheduleId === planId));
   assert(nestedTurns.some((t) => t.turnId === last.id && t.prompt));
-  await verifyRestrictedHistoryReader(pool, identity.tenantId, nested, nestedPages, row.id);
+  await verifyRestrictedHistoryReader(pool, identity.tenantId, nested, nestedPages, row.id, object);
   console.log(
     JSON.stringify({
       event: "session.schedule_fork",
@@ -578,7 +578,7 @@ async function checkScheduledForkHistory({
 
 // A view with an unused Turn join can look correct in SQL snapshots. An
 // invoker with no access to the scheduling table exercises the real reader.
-async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn) {
+async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn, asset) {
   const { createDatabase } = await import("@pi-cloud/database");
   const { ConversationReader } =
     await import("../../../packages/control-plane/src/conversation-reader.ts");
@@ -592,7 +592,7 @@ async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn)
   try {
     await pool.query("grant usage on schema pma_session_reads,pma_segments to " + name);
     await pool.query(
-      "grant select on pma_session_reads.sessions,public.sessions,public.projects,public.workspaces,public.environment_versions,public.environment_validations,pma_segments.messages,pma_segments.sessions,pma_segments.flow_segments,pma_segments.chat_history_windows,pma_segments.chat_history_records,pma_segments.chat_frozen_history,pma_segments.session_terminal_events,pma_segments.user_or_agent_messages to " +
+      "grant select on pma_session_reads.sessions,public.sessions,public.projects,public.workspaces,public.environment_versions,public.environment_validations,pma_segments.messages,pma_segments.sessions,pma_segments.flow_segments,pma_segments.chat_history_windows,pma_segments.chat_history_records,pma_segments.chat_frozen_history,pma_segments.session_terminal_events,pma_segments.user_or_agent_messages,pma_segments.flow_input_assets to " +
         name,
     );
     const url = new URL(pool.options.connectionString);
@@ -602,6 +602,14 @@ async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn)
     );
     db = createDatabase({ connectionString: url.href });
     const { sql } = await import("kysely");
+    const {
+      rows: [image],
+    } =
+      await sql`select pma_segments.visible_message_attachment(${tenant}::uuid,${session}::uuid,${asset}::uuid) as visible`.execute(
+        db,
+      );
+    assert(image.visible, "A shared adopted upload must stay downloadable without Turn SELECT");
+
     await assert.rejects(sql`select id from pma_segments.turns limit 1`.execute(db), {
       code: "42501",
     });

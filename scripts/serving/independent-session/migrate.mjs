@@ -584,6 +584,12 @@ export async function migrate(config) {
         await c.query("update installation set version=34");
         await c.query("commit");
       }
+      if (row.version < 35) {
+        await c.query("begin");
+        await installForkSql(c, "fork-ranges.sql", true);
+        await c.query("update installation set version=35");
+        await c.query("commit");
+      }
       const {
         rows: [append],
       } = await c.query(`select l.lanname from pg_proc p join pg_language l on l.oid=p.prolang

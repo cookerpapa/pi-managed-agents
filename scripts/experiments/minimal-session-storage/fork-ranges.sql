@@ -11,17 +11,36 @@ language sql stable set search_path from current as $$
     first_entry,last_entry,through_seq,conversation_id,tail_coverage from path where through_position>0
 $$;
 
-create or replace function visible_message_attachment(t uuid,win uuid,asset uuid) returns boolean
+create or replace function chat_history_ranges(t uuid, win uuid)
+returns table(segment_no integer,physical uuid,source_lane bigint,entry_lo bigint,entry_hi bigint,
+  cut_seq bigint,prior_positions bigint,through_position bigint,tail_coverage bigint)
 language sql stable set search_path from current as $$
- select exists(select from flow_read_ranges(t,win) f join messages m
-   on m.tenant_id=t and m.pi_session_id=f.physical and m.conversation_id=f.source_lane
-   and m.entry_id between coalesce(f.entry_lo,1) and coalesce(f.entry_hi,9223372036854775807)
-   and (f.cut_seq is null or m.commit_seq<=f.cut_seq) where m.attachment_refs is not null and m.attachment_refs ? asset::text)
-   or exists(select from flow_input_assets a join TURN_RELATION r on r.tenant_id=a.tenant_id and r.id=a.run_id
-     join flow_read_ranges(t,win) f on f.physical=a.source_flow and r.mailbox_position<=f.through_position
-     where a.tenant_id=t and a.attachment_id=asset and (a.request_key=r.id::text or exists(
-       select from messages m where m.tenant_id=t and m.pi_session_id=f.physical and m.run_id=r.id
-       and m.conversation_id=f.source_lane and m.source_input_id=a.request_key
-       and m.entry_id between coalesce(f.entry_lo,1) and coalesce(f.entry_hi,9223372036854775807)
-       and (f.cut_seq is null or m.commit_seq<=f.cut_seq))))
+  with own as (select flow_id from sessions where tenant_id=t and id=win),
+  path as (
+    select g.segment_no,g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,g.through_position,g.tail_coverage
+    from flow_segments g join own on own.flow_id=g.destination_flow where g.tenant_id=t
+    union all select 2147483647,flow_id,1,1,9007199254740991,9007199254740991,null,null from own
+  ) select p.segment_no,p.source_flow,p.conversation_id,p.first_entry,p.last_entry,p.through_seq,
+    coalesce(sum(p.through_position) over(order by p.segment_no rows between unbounded preceding and 1 preceding),0)::bigint,
+    p.through_position,p.tail_coverage from path p
+$$;
+
+-- Apply the same entry and commit ceilings as the transcript. The separately
+-- pinned original upload can differ from the normalized image in model history.
+create or replace function visible_message_attachment(t uuid, win uuid, asset uuid)
+returns boolean language sql stable set search_path from current as $$
+  with visible as materialized (select * from chat_history_ranges(t, win))
+  select exists (
+    select from visible f join messages m on m.tenant_id=t and m.pi_session_id=f.physical
+      and m.conversation_id=f.source_lane and m.entry_id between f.entry_lo and f.entry_hi
+      and m.commit_seq<=f.cut_seq
+    where m.attachment_refs is not null and m.attachment_refs ? asset::text
+  ) or exists (
+    select from flow_input_assets a join visible f on f.physical=a.source_flow
+      join messages m on m.tenant_id=a.tenant_id and m.pi_session_id=a.source_flow
+        and m.run_id=a.run_id and m.conversation_id=f.source_lane
+        and m.entry_id between f.entry_lo and f.entry_hi and m.commit_seq<=f.cut_seq
+    where a.tenant_id=t and a.attachment_id=asset
+      and (m.source_input_id=a.request_key or a.request_key=a.run_id::text)
+  )
 $$;

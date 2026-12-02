@@ -27,6 +27,7 @@
 
 - [x] Use the effective predecessor seal for cache locality on the #52 serving Worker, including a settled user Stop. Verify cold, memory and SSD context equality, Fork range checks, expired snapshots and fault-winning closure. [Candidate results](reports/independent-session-cutover-plan-20261128.zh.md#v24-用户-stop-后的续聊).
 - [x] Bound transcript selection and proposal reads on long Turns. Exercise the actual latest and mid-history query plans with unrelated seals and a sparse frozen-text index. [Read measurements](reports/independent-session-cutover-plan-20261128.zh.md#v26-长-turn-的分页代价).
+- [x] Authorize shared attachment reads against visible message coordinates. Exercise public upload and Fork access as an invoker denied SELECT on physical Turns, including the v34→35 read-only upgrade.
 - [x] Page #52 Web transcripts by visible committed message coordinates, preserve adopted input and schedule provenance across Fork/source deletion, and qualify reads with no access to Turn control relations. [v25 checks](reports/independent-session-cutover-plan-20261128.zh.md#v25-网页读取会话历史).
 - [x] Use effective seal history for previous-Turn fault reads, Fork and quiescent history retirement; validate empty compaction, old model failure, Stop, late IDs and nested branches. [v27 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v27-故障接手和分叉的历史边界).
 - [x] Remove the native platform Run document on the independent serving Worker. Recover a child proposal across loss before admission and qualify Fork cache reads without a source Turn header. [v28 checks](reports/independent-session-cutover-plan-20261128.zh.md#v28-独立-worker-的绑定与原生编号).
@@ -91,7 +92,7 @@
 - [x] Route versioned subagent, send_message and schedule commands through the Session command executor. Verify selection before any intent, takeover, hard disable, expiry and duplicate delivery with the matched images.
 - [ ] Recheck ordinary-message Turn writes with the final fencing and ordered-Stop layout.
 
-- [x] Reconcile scoped Skill and MCP directories over existing Worker management connections. Verify two Workers, per-tool MCP refresh, uninstall, takeover and a single remote execution.
+- [x] Reconcile scoped Skill and MCP directories over existing Worker management connections. Verify two Workers, per-tool MCP refresh, immutable text-only Skill reads before and after uninstall, takeover and a single remote execution.
 - [ ] Connect workspace-backed Skill materialization through the execution endpoint and qualify its frozen package version on the final serving image.
 
 - [x] Compare duplicate final-answer projection in both commit orders and after sealing, with and without the stored partition cursor. [Handoff matrix](reports/independent-session-cutover-plan-20261128.zh.md#两任-projector-重放同一条回答).

@@ -58,9 +58,11 @@ try {
   };
   await assert.rejects(migrate({ ...config, retirementPlanFile: undefined }), /inventory/);
   await assert.rejects(migrate(config), /active|unfinished/);
-  await c.query("update turns set state='cancelled',ready_at=null,settled_at=now() where id=$1", [
-    run.runId,
-  ]);
+  // This fixture is draining the old installation, before the first candidate Turn exists.
+  await c.query(
+    "update public.runs set state='cancelled',ready_at=null,settled_at=now() where id=$1",
+    [run.runId],
+  );
   await c.query("update sessions set state='idle' where id=$1", [session.sessionId]);
   await assert.rejects(
     retireLegacyAndInstall(c, plan, async () => {

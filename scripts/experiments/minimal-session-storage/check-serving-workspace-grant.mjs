@@ -239,6 +239,8 @@ export async function checkWorkspaceImageReply({
   const { readRetained } = await import("./check-derived-projection-position.mjs");
   const { kafkaProducerLane } = await import("@pi-cloud/protocol");
   const a = await startWorker(0);
+  const prior = await claimedInput(session, fake.prompt("before_image"), randomUUID());
+  const priorAnswer = await finished(prior.turnId);
   const { turnId } = await claimedInput(
     session,
     fake.prompt("picture_reply", { kind: "guest", rounds: 1, toolName: "read" }),
@@ -311,6 +313,13 @@ export async function checkWorkspaceImageReply({
     );
     await store.reap(0);
   }
+  const early = (
+    await api.forkConversation(session, prior.turnId, String(priorAnswer), undefined, randomUUID())
+  ).session.sessionId;
+  const outside = await readImage(early, ref.id);
+  await outside.arrayBuffer();
+  assert.equal(outside.status, 404, "A Fork before the result must not inherit a later image");
+  await api.deleteConversation(early);
   await api.deleteConversation(session);
   await collectDue();
   const download = await readImage(fork, ref.id);
@@ -337,6 +346,7 @@ export async function checkWorkspaceImageReply({
   console.log(
     JSON.stringify({
       event: "workspace.image_reply",
+      deniedBeforeResult: true,
       readableAfterSourceGC: true,
       reclaimedAfterLastFork: true,
       imageBytes: ref.byteLength,

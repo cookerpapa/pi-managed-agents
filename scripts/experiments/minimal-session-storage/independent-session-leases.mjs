@@ -116,6 +116,7 @@ export async function installSettledHistoryBoundary(db) {
     await installForkSql(db, file, true);
 }
 export async function installWebHistory(db) {
+  await installForkSql(db, "fork-ranges.sql", true);
   await createFrozenTextIndex(db);
   await db.query(await readFile(new URL("history-input-display.sql", import.meta.url), "utf8"));
   await db.query(await readFile(new URL("web-history.sql", import.meta.url), "utf8"));

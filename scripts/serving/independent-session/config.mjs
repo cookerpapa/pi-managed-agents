@@ -3,7 +3,7 @@
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { observePgPoolErrors } from "@pi-cloud/database";
-export const installationVersion = 34;
+export const installationVersion = 35;
 export const schema = "pma_segments",
   readSchema = "pma_session_reads";
 export function required(name) {

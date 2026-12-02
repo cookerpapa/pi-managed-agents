@@ -131,3 +131,95 @@ export async function checkScopedDirectories({
     }),
   );
 }
+
+export async function checkPlainSkill({
+  api,
+  session,
+  pool,
+  identity,
+  fake,
+  startWorker,
+  claimedInput,
+  until,
+}) {
+  const name = "plain-session-skill",
+    marker = "IMMUTABLE_SKILL_TEXT_" + randomUUID();
+  const file = {
+    path: "SKILL.md",
+    base64: Buffer.from(
+      "---\nname: " + name + "\ndescription: Read this fixture instruction.\n---\n" + marker + "\n",
+    ).toString("base64"),
+  };
+  const published = await api.importSkill({
+    label: "v1",
+    requirements: { tools: [], software: [], runtime: "none" },
+    source: { kind: "files", files: [file] },
+  });
+  const installation = await api.installSkill(published.packageId, {
+    scope: { kind: "personal" },
+    versionId: published.versionId,
+    enabled: true,
+    revision: null,
+  });
+  assert(installation.enabled);
+  await startWorker(0);
+  const { turnId } = await claimedInput(
+    session,
+    fake.prompt("plain_skill", { kind: "skill", skillName: name, rounds: 1 }),
+    randomUUID(),
+  );
+  await until(
+    "Skill read finished",
+    async () =>
+      (
+        await pool.query("select from pma_segments.turns where id=$1 and state='completed'", [
+          turnId,
+        ])
+      ).rowCount,
+    45000,
+  );
+  const { rows } = await pool.query(
+    "select m.content::jsonb#>'{model,0}' as result,t.workspace_allocation_id from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.id=m.run_id where m.tenant_id=$1 and m.run_id=$2 and m.role='toolResult'",
+    [identity.tenantId, turnId],
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].result.toolName, "skill");
+  assert(!rows[0].result.isError, JSON.stringify(rows[0].result.content).slice(0, 320));
+  assert(JSON.stringify(rows[0].result.content).includes(marker));
+  assert.equal(rows[0].workspace_allocation_id, null);
+  await api.uninstallSkill(published.packageId, {
+    scope: { kind: "personal" },
+    versionId: published.versionId,
+    enabled: false,
+    revision: installation.revision,
+  });
+  const next = await claimedInput(
+    session,
+    fake.prompt("uninstalled_skill", { kind: "skill", skillName: name, rounds: 1 }),
+    randomUUID(),
+  );
+  const refused = await until(
+    "cold selection rejects a removed personal Skill",
+    async () =>
+      (
+        await pool.query(
+          "select m.content::jsonb#>'{model,0}' as result from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.id=m.run_id where m.tenant_id=$1 and m.run_id=$2 and m.role='toolResult' and t.state='completed'",
+          [identity.tenantId, next.turnId],
+        )
+      ).rows[0]?.result,
+    45000,
+  );
+  assert(refused.isError);
+  assert(!JSON.stringify(refused.content).includes(marker));
+  console.log(
+    JSON.stringify({
+      event: "session.skill_read",
+      publicImport: true,
+      nextTurnRefusedAfterUninstall: true,
+      pinned: published.versionId,
+      source: "object_store",
+      modelRequests: fake.metrics().completed,
+      allocated: false,
+    }),
+  );
+}
