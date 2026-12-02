@@ -9,6 +9,7 @@
 - [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
 - [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).
 - [ ] Extend that ordered observation to work-scoped Stop commands and their mailbox cutoff.
+- [ ] Clear the remaining node-tar high-severity release finding with a compatible and reproducible Kafka native installation; keep the audit gate active.
 - [x] Coalesce two authorized clients stopping the same work. Verify both clients' retries preserve the original receipt and leave a newer Turn unchanged.
 - [ ] Settle work-scoped Stop, a successor reclaiming unfinished work and a late Stop after normal completion by Kafka order.
 - [x] Protect prepared objects while their physical Turn is unfinished and give matched Session timers and attachment collection one owner each.

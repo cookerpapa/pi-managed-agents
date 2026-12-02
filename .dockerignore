@@ -117,7 +117,7 @@
 !scripts/experiments/minimal-session-storage/segment-wake.mjs
 !scripts/experiments/minimal-session-storage/segment-warm-history.mjs
 !scripts/experiments/minimal-session-storage/segment-worker-tools.mjs
-!scripts/experiments/minimal-session-storage/segment-bash.mjs
+!scripts/experiments/minimal-session-storage/segment-workspace-tools.mjs
 !scripts/experiments/minimal-session-storage/session-defaults.mjs
 !scripts/experiments/minimal-session-storage/session-inputs.sql
 !scripts/experiments/minimal-session-storage/serial-compact-inbox.sql

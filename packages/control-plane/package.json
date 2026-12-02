@@ -47,7 +47,7 @@
     "typebox": "1.1.38",
     "undici": "6.29.1",
     "yaml": "2.9.0",
-    "ws": "8.21.1"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.5.4",

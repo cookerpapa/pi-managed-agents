@@ -5,6 +5,20 @@ import { fileURLToPath } from "node:url";
 import { checkRoleSourceClosure } from "./lib/role-source-closure.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+// A renamed serving module must also move its literal Docker context exception.
+// BuildKit drops ignored files before resolving COPY, even when they exist locally.
+const contextRules = (await readFile(resolve(repositoryRoot, ".dockerignore"), "utf8")).split(
+  /\r?\n/,
+);
+for (const rule of contextRules) {
+  if (/^!scripts\/experiments\/minimal-session-storage\/[\w.-]+$/.test(rule)) {
+    const source = rule.slice(1);
+    await assert.doesNotReject(
+      access(resolve(repositoryRoot, source)),
+      "Stale Session build input in .dockerignore: " + source,
+    );
+  }
+}
 const packagesDirectory = resolve(repositoryRoot, "packages");
 const workspaces = new Map();
 

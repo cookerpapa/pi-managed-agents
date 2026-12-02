@@ -28,6 +28,9 @@ for (const [role, family, entry, assets] of independentSessionImages) {
         "@earendil-works/pi-durable",
         "@earendil-works/pi-ai",
         "@confluentinc/kafka-javascript",
+        "tar",
+        "ws",
+        ...(family === "control" ? ["@earendil-works/pi-mcp", "cross-spawn"] : []),
         "pg",
         "tsx",
       ];
