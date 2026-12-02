@@ -872,10 +872,10 @@
     },
     {
       "id": "tool-native-late-result",
-      "workspace": "@pi-cloud/sandbox-control",
-      "file": "test/workflow-command-dispatcher.test.ts",
-      "test": "does not publish a running command's late result after a seal",
-      "invariant": "Completing guest work after closure cannot publish a usable native Tool result."
+      "workspace": "@pi-cloud/event-log",
+      "file": "test/tool-replies.test.ts",
+      "test": "never resurrects an aborted invocation from late results",
+      "invariant": "A reply arriving after local abort cannot restore the original waiter or change its outcome."
     },
     {
       "id": "image-cleanup-composite-identity",
@@ -955,11 +955,11 @@
       "invariant": "Cold reads and independent native Fork history retain the exact image bytes."
     },
     {
-      "id": "workflow-result-budget",
-      "workspace": "@pi-cloud/sandbox-control",
-      "file": "test/workflow-channels.test.ts",
-      "test": "fails a large return explicitly after one execution, preserving its prior effects",
-      "invariant": "A completed oversized workflow return becomes an explicit bounded error without repeating effects."
+      "id": "ordinary-result-budget",
+      "workspace": "@pi-cloud/control-plane",
+      "file": "test/control-tool-catalog.test.ts",
+      "test": "turns oversized completed ordinary results into a bounded error instead of retrying effects",
+      "invariant": "An oversized completed ordinary tool reply becomes a bounded error and does not repeat the effect."
     },
     {
       "id": "lease-batch-renewal-race",
@@ -1217,8 +1217,8 @@
       "id": "ordered-closure-open-fact",
       "workspace": "@pi-cloud/sandbox-control",
       "file": "test/sandbox-binding-view.test.ts",
-      "test": "closes workflow channels only for the closed fact, even if an older reference loaded revocation",
-      "invariant": "Only the closed Kafka fact closes workflow orchestration; a newer PG revocation seen through an older fact is not a workflow command."
+      "test": "notifies binding closure only for the closed fact, even if an older reference loaded revocation",
+      "invariant": "A late read of a newer binding revision cannot notify closure at the earlier Kafka position."
     },
     {
       "id": "controller-shutdown-preserves-cube",
@@ -1305,25 +1305,18 @@
       "invariant": "PG terminates overlong lifecycle transactions, frees ownership locks and retires the failed connection."
     },
     {
-      "id": "workflow-unknown-stops-sampling",
-      "workspace": "@pi-cloud/sandbox-supervisor",
-      "file": "test/workflow-outcomes.test.ts",
-      "test": "applies the Workflow outcome to the actual next Pi sampling boundary: unknown",
-      "invariant": "Unknown Workflow effects prevent a second model request without shell replay."
+      "id": "workspace-cold-cancel-prepare",
+      "workspace": "@pi-cloud/sandbox-control",
+      "file": "test/granted-workspace-execution.test.ts",
+      "test": "accepts an exact cancellation during cold preparation without starting or rerouting the command",
+      "invariant": "Cancellation during preparation can stop the pending original operation without creating another tool execution."
     },
     {
-      "id": "workflow-socket-loss-stops-sampling",
-      "workspace": "@pi-cloud/sandbox-supervisor",
-      "file": "test/workflow-outcomes.test.ts",
-      "test": "applies the Workflow outcome to the actual next Pi sampling boundary: socket-lost",
-      "invariant": "An unconfirmed Workflow connection close is a typed infrastructure failure."
-    },
-    {
-      "id": "workflow-business-error-continues",
-      "workspace": "@pi-cloud/sandbox-supervisor",
-      "file": "test/workflow-outcomes.test.ts",
-      "test": "applies the Workflow outcome to the actual next Pi sampling boundary: business-error",
-      "invariant": "Ordinary script errors cannot be mistaken for infrastructure loss by their text."
+      "id": "workspace-hot-cancel-revoke",
+      "workspace": "@pi-cloud/sandbox-control",
+      "file": "test/granted-workspace-execution.test.ts",
+      "test": "retains the original boot for hot cancellation and rechecks new grants after revocation",
+      "invariant": "A warm cancellation targets the original boot and operation while a subsequent execute still checks authorization."
     },
     {
       "id": "started-cancel-outcome-unknown",
@@ -2138,13 +2131,6 @@
       "invariant": "A scoped metadata sequence query works independently of image-store availability and avoids body fetches."
     },
     {
-      "id": "workflow-native-line-overflow",
-      "workspace": "@pi-cloud/sandbox-control",
-      "file": "test/workflow-channels.test.ts",
-      "test": "rejects a line-overflow result after exactly one effect",
-      "invariant": "Guest and trusted receiver preserve completed effects while rejecting output beyond native line bounds."
-    },
-    {
       "id": "guest-malformed-result-shape",
       "workspace": "@pi-cloud/cube-completion",
       "file": "test/adapter.test.ts",
@@ -2859,11 +2845,11 @@
       "invariant": "A final callback is acknowledged only after publication; the Guest cannot replace its delivery scope."
     },
     {
-      "id": "native-proxy-reattachment",
+      "id": "native-workspace-outcome-unknown",
       "workspace": "@pi-cloud/sandbox-supervisor",
       "file": "test/remote-tool-continuation.test.ts",
-      "test": "Pi restores the original bash proxy wait without another effect",
-      "invariant": "Native recovery resumes the acknowledged remote wait without dispatching the command again."
+      "test": "Pi settles 'bash' with sealed workspace policy true without another effect",
+      "invariant": "A replacement settles a previously admitted Bash with unknown outcome and cannot dispatch it again."
     },
     {
       "id": "environment-recovery-newer-withdrawal",
@@ -2880,11 +2866,11 @@
       "invariant": "A replacement checks the original physical identity before a model call; pure chat does not allocate compute."
     },
     {
-      "id": "pending-reply-retention-floor",
+      "id": "retired-mailbox-expiry",
       "workspace": "@pi-cloud/runtime-core",
       "file": "test/tool-reply-retention.test.ts",
-      "test": "protects an old boot's reply suffix until native settlement releases its reference",
-      "invariant": "A positively retired Worker does not make a pending native operation's original reply suffix or Topic collectible."
+      "test": "lets Kafka age the records and only removes empty retired mailboxes once a day",
+      "invariant": "Kafka retention owns reply record expiry; an old mailbox can be removed only after retirement and observed emptiness."
     },
     {
       "id": "guest-admission-restart",
@@ -2967,8 +2953,8 @@
       "id": "native-device-proxy-reattachment",
       "workspace": "@pi-cloud/sandbox-supervisor",
       "file": "test/remote-tool-continuation.test.ts",
-      "test": "Pi restores the original android_tap proxy wait without another effect",
-      "invariant": "Native device recovery reattaches to the original reply; it never dispatches the UI action again."
+      "test": "Pi settles 'android_tap' with sealed workspace policy true without another effect",
+      "invariant": "Native device recovery reattaches to the original reply without sending a second device action."
     },
     {
       "id": "boxlite-close-admission-drain",
@@ -3076,11 +3062,11 @@
       "invariant": "Incomplete usage and ambiguous retries never inflate customer charges."
     },
     {
-      "id": "model-charge-projection-boundary",
+      "id": "model-provider-receipt-boundary",
       "workspace": "@pi-cloud/control-plane",
       "file": "test/model-accounting-projection.postgres.test.ts",
-      "test": "co-commits financial evidence, retains valid late usage and ignores post-seal model settlement",
-      "invariant": "Financial eligibility is derived only from accepted native task settlement and ordered closure."
+      "test": "keeps provider usage stable across projection, writer closure, stale output and duplicate delivery",
+      "invariant": "Projection and writer closure cannot rewrite provider usage; repeated source receipts cannot be counted twice."
     },
     {
       "id": "buffered-reader-ordered-eof",
