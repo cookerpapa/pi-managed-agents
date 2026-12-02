@@ -53,15 +53,19 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       topic = "warm";
     const rt = new IndependentSessionRuntime({ pool, topic });
     const blobs = new Map();
-    let imageReads = 0;
+    const referenceImages = process.env.PMA_WARM_REFERENCE_IMAGES === "1";
+    let imageReads = 0,
+      imageBytes = 0;
     const codec = new ImageAttachmentCodec(
       new PostgresAttachmentStore(admin, {
         async put(key, bytes) {
           blobs.set(key, Buffer.from(bytes));
         },
         async *readStream(key) {
+          const bytes = blobs.get(key);
           imageReads++;
-          yield blobs.get(key);
+          imageBytes += bytes.byteLength;
+          yield bytes;
         },
       }),
     );
@@ -187,6 +191,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       presenter.bind(1, job.scope);
       presenter.sequences.set(job.scope.sessionId, Number(job.display_base));
       const priorBytes = observedBytes,
+        priorImageReads = imageReads,
+        priorImageBytes = imageBytes,
         started = performance.now();
       const opened = await openSegmentNative(
         rt.store,
@@ -267,6 +273,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
           path: opened.load.path,
           bytes,
           images,
+          objectReads: imageReads - priorImageReads,
+          objectBytes: imageBytes - priorImageBytes,
           digest: modelContext,
           diskReadBytes: opened.load.diskEntryBytes,
           ms: loadMs,
@@ -407,7 +415,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       async function add(kind, message) {
         const value = { id, conversationId: 1, kind, model: [message] },
           body = JSON.stringify(
-            id === 3
+            referenceImages || id === 3
               ? await encodeSessionImages(codec, { tenantId: tenant, runId: first }, value)
               : value,
           );
@@ -587,6 +595,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         assert(turnWriteBytes === null || turnWriteBytes < 1024 * 1024);
         assert.equal(ssd.path, "disk");
         assert.equal(ssd.bytes, 0);
+        assert.equal(ssd.objectReads, 0);
+        assert.equal(ssd.objectBytes, 0);
         assert.equal(ssd.images, count);
         assert.equal(ssd.digest, cold.digest);
         assert(ssd.diskWrite.delta && ssd.diskWrite.payloadBytes < 65536);
@@ -718,6 +728,11 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
           "ssd-image-continuation " +
             JSON.stringify({
               count,
+              referenceImages,
+              coldObjectReads: cold.objectReads,
+              coldObjectBytes: cold.objectBytes,
+              diskObjectReads: ssd.objectReads,
+              diskObjectBytes: ssd.objectBytes,
               coldPgBytes: cold.bytes,
               coldMs: cold.ms,
               diskPgBytes: ssd.bytes,

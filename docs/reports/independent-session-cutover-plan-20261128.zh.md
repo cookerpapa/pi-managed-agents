@@ -18,6 +18,8 @@ Pi 和本机热缓存保留模型可用的图片。Worker 在写 Kafka 时用已
 
 真实 Cube 的另一次检查使用专门创建的测试 Workspace、挂载卷、一次性 VM、独立 TLS 接收器和隔离 Kafka。模型依次调用 write、edit、read、bash，收到四份 Guest HTTPS 回包，后两项读取的文件内容都是 edited-line，公共会话历史一致。执行入口复用获准工具执行器和实际 Turn 环境查询，由测试夹具提供物理绑定。只建空目录的首次演练被 Guest 以 workspace_attach_invalid 拒绝；通过正常卷注册和挂载后验证成功。结束时确认 VM 物理删除、卷注册和测试 Workspace 清理完成。该项覆盖 Guest 文件和回包路径，正式资源管理器的首次分配和换主须另验。`--load --owned-cube-files` 需使用现有操作员验收配置、`PI_CLOUD_RUNTIME_LOAD_CHECK=1` 及 Guest 可达的临时 HTTPS 接收地址 `PI_CLOUD_CHECK_COMPLETION_ADDRESS`。
 
+104 张图片另做了冷读、本机内存和 SSD 的内容一致性检查。保留大量旧内联图片的兼容样本冷读 PG 正文 107,092,448 字节。改用全部对象引用的样本，冷读 PG 正文仅 59,055 字节，对象接口读取 104 次、81,861,208 字节；命中本机 SSD 时读取 109,191,143 字节模型就绪内容，PG 正文读取和对象读取均为零。不同路径组装的模型消息一致。这个大样本使用真实 PG、Pi 和 SQLite，对象字节由测试内存存储提供，所以时长不能当作远端对象存储的延迟。上面的单张图另用了真实 SeaweedFS。复现时设置 `PMA_WARM_LARGE=1 PMA_WARM_REFERENCE_IMAGES=1`，运行 `segment-warm-history.integration.spec.mjs` 的 SSD 场景。
+
 ### 热取消按原操作寻址
 
 执行侧在一次已获准的工具派发前记下原 Guest 的目标与启动 ID，最多保留 4,096 个绑定，按最近使用顺序淘汰。只有取消读取这个缓存；缺失时查该代原绑定，新的执行仍检查授权。真实 Cube 接下一个长 Bash 后按 Stop，取消到达同一次操作与同一个 Guest boot，这次取消对绑定库的读取次数为 0。检查了 Worker 最终记录已停止；物理进程的最终状态不能从用户 Stop 回执单独推断。该缓存不涉及 Session 历史回收或 fencing 准入。
