@@ -181,17 +181,25 @@ it("publishes discovered tools and checks live connection authority without read
     });
     // The old directory is still present; the effect endpoint already refuses it.
     expect(view.publicationFor(command.toolName)).toBeDefined();
-    await expect(
-      runtime.execute(command, () => true, new AbortController().signal),
-    ).rejects.toBeInstanceOf(McpInvocationRefused);
+    const refused = await runtime.execute(command, () => true, new AbortController().signal);
+    expect(refused).toMatchObject({
+      isError: true,
+      result: {
+        content: [{ type: "text", text: expect.stringContaining("This call was not sent") }],
+      },
+    });
     expect(server.state.calls).toEqual(["echo"]);
     await runtime.reconcile();
     expect(view.publicationFor(command.toolName)).toBeUndefined();
     await service.save(actor, id, { ...input, expectedRevision: disabled.connection.revision });
     await runtime.reconcile();
-    await expect(
-      runtime.execute(command, () => true, new AbortController().signal),
-    ).rejects.toBeInstanceOf(McpInvocationRefused);
+    const revoked = await runtime.execute(command, () => true, new AbortController().signal);
+    expect(revoked).toMatchObject({
+      isError: true,
+      result: {
+        content: [{ type: "text", text: expect.stringContaining("This call was not sent") }],
+      },
+    });
     expect(view.snapshot?.generation).toBe(platform.generation);
     expect(await authority.minimumGenerations()).toHaveLength(2);
     const beforeRotation = await service.read(actor, id);

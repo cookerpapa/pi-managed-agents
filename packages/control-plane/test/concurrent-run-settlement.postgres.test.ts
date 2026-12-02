@@ -3,6 +3,7 @@ import { admitTestExecution, testWorkPublication } from "./admit-test-execution.
 import { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
+import { ExecutionStreamProjector } from "../../runtime-core/src/execution-stream-projection.ts";
 import { RunExecutor } from "@pi-cloud/runtime-core/run-executor";
 import { SessionLeaseCoordinator } from "@pi-cloud/runtime-core/session-lease-coordinator";
 import { expect, it } from "vitest";
@@ -90,6 +91,7 @@ it.skipIf(!external)(
         leaseDurationMs: 60_000,
       });
       let executions = 0;
+      const publicationErrors: unknown[] = [];
       const executor = new RunExecutor({
         database: measured,
         workerId: sandboxId,
@@ -97,7 +99,26 @@ it.skipIf(!external)(
         backend: {
           admit: (tx, request, _mark, facts) => admitTestExecution(coordinator, tx, request, facts),
           async execute(request, lifecycle, admission) {
-            lifecycle.publicationReady(testWorkPublication(measured, request, admission));
+            // Concurrent projection comes from separate Kafka partitions. A
+            // shared position serializes their cursor writes inside the very
+            // transaction this test holds at its two-party barrier.
+            const partition = turns.findIndex((t) => t.runId === request.runId);
+            expect(partition).toBeGreaterThanOrEqual(0);
+            lifecycle.publicationReady(
+              testWorkPublication(measured, request, admission, undefined, async (fact) => {
+                try {
+                  await new ExecutionStreamProjector(measured).project({
+                    fact,
+                    topic: "concurrent-settlement",
+                    partition,
+                    offset: 0n,
+                  });
+                } catch (error) {
+                  publicationErrors.push(error);
+                  throw error;
+                }
+              }),
+            );
             executions++;
 
             return { stopReason: "stop" };
@@ -106,6 +127,7 @@ it.skipIf(!external)(
       });
       timer = setTimeout(release, 10_000);
       const results = await Promise.allSettled(turns.map((t) => executor.dispatchRun(t.runId)));
+      if (publicationErrors.length) throw publicationErrors[0];
       expect(results).toEqual(
         turns.map(() => ({
           status: "fulfilled",
@@ -113,6 +135,17 @@ it.skipIf(!external)(
         })),
       );
       expect(executions).toBe(2);
+      expect(
+        await db
+          .selectFrom("accepted_fact_projection_offsets")
+          .select(["partition", "next_offset"])
+          .where("topic", "=", "concurrent-settlement")
+          .orderBy("partition")
+          .execute(),
+      ).toEqual([
+        { partition: 0, next_offset: "1" },
+        { partition: 1, next_offset: "1" },
+      ]);
       // A deadlock retried by retryTransaction would attempt a third terminal INSERT.
       expect(arrivals).toBe(2);
       expect(

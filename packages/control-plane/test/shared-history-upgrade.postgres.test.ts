@@ -1,3 +1,4 @@
+import { insertHistoricalDurableRun } from "../../database/test/fixtures/historical-turn.ts";
 import { insertHistoricalProject } from "../../database/test/fixtures/historical-project.ts";
 import { PostgresAttachmentStore } from "@pi-cloud/session-attachments";
 import { SessionAttachmentReader } from "../src/session-attachment-reader.ts";
@@ -49,7 +50,14 @@ it("converts schema-203 native bodies and frozen presentation once without chang
       "Before upgrade",
       "elastic",
     );
-    const run = await store.acceptTurn(owner.sessionId, randomUUID(), { prompt: "USER BEFORE" });
+    const run = await insertHistoricalDurableRun(db, {
+      tenantId: tenant.tenantId,
+      sessionId: owner.sessionId,
+      projectId: project.projectId,
+      workspaceId: project.workspaceId,
+      modelProfileId: tenant.defaultModelProfileId,
+      prompt: "USER BEFORE",
+    });
     const blobs = new Map<string, Buffer>();
     const images = new PostgresAttachmentStore(db, {
       async put(key, bytes) {

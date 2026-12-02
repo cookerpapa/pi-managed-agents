@@ -257,8 +257,10 @@ describe.sequential("native human inputs and cloud execution records", () => {
         gate.release.resolve();
         const [a, b] = await both;
         expect(a.status).toBe("fulfilled");
-        if (order === "model-first") expect(b.status).toBe("fulfilled");
-        else expect(b).toMatchObject({ status: "rejected", reason: { code: "conflict" } });
+        expect(b.status).toBe("fulfilled");
+        expect(await f.store.getSessionModel(f.session.sessionId)).toMatchObject({
+          modelId: "gpt-6-luna",
+        });
         const rows = await db
           .selectFrom("runs")
           .select(["provider", "model_id", "thinking_level"])

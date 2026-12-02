@@ -50,7 +50,17 @@ it("keeps missing history and runtime/schema/dependency/workflow changes on full
   ]) {
     const result = releaseImpact(files);
     expect(result.scope).toBe("full");
-    expect(result.matrix.include).toHaveLength(10);
+    expect(result.matrix.include.map((i) => i.image)).toEqual([
+      "control-plane",
+      "supervisor-host",
+      "workspace-volume-gateway",
+      "web-ui",
+      "provider-egress-relay",
+      "cube-api-authorizer",
+      "cube-egress-gateway",
+      "cubesandbox-tool",
+      "cli-proxy-api",
+    ]);
   }
   expect(releaseImpact(["docs/README.md"]).scope).toBe("docs");
 });

@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { Database } from "@pi-cloud/database";
+import { createDatabase, type Database } from "@pi-cloud/database";
 import { PiCloudMetrics } from "@pi-cloud/observability";
 import type { Kysely } from "kysely";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
@@ -60,7 +60,10 @@ afterEach(async () => {
 
 it("opens its real listener before bootstrap, advertises readiness only after start, and closes cleanly", async () => {
   const listen = vi.spyOn(SandboxControlServer.prototype, "listen");
-  const database = {} as Kysely<Database>;
+  const database = createDatabase({
+    connectionString: process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL!,
+    maxConnections: 1,
+  });
   const runtime = await createSandboxSessionRuntime({
     database,
     publicationDatabase: database,
@@ -72,6 +75,9 @@ it("opens its real listener before bootstrap, advertises readiness only after st
     partitionFor: () => 0,
     partitionCount: 1,
     ownerForPartition: async () => undefined,
+  }).catch(async (error) => {
+    await database.destroy();
+    throw error;
   });
   try {
     expect(calls.replyStart).toHaveBeenCalledOnce();
@@ -84,7 +90,11 @@ it("opens its real listener before bootstrap, advertises readiness only after st
     expect(runtime.ready).toBe(true);
     expect((await fetch(new URL("/health/ready", address))).status).toBe(200);
   } finally {
-    await runtime.close();
+    try {
+      await runtime.close();
+    } finally {
+      await database.destroy();
+    }
   }
   expect(runtime.ready).toBe(false);
   await expect(runtime.start()).rejects.toThrow("closing");
