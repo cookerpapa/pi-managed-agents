@@ -37,9 +37,11 @@ The v18 collector defers a due Flow while its current writer has an effective se
 The serving scheduler observes the certified bounds of its colocated partition
 owner through the existing management read. Each owner has a scheduler. A seal
 hint schedules a sweep; the independent timer recovers missed hints on a quiet
-partition. Only the observer changes control ownership. Hold the logical
+partition. Only the observer changes control ownership. The v31 candidate holds the logical
 Session lock while choosing between Stop and the effective boundary. A Stop
 arriving after effective normal termination cannot cancel that Turn. A Stop
 between fault closure and settlement still targets the successor of the same
 Turn. Both the projected outcome and its original source coordinate are
 immutable during the observation delay.
+
+The #52 cutover requires Session fencing for projection admission and closure, including cold recovery. The control observer owns Turn and lease checks at settlement. Removing the remaining control reads and locks from the Projector and resolving Stop during an in-flight finish are tracked in the [cutover plan](../reports/independent-session-cutover-plan-20261128.zh.md#projector-按会话代际投影待实施).

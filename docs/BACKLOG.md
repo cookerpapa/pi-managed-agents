@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [ ] Remove Worker, Turn and lease authority checks from the #52 Projector. Qualify warm and cold Session fencing, ordered seals and late Stop with the projection role denied control-table reads. [Implementation order and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#projector-按会话代际投影待实施).
+
 - [x] Ship and cold-restore the shared draft changelog in the independent Projector. Verify an asynchronous suffix, source execution replay, interrupted text, fresh Web subscription and the previously expired duplicate-seal range. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 
 - [x] Retire Projector-side sandbox binding on the independent path. Verify a delayed first Bash leaves the partition free, the resource owner authorizes the frozen compute identity, and Stop addresses the original operation. [v32 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
