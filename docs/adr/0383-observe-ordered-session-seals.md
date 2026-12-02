@@ -44,4 +44,4 @@ between fault closure and settlement still targets the successor of the same
 Turn. Both the projected outcome and its original source coordinate are
 immutable during the observation delay.
 
-The #52 cutover requires Session fencing for projection admission and closure, including cold recovery. The control observer owns Turn and lease checks at settlement. Removing the remaining control reads and locks from the Projector and resolving Stop during an in-flight finish are tracked in the [cutover plan](../reports/independent-session-cutover-plan-20261128.zh.md#projector-按会话代际投影待实施).
+The #52 cutover requires Session fencing for projection admission and closure, including cold recovery. The control observer owns Turn and lease checks at settlement. The [work-scoped Stop and receipt contract](0391-session-mail-adoption-and-work-scoped-stop.md) extends range observation to input placement and control intents. Removing the remaining control reads and locks from the Projector is tracked in the [cutover plan](../reports/independent-session-cutover-plan-20261128.zh.md#projector-按会话代际投影待实施).

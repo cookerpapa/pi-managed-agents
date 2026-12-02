@@ -1,5 +1,7 @@
 # ADR-0366. Adopt Session mail at execution boundaries
 
+[ADR-0391](0391-session-mail-adoption-and-work-scoped-stop.md) revises the follow-up selection boundary and the public read receipt for the matched cutover. The paths and measurements below describe the earlier candidate.
+
 [ADR-0390](0390-serial-manual-compaction.md) retires the physical native Inbox payload in the serving candidate.
 
 [ADR-0367](0367-worker-steer-hints.md) supersedes the unconditional PG check at ordinary tool boundaries.

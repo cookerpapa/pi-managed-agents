@@ -1,5 +1,7 @@
 # Architecture
 
+The December 2 #52 target assigns read receipts and Stop settlement to the control observer. The serving candidate still uses the earlier mailbox and seal paths. [Implementation order](reports/independent-session-cutover-plan-20261128.zh.md#12-月-2-日统筹实施顺序).
+
 #52 Projectors now restore public drafts from the broker, verify the committed source coverage, and replay the original Session records for native execution progress. The cache stores no per-writer Pi submission counter. [Changelog and recovery](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 
 In candidate v32 the independent Projector projects a logical workspace tool intent and forwards its Kafka dispatch grant to the Tool host. The execution service prepares the frozen target through resource management and hands the original operation to the fixed Guest. The candidate has retired its physical route-span table. [Binding and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).

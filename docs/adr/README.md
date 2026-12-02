@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0391](0391-session-mail-adoption-and-work-scoped-stop.md) sets the #52 target for follow-up reservations, observed read receipts and work-scoped Stop.
+
 [ADR-0390](0390-serial-manual-compaction.md) places manual compaction at a settled tool or text boundary in the #52 serving candidate.
 
 [ADR-0389](0389-retire-gitlab-and-interactive-workspace-access.md) retires the built-in GitLab and interactive workspace integrations and scopes navigation paging.

@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+On the integrated #52 branch, qualify Session mail reservation, observed placement, work-scoped Stop and Projector fencing together before measuring the matched build. [Implementation order](reports/independent-session-cutover-plan-20261128.zh.md#12-月-2-日统筹实施顺序).
+
 The integrated candidate restores and verifies Kafka-backed draft chunks on partition transfer. It keeps execution recovery on the retained source. Include multi-owner backlog, late writes and actual provider acceptance in the final matched gate. [Shared draft acceptance](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 
 The v32 independent Projector forwards logical Bash intents to the Tool host after projection and dispatch authorization. Resource management records physical binding. First claim freezes the project environment version. Qualify real provider execution before cutover. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
