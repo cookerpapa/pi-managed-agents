@@ -287,6 +287,7 @@ it("the apply CLI does not call Kubernetes when its candidate preflight fails", 
         process.execPath,
         ["--import", "tsx", "scripts/run-matched-release.mjs", "apply", directory],
         {
+          timeout: 20000,
           env: {
             ...process.env,
             PI_CLOUD_KUBECTL_BIN: binary,
@@ -295,9 +296,13 @@ it("the apply CLI does not call Kubernetes when its candidate preflight fails", 
           },
         },
       ),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      code: 1,
+      killed: false,
+      stderr: expect.stringContaining(join(directory, "candidate.json")),
+    });
     await expect(readFile(trace)).rejects.toThrow("ENOENT");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-});
+}, 30000);
