@@ -742,9 +742,34 @@ it.skipIf(!endpoint)(
       const reservedAtStop = await rt.inputs.selectAt(job.scope, "yield", 777);
       assert.equal(reservedAtStop.id, pendingAtStop.inputId);
       assert.equal((await rt.inputs.reservedFollowUp(job.scope)).id, pendingAtStop.inputId);
+      // Normalization and the formal message can be separated by a Worker or
+      // Projector outage. Keep the object in the gap, using the physical Turn.
+      const preparing = await objects.put(
+        { tenantId: tenant, runId: job.id },
+        Buffer.from("prepared-not-yet-placed"),
+        "image/png",
+      );
+      const objectState = async () =>
+        (
+          await pool.query(
+            "select state from public.session_attachment_objects where tenant_id=$1 and id=$2",
+            [tenant, preparing.id],
+          )
+        ).rows[0]?.state;
+      await objects.reap(0);
+      assert.equal(await objectState(), "ready");
       const stopKey = "stop:" + randomUUID();
-      assert(!(await api.cancelTurn(session, job.id, stopKey)).replayed);
+      const secondKey = "stop:" + randomUUID();
+      const stops = await Promise.all(
+        [stopKey, secondKey].map((key) => api.cancelTurn(session, job.id, key)),
+      );
+      assert.equal(stops.filter((receipt) => !receipt.replayed).length, 1);
+      assert.equal(stops[0].controlRequestId, stops[1].controlRequestId);
+      assert.equal(stops[0].acceptedAt, stops[1].acceptedAt);
       assert((await api.cancelTurn(session, job.id, stopKey)).replayed);
+      await assert.rejects(
+        api.cancelTurn(session, job.id, randomUUID(), { scheduleId: randomUUID() }),
+      );
       const agentMail = (text) =>
         rt.inputs.admit({
           tenant,
@@ -782,6 +807,8 @@ it.skipIf(!endpoint)(
           async () => true,
         );
       assert(await sealStop(job.scope, commits.at(-1).seq));
+      await objects.reap(0);
+      assert.equal(await objectState(), undefined);
       const stopped = (
         await pool.query(
           "select id,state,return_requested from user_or_agent_messages where id=any($1::uuid[])",
@@ -858,6 +885,16 @@ it.skipIf(!endpoint)(
       });
       try {
         const nextJob = await racer.claimNext();
+        for (const key of [stopKey, secondKey]) {
+          const repeated = await api.cancelTurn(session, job.id, key);
+          assert(repeated.replayed);
+          assert.equal(repeated.controlRequestId, stops[0].controlRequestId);
+        }
+        assert.equal(
+          (await pool.query("select stop_request from turns where id=$1", [nextJob.id])).rows[0]
+            .stop_request,
+          null,
+        );
         assert.deepEqual(await carried(), expectedMail("pending", null));
         await api.cancelTurn(session, nextJob.id, "stop:" + randomUUID());
         const late = await agentMail("while closing again");

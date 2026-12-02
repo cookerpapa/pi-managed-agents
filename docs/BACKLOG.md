@@ -8,7 +8,9 @@
 - [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
 - [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).
 - [ ] Extend that ordered observation to work-scoped Stop commands and their mailbox cutoff.
-- [ ] Scope Stop to the work displayed when clicked. Coalesce two clients and retries, stop a successor on the same unfinished work and leave the next Turn eligible after a late Stop for completed work.
+- [x] Coalesce two authorized clients stopping the same work. Verify both clients' retries preserve the original receipt and leave a newer Turn unchanged.
+- [ ] Settle work-scoped Stop, a successor reclaiming unfinished work and a late Stop after normal completion by Kafka order.
+- [x] Protect prepared objects while their physical Turn is unfinished and give matched Session timers and attachment collection one owner each.
 - [ ] Remove Worker, Turn and lease authority checks from the #52 Projector. Verify the matched serving roles together with control-table reads denied to the projection path.
 
 - [x] Ship and cold-restore the shared draft changelog in the independent Projector. Verify an asynchronous suffix, source execution replay, interrupted text, fresh Web subscription and the previously expired duplicate-seal range. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).

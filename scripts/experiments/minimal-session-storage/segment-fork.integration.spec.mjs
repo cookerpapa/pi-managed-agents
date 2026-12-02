@@ -69,6 +69,8 @@ it.skipIf(!url)(
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
       await installForkAttachmentChecks(pool);
+      // This standalone Fork fixture predates the physical Turn rename.
+      await pool.query("create view turns as select * from runs");
       await store.register(t, [p]);
       const blobs = new Map();
       const objects = new PostgresAttachmentStore(

@@ -292,6 +292,12 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
       where m.tenant_id=o.tenant_id and m.attachment_refs is not null and m.attachment_refs ? o.id::text)
       and not exists(select from ${sql.id(this.messageHistorySchema, "flow_input_assets")} a where a.tenant_id=o.tenant_id and a.attachment_id=o.id)`
       : sql``;
+    // An object can precede the native message that will retain it. A faulted
+    // Turn stays live through its queued handoff until control settles it.
+    const sourceWork = this.messageHistorySchema
+      ? sql`and not exists(select from ${sql.id(this.messageHistorySchema, "turns")} t
+          where t.tenant_id=o.tenant_id and t.id=o.source_run_id and t.state not in ('completed','failed','cancelled','timed_out'))`
+      : sql`and not exists(select from runs where id=o.source_run_id and output_sealed_at is null)`;
     // Draft claims expire independently of Runs; accepted user input is retained
     // with its native Session even before Worker consumption/projection.
     await sql`delete from session_uploads where id in (
@@ -310,7 +316,7 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
           ${unpinned}
           and not exists(select 1 from pi_history_header_attachments r where r.tenant_id=o.tenant_id and r.attachment_id=o.id)
           and not exists(select 1 from session_uploads u where u.tenant_id=o.tenant_id and u.attachment_id=o.id)
-          and not exists(select 1 from runs where id=o.source_run_id and output_sealed_at is null)
+          ${sourceWork}
           and not exists(select 1 from pi_durable_owned_records t where t.tenant_id=o.tenant_id
             and t.kind='task' and t.fields ? 'replyTopic' and t.fields->>'status'<>'terminal'
             and t.fields->>'run'=o.source_run_id::text)
@@ -328,7 +334,7 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
           ${unpinned}
           and not exists(select 1 from pi_history_header_attachments r where r.tenant_id=o.tenant_id and r.attachment_id=o.id)
           and not exists(select 1 from session_uploads u where u.tenant_id=o.tenant_id and u.attachment_id=o.id)
-          and not exists(select 1 from runs where id=o.source_run_id and output_sealed_at is null)
+          ${sourceWork}
           and not exists(select 1 from pi_durable_owned_records t where t.tenant_id=o.tenant_id
             and t.kind='task' and t.fields ? 'replyTopic' and t.fields->>'status'<>'terminal'
             and t.fields->>'run'=o.source_run_id::text)

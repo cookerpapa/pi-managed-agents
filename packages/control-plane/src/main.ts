@@ -2,6 +2,7 @@ import { registerResourceDevice } from "./execution-target-registration.ts";
 import { ManagedDeviceServiceObserver } from "./managed-device-service-observer.ts";
 import { HttpExecutorTransport } from "@pi-cloud/sandbox-control/executor-transport";
 import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
 import { pathToFileURL } from "node:url";
 import Fastify from "fastify";
 import { createDatabase } from "@pi-cloud/database";
@@ -111,39 +112,49 @@ export async function startControlPlane(): Promise<void> {
     });
     cleanup.push(() => environments.close());
     environments.start();
-    const reaper = new AttachmentReaper(
-      {
-        async reap(grace, signal) {
-          await reconcileUploadPins(publicationDatabase, signal);
-          await reapUnreferencedEntryBodies(publicationDatabase);
-          return images ? images.store.reap(grace, signal) : 0;
-        },
-      },
-      () =>
-        operationalLog({
-          service: "pi-cloud-control-plane",
-          level: "error",
-          event: "image.cleanup.failed",
-        }),
+    // On a matched installation the Session API owns attachment collection
+    // and the Session command executor owns the timer. Both use the new mail
+    // and history tables; the pre-cutover services must not also process them.
+    const layout = await sql<{
+      independent: boolean;
+    }>`select to_regclass('pma_segments.installation') is not null as independent`.execute(
+      database,
     );
-    cleanup.push(() => reaper.close());
-    const schedules = new SessionScheduleController({
-      service: new SessionScheduleService({
-        database,
-        admissionDatabase: publicationDatabase,
-        environmentImageRevision: config.environmentImageRevision,
-      }),
-      notificationConnectionString: config.databaseNotificationUrl,
-      canDispatch: () => sandbox.ready,
-      onError: () =>
-        operationalLog({
-          service: "pi-cloud-control-plane",
-          level: "warn",
-          event: "schedule.admission.unavailable",
+    if (layout.rows[0]?.independent === false) {
+      const reaper = new AttachmentReaper(
+        {
+          async reap(grace, signal) {
+            await reconcileUploadPins(publicationDatabase, signal);
+            await reapUnreferencedEntryBodies(publicationDatabase);
+            return images ? images.store.reap(grace, signal) : 0;
+          },
+        },
+        () =>
+          operationalLog({
+            service: "pi-cloud-control-plane",
+            level: "error",
+            event: "image.cleanup.failed",
+          }),
+      );
+      cleanup.push(() => reaper.close());
+      const schedules = new SessionScheduleController({
+        service: new SessionScheduleService({
+          database,
+          admissionDatabase: publicationDatabase,
+          environmentImageRevision: config.environmentImageRevision,
         }),
-    });
-    cleanup.push(() => schedules.close());
-    schedules.start();
+        notificationConnectionString: config.databaseNotificationUrl,
+        canDispatch: () => sandbox.ready,
+        onError: () =>
+          operationalLog({
+            service: "pi-cloud-control-plane",
+            level: "warn",
+            event: "schedule.admission.unavailable",
+          }),
+      });
+      cleanup.push(() => schedules.close());
+      schedules.start();
+    }
     const source = createSourceControlServices(database, config);
     cleanup.push(() => source.close());
     const sourceFailure = (source: string, error: unknown) =>

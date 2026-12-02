@@ -142,9 +142,12 @@ export class SegmentInputs extends SegmentMailReader {
         );
       if (scheduleId && target?.scheduled_origin?.scheduleId !== scheduleId)
         throw new InputConflict("This schedule did not open the Turn");
+      // Different clients can stop the same work. Its first authorized request
+      // owns the cutoff and grace period; later requests only read that receipt.
+      if (target?.stop_request) return { ...target.stop_request.receipt, replayed: true };
       if (
         !target ||
-        target.stop_request ||
+        !target.started_at ||
         (target.effective_seal && target.effective_seal !== "worker_lost") ||
         !["queued", "running", "settling"].includes(target.state)
       )
@@ -168,13 +171,8 @@ export class SegmentInputs extends SegmentMailReader {
       // the existing Turn with the stop signal already set.
       const recovering =
         (target.state === "queued" && target.started_at !== null) || target.output_seal_id !== null;
-      const state = recovering
-        ? target.state
-        : target.state === "queued"
-          ? "cancelled"
-          : "cancel_requested";
-      await sql`update turns set stop_request=${JSON.stringify({ key, gracePeriodMs, scheduleId, receipt, mailThrough: cut.position })}::jsonb,state=${state},stop_on_resume=stop_on_resume or ${recovering},
-        settled_at=case when ${state}='cancelled' then clock_timestamp() else settled_at end where id=${turn}::uuid`.execute(
+      const state = recovering ? target.state : "cancel_requested";
+      await sql`update turns set stop_request=${JSON.stringify({ key, gracePeriodMs, scheduleId, receipt, mailThrough: cut.position })}::jsonb,state=${state},stop_on_resume=stop_on_resume or ${recovering} where id=${turn}::uuid`.execute(
         tx,
       );
       if (recovering)
