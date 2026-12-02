@@ -296,8 +296,34 @@ export class PostgresSandboxBindings implements SandboxBindings {
       .where("sandbox_domain_id", "=", this.sandboxDomainId)
       .where(sql<string>`snapshot->>'physicalActivationId'`, "=", physicalActivationId)
       .execute();
-    return (await this.#query()
+    const {
+      rows: [layout],
+    } = await sql<{
+      independent: boolean;
+    }>`select to_regclass('pma_segments.installation') is not null as independent`.execute(
+      this.database,
+    );
+    const routes = this.#query()
       .where("binding.sandbox_domain_id", "=", this.sandboxDomainId)
+      .where(sql<string>`binding.snapshot->>'physicalActivationId'`, "=", physicalActivationId);
+    if (layout?.independent) {
+      // Rebuild in-memory bindings only for current work. An old operation
+      // keeps its immutable route for cancellation. Restarting management is
+      // neither a cancellation request nor proof of physical removal.
+      return (await routes
+        .innerJoin("active_execution_scopes as work", (join) =>
+          join
+            .onRef("work.tenant_id", "=", "binding.tenant_id")
+            .onRef("work.run_id", "=", "binding.run_id")
+            .onRef("work.writer_id", "=", "binding.writer_id")
+            .onRef("work.pi_session_id", "=", "binding.pi_session_id"),
+        )
+        .where("work.accepting_effects", "=", true)
+        .where("binding.dispatch_closed", "=", false)
+        .select(sql<boolean>`false`.as("closed"))
+        .execute()) as unknown as (SandboxBinding & { closed: boolean })[];
+    }
+    return (await routes
       .leftJoin("runs as run", "run.id", "binding.run_id")
       .select(
         sql<boolean>`binding.dispatch_closed or run.id is null or run.state in ('completed','failed','cancelled','timed_out') or run.output_sealed_at is not null`.as(
@@ -311,7 +337,6 @@ export class PostgresSandboxBindings implements SandboxBindings {
           "pendingReply",
         ),
       )
-      .where(sql<string>`binding.snapshot->>'physicalActivationId'`, "=", physicalActivationId)
       .execute()) as unknown as (SandboxBinding & { closed: boolean; pendingReply?: boolean })[];
   }
   async inventory(sandboxId: string): Promise<readonly SandboxBinding[]> {

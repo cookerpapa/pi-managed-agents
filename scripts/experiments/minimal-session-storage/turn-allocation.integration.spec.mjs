@@ -395,6 +395,10 @@ it.skipIf(!endpoint)(
       const row = await bindings.get(s, binding);
       expect(row.piSessionId).toBe(sessionId);
       expect(row.snapshot.toolDrivenRetention).toBe(true);
+      const [adopted] = await bindings.adopt(allocation);
+      expect(adopted.bindingId).toBe(binding);
+      expect(adopted.closed).toBe(false);
+
       expect(
         (
           await rt.store.pool.query(
@@ -444,6 +448,9 @@ it.skipIf(!endpoint)(
           })
           .execute(),
       ).rejects.toThrow("Turn cannot admit");
+      await bindings.closeBinding(binding, snapshot.assignment);
+      expect((await bindings.adopt(allocation)).some((r) => r.bindingId === binding)).toBe(false);
+      expect((await bindings.get(s, binding))?.dispatchClosed).toBe(true);
       await repo.closeAllocation(allocation, "workspace");
       await expect(prepare().submit(resolved, call(), position)).rejects.toMatchObject({
         code: "execution_not_started",
