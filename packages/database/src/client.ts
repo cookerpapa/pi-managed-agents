@@ -95,6 +95,25 @@ async function acquireRead(pool: Pool, signal: AbortSignal | undefined): Promise
   });
 }
 
+/** PG emits a pool error for an idle socket and a client error while a socket
+ * is checked out between statements. Failed queries still reject normally.
+ * The attached client may contain credentials; log only the error code. */
+export function observePgPoolErrors(pool: Pool): void {
+  const log = (event: string, error: Error & { code?: unknown }) =>
+    console.error(
+      JSON.stringify({
+        level: "error",
+        service: "pi-cloud-database",
+        event,
+        code: typeof error.code === "string" ? error.code : "unknown",
+      }),
+    );
+  const checkedOut = (error: Error) => log("database.checked_out_connection_lost", error);
+  pool.on("acquire", (client) => client.on("error", checkedOut));
+  pool.on("release", (_error, client) => client.removeListener("error", checkedOut));
+  pool.on("error", (error) => log("database.idle_connection_lost", error));
+}
+
 export function createDatabase(options: CreateDatabaseOptions): Kysely<Database> {
   if (options.connectionString.trim().length === 0) {
     throw new Error("connectionString must not be empty");
@@ -149,20 +168,7 @@ export function createDatabase(options: CreateDatabaseOptions): Kysely<Database>
           keepAlive: true,
         }),
   });
-  // pg removes a broken idle client itself. Observe that background event
-  // without crashing unrelated Runs or retrying an in-flight SQL operation.
-  pool.on("error", (error) => {
-    const code = (error as { code?: unknown }).code;
-    // The attached pg Client can contain credentials; never log the raw error.
-    console.error(
-      JSON.stringify({
-        level: "error",
-        service: "pi-cloud-database",
-        event: "database.idle_connection_lost",
-        code: typeof code === "string" ? code : "unknown",
-      }),
-    );
-  });
+  observePgPoolErrors(pool);
   const connections = new WeakMap<
     PoolClient,
     {

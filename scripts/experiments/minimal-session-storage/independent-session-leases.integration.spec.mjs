@@ -873,6 +873,22 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
             ).rowCount,
         );
       assert.equal(completed.resumed, true);
+      // A steer that missed the last tool round stays in the Session mailbox.
+      // Only the next directed claim may adopt it as a new Turn's first input.
+      const missed = mode === "fresh" ? retryId : steerIds[1];
+      assert(!observed.has(missed));
+      await successor.ask({ op: "release" });
+      const next = (await successor.ask({ op: "claimed" })).scope;
+      assert.equal(next.sessionId, child.id);
+      assert.notEqual(next.runId, child.turn);
+      await successor.ask({ op: "execute" });
+      const {
+        rows: [nextMail],
+      } = await pool.query("select turn_id,starts_turn from user_or_agent_messages where id=$1", [
+        missed,
+      ]);
+      assert.equal(nextMail.turn_id, next.runId);
+      assert(nextMail.starts_turn);
       if (mode === "fresh") {
         await until(() => observed.get(retryId)?.size === 2);
         assert(!observed.has(lostId));
@@ -887,10 +903,15 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           completed.history.includes("boundary-steer-0") &&
             !completed.history.includes("boundary-steer-1"),
         );
-        const { rows } = await pool.query(
-          "select state,boundary_task from user_or_agent_messages where id=any($1::uuid[]) order by position",
-          [steerIds],
-        );
+        const rows = await until(async () => {
+          const { rows } = await pool.query(
+            "select state,boundary_task from user_or_agent_messages where id=any($1::uuid[]) order by position",
+            [steerIds],
+          );
+          return (
+            rows.length === steerIds.length && rows.every((mail) => mail.state === "placed") && rows
+          );
+        });
         assert.equal(rows[0].state, "placed");
         assert(rows[0].boundary_task);
         assert.equal(rows[1].state, "placed");
@@ -932,7 +953,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
               "select count(*)::int n from turns where tenant_id=$1 and state='completed'",
               [t],
             )
-          ).rows[0].n === 2,
+          ).rows[0].n === 3,
       );
       const { rows: boundaries } = await pool.query(
         `select sealed_writer_id as writer, (content::jsonb->>'fencingToken')::bigint as epoch
@@ -951,7 +972,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
             child.turn,
           ])
         ).rows[0].n,
-        mode === "branch" ? 3 : 2,
+        mode === "branch" ? 2 : 1,
       );
     } finally {
       await Promise.allSettled(actors.map((w) => w.kill()));

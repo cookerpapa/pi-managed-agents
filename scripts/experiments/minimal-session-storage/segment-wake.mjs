@@ -66,6 +66,7 @@ export async function serveSegmentScheduler(
     tickMs = 1000,
     onDatabaseLost,
     onCompactView,
+    onPlaced,
   },
 ) {
   checkToken(token);
@@ -100,6 +101,11 @@ export async function serveSegmentScheduler(
       if (payload.startsWith("[")) {
         const hint = JSON.parse(payload);
         router.notifySegment(hint);
+        return true;
+      }
+      if (payload.startsWith("placed:")) {
+        const [, tenant, session, id] = payload.split(":");
+        onPlaced?.(tenant, session, id);
         return true;
       }
       if (payload.startsWith("compact-view:")) {

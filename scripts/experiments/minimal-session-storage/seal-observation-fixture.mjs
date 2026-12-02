@@ -1,6 +1,7 @@
 // Direct tests drive source offsets in order without a Kafka group. Supply the
 // same certified range that their missing group member would advertise.
 import { sql } from "kysely";
+import { hasInputEvidence } from "./independent-session-runtime.mjs";
 import { settleSealRange } from "./seal-observer.mjs";
 export async function observeFixtureSeal(db, { topic, partition, offset }) {
   const {
@@ -22,7 +23,11 @@ export async function projectFixtureBoundary(leases, record, ...args) {
 }
 export async function consumeFixtureRecord(runtime, record, ...args) {
   const changed = await runtime.consume(record, ...args);
-  if (changed && ["execution_seal", "work_finished"].includes(record.fact.kind))
+  if (
+    changed &&
+    (["execution_seal", "work_finished"].includes(record.fact.kind) ||
+      hasInputEvidence(record.fact))
+  )
     await observeFixtureSeal(runtime.store.db, record);
   return changed;
 }

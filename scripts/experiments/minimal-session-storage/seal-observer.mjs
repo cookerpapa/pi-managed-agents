@@ -12,7 +12,7 @@ export async function settleSealRange(db, snapshot, bound, current, pageSize = 6
       rows: [row],
     } =
       await sql`select ${settle}(${snapshot.topic},${bound.partition},${bound.certifiedFrom ?? bound.replayFrom}::bigint,
-      ${bound.throughSealOffset}::bigint,${snapshot.databaseStart},${pageSize}) as settled`.execute(
+      ${bound.throughControlOffset ?? bound.throughSealOffset}::bigint,${snapshot.databaseStart},${pageSize}) as settled`.execute(
         tx,
       );
     if (!current()) throw Error("Partition changed during control settlement");
@@ -38,8 +38,9 @@ export function observeSessionSeals({
   async function sweep() {
     const snapshot = await pull();
     for (const bound of snapshot.partitions) {
-      if (closed || bound.throughSealOffset === null) continue;
-      const high = BigInt(bound.throughSealOffset);
+      const latest = bound.throughControlOffset ?? bound.throughSealOffset;
+      if (closed || latest == null) continue;
+      const high = BigInt(latest);
       const old = settled.get(bound.partition);
       if (
         old?.assignment === bound.assignment &&

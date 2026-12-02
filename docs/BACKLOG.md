@@ -6,7 +6,8 @@
 
 - [x] Move pending ordinary mail to Session ownership, enforce the seven sender/mode combinations and migrate all first-input paths including fresh child creation.
 - [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
-- [ ] Extend the partition control observer to settle adopted inputs, Stop and seals. Deliver public read receipts after the control commit, including reconnect and PG restart.
+- [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).
+- [ ] Extend that ordered observation to work-scoped Stop commands and their mailbox cutoff.
 - [ ] Scope Stop to the work displayed when clicked. Coalesce two clients and retries, stop a successor on the same unfinished work and leave the next Turn eligible after a late Stop for completed work.
 - [ ] Remove Worker, Turn and lease authority checks from the #52 Projector. Verify the matched serving roles together with control-table reads denied to the projection path.
 

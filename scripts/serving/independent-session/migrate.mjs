@@ -566,6 +566,24 @@ export async function migrate(config) {
         await c.query("update installation set version=33");
         await c.query("commit");
       }
+      if (row.version < 34) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installPhysicalTurnProjection(c);
+        await installSealSettlement(c);
+        // v33 confirmed ordinary adoption in the projection transaction. Reconcile
+        // any still-reserved legacy input below a previously settled seal before
+        // treating that seal cursor as an adoption cursor as well.
+        await c.query(`do $$ declare p record; begin
+          if exists(select from user_or_agent_messages where state='sending') then
+            for p in select * from control_seal_positions loop
+              perform settle_input_range(p.topic,p.partition,-1,p.through_offset);
+            end loop;
+          end if;
+        end $$`);
+        await c.query("update installation set version=34");
+        await c.query("commit");
+      }
       const {
         rows: [append],
       } = await c.query(`select l.lanname from pg_proc p join pg_language l on l.oid=p.prolang

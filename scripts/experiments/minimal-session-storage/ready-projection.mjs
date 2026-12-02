@@ -330,7 +330,7 @@ export class ReadyProjection {
                   state: "placed",
                 });
             }
-            if (receipts.size) {
+            if (receipts.size && !this.independentSessions) {
               draft.frame.sessionMail = [f.scope.tenantId, f.scope.piSessionId];
               draft.frame.strict = true;
               draft.frame.ops.push({

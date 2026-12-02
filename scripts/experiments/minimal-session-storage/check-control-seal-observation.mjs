@@ -62,6 +62,18 @@ export async function checkControlSealObservation({
           )
         ).rowCount,
     );
+    const evidence = await pool.query(
+      `select u.state,m.entry_id from pma_segments.user_or_agent_messages u
+      join pma_segments.messages m on m.run_id=u.turn_id and m.source_input_id=u.id::text
+      where u.turn_id=$1 and u.id=$2`,
+      [first.turnId, first.inputId],
+    );
+    assert.equal(
+      evidence.rows[0]?.state,
+      "sending",
+      "Projection advertised a speculative read receipt",
+    );
+    assert.notEqual((await api.getInputQueue(session)).latestRead?.inputId, first.inputId);
     await assert.rejects(api.cancelTurn(session, first.turnId, randomUUID()));
     assert.equal(
       (
@@ -97,6 +109,7 @@ export async function checkControlSealObservation({
     },
     90000,
   );
+  assert.equal((await api.getInputQueue(session)).latestRead?.inputId, first.inputId);
   const bounds = await readBounds();
   assert.notEqual(bounds.databaseStart, old.databaseStart);
   assert.equal(final.stopped, false);

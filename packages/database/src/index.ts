@@ -1,5 +1,6 @@
 export {
   createDatabase,
+  observePgPoolErrors,
   withDatabaseReadSignal,
   databaseReadSignal,
   isTransientDatabaseReadError,

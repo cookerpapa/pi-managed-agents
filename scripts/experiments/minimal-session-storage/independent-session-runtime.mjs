@@ -46,6 +46,21 @@ const matches = (s, r) =>
   r.session === s.sessionId &&
   r.tenant === s.tenantId;
 
+export function hasInputEvidence(fact) {
+  return (
+    fact.kind === "durable_commit" &&
+    fact.commit.writes.some(
+      (w) =>
+        (w.type === "submission" &&
+          w.value.type === "input" &&
+          w.value.status === "placed" &&
+          w.value.entry !== undefined &&
+          !!w.value.requestId) ||
+        (w.type === "document.create" && w.record.kind === "pi-cloud.compact-request"),
+    )
+  );
+}
+
 export class IndependentSessionRuntime {
   #owners = new Map();
   #closedFences = new Map();
@@ -235,7 +250,7 @@ export class IndependentSessionRuntime {
     for (const [partition, term] of terms) {
       if (
         this.#assignments.get(partition) !== term ||
-        !this.consumer?.initialReplayComplete(partition, term.throughSealOffset ?? undefined)
+        !this.consumer?.initialReplayComplete(partition, term.throughControlOffset ?? undefined)
       )
         continue;
       if (databaseStart !== term.databaseStart) {
@@ -248,6 +263,7 @@ export class IndependentSessionRuntime {
         replayFrom: String(term.replayFrom),
         ...(term.certifiedFrom !== undefined ? { certifiedFrom: String(term.certifiedFrom) } : {}),
         throughSealOffset: term.throughSealOffset?.toString() ?? null,
+        throughControlOffset: term.throughControlOffset?.toString() ?? null,
         ...(term.drafts
           ? {
               draftThrough: term.drafts.durableThrough?.toString() ?? null,
@@ -431,7 +447,10 @@ export class IndependentSessionRuntime {
       pull: () => this.sealBounds(),
       current: (b) =>
         this.#assignments.get(b.partition)?.assignment === b.assignment &&
-        this.consumer?.initialReplayComplete(b.partition, BigInt(b.throughSealOffset)),
+        this.consumer?.initialReplayComplete(
+          b.partition,
+          BigInt(b.throughControlOffset ?? b.throughSealOffset),
+        ),
       onError: (error, partition) =>
         console.warn("session.seal_observer.retry", {
           partition,
@@ -665,6 +684,12 @@ export class IndependentSessionRuntime {
       (term.throughSealOffset === null || offset > term.throughSealOffset)
     ) {
       term.throughSealOffset = offset;
+      this.#noteControlEvidence(term, offset);
+    }
+  }
+  #noteControlEvidence(term, offset) {
+    if (term && (term.throughControlOffset == null || offset > term.throughControlOffset)) {
+      term.throughControlOffset = offset;
       this.sealObserver?.hint();
     }
   }
@@ -897,6 +922,8 @@ export class IndependentSessionRuntime {
         draftEdits ? (change) => draftEdits.push({ ...change, owner }) : undefined,
       );
       owner.nativeSequence = Math.max(owner.nativeSequence ?? 0, fact.commit.seq);
+      if (hasInputEvidence(fact))
+        this.#noteControlEvidence(this.#assignments.get(partition), offset);
       for (const d of mapped.display) {
         owner.displayThrough = Math.max(
           owner.displayThrough,
@@ -907,7 +934,7 @@ export class IndependentSessionRuntime {
     }
     if (!result.admitted) return false;
     if (this.browser) {
-      await this.browser.placements?.(s, owner.flow_id, fact.commit);
+      await this.browser.observeCompact?.(s, fact.commit);
       if (!current()) return false;
       for (const [ordinal, event] of result.events.entries())
         this.browser.accept(s.tenantId, event, owner.flow_id, {
