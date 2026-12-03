@@ -13,6 +13,7 @@
 - [x] Coalesce two authorized clients stopping the same work. Verify both clients' retries preserve the original receipt and leave a newer Turn unchanged.
 - [ ] Settle work-scoped Stop, a successor reclaiming unfinished work and a late Stop after normal completion by Kafka order.
 - [x] Protect prepared objects while their physical Turn is unfinished and give matched Session timers and attachment collection one owner each.
+- [ ] Order prune in the Session partition, retain the closed Session fence across Flow GC and gate physical collection on the actual broker floor. Exercise the equality boundary, cold takeover, late old writers and a surviving Fork. [Accepted design](adr/0380-session-history-retirement.md#accepted-52-amendment-for-pruning).
 - [ ] Remove Worker, Turn and lease authority checks from the #52 Projector. Verify the matched serving roles together with control-table reads denied to the projection path.
 
 - [x] Ship and cold-restore the shared draft changelog in the independent Projector. Verify an asynchronous suffix, source execution replay, interrupted text, fresh Web subscription and the previously expired duplicate-seal range. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
