@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
@@ -17,6 +18,7 @@ import {
   type OriginalRemoteToolIntent,
   type ToolReplyRecovery,
   type ExecuteTurnCommandMessage,
+  type InProcessTurnCommand,
   type ToolResultPayload,
   type ToolReplyWait,
   type ControlToolCatalogSource,
@@ -39,12 +41,12 @@ import {
 
 /** Definitions, frozen invocation metadata and reply transport only. Trusted
  * Tool business logic runs in the corresponding execution-side handler. */
-export class WorkerToolRuntime {
+export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnCommandMessage> {
   constructor(
     readonly options: {
       implementation(name: string): import("@pi-cloud/protocol").ToolImplementation | undefined;
       catalog: ControlToolCatalogSource;
-      scopedCatalog?(scope: ExecuteTurnCommandMessage["payload"]): ControlToolCatalogSource;
+      scopedCatalog?(scope: C["payload"]): ControlToolCatalogSource;
       nativeConversations: {
         recoveredControlToolNames?(reference: string, conversationId: number): readonly string[];
         childAnchor(
@@ -67,7 +69,7 @@ export class WorkerToolRuntime {
       independentSessions?: boolean;
       subagentWaitMs?: number;
       prepareTarget?(
-        command: ExecuteTurnCommandMessage,
+        command: C,
         target: ExecutionTargetGrant,
         signal?: AbortSignal,
       ): Promise<string>;
@@ -76,14 +78,14 @@ export class WorkerToolRuntime {
         callId: string,
         toolName: string,
         signal: AbortSignal,
-        scope: { tenantId: string; runId: string },
+        scope: import("@pi-cloud/session-attachments").ImageScope,
         recovery?: ToolReplyRecovery,
       ): ToolReplyWait<ToolResultPayload>;
     },
   ) {}
 
   async create(context: {
-    command: ExecuteTurnCommandMessage;
+    command: C;
     environment(): import("@pi-cloud/protocol").ToolEnvironmentRequest;
     onExecutionUnavailable?(failure: { code: string; message: string }): void;
   }): Promise<TrustedAgentToolSet> {
@@ -144,7 +146,7 @@ export class WorkerToolRuntime {
           original.taskId !== parseSubagentTaskId(toolInvocationId(nativeCallId)) ||
           original.conversationId !== scope.piSession.conversationId ||
           call.scope.tenantId !== scope.tenantId ||
-          call.scope.runId !== scope.runId ||
+          executionWorkId(call.scope) !== executionWorkId(scope) ||
           call.scope.sessionId !== scope.sessionId ||
           call.nativeCallId !== nativeCallId ||
           call.toolName !== definition.name ||
@@ -160,7 +162,9 @@ export class WorkerToolRuntime {
           nativeCallId,
           definition.name,
           activeSignal,
-          { tenantId: scope.tenantId, runId: scope.runId },
+          this.options.independentSessions
+            ? { tenantId: scope.tenantId, turnId: scope.turnId }
+            : { tenantId: scope.tenantId, runId: executionWorkId(scope) },
           original.reply,
         );
         void pending.result.catch(() => {});
@@ -339,7 +343,9 @@ export class WorkerToolRuntime {
           nativeCallId,
           definition.name,
           activeSignal,
-          { tenantId: scope.tenantId, runId: scope.runId },
+          this.options.independentSessions
+            ? { tenantId: scope.tenantId, turnId: scope.turnId }
+            : { tenantId: scope.tenantId, runId: executionWorkId(scope) },
         );
         void pending.result.catch(() => {});
         const command: CandidateToolEffect =

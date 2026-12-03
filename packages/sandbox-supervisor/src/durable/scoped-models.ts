@@ -52,7 +52,7 @@ export type CloudModelPermit = {
   release(): void;
 };
 export type CloudModelRequest = {
-  runId: string;
+  workId: string;
   conversationId: number;
   operation: ModelOperation;
   input: unknown;
@@ -66,7 +66,7 @@ export class ScopedDurableModels {
   readonly models: Models;
   readonly #descriptors = new Map<
     string,
-    { runId: string; conversationId: number; model: Model<Api> }
+    { workId: string; conversationId: number; model: Model<Api> }
   >();
   constructor(
     readonly source: Models,
@@ -111,25 +111,25 @@ export class ScopedDurableModels {
     });
   }
   register(
-    runId: string,
+    workId: string,
     conversationId: number,
     model: Model<Api>,
   ): { provider: string; modelId: string } {
     if (
-      !/^[0-9a-f-]{36}$/.test(runId) ||
+      !/^[0-9a-f-]{36}$/.test(workId) ||
       !Number.isSafeInteger(conversationId) ||
       conversationId < 1
     )
       throw new Error("Model route requires a cloud Run and native Conversation identity");
-    const modelId = `pi-cloud:${runId}:${conversationId}:${encodeURIComponent(model.id)}`;
+    const modelId = `pi-cloud:${workId}:${conversationId}:${encodeURIComponent(model.id)}`;
     // Even a model-level Authorization header is a live grant, not native state.
     const { headers: _headers, ...descriptor } = model;
-    this.#descriptors.set(modelId, { runId, conversationId, model: descriptor });
+    this.#descriptors.set(modelId, { workId, conversationId, model: descriptor });
     return { provider: model.provider, modelId };
   }
-  forget(runId: string, conversationId: number): void {
+  forget(workId: string, conversationId: number): void {
     for (const [key, value] of this.#descriptors)
-      if (value.runId === runId && value.conversationId === conversationId)
+      if (value.workId === workId && value.conversationId === conversationId)
         this.#descriptors.delete(key);
   }
   async #permit(
@@ -143,7 +143,7 @@ export class ScopedDurableModels {
       throw new Error("Cloud model route is not admitted");
     options.signal?.throwIfAborted();
     const permit = await this.open({
-      runId: descriptor.runId,
+      workId: descriptor.workId,
       conversationId: descriptor.conversationId,
       operation,
       input,

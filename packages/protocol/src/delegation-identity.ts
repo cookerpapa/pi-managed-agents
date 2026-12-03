@@ -1,8 +1,11 @@
+import { executionWorkId } from "./execution-reference.ts";
 import { createHash } from "node:crypto";
 
 /** A name-based UUIDv8 for a native child invocation, independent of its delivery or owner. */
 export function delegatedRunId(
-  scope: { tenantId: string; piSessionId: string; runId: string },
+  scope: { tenantId: string; piSessionId: string } & (
+    { runId: string; turnId?: string } | { turnId: string; runId?: string }
+  ),
   taskId: number,
 ): string {
   if (!Number.isSafeInteger(taskId) || taskId < 1)
@@ -11,7 +14,7 @@ export function delegatedRunId(
     "pi-cloud.delegated-run.v1",
     scope.tenantId.toLowerCase(),
     scope.piSessionId.toLowerCase(),
-    scope.runId.toLowerCase(),
+    executionWorkId(scope).toLowerCase(),
     taskId,
   ]);
 }

@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 // Real Worker receipt preparation and accounting tables with a deterministic provider receipt.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -63,7 +64,7 @@ export function namedModelFixture(url, scope) {
           sessionId,
           executionReference: createExecutionReference(
             scope.writerId,
-            scope.runId,
+            executionWorkId(scope),
             scope.fencingToken,
           ),
           piSession: { id: scope.piSessionId, conversationId },

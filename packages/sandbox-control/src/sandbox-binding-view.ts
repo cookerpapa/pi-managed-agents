@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { BINDING_VIEW_PAGE_SIZE, type BindingViewPage } from "./sandbox-bindings.ts";
 import type { SessionControlChange, SandboxBindingChange } from "@pi-cloud/protocol";
 import type {
@@ -150,7 +151,7 @@ export class SandboxBindingView implements SandboxBindingReader {
       !current() ||
       row.tenantId !== scope.tenantId ||
       row.piSessionId !== scope.piSessionId ||
-      row.runId !== scope.runId ||
+      row.runId !== executionWorkId(scope) ||
       row.writerId !== scope.writerId ||
       row.bindingId !== id
     )
@@ -185,7 +186,9 @@ export class SandboxBindingView implements SandboxBindingReader {
   ): Promise<SandboxBinding | undefined> {
     if (!this.#ready) throw new Error("Sandbox binding view has not recovered");
     if (!scope.tenantId) throw new Error("Sandbox binding scope has no tenant");
-    const route = this.#entries.get(routeKey(scope.tenantId, scope.runId, bindingId))?.route;
+    const route = this.#entries.get(
+      routeKey(scope.tenantId, executionWorkId(scope), bindingId),
+    )?.route;
     return route?.writerId === scope.writerId ? route : undefined;
   }
   /** Execution-side HTTP attachments share the same prepared partition view. */

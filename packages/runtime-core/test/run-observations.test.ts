@@ -39,6 +39,31 @@ const record = (
   offset,
 });
 
+it("correlates a Turn-only observation without rebuilding a family Run", () => {
+  const now = Date.now(),
+    hub = new SessionEventHub(),
+    log = new RunObservations(hub, () => now);
+  const published = vi.spyOn(hub, "publishObservation");
+  const { runId: _family, ...turn } = scope;
+  const item = record(now, 1n);
+  if (item.fact.kind !== "durable_commit") throw Error("Expected native commit");
+  log.record({ ...item, fact: { ...item.fact, scope: turn } }, true);
+  log.activity({
+    scope: turn,
+    partition: 0,
+    revision: 1,
+    phase: "waiting_model",
+    observedAt: now,
+    lastActivityAt: now,
+  });
+  expect(
+    published.mock.calls.some(
+      ([, event]) => event.type === "run.activity" && event.turnId === turn.turnId,
+    ),
+  ).toBe(true);
+  expect(published.mock.calls.every(([, event]) => !Object.hasOwn(event, "runId"))).toBe(true);
+});
+
 it("forwards independent child phases only to their active parent and preserves native terminal outcomes", async () => {
   const now = Date.now();
   const hub = new SessionEventHub();

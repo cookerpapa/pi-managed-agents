@@ -16,7 +16,7 @@ import { SandboxControlServer } from "../../../packages/sandbox-control/src/sand
 import { ToolRetentionCache } from "../../../packages/sandbox-control/src/tool-retention-cache.ts";
 import { FixedGuestToolExecutor } from "../../../packages/sandbox-control/src/fixed-guest-tool-executor.ts";
 import { it, expect, vi } from "vitest";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import { createDatabase, environmentForImage } from "@pi-cloud/database";
 import { observeFixtureSeal } from "./seal-observation-fixture.mjs";
@@ -126,6 +126,8 @@ it.skipIf(!endpoint)(
       worker = rt.worker({ workerId, bootId, capacity: 2, leaseDurationMs: 120000 });
       job = await worker.claimNext();
       const s = job.scope;
+      expect(Object.hasOwn(s, "runId")).toBe(false);
+      expect(s.turnId).toBe(job.id);
       const v1 = job.workspace_grant.environmentVersionId;
       expect(v1).toMatch(/^[0-9a-f-]{36}$/);
       const published = await db.transaction().execute((tx) =>
@@ -161,10 +163,9 @@ it.skipIf(!endpoint)(
           supervisorId: workerId,
           sandboxId: workerId,
           bootId,
-          runId: s.runId,
           sessionId,
           turnId: s.turnId,
-          executionReference: createExecutionReference(s.writerId, s.runId, s.fencingToken),
+          executionReference: createExecutionReference(s.writerId, s.turnId, s.fencingToken),
         },
         sandboxProfileKey: "standard",
         turnContextSha256: "a".repeat(64),
@@ -193,10 +194,9 @@ it.skipIf(!endpoint)(
           supervisorId: workerId,
           sandboxId: workerId,
           bootId,
-          runId: s.runId,
           sessionId,
           turnId: s.turnId,
-          executionReference: createExecutionReference(s.writerId, s.runId, s.fencingToken),
+          executionReference: createExecutionReference(s.writerId, s.turnId, s.fencingToken),
         },
         physicalActivationId: allocation,
         allowedTools: ["bash"],
@@ -254,6 +254,18 @@ it.skipIf(!endpoint)(
         db,
         { scope: s, reply: { toolName: "bash" }, conversationId: 1 },
         binding,
+      );
+      expect(Object.hasOwn(env.assignment, "runId")).toBe(false);
+      const { sessionId: session, turnId, executionReference, ...prefix } = env.assignment;
+      expect(env.executionContextSha256).toBe(
+        createHash("sha256")
+          .update(
+            JSON.stringify([
+              { ...prefix, runId: turnId, sessionId: session, turnId, executionReference },
+              binding,
+            ]),
+          )
+          .digest("hex"),
       );
       const token = randomUUID() + randomUUID();
       const renew = vi.fn((targets) => confirmElasticToolUse(db, [domain], targets));
@@ -463,7 +475,7 @@ it.skipIf(!endpoint)(
           .values({
             binding_id: randomUUID(),
             tenant_id: s.tenantId,
-            run_id: s.runId,
+            run_id: s.turnId,
             writer_id: s.writerId,
             sandbox_domain_id: domain,
             owner_instance_id: owner,
@@ -613,6 +625,7 @@ it.skipIf(!endpoint)(
       await job.release();
       job = await worker.claimNext();
       expect(job.scope.turnId).toBe(interrupted.turnId);
+      expect(Object.hasOwn(job.scope, "runId")).toBe(false);
       expect(job.scope.writerId).not.toBe(interrupted.writerId);
       expect(job.workspace_grant.environmentVersionId).toBe(v2);
       expect(

@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { randomUUID } from "node:crypto";
 import type { AcceptedControlToolCommand } from "@pi-cloud/runtime-core/accepted-fact";
 import { SandboxControlClient } from "@pi-cloud/sandbox-control/client";
@@ -29,7 +30,7 @@ export class ToolHostResourceClient {
       !environment ||
       environment.requestId !== call.bindingId ||
       environment.assignment.tenantId !== call.scope.tenantId ||
-      environment.assignment.runId !== call.scope.runId ||
+      executionWorkId(environment.assignment) !== executionWorkId(call.scope) ||
       environment.piSessionId !== call.scope.piSessionId
     )
       throw new Error("Tool has no matching logical environment");

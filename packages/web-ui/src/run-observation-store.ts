@@ -33,7 +33,7 @@ export class RunObservationStore {
     const previous = this.#values.get(value.turnId);
     const knownRun =
       previous?.activity?.runId ?? previous?.path?.runId ?? previous?.execution?.runId;
-    if (knownRun && knownRun !== value.runId) return;
+    if (knownRun && knownRun !== (value.runId ?? value.turnId)) return;
     const generation = previous?.generation ?? 0;
     if (value.generation < generation) return;
     // Replace the whole bundle: a new path must not retain an old VM or Tool age.

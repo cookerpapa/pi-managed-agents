@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, vi } from "vitest";
 import type { AcceptedExecutorToolCommand } from "@pi-cloud/protocol";
@@ -41,7 +42,7 @@ function fixture() {
     id: fact.bindingId,
     tenant_id: fact.scope.tenantId,
     session_id: fact.scope.sessionId,
-    run_id: fact.scope.runId,
+    run_id: executionWorkId(fact.scope),
     pi_session_id: fact.scope.piSessionId,
     writer_id: fact.scope.writerId,
     fencing_token: "3",

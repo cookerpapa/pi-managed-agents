@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { applyImmutableBatches } from "@earendil-works/chord/delta";
@@ -75,7 +76,7 @@ export function projectWorld(view, fact, frame) {
       args: [
         fact.scope.tenantId,
         fact.scope.piSessionId,
-        fact.scope.runId,
+        executionWorkId(fact.scope),
         fact.scope.writerId,
         lane,
       ],

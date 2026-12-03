@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { MAX_EXECUTION_FACT_BYTES } from "@pi-cloud/protocol";
 import { createDatabase } from "@pi-cloud/database";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -90,7 +91,12 @@ it.skipIf(!brokers || !postgres)(
         ],
       },
       origins: [
-        { recordId: seq, runId: scope.runId, sessionId: scope.sessionId, turnId: scope.turnId },
+        {
+          recordId: seq,
+          runId: executionWorkId(scope),
+          sessionId: scope.sessionId,
+          turnId: scope.turnId,
+        },
       ],
       display: [],
       cancellations: [],
@@ -101,7 +107,7 @@ it.skipIf(!brokers || !postgres)(
       f.database
         .selectFrom("runs")
         .selectAll()
-        .where("id", "=", f.scope.runId)
+        .where("id", "=", executionWorkId(f.scope))
         .executeTakeFirstOrThrow();
     const finished = Promise.withResolvers<void>();
     let execution: Promise<unknown> | undefined;
@@ -147,7 +153,7 @@ it.skipIf(!brokers || !postgres)(
           tenantId: f.scope.tenantId,
           sessionId: f.scope.sessionId,
           turnId: f.scope.turnId,
-          runId: f.scope.runId,
+          runId: executionWorkId(f.scope),
           agentId: "root",
           now: new Date(),
           eventId: sealId,
@@ -178,10 +184,10 @@ it.skipIf(!brokers || !postgres)(
           },
           finish: async () => {},
         })
-        .dispatchRun(f.scope.runId);
+        .dispatchRun(executionWorkId(f.scope));
       void execution.catch(entered.reject);
       const next = await entered.promise;
-      expect(next.scope.runId).toBe(f.scope.runId);
+      expect(executionWorkId(next.scope)).toBe(executionWorkId(f.scope));
       expect(next.scope.writerId).not.toBe(f.scope.writerId);
       expect(next.scope.fencingToken).toBe(2);
       await successor.open(next);
@@ -227,7 +233,7 @@ it.skipIf(!brokers || !postgres)(
           tenantId: scope.tenantId,
           sessionId: scope.sessionId,
           turnId: scope.turnId,
-          runId: scope.runId,
+          runId: executionWorkId(scope),
           agentId: "root",
           now: new Date(),
           eventId: crypto.randomUUID(),
@@ -248,7 +254,7 @@ it.skipIf(!brokers || !postgres)(
           },
           finish: async () => {},
         })
-        .dispatchRun(scope.runId);
+        .dispatchRun(executionWorkId(scope));
       void thirdExecution.catch(thirdEntered.reject);
       const finalPermit = await thirdEntered.promise;
       expect(finalPermit.scope.fencingToken).toBe(3);

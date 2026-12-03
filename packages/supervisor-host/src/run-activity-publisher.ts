@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import {
   RUN_ACTIVITY_PATH,
   RUN_PATH_PROBE_INTERVAL_MS,
@@ -10,7 +11,8 @@ import {
   type ExecutionObservationDelivery,
 } from "@pi-cloud/protocol";
 
-const observationKey = (scope: RuntimeObservationScope) => `${scope.runId}:${scope.sessionId}`;
+const observationKey = (scope: RuntimeObservationScope) =>
+  `${executionWorkId(scope)}:${scope.sessionId}`;
 
 type Active = {
   scope: RuntimeObservationScope;
@@ -61,12 +63,14 @@ export class RunActivityPublisher {
     const keys = new Set([
       ...[...this.#runs]
         .filter(
-          ([, v]) => v.scope.runId === runId && (!sessionId || v.scope.sessionId === sessionId),
+          ([, v]) =>
+            executionWorkId(v.scope) === runId && (!sessionId || v.scope.sessionId === sessionId),
         )
         .map(([key]) => key),
       ...[...this.#executions]
         .filter(
-          ([, v]) => v.scope.runId === runId && (!sessionId || v.scope.sessionId === sessionId),
+          ([, v]) =>
+            executionWorkId(v.scope) === runId && (!sessionId || v.scope.sessionId === sessionId),
         )
         .map(([key]) => key),
     ]);

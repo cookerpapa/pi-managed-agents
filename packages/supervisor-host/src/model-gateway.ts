@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { Agent, fetch as upstreamFetch } from "undici";
 import { resourceLimit, minimumResourceLimit } from "@pi-cloud/domain";
 import {
@@ -15,7 +16,7 @@ import {
   MODEL_STEP_SHA256_HEADER,
   parseModelSamplingIdentity,
   type AgentModelRuntime,
-  type ExecuteTurnCommandMessage,
+  type InProcessTurnCommand,
   type ModelSamplingIdentity,
 } from "@pi-cloud/protocol";
 import type { TrustedModelRuntimeLease } from "@pi-cloud/sandbox-supervisor";
@@ -61,7 +62,7 @@ type ActiveCapabilityFields = {
   tenantId: string;
   sessionId: string;
   turnId: string;
-  runId: string;
+  runId?: string;
   executionReference: string;
   piSessionId: string;
   conversationId: number;
@@ -496,7 +497,7 @@ export class TenantModelGateway {
             : {
                 ...(this.#independentTurns
                   ? { "pi_cloud.turn.id": active.turnId }
-                  : { "pi_cloud.run.id": active.runId }),
+                  : { "pi_cloud.run.id": executionWorkId(active) }),
                 ...(sampling === undefined
                   ? {}
                   : {
@@ -604,7 +605,7 @@ export class TenantModelGateway {
     });
   }
 
-  issue(command: ExecuteTurnCommandMessage, signal?: AbortSignal): TrustedModelRuntimeLease {
+  issue(command: InProcessTurnCommand, signal?: AbortSignal): TrustedModelRuntimeLease {
     const cancellation = signal?.reason as { kind?: unknown; reason?: unknown } | undefined;
     const stoppedBootstrap =
       signal?.aborted &&
@@ -651,7 +652,7 @@ export class TenantModelGateway {
         "Model Gateway capability collision occurred",
       );
     }
-    const key = `${command.payload.tenantId}:${command.payload.runId}`;
+    const key = `${command.payload.tenantId}:${executionWorkId(command.payload)}`;
     const maximum = minimumResourceLimit(
       this.#maximumRequestsPerTurn,
       command.payload.budgets?.maximumModelRequests ?? null,
@@ -677,7 +678,7 @@ export class TenantModelGateway {
       tenantId: command.payload.tenantId,
       sessionId: command.payload.sessionId,
       turnId: command.payload.turnId,
-      runId: command.payload.runId,
+      ...(this.#independentTurns ? {} : { runId: executionWorkId(command.payload) }),
       executionReference: command.payload.executionReference,
       piSessionId: command.payload.piSession.id,
       conversationId: command.payload.piSession.conversationId,
@@ -841,7 +842,7 @@ export class TenantModelGateway {
       let metering: ModelMeteringContext = {
         ...(this.#independentTurns
           ? { version: 2 as const, turnId: active.turnId }
-          : { version: 1 as const, runId: active.runId }),
+          : { version: 1 as const, runId: executionWorkId(active) }),
         invocationId: randomUUID(),
         requestedAt: new Date().toISOString(),
         tenantId: active.tenantId,
@@ -907,7 +908,7 @@ export class TenantModelGateway {
           }),
         );
         if (this.#independentTurns) headers.set("x-picloud-turn-id", active.turnId);
-        else headers.set("x-picloud-run-id", active.runId);
+        else headers.set("x-picloud-run-id", executionWorkId(active));
         for (const name of [
           MODEL_STEP_SEQUENCE_HEADER,
           MODEL_STEP_SHA256_HEADER,
@@ -1001,7 +1002,9 @@ export class TenantModelGateway {
         level: "info",
         event: "model.transport.timing",
         attributes: {
-          ...(this.#independentTurns ? { turnId: active.turnId } : { runId: active.runId }),
+          ...(this.#independentTurns
+            ? { turnId: active.turnId }
+            : { runId: executionWorkId(active) }),
           stepSequence: requestSamplingIdentity.stepSequence,
           stepSha256: requestSamplingIdentity.stepSha256,
           samplingAttempt: requestSamplingIdentity.samplingAttempt,

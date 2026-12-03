@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { claimIdleExpiry, recordResourceUse } from "./resource-idle-expiry.ts";
 import type { PhysicalResourceUse } from "@pi-cloud/protocol";
 import { resourceIdentityHash } from "@pi-cloud/database";
@@ -876,7 +877,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         .where(
           sql<boolean>`exists(select from public.workspace_execution_compute_grants g
             where g.tenant_id=active_execution_scopes.tenant_id
-              ${input.assignment.runId !== input.assignment.turnId ? sql`and g.run_id=active_execution_scopes.run_id` : sql``}
+              ${executionWorkId(input.assignment) !== input.assignment.turnId ? sql`and g.run_id=active_execution_scopes.run_id` : sql``}
               and g.session_id=${input.assignment.sessionId}::uuid and g.turn_id=${input.assignment.turnId}::uuid
               and g.compute_session_id is not distinct from ${input.computeSessionId ?? null}::uuid
               and (g.environment_version_id is null or g.environment_version_id=${input.environmentVersionId ?? null}::uuid))`,
@@ -887,7 +888,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         authority.tenant_id !== input.assignment.tenantId ||
         authority.project_id !== input.assignment.projectId ||
         authority.workspace_id !== input.assignment.workspaceId ||
-        authority.run_id !== input.assignment.runId ||
+        authority.run_id !== executionWorkId(input.assignment) ||
         authority.worker_id !== input.assignment.sandboxId
       ) {
         throw new WorkspaceRuntimeStateRepositoryError(
@@ -978,7 +979,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         supervisor_id: input.assignment.supervisorId,
         boot_id: input.assignment.bootId,
         sandbox_id: input.assignment.sandboxId,
-        run_id: input.assignment.runId,
+        run_id: executionWorkId(input.assignment),
         session_id: input.assignment.sessionId,
         turn_id: input.assignment.turnId,
         lease_id: execution.leaseId,

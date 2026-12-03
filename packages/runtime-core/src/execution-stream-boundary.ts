@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import type { Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import type { AcceptedFactScope } from "./accepted-fact.ts";
@@ -46,7 +47,7 @@ export class ExecutionStreamBoundary {
       scope.piSessionId,
       scope.writerId,
       scope.fencingToken,
-      scope.runId,
+      executionWorkId(scope),
     ]);
   }
   reset(): void {
@@ -197,7 +198,7 @@ export class ExecutionStreamBoundary {
         "writer.writer_seal_offset",
         "writer.fencing_token",
       ])
-      .where("run.id", "=", scope.runId)
+      .where("run.id", "=", executionWorkId(scope))
       .where("run.tenant_id", "=", scope.tenantId)
       .where("writer.pi_session_id", "=", scope.piSessionId)
       .executeTakeFirst();

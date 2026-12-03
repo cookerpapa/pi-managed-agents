@@ -1449,7 +1449,9 @@ try {
     assert.equal(
       (
         await pool.query(
-          `select from pma_segments.messages where run_id=$1 and role='toolResult'`,
+          `select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id
+          where t.id=$1 and m.role='toolResult' and m.source_offset<=t.output_seal_offset
+          and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1)`,
           [submitted.turnId],
         )
       ).rowCount,

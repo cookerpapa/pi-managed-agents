@@ -1,4 +1,5 @@
-import type { ToolExecutionAttachment } from "@pi-cloud/protocol";
+import { executionWorkId } from "@pi-cloud/protocol";
+import type { ToolExecutionAttachment, ToolSandboxAssignment } from "@pi-cloud/protocol";
 import { createHash } from "node:crypto";
 
 export function executionTargetId(target: SandboxExecutionTarget): string {
@@ -23,7 +24,7 @@ export type SandboxExecutionDescriptor = Readonly<{
 }>;
 
 export type SandboxBindingSnapshot = Readonly<{
-  assignment: import("@pi-cloud/protocol").ToolSandboxAssignment;
+  assignment: ToolSandboxAssignment;
   physicalActivationId: string;
   /** Assigned by matched resource registration for managed elastic compute. */
   toolDrivenRetention?: true;
@@ -35,3 +36,21 @@ export type SandboxBindingSnapshot = Readonly<{
   developmentEnvironmentId?: string;
   computeSessionId?: string;
 }>;
+
+export function sameToolAssignment(
+  left: ToolSandboxAssignment,
+  right: ToolSandboxAssignment,
+): boolean {
+  return (
+    left.tenantId === right.tenantId &&
+    left.projectId === right.projectId &&
+    left.workspaceId === right.workspaceId &&
+    left.supervisorId === right.supervisorId &&
+    left.bootId === right.bootId &&
+    left.sandboxId === right.sandboxId &&
+    executionWorkId(left) === executionWorkId(right) &&
+    left.sessionId === right.sessionId &&
+    left.turnId === right.turnId &&
+    left.executionReference === right.executionReference
+  );
+}

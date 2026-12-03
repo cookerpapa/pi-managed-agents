@@ -270,7 +270,7 @@ it.skipIf(!endpoint)(
       offset++;
       assert.equal(await consume(seals[0]), false);
       const parent2 = (await spare.ask({ op: "claim" })).scope;
-      assert.equal(parent2.runId, turn);
+      assert.equal(parent2.turnId, turn);
       assert.equal(parent2.fencingToken, p.fencingToken + 1);
       assert.equal(await consume(finish(p)), false);
       const d = await nextWorker();
@@ -287,7 +287,7 @@ it.skipIf(!endpoint)(
       assert.equal((await d.ask({ op: "claim" })).scope, null);
       assert.equal(await consume(seals[0]), true);
       const second = (await d.ask({ op: "claim" })).scope;
-      assert.equal(second.runId, first.runId);
+      assert.equal(second.turnId, first.turnId);
       assert.equal(second.sessionId, child);
       assert.equal(second.fencingToken, first.fencingToken + 1);
       assert.equal(await consume(finish(first)), false);
@@ -532,7 +532,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       await registerTestWorker(db, workerId);
       parent = rt.worker({ workerId, bootId, capacity: 1, leaseDurationMs: 12000 });
       const job = await parent.claimNext();
-      const parentRun = job.scope.runId;
+      const parentRun = job.scope.turnId;
       assert.equal((await rt.inputs.selectAt(job.scope, "start")).id, parentInput);
       nativeParent = await waitingDelegation(
         job.scope,
@@ -587,7 +587,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         parent = rt.worker({ workerId: id, bootId: boot, capacity: 1, leaseDurationMs: 12000 });
         const replacement = await parent.claimNext(),
           scope = replacement.scope;
-        assert.equal(scope.runId, parentRun);
+        assert.equal(scope.turnId, parentRun);
         assert.equal(scope.fencingToken, job.scope.fencingToken + 1);
         const family = await readIndependentRecovery(
           rt.store.db,
@@ -717,7 +717,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
             .rows[0].state,
           "withdrawn",
         );
-      assert.equal(second.runId, first.runId);
+      assert.equal(second.turnId, first.turnId);
       assert.equal(second.fencingToken, first.fencingToken + 1);
       if (mode === "fresh") {
         const {
@@ -766,7 +766,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         successor = await actor(db, url.href, 1, directed);
         actors.push(successor);
         const third = (await successor.ask({ op: "claimed" })).scope;
-        assert.equal(third.runId, first.runId);
+        assert.equal(third.turnId, first.turnId);
         assert.equal(third.fencingToken, second.fencingToken + 1);
       }
       const steerIds = [randomUUID(), randomUUID()];
@@ -889,14 +889,14 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       await successor.ask({ op: "release" });
       const next = (await successor.ask({ op: "claimed" })).scope;
       assert.equal(next.sessionId, child.id);
-      assert.notEqual(next.runId, child.turn);
+      assert.notEqual(next.turnId, child.turn);
       await successor.ask({ op: "execute" });
       const {
         rows: [nextMail],
       } = await pool.query("select turn_id,starts_turn from user_or_agent_messages where id=$1", [
         missed,
       ]);
-      assert.equal(nextMail.turn_id, next.runId);
+      assert.equal(nextMail.turn_id, next.turnId);
       assert(nextMail.starts_turn);
       if (mode === "fresh") {
         await until(() => observed.get(retryId)?.size === 2);

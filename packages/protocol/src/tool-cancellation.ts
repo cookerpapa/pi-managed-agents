@@ -27,7 +27,7 @@ export const AcceptedToolCancellationSchema = Type.Object(
         tenantId: Uuid,
         sessionId: Uuid,
         turnId: Uuid,
-        runId: Uuid,
+        runId: Type.Optional(Uuid),
         fencingToken: Type.Integer({ minimum: 1 }),
         piSessionId: Type.String({ minLength: 1, maxLength: 512 }),
         writerId: Uuid,

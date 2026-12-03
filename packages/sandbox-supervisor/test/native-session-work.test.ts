@@ -473,7 +473,7 @@ async function family() {
         throw new Error("No remote transport in native contract");
       },
       openModel: async (request, native) => {
-        expect(request.runId).toBe(runId);
+        expect(request.workId).toBe(runId);
         expect(request.conversationId).toBe(conversationId);
         expect(native?.conversationId).toBe(conversationId);
         return {

@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import type { Database } from "@pi-cloud/database";
 import { isDeepStrictEqual } from "node:util";
 import type { Kysely } from "kysely";
@@ -34,7 +35,7 @@ export class PostgresPublicationControl {
         join.on("l.lease_id", "=", fact.scope.writerId).onRef("l.tenant_id", "=", "o.tenant_id"),
       )
       .leftJoin("runs as r", (join) =>
-        join.on("r.id", "=", fact.scope.runId).onRef("r.tenant_id", "=", "o.tenant_id"),
+        join.on("r.id", "=", executionWorkId(fact.scope)).onRef("r.tenant_id", "=", "o.tenant_id"),
       )
       .select([
         "o.payload",

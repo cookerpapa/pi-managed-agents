@@ -658,7 +658,7 @@ it.each(["reply", "abort", "early-answer"] as const)(
           throw new Error("no remote effect");
         },
         openModel: async (request: import("../src/durable/scoped-models.ts").CloudModelRequest) => {
-          expect(request.runId).toBe(parentRun);
+          expect(request.workId).toBe(parentRun);
           expect(request.conversationId).toBe(conversationId);
           return { model, options: { ...request.options, apiKey: "fixture" }, release() {} };
         },

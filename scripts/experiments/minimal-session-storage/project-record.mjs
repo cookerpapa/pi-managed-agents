@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { stableDisplayCoverage } from "./root-presentation-frame.mjs";
 // The isolated actor runs in a pinned operator image. Bundle its matching pure caption code.
 import { nativeNavigation } from "../../../packages/pi-session-postgres/src/durable/types.ts";
@@ -85,7 +86,8 @@ export async function projectRecord(
   } = environment;
   const t = performance.now(),
     wireMs = Date.now() - Date.parse(f.occurredAt),
-    { tenantId, piSessionId, runId, writerId } = f.scope;
+    { tenantId, piSessionId, writerId } = f.scope;
+  const runId = executionWorkId(f.scope);
   assert.equal(kafkaProducerLane(partitionKey ?? piSessionId, partitions), partition);
   const views = draft?.views ?? sessions;
   const publish = (fn) => (draft ? draft.after.push(fn) : fn());

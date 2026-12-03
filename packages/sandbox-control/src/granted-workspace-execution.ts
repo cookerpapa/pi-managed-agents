@@ -5,7 +5,8 @@ import type {
   ToolEnvironmentRequest,
 } from "@pi-cloud/protocol";
 import {
-  expandSessionTurnScope,
+  executionWorkId,
+  readSessionTurnScope,
   parseExecutionReference,
   parseToolSandboxOperationRequest,
 } from "@pi-cloud/protocol";
@@ -66,7 +67,7 @@ export class GrantedWorkspaceExecution {
   #closed = false;
   constructor(readonly ports: GrantedWorkspacePorts) {}
   offer({ source, operation }: GrantedWorkspaceTool, bytes: number): boolean {
-    const op = { ...operation, scope: expandSessionTurnScope(operation.scope) };
+    const op = { ...operation, scope: readSessionTurnScope(operation.scope) };
     const key = JSON.stringify([
       op.scope.tenantId,
       op.scope.turnId,
@@ -201,9 +202,9 @@ function belongs(b: SandboxBinding, s: Scope, id: string) {
     b.bindingId === id &&
     a.tenantId === s.tenantId &&
     a.sessionId === s.sessionId &&
-    a.runId === s.runId &&
+    executionWorkId(a) === s.turnId &&
     a.turnId === s.turnId &&
-    x.runId === s.runId &&
+    x.runId === s.turnId &&
     x.leaseId === s.writerId &&
     x.fencingToken === s.fencingToken
   );

@@ -46,7 +46,7 @@ export type AcceptedToolCommand = Readonly<{
     tenantId: string;
     sessionId: string;
     turnId: string;
-    runId: string;
+    runId?: string;
     fencingToken: number;
     piSessionId: string;
     writerId: string;

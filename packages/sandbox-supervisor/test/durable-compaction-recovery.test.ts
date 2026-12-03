@@ -28,7 +28,7 @@ async function interruptedCompaction() {
     compaction: { enabled: true, reserveTokens: 128, keepRecentTokens: 64 },
   };
   const entered = Promise.withResolvers<void>();
-  const run: Omit<DurableRunConfiguration, "openModel"> = {
+  const run = {
     runId: randomUUID(),
     conversationId: 1,
     model,
@@ -40,7 +40,7 @@ async function interruptedCompaction() {
     prepareRemote: async () => {
       throw new Error("No Tool expected");
     },
-  };
+  } satisfies Omit<DurableRunConfiguration, "openModel">;
   const owner = await DurableAgentSession.open(storage, { models, remoteTools: [], settings });
   try {
     const root = await owner.bind({

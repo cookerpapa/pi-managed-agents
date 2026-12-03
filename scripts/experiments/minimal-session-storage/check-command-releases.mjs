@@ -20,6 +20,11 @@ export async function checkCommandReleases({
   host,
   activate,
 }) {
+  // Fixture queries verify the Turn's physical Flow between its adjacent terminal seals.
+  const inTurn = `m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id
+    and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((
+    select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id
+      and p.mailbox_position<t.mailbox_position),-1)`;
   const afterProposal = process.argv.includes("--branch-proposal-handoff");
   const reader = new kafka.KafkaConsumer(
     {
@@ -51,26 +56,26 @@ export async function checkCommandReleases({
       const {
         rows: [row],
       } = await pool.query(
-        `select m.run_id from pma_segments.messages m
-        join pma_segments.user_or_agent_messages i on i.turn_id=m.run_id where i.id=$1 and m.role='pma.tool-catalog'
+        `select t.id from pma_segments.messages m join pma_segments.turns t on ${inTurn}
+        join pma_segments.user_or_agent_messages i on i.turn_id=t.id where i.id=$1 and m.role='pma.tool-catalog'
         and (m.content::jsonb->>'generation')::bigint=$2`,
         [sent.inputId, initial.generation],
       );
       if (afterProposal && row) {
         const proposed = await pool.query(
-          `select entry_id from pma_segments.message_entries
-          where run_id=$1 and role='assistant' and content::jsonb#>>'{model,0,stopReason}'='toolUse'`,
-          [row.run_id],
+          `select entry_id from pma_segments.message_entries m join pma_segments.turns t on ${inTurn}
+          where t.id=$1 and role='assistant' and content::jsonb#>>'{model,0,stopReason}'='toolUse'`,
+          [row.id],
         );
-        return proposed.rowCount > 0 && row.run_id;
+        return proposed.rowCount > 0 && row.id;
       }
-      return fake.metrics().inflight > 0 && row?.run_id;
+      return fake.metrics().inflight > 0 && row?.id;
     });
     if (afterProposal) {
       assert.equal(
         (
           await pool.query(
-            "select from pma_segments.messages where run_id=$1 and role='pma.delegation'",
+            `select from pma_segments.messages m join pma_segments.turns t on ${inTurn} where t.id=$1 and role='pma.delegation'`,
             [turn],
           )
         ).rowCount,
@@ -105,7 +110,7 @@ export async function checkCommandReleases({
       async () => {
         const { rows } = await pool.query(
           `select distinct m.content::json#>>'{model,0,toolName}' as tool
-        from pma_segments.messages m join pma_segments.turns t on t.id=m.run_id
+        from pma_segments.messages m join pma_segments.turns t on ${inTurn}
         join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
         where m.role='toolResult' and (t.id=$1 or s.id=$2)
           and m.content::json#>>'{model,0,toolName}' in ('subagent','send_message')
@@ -119,8 +124,8 @@ export async function checkCommandReleases({
     const {
       rows: [original],
     } = await pool.query(
-      `select content::jsonb as intent from pma_segments.messages
-      where run_id=$1 and role='pma.delegation'`,
+      `select content::jsonb as intent from pma_segments.messages m join pma_segments.turns t on ${inTurn}
+      where t.id=$1 and role='pma.delegation'`,
       [turn],
     );
     assert.equal(original.intent.arguments.name, "child-0");
@@ -149,7 +154,7 @@ export async function checkCommandReleases({
       );
       for (const r of records) {
         const f = JSON.parse(r.value);
-        if (afterProposal && f.scope?.runId === turn && f.scope.fencingToken === 1)
+        if (afterProposal && f.scope?.turnId === turn && f.scope.fencingToken === 1)
           for (const w of f.commit?.writes ?? [])
             if (
               w.type === "task" &&
@@ -172,7 +177,7 @@ export async function checkCommandReleases({
       assert.equal(nativeRequests.length, 1);
       assert.equal(original.intent.requestEntry, nativeRequests[0].at);
       const { rows: unexpected } = await pool.query(
-        `select entry_id from pma_segments.message_entries where run_id=$1 and entry_id<=$2 and
+        `select entry_id from pma_segments.message_entries m join pma_segments.turns t on ${inTurn} where t.id=$1 and entry_id<=$2 and
          (commit_seq<=$3) <> (commit_seq<=$4)`,
         [turn, nativeRequests[0].at, nativeRequests[0].seq, original.intent.contextThrough],
       );
@@ -196,7 +201,7 @@ export async function checkCommandReleases({
     const {
       rows: [counts],
     } = await pool.query(
-      `select count(*)::int total from pma_segments.messages where run_id=$1 and role='pma.tool-catalog'
+      `select count(*)::int total from pma_segments.messages m join pma_segments.turns t on ${inTurn} where t.id=$1 and role='pma.tool-catalog'
       and (content::jsonb->>'generation')::bigint=$2`,
       [turn, initial.generation],
     );
@@ -217,7 +222,7 @@ export async function checkCommandReleases({
       async () =>
         (
           await pool.query(
-            `select t.tenant_id as tenant,t.id as root,t.lease_id as writer,t.fencing_token::int as epoch,w.boot_id
+            `select t.tenant_id as tenant,t.id as "turnId",t.lease_id as writer,t.fencing_token::int as epoch,w.boot_id
         from pma_segments.turns t join pma_segments.user_or_agent_messages m on m.turn_id=t.id
         join session_leases l on l.lease_id=t.lease_id join workers w on w.id=l.worker_id
         where m.id=$1 and t.state='running'`,

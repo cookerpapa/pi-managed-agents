@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { ExecutionStreamBoundary } from "../../runtime-core/src/execution-stream-boundary.ts";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
@@ -697,7 +698,7 @@ describe.sequential("native execution closure", () => {
       await db
         .selectFrom("runs")
         .select("output_sealed_at")
-        .where("id", "=", f.seal.scope.runId)
+        .where("id", "=", executionWorkId(f.seal.scope))
         .executeTakeFirst(),
     ).toEqual({ output_sealed_at: null });
     expect(

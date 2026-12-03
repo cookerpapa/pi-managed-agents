@@ -71,7 +71,7 @@ export const ToolSandboxAssignmentSchema = Type.Object(
     supervisorId: OpaqueIdSchema,
     bootId: UuidSchema,
     sandboxId: UuidSchema,
-    runId: OpaqueIdSchema,
+    runId: Type.Optional(OpaqueIdSchema),
     sessionId: OpaqueIdSchema,
     turnId: OpaqueIdSchema,
     executionReference: ExecutionReferenceSchema,
@@ -600,8 +600,7 @@ export function parseSandboxControlEnvelope(value: unknown): SandboxControlReque
     "turnId" in value.assignment
   ) {
     const a = value.assignment;
-    if (!("runId" in a))
-      return parseSandboxControlRequest({ ...value, assignment: { ...a, runId: a.turnId } });
+    if (!("runId" in a)) return parseSandboxControlRequest(value);
     if (a.runId === a.turnId) throw Error("Duplicate sandbox Turn identity");
   }
   return parseSandboxControlRequest(value);

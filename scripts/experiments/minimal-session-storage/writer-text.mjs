@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 // This tail is owned by one admitted writer. Coverage is per visible text
 // block: a concurrent user Entry or a result from another Tool cannot settle it.
 import { randomUUID, createHash } from "node:crypto";
@@ -229,7 +230,7 @@ export async function readWriterText(
         if (
           f.kind === "durable_commit" &&
           f.scope.writerId === scope.writerId &&
-          f.scope.runId === scope.runId &&
+          executionWorkId(f.scope) === executionWorkId(scope) &&
           f.scope.sessionId === scope.sessionId &&
           f.scope.tenantId === scope.tenantId &&
           f.scope.fencingToken === scope.fencingToken

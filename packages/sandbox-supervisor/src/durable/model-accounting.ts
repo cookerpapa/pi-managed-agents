@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   MODEL_METERING_HEADER,
   parseExecutionReference,
-  type ExecuteTurnCommandMessage,
+  executionWorkId,
+  type InProcessTurnCommand,
   type ModelMeteringContext,
 } from "@pi-cloud/protocol";
 
 /** Stamp each actual HTTP attempt at the Model Gateway boundary. */
 export function attributedModelFetch(
-  command: ExecuteTurnCommandMessage,
+  command: InProcessTurnCommand,
   options: {
     independentTurn?: boolean;
     taskId: number;
@@ -24,7 +25,7 @@ export function attributedModelFetch(
     const context: ModelMeteringContext = {
       ...(options.independentTurn
         ? { version: 2 as const, turnId: p.turnId }
-        : { version: 1 as const, runId: p.runId }),
+        : { version: 1 as const, runId: executionWorkId(p) }),
       invocationId: randomUUID(),
       requestedAt: new Date().toISOString(),
       tenantId: p.tenantId,

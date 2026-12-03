@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 // Native Worker endpoints for the isolated delegation handoff acceptance.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -56,7 +57,7 @@ export async function workerDelegationTool(
         sessionKind: "conversation",
         executionReference: createExecutionReference(
           scope.writerId,
-          scope.runId,
+          executionWorkId(scope),
           scope.fencingToken,
         ),
       },
@@ -114,7 +115,7 @@ export async function waitingDelegation(
   scope,
   mode,
   name,
-  requestId = scope.runId,
+  requestId = executionWorkId(scope),
   independentSession = false,
 ) {
   const facts = [],
@@ -204,7 +205,7 @@ export async function waitingDelegation(
     );
     const root = await runtime.bind({
       trackFreshDelegationOrigin: true,
-      runId: scope.runId,
+      ...(independentSession ? { turnId: scope.turnId } : { runId: executionWorkId(scope) }),
       conversationId: 1,
       model: provider.getModel(),
       agent: {},
@@ -321,7 +322,7 @@ export async function executeChild(pool, command, runtime, provider, current) {
     ...(row.source ? { at: row.source.at } : {}),
   });
   const child = await runtime.bind({
-    runId: command.scope.runId,
+    runId: executionWorkId(command.scope),
     conversationId: lane,
     model: provider.getModel(),
     agent: {},
@@ -365,7 +366,7 @@ export async function resumeParent(
   childId,
   interruptAtWait = false,
   independent,
-  initialRequestId = scope.runId,
+  initialRequestId = executionWorkId(scope),
 ) {
   let runtime, dispatcher;
   const provider = fauxProvider({
@@ -478,7 +479,7 @@ export async function resumeParent(
         conversationId: 1,
         executionReference: createExecutionReference(
           scope.writerId,
-          scope.runId,
+          executionWorkId(scope),
           scope.fencingToken,
         ),
       },
@@ -505,7 +506,7 @@ export async function resumeParent(
     runtime = handle ? await handle.runtime(open) : await open();
     const root = await runtime.bind(
       {
-        runId: scope.runId,
+        ...(independent ? { turnId: scope.turnId } : { runId: executionWorkId(scope) }),
         initialRequestId,
         conversationId: 1,
         model: provider.getModel(),

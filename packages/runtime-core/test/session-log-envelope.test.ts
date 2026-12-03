@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { expect, it } from "vitest";
 import { decodeSessionLogFact, encodeSessionLogFact } from "../src/kafka-accepted-fact.ts";
 import { toolInvocationFixture } from "./tool-invocation-fixture.ts";
@@ -31,12 +32,12 @@ function logicalEnvironment(f: ReturnType<typeof toolInvocationFixture>): ToolEn
       projectId: crypto.randomUUID(),
       workspaceId: crypto.randomUUID(),
       sessionId: s.sessionId,
-      runId: s.runId,
+      runId: executionWorkId(s),
       turnId: s.turnId,
       supervisorId: "fixture",
       sandboxId: crypto.randomUUID(),
       bootId: crypto.randomUUID(),
-      executionReference: createExecutionReference(s.writerId, s.runId, s.fencingToken),
+      executionReference: createExecutionReference(s.writerId, executionWorkId(s), s.fencingToken),
     },
     environment: {
       environmentVersionId: crypto.randomUUID(),

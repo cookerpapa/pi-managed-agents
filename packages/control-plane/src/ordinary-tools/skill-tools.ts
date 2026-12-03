@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { Value } from "typebox/value";
 import {
   skillAvailability,
@@ -32,14 +33,14 @@ export function createSkillTools(
   ) => Promise<{ files: SkillFile[] }>,
 ): RegisteredControlTool[] {
   const inspectSkill: RegisteredControlTool["execute"] = async (call, current, signal) => {
-    const actor = await service.runActor(call.scope.tenantId, call.scope.runId);
+    const actor = await service.runActor(call.scope.tenantId, executionWorkId(call.scope));
     let result: unknown;
     if (typeof call.arguments.packageId === "string") {
       if (call.arguments.versionId !== undefined)
         return error("Use packageId for installation status or versionId for file preview.");
       const installations = await service.personalInstallationsForRun(
         call.scope.tenantId,
-        call.scope.runId,
+        executionWorkId(call.scope),
         [call.arguments.packageId],
       );
       result = {
@@ -80,7 +81,7 @@ export function createSkillTools(
       );
       const installations = await service.personalInstallationsForRun(
         call.scope.tenantId,
-        call.scope.runId,
+        executionWorkId(call.scope),
         catalog.skills.map((s) => s.packageId),
       );
       result = {
@@ -112,7 +113,7 @@ export function createSkillTools(
       ? input.action === "read"
         ? [await service.pinnedVersion(call.scope.tenantId, input.versionId!)]
         : await service.sessionCatalog(call.scope.tenantId, call.scope.sessionId)
-      : (await service.runCatalog(call.scope.tenantId, call.scope.runId)).sort((a, b) =>
+      : (await service.runCatalog(call.scope.tenantId, executionWorkId(call.scope))).sort((a, b) =>
           a.versionId.localeCompare(b.versionId),
         );
     if (!current()) throw new Error("Skill Tool owner changed");
@@ -120,12 +121,12 @@ export function createSkillTools(
       const candidates = catalog.filter((v) => !input.cursor || v.versionId > input.cursor);
       const installations = await service.personalInstallationsForRun(
         call.scope.tenantId,
-        call.scope.runId,
+        executionWorkId(call.scope),
         candidates.slice(0, 20).map((v) => v.packageId),
       );
       const context = await service.runCapabilities(
         call.scope.tenantId,
-        call.scope.runId,
+        executionWorkId(call.scope),
         call.conversationId,
       );
       const selected: unknown[] = [];
@@ -175,7 +176,7 @@ export function createSkillTools(
     if (skillActivationNeedsWorkspace(selected, input as Record<string, unknown>)) {
       const capabilities = await service.runCapabilities(
         call.scope.tenantId,
-        call.scope.runId,
+        executionWorkId(call.scope),
         call.conversationId,
       );
       if (skillAvailability(selected.requirements, capabilities).state === "unsupported")
@@ -283,7 +284,7 @@ export function createSkillTools(
         const signal = outer ?? new AbortController().signal;
         if (!call.bindingId || !current())
           return error("The publication Workspace is unavailable.");
-        const actor = await service.runActor(call.scope.tenantId, call.scope.runId, {
+        const actor = await service.runActor(call.scope.tenantId, executionWorkId(call.scope), {
           sessionId: call.scope.sessionId,
           conversationId: call.conversationId,
         });
@@ -420,7 +421,7 @@ export function createSkillTools(
               "Use the packageId and personal installation revision from skill(action=list or inspect).",
             );
           if (!current()) throw Error("Skill uninstall caller changed");
-          const actor = await service.runActor(call.scope.tenantId, call.scope.runId, {
+          const actor = await service.runActor(call.scope.tenantId, executionWorkId(call.scope), {
             sessionId: call.scope.sessionId,
             conversationId: call.conversationId,
           });

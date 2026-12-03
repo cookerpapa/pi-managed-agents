@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { CompactRequestDocument } from "./manual-compaction.ts";
 import { directoryFailure } from "./workspace-directory-failure.ts";
 import { durableToolState } from "@pi-cloud/protocol";
@@ -111,11 +112,12 @@ type RemoteToolDefinitionsSource = {
   current(): readonly Omit<ToolRegistration, "execute">[];
   subscribe(listener: () => void): () => void;
 };
-export type DurableRunConfiguration = {
+export type DurableRunConfiguration = (
+  { turnId: string; runId?: never } | { runId: string; turnId?: never }
+) & {
   initialRequestId?: string;
   trackFreshDelegationOrigin?: boolean;
   metrics?: PiCloudMetrics;
-  runId: string;
   conversationId: number;
   model: Model<Api>;
   autoCompactTokenLimit?: number;
@@ -189,12 +191,12 @@ export class DurableAgentSession {
     this.#models = new ScopedDurableModels(options.models, async (request) => {
       finishNativePreparation();
       const run = await measureRunPreparation(
-        request.runId,
+        request.workId,
         "model_binding_wait",
         this.#bindings.get(request.conversationId)?.metrics,
         async () => {
           const run = await this.#awaitRun(
-            request.runId,
+            request.workId,
             request.conversationId,
             request.options.signal,
           );
@@ -542,6 +544,7 @@ export class DurableAgentSession {
     mode: "initialize" | "reattach" | "reattach-compact" = "initialize",
     writeInitialWorld?: (tx: Tx) => Promise<void>,
   ): Promise<Conversation> {
+    const workId = executionWorkId(run);
     await run.assertCurrent();
     if (this.#independent && run.conversationId !== 1)
       throw Error("An independent Session binds its root conversation");
@@ -569,7 +572,7 @@ export class DurableAgentSession {
     };
     if (mode !== "initialize") {
       const agent = await this.#harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT);
-      const requestId = run.initialRequestId ?? run.runId;
+      const requestId = run.initialRequestId ?? workId;
       const maintenance =
         mode === "reattach-compact"
           ? await this.#harness.snapshot(
@@ -581,12 +584,12 @@ export class DurableAgentSession {
           : undefined;
       const receipt =
         mode === "reattach-compact"
-          ? maintenance?.runId === run.runId && maintenance.requestId === requestId
+          ? maintenance?.runId === workId && maintenance.requestId === requestId
           : await this.storage.submissionByRequest(conversation.id, requestId, BACKGROUND_CONTEXT);
       if (
         !receipt ||
         (!this.#independent &&
-          (previous?.runId !== run.runId ||
+          (previous?.runId !== workId ||
             previous.sessionId !== run.context.sessionId ||
             previous.turnId !== run.context.turnId ||
             previous.selectedThinkingLevel !== run.context.selectedThinkingLevel ||
@@ -602,16 +605,16 @@ export class DurableAgentSession {
         model.api !== run.model.api
       )
         throw new Error("Native child model does not match accepted work");
-      const reference = this.#models.register(run.runId, run.conversationId, model);
+      const reference = this.#models.register(workId, run.conversationId, model);
       if (!isDeepStrictEqual(agent.model, reference))
         throw new Error("Native child agent configuration is inconsistent");
       this.#bindings.set(run.conversationId, run);
-      this.#conversations.set(run.conversationId, run.runId);
+      this.#conversations.set(run.conversationId, workId);
       this.#installTools(run.tools);
-      for (const wake of this.#waiters.get(`${run.runId}:${run.conversationId}`) ?? []) wake();
+      for (const wake of this.#waiters.get(`${workId}:${run.conversationId}`) ?? []) wake();
       return conversation;
     }
-    if (typeof previous?.runId === "string" && previous.runId !== run.runId) {
+    if (typeof previous?.runId === "string" && previous.runId !== workId) {
       const live = await this.#harness.inspect(BACKGROUND_CONTEXT);
       if (live.tasks.some((task) => task.record.conversationId === conversation!.id)) {
         await conversation.abort(BACKGROUND_CONTEXT);
@@ -624,27 +627,27 @@ export class DurableAgentSession {
       }
     }
     this.#bindings.set(run.conversationId, run);
-    this.#conversations.set(run.conversationId, run.runId);
+    this.#conversations.set(run.conversationId, workId);
     this.#installTools(run.tools);
-    const model = this.#models.register(run.runId, run.conversationId, descriptor);
+    const model = this.#models.register(workId, run.conversationId, descriptor);
     await conversation.commit(async (tx) => {
       if (writeInitialWorld) await writeInitialWorld(tx);
       if (!this.#independent) {
         const baseEntry =
-          previous?.runId === run.runId
+          previous?.runId === workId
             ? (previous.baseEntry ?? null)
             : ((await tx.scanEntries({ conversationId: conversation.id }, 1)).items[0]?.id ?? null);
         const state = await tx.doc(CloudRunDocument, conversation.id);
         for (const key of Object.keys(state)) delete state[key];
         const { headers: _headers, ...modelDescriptor } = descriptor;
         Object.assign(state, run.context, {
-          runId: run.runId,
+          runId: workId,
           ...(run.toolHostVersion ? { toolHostVersion: run.toolHostVersion() } : {}),
           baseEntry,
-          ...(previous?.runId === run.runId && previous.delegationPreparation
+          ...(previous?.runId === workId && previous.delegationPreparation
             ? { delegationPreparation: previous.delegationPreparation }
             : {}),
-          ...(previous?.runId === run.runId && previous.delegationRequest
+          ...(previous?.runId === workId && previous.delegationRequest
             ? { delegationRequest: previous.delegationRequest }
             : {}),
           model: JSON.parse(JSON.stringify(modelDescriptor)),
@@ -671,12 +674,12 @@ export class DurableAgentSession {
         ],
       });
     }, BACKGROUND_CONTEXT);
-    for (const wake of this.#waiters.get(`${run.runId}:${run.conversationId}`) ?? []) wake();
+    for (const wake of this.#waiters.get(`${workId}:${run.conversationId}`) ?? []) wake();
     return conversation;
   }
   detach(runId: string, conversationId: number): void {
     const run = this.#bindings.get(conversationId);
-    if (run?.runId === runId) {
+    if (run && executionWorkId(run) === runId) {
       this.#bindings.delete(conversationId);
       this.#conversations.delete(conversationId);
     }
@@ -800,15 +803,20 @@ export class DurableAgentSession {
     const inspection = await this.#harness.inspect(BACKGROUND_CONTEXT);
     for (const id of new Set(inspection.tasks.map(({ record }) => record.conversationId))) {
       const bound = this.#bindings.get(id);
-      const value = this.#independent
-        ? bound
-          ? ({ ...bound.context, runId: bound.runId } as Record<string, JsonValue>)
-          : undefined
+      const saved = this.#independent
+        ? undefined
         : await this.#harness.snapshot(CloudRunDocument, id, BACKGROUND_CONTEXT);
-      if (value?.runId === runId && value.view)
+      const view = this.#independent
+        ? bound && executionWorkId(bound) === runId
+          ? bound.context.view
+          : undefined
+        : saved?.runId === runId
+          ? saved.view
+          : undefined;
+      if (view)
         result.push({
           conversationId: id,
-          view: value.view as unknown as import("@pi-cloud/protocol").ConversationWorkView,
+          view: view as unknown as import("@pi-cloud/protocol").ConversationWorkView,
         });
     }
     return result;
@@ -897,7 +905,8 @@ export class DurableAgentSession {
   ): Promise<void> {
     const runId = parseExecutionReference(command.executionReference).runId;
     const binding = this.#bindings.get(command.conversationId);
-    if (binding?.runId !== runId) throw new Error("Native recovery invocation has ended");
+    if (!binding || executionWorkId(binding) !== runId)
+      throw new Error("Native recovery invocation has ended");
     await binding.assertCurrent();
     if (this.#controlPublications.has(command.operationId))
       throw new Error("Native recovery is already publishing");
@@ -928,7 +937,10 @@ export class DurableAgentSession {
     signal?: AbortSignal,
   ): Promise<DurableRunConfiguration> {
     const id = `${runId}:${conversationId}`;
-    while (this.#bindings.get(conversationId)?.runId !== runId) {
+    while (true) {
+      const bound = this.#bindings.get(conversationId);
+      this.#abort.signal.throwIfAborted();
+      if (bound && executionWorkId(bound) === runId) return bound;
       const context = withAbortSignal(
         signal ? AbortSignal.any([signal, this.#abort.signal]) : this.#abort.signal,
         BACKGROUND_CONTEXT,
@@ -947,8 +959,6 @@ export class DurableAgentSession {
         if (!waiters.size) this.#waiters.delete(id);
       }
     }
-    this.#abort.signal.throwIfAborted();
-    return this.#bindings.get(conversationId)!;
   }
   async close(): Promise<void> {
     this.#unsubscribeTools?.();

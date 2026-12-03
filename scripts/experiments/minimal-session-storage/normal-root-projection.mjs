@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { IndependentWorkspaceProjection } from "./independent-workspace-projection.mjs";
 // Matched source for root Runs and explicitly validated child displays. No legacy
 // native projection. One SessionProjector owns admission, live events and grant.
@@ -64,7 +65,7 @@ export function normalRootProjection(
     validateChild = async (scope, child) => {
       const result = await pool.query(
         "select 1 from runs where tenant_id=$1 and session_id=$2 and root_run_id=$3 and agent_id=$4 and id=$5",
-        [scope.tenantId, scope.piSessionId, scope.runId, child.sessionId, child.turnId],
+        [scope.tenantId, scope.piSessionId, executionWorkId(scope), child.sessionId, child.turnId],
       );
       assert.equal(result.rowCount, 1, "Unregistered named child display");
     };
@@ -112,7 +113,7 @@ export function normalRootProjection(
           (f.terminal.type === "turn.failed" &&
             (independentSessions || f.terminal.payload.code === "workspace_directory_missing"))),
     );
-    const s = view.sessions.get(f.scope.runId);
+    const s = view.sessions.get(executionWorkId(f.scope));
     assert(s && s.seq === f.nativeSequence && s.writer === f.scope.writerId);
     if (!maintenance && f.terminal.type === "turn.completed" && s.lastAnswerCommit === undefined) {
       // A can finish the chat while a manual summary is still running. B may
@@ -192,7 +193,7 @@ export function normalRootProjection(
             validateChild &&
               child.tenantId === fact.scope.tenantId &&
               child.piSessionId === fact.scope.piSessionId &&
-              child.runId === fact.scope.runId &&
+              child.runId === executionWorkId(fact.scope) &&
               child.writerId === fact.scope.writerId &&
               child.fencingToken === fact.scope.fencingToken,
             "Unmatched child display scope",
@@ -205,7 +206,7 @@ export function normalRootProjection(
           known.set(child.sessionId, child.turnId);
         }
         const { scope } = fact;
-        let previous = view.sessions.get(scope.runId),
+        let previous = view.sessions.get(executionWorkId(scope)),
           openingRow;
         if (!previous && fact.commit.seq > 1) {
           openingRow =
@@ -217,7 +218,11 @@ export function normalRootProjection(
                   position.partition,
                   String(position.offset),
                 ])
-              : await pool.query(rootOpeningHead, [scope.runId, scope.tenantId, scope.piSessionId])
+              : await pool.query(rootOpeningHead, [
+                  executionWorkId(scope),
+                  scope.tenantId,
+                  scope.piSessionId,
+                ])
             ).rows[0] ?? null;
           if (!independentSessions && openingRow?.has_handoff)
             previous = await reopenRootProjection(
@@ -231,7 +236,7 @@ export function normalRootProjection(
               physicalOwner,
             );
           if (!current()) return { admitted: false, events: [], covers: [] };
-          if (previous) view.sessions.set(scope.runId, previous);
+          if (previous) view.sessions.set(executionWorkId(scope), previous);
         }
         const before = previous?.rootInputDoc;
         const r = {
@@ -242,7 +247,7 @@ export function normalRootProjection(
             partitionKey: physicalOwner,
           },
           plan = await router.projectOperation(r, current);
-        const session = view.sessions.get(fact.scope.runId);
+        const session = view.sessions.get(executionWorkId(fact.scope));
         const admitted =
           current() &&
           session?.writer === fact.scope.writerId &&
@@ -259,7 +264,7 @@ export function normalRootProjection(
       },
       async checkpointLiveIn(_tx, scope, current, sequence) {
         assert(current());
-        const s = view.sessions.get(scope.runId);
+        const s = view.sessions.get(executionWorkId(scope));
         assert(
           s && s.writer === scope.writerId && (sequence === undefined || sequence === s.seq),
           "Native root has not reached its completion",
@@ -271,8 +276,8 @@ export function normalRootProjection(
       },
       releaseSettled(scope) {
         childDisplays.delete(scope.writerId);
-        if (view.sessions.get(scope.runId)?.writer === scope.writerId) {
-          view.sessions.delete(scope.runId);
+        if (view.sessions.get(executionWorkId(scope))?.writer === scope.writerId) {
+          view.sessions.delete(executionWorkId(scope));
           router.spans?.forget(scope);
         }
       },
@@ -283,7 +288,7 @@ export function normalRootProjection(
       const state = publicState ?? f.terminal.type.slice("turn.".length);
       const checked =
         await sql`with bound as (update runs set history_head=${JSON.stringify(h)}::jsonb,projection_first=null,projection_partition=null,projection_pin=null,projection_state=null,native_work_handoff=null,cancel_positions='{}'::jsonb
-        where id=${f.scope.runId}::uuid and tenant_id=${f.scope.tenantId}::uuid and lease_id=${f.scope.writerId}::uuid and state=${state} and output_seal_offset=${String(pos.offset)}::bigint and projection_tools='{}'::jsonb ${bashLog ? sql`and not exists(select from pending_bash_intents where run_id=${f.scope.runId}::uuid)` : sql``} returning id),
+        where id=${executionWorkId(f.scope)}::uuid and tenant_id=${f.scope.tenantId}::uuid and lease_id=${f.scope.writerId}::uuid and state=${state} and output_seal_offset=${String(pos.offset)}::bigint and projection_tools='{}'::jsonb ${bashLog ? sql`and not exists(select from pending_bash_intents where run_id=${executionWorkId(f.scope)}::uuid)` : sql``} returning id),
         retired as (delete from workspace_route_spans where run_id in(select id from bound))select id from bound`.execute(
           tx,
         );

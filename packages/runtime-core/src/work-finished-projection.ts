@@ -1,3 +1,5 @@
+import { assertFamilyOwner } from "./accepted-fact.ts";
+import { executionWorkId } from "@pi-cloud/protocol";
 import { createHash } from "node:crypto";
 import { recordEnvironmentFailure } from "./environment-failure.ts";
 import { sql, type Transaction } from "kysely";
@@ -18,7 +20,7 @@ export type SettleSessionHistory = (
 ) => Promise<void>;
 export const settleNativeHistory: SettleSessionHistory = async (tx, fact) => {
   await settleHistoryTurn(tx, fact.scope.tenantId, fact.scope.sessionId, fact.scope.turnId);
-  await settleChildHistory(tx, fact.scope.tenantId, fact.scope.runId);
+  await settleChildHistory(tx, fact.scope.tenantId, executionWorkId(fact.scope));
 };
 
 /** Called with an unsealed Root Run under its row and Session writer locks.
@@ -32,6 +34,7 @@ export async function finishWorkIn(
   retireWriter: boolean,
   settle: SettleSessionHistory = settleNativeHistory,
 ): Promise<PiCloudEvent | undefined> {
+  assertFamilyOwner(fact.scope);
   const now = new Date();
   // A control-plane terminal decision already in progress remains authoritative.
   // Its pending writer seal will finish the presentation. Recovery requests,
@@ -44,7 +47,7 @@ export async function finishWorkIn(
       .updateTable("runs")
       .set({ agent_exited_at: now, execution_released_at: now })
       .where("tenant_id", "=", fact.scope.tenantId)
-      .where("id", "=", fact.scope.runId);
+      .where("id", "=", executionWorkId(fact.scope));
     await sql`with released as (${released}) ${projectionOffsetWrite(position)}`.execute(tx);
     return;
   }
@@ -96,7 +99,7 @@ export async function finishWorkIn(
     session_id: fact.scope.sessionId,
     turn_id: fact.scope.turnId,
     agent_id: event.agentId,
-    run_id: fact.scope.runId,
+    run_id: executionWorkId(fact.scope),
     seq: event.seq,
     schema_version: event.schemaVersion,
     type: terminal.type,
@@ -119,12 +122,12 @@ export async function finishWorkIn(
       output_first_offset: sql`coalesce(output_first_offset,${position.offset.toString()}::bigint)`,
     })
     .where("tenant_id", "=", fact.scope.tenantId)
-    .where("id", "=", fact.scope.runId);
+    .where("id", "=", executionWorkId(fact.scope));
   const cancellations = tx
     .updateTable("turn_control_requests")
     .set({ state: "completed", completed_at: now, failure_code: null })
     .where("tenant_id", "=", fact.scope.tenantId)
-    .where("target_run_id", "=", fact.scope.runId)
+    .where("target_run_id", "=", executionWorkId(fact.scope))
     .where("kind", "=", "cancel")
     .where("state", "in", ["pending", "dispatched", "acknowledged"]);
   const session = tx
@@ -169,7 +172,7 @@ export async function finishWorkIn(
       .selectFrom("turn_control_requests")
       .select("id")
       .where("tenant_id", "=", fact.scope.tenantId)
-      .where("target_run_id", "=", fact.scope.runId)
+      .where("target_run_id", "=", executionWorkId(fact.scope))
       .where("kind", "=", "cancel")
       .where(sql<string>`payload->>'inputReturnPending'`, "=", "true")
       .executeTakeFirst())
@@ -182,7 +185,7 @@ export async function finishWorkIn(
         tenant_id: fact.scope.tenantId,
         session_id: fact.scope.sessionId,
         turn_id: fact.scope.turnId,
-        target_run_id: fact.scope.runId,
+        target_run_id: executionWorkId(fact.scope),
         idempotency_key: "directory-stop-" + fact.factId,
         request_sha256: createHash("sha256").update(fact.factId).digest("hex"),
         kind: "cancel",

@@ -32,7 +32,7 @@ export const RuntimeObservationScopeSchema = Type.Object(
     tenantId: id,
     sessionId: id,
     turnId: id,
-    runId: id,
+    runId: Type.Optional(id),
     piSessionId: id,
     writerId: id,
     fencingToken: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
@@ -124,7 +124,7 @@ export type ExecutionPathStatus = Static<typeof ExecutionPathStatusSchema>;
 const identity = {
   sessionId: id,
   turnId: id,
-  runId: id,
+  runId: Type.Optional(id),
   // Existing physical Session lease epoch, not a separately allocated UI counter.
   generation: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 };

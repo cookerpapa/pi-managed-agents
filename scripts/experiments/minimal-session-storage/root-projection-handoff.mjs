@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 // Called only on a cold opening after the first incarnation. The public control
 // transaction has already sealed the old writer and admitted this one.
 import { projectChildOutcomes } from "./child-outcomes.mjs";
@@ -29,7 +30,7 @@ export async function reopenRootProjection(
     where r.id=$1 and r.session_id=$2 and r.tenant_id=$3 and r.lease_id=$4 and r.fencing_token=$5
       and active.fencing_token=r.fencing_token and active.pi_session_id=$6::text`,
     [
-      scope.runId,
+      executionWorkId(scope),
       scope.piSessionId,
       scope.tenantId,
       scope.writerId,
@@ -42,7 +43,7 @@ export async function reopenRootProjection(
     state = JSON.parse(h.nativeText);
   assert(
     r.queues?.some((q) => Number(q.lane) === 1) &&
-      h.scope.runId === scope.runId &&
+      executionWorkId(h.scope) === executionWorkId(scope) &&
       h.scope.turnId === scope.turnId &&
       h.scope.sessionId === scope.sessionId &&
       h.scope.piSessionId === scope.piSessionId &&
@@ -71,7 +72,7 @@ export async function reopenRootProjection(
   const human = writes.find(
     (w) =>
       w.record?.kind === NATIVE_HUMAN_INPUT_DOCUMENT &&
-      w.record.key === scope.runId &&
+      w.record.key === executionWorkId(scope) &&
       w.record.scope.conversationId === 1,
   );
   const liveId = Object.keys(liveDocs).find((id) => liveDocs[id].conversation === 1);
@@ -83,7 +84,7 @@ export async function reopenRootProjection(
       delegatedRuns
         ? "select id, source_task_id from runs where tenant_id=$1 and root_run_id=$2"
         : "select id,parent_tool_call_id from subagent_conversations where tenant_id=$1 and root_run_id=$2",
-      [scope.tenantId, scope.runId],
+      [scope.tenantId, executionWorkId(scope)],
     );
     if (rows.length) {
       worlds.childCallers = {};

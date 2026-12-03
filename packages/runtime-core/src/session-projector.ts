@@ -1,3 +1,4 @@
+import { assertFamilyOwner } from "./accepted-fact.ts";
 import {
   AcceptedFamilyCheckpoint,
   resumeFamilyCheckpoint,
@@ -181,6 +182,7 @@ export class SessionProjector {
       recovery && families
         ? async (tx, fact, position, current) => {
             if (!recovery.tracks(fact.scope)) return;
+            assertFamilyOwner(fact.scope);
             const family =
               families.get(fact.scope.writerId) ??
               (await resumeFamilyCheckpoint(tx, fact.scope, position, true));
@@ -399,6 +401,7 @@ export class SessionProjector {
               }
               if (families && recovery && current?.() !== false) {
                 if (fact.kind === "durable_commit" && recovery.tracks(fact.scope)) {
+                  assertFamilyOwner(fact.scope);
                   let family = families.get(fact.scope.writerId);
                   if (!family) {
                     family =

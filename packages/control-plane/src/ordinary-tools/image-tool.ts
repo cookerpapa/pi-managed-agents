@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { readDurableEntries } from "@pi-cloud/pi-session-postgres/durable";
 import type { Database } from "@pi-cloud/database";
 import type { Kysely } from "kysely";
@@ -90,7 +91,7 @@ export function createShowImageTool(options: ImageToolsRuntime): RegisteredContr
             tenantId: command.scope.tenantId,
             ...(options.independentTurns
               ? { turnId: command.scope.turnId }
-              : { runId: command.scope.runId }),
+              : { runId: executionWorkId(command.scope) }),
           },
           { type: "pi_cloud_image_v1", attachment: prepared.image },
           signal,
@@ -270,7 +271,7 @@ export function createImageTool(
               sessionId: command.scope.sessionId,
               ...(options.independentTurns
                 ? { turnId: command.scope.turnId }
-                : { runId: command.scope.runId }),
+                : { runId: executionWorkId(command.scope) }),
               piSessionId: command.scope.piSessionId,
               conversationId: command.conversationId,
               operationId: command.operationId,
@@ -288,7 +289,7 @@ export function createImageTool(
           tenantId: command.scope.tenantId,
           ...(options.independentTurns
             ? { turnId: command.scope.turnId }
-            : { runId: command.scope.runId }),
+            : { runId: executionWorkId(command.scope) }),
         };
         // Persist received pixels before attempting mutable Workspace placement.
         const source = await options.images.codec.pack(

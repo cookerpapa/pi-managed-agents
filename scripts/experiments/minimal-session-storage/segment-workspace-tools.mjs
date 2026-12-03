@@ -136,7 +136,6 @@ export function segmentWorkspaceTools(job, mailbox, codec, storage) {
       }
       const origins = ops.map((op) => ({
         recordId: op.taskId,
-        runId: job.id,
         turnId: job.scope.turnId,
         sessionId: job.scope.sessionId,
       }));

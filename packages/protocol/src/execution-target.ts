@@ -153,7 +153,7 @@ export function parseExecutorToolDispatch(value: unknown): ExecutorToolDispatch 
 export type ExecutorCallScope = Readonly<{
   tenantId: string;
   sessionId: string;
-  runId: string;
+  runId?: string;
   turnId: string;
   piSessionId: string;
   writerId: string;

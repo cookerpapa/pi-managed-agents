@@ -94,7 +94,6 @@ export async function serveSegmentDelegations(
         tenantId: o.tenant,
         sessionId: o.session,
         piSessionId: o.session,
-        runId: o.root,
         turnId: o.root,
         writerId: o.writer,
         fencingToken: o.epoch,

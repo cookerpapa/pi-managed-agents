@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { Agent, fetch } from "undici";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -99,7 +100,7 @@ export class NamedSubagentClient {
     const offer: SubagentOffer = {
       tenant: ref.scope.tenantId,
       session: ref.scope.piSessionId,
-      root: ref.scope.runId,
+      root: executionWorkId(ref.scope),
       writer: ref.scope.writerId,
       epoch: ref.scope.fencingToken,
       lane: ref.conversationId,

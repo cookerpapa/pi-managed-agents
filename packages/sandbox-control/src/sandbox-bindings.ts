@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import type { Database } from "@pi-cloud/database";
 import { sql, type Kysely } from "kysely";
 import { parseExecutionReference, type ToolSandboxAssignment } from "@pi-cloud/protocol";
@@ -241,7 +242,7 @@ export class PostgresSandboxBindings implements SandboxBindings {
       .where("binding.binding_id", "=", bindingId)
       .where("binding.tenant_id", "=", scope.tenantId!)
       .where("binding.writer_id", "=", scope.writerId)
-      .where("binding.run_id", "=", scope.runId)
+      .where("binding.run_id", "=", executionWorkId(scope))
       .executeTakeFirst()) as unknown as SandboxBindingRecord | undefined;
   }
   async closeWriter(scope: ToolLogFact["scope"], cancelOutstanding = false): Promise<void> {

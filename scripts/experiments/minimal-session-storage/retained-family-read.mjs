@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 // Read-only experiment: one old writer in the interrupted Run, a confirmed seal,
 // and optional settled root history from PG. Never grant Tool effects.
 import assert from "node:assert/strict";
@@ -20,7 +21,7 @@ export async function loadPriorRoot(db, scope, storage, { cache, beforeRestore }
   const {
     rows: [row],
   } = await db.query(scope.leaseSessionId ? segmentRootOpeningHead : openingHead, [
-    scope.runId,
+    executionWorkId(scope),
     scope.tenantId,
     scope.piSessionId,
   ]);
@@ -74,7 +75,7 @@ export async function readRetainedFamily(
     `select r.state,r.lease_id,r.projection_tools,r.projection_state,h.next_offset::text
     from runs r join accepted_fact_projection_offsets h on h.topic=$4 and h.partition=0
     where r.id=$1 and r.tenant_id=$2 and r.session_id=$3`,
-    [scope.runId, scope.tenantId, scope.piSessionId, topic],
+    [executionWorkId(scope), scope.tenantId, scope.piSessionId, topic],
   );
   assert(
     ["running", "cancel_requested"].includes(owner?.state) &&
@@ -84,7 +85,7 @@ export async function readRetainedFamily(
   );
   const { rows } = await db.query(
     "select entry_id::int as id, conversation_id::int as lane,commit_seq::int as seq,ordinal,content from message_entries where tenant_id=$1 and pi_session_id=$2 and run_id=$3",
-    [scope.tenantId, scope.piSessionId, scope.runId],
+    [scope.tenantId, scope.piSessionId, executionWorkId(scope)],
   );
   const { rows: queues } = await db.query(
     "select doc_id::int as id,conversation_id::int as lane,commit_seq::int as seq,items from inboxes where tenant_id=$1 and pi_session_id=$2",
@@ -136,7 +137,7 @@ export async function readRetainedFamily(
               f.scope.fencingToken === seal.epoch &&
               f.scope.tenantId === scope.tenantId &&
               f.scope.piSessionId === scope.piSessionId &&
-              f.scope.runId === scope.runId,
+              executionWorkId(f.scope) === executionWorkId(scope),
             "Wrong takeover seal",
           );
           seenSeal = true;
@@ -145,7 +146,7 @@ export async function readRetainedFamily(
         if (
           f.scope?.tenantId !== scope.tenantId ||
           f.scope.piSessionId !== scope.piSessionId ||
-          f.scope.runId !== scope.runId
+          executionWorkId(f.scope) !== executionWorkId(scope)
         ) {
           skipped++;
           return;

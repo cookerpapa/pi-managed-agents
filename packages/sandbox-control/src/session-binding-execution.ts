@@ -1,3 +1,5 @@
+import { sameToolAssignment } from "./sandbox-execution.ts";
+import { executionWorkId } from "@pi-cloud/protocol";
 import { createHash, randomUUID } from "node:crypto";
 import PQueue from "p-queue";
 import { type ToolSandboxAssignment } from "@pi-cloud/protocol";
@@ -61,12 +63,7 @@ export class SessionBindingExecution {
       !route ||
       route.dispatchClosed ||
       route.snapshot.assignment.executionReference !== reference ||
-      (assignment &&
-        Object.keys(route.snapshot.assignment).some(
-          (key) =>
-            route.snapshot.assignment[key as keyof ToolSandboxAssignment] !==
-            assignment[key as keyof ToolSandboxAssignment],
-        ))
+      (assignment && !sameToolAssignment(route.snapshot.assignment, assignment))
     )
       throw unavailable();
     return route;
@@ -264,7 +261,7 @@ export class SessionBindingExecution {
           if (!bytes.length || bytes.toString("base64") !== prepared.data)
             throw new Error("Invalid prepared image");
           const image = await images.put(
-            { tenantId: request.assignment.tenantId, runId: request.assignment.runId },
+            { tenantId: request.assignment.tenantId, runId: executionWorkId(request.assignment) },
             bytes,
             "image/png",
             current,
@@ -325,7 +322,10 @@ export class SessionBindingExecution {
               createHash("sha256").update(bytes).digest("hex") === source.sha256
                 ? source
                 : await store.put(
-                    { tenantId: request.assignment.tenantId, runId: request.assignment.runId },
+                    {
+                      tenantId: request.assignment.tenantId,
+                      runId: executionWorkId(request.assignment),
+                    },
                     bytes,
                     prepared.mimeType,
                     current,

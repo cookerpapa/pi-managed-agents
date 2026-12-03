@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
@@ -470,10 +471,9 @@ export class ExecutionBindingView {
   }
   get(
     id: string,
-    scope: {
+    scope: import("@pi-cloud/protocol").ExecutionWorkIdentity & {
       tenantId: string;
       sessionId: string;
-      runId: string;
       piSessionId: string;
       writerId: string;
       fencingToken: number;
@@ -484,7 +484,7 @@ export class ExecutionBindingView {
     return row &&
       !row.closed &&
       row.tenant_id === scope.tenantId &&
-      row.run_id === scope.runId &&
+      row.run_id === executionWorkId(scope) &&
       row.session_id === scope.sessionId &&
       row.pi_session_id === scope.piSessionId &&
       row.writer_id === scope.writerId &&
@@ -516,7 +516,7 @@ export class ExecutionBindingView {
     const row = this.#entries.get(id)?.row;
     return row &&
       row.tenant_id === scope.tenantId &&
-      row.run_id === scope.runId &&
+      row.run_id === executionWorkId(scope) &&
       row.session_id === scope.sessionId &&
       row.pi_session_id === scope.piSessionId &&
       row.writer_id === originalWriterId

@@ -1,4 +1,5 @@
-import { sessionTurnScope, expandSessionTurnScope } from "@pi-cloud/protocol";
+import { assertFamilyOwner } from "./accepted-fact.ts";
+import { sessionTurnScope, readSessionTurnScope } from "@pi-cloud/protocol";
 import type {
   SessionLogFact,
   AcceptedFactScope,
@@ -89,6 +90,7 @@ export function encodeSessionLogFact(
   independent = false,
   extras?: { workspaceOperations?: readonly unknown[]; catalogSelection?: unknown },
 ): string {
+  if (!independent && fact.kind !== "control_change") assertFamilyOwner(fact.scope);
   if (fact.kind === "durable_commit") {
     const replyTopic = fact.tools[0]?.replyTopic;
     if (
@@ -108,7 +110,7 @@ export function encodeSessionLogFact(
             if (
               o.sessionId !== fact.scope.sessionId ||
               o.turnId !== fact.scope.turnId ||
-              o.runId !== fact.scope.turnId
+              (o.runId !== undefined && o.runId !== fact.scope.turnId)
             )
               throw Error("Cross-Session native origin");
             return o.recordId;
@@ -186,7 +188,7 @@ export function expandSessionLogEnvelope(input: unknown, independent = false): S
       "occurredAt",
       "replyTopic",
     ]);
-    const root = independent ? expandSessionTurnScope(value.scope) : rootScope(value.scope);
+    const root = independent ? readSessionTurnScope(value.scope) : rootScope(value.scope);
     // The native fingerprint of a pre-cutover record includes its original cloud metadata.
     const { replyTopic, ...fact } = value;
     const tools = list(value.tools);
@@ -203,7 +205,7 @@ export function expandSessionLogEnvelope(input: unknown, independent = false): S
         ? list(fact.origins).map((recordId) => {
             if (typeof recordId !== "number" || !Number.isSafeInteger(recordId) || recordId < 1)
               throw Error("Invalid independent native origin");
-            return { recordId, sessionId: root.sessionId, turnId: root.turnId, runId: root.turnId };
+            return { recordId, sessionId: root.sessionId, turnId: root.turnId };
           })
         : fact.origins,
       tools: tools.map((item) => {
@@ -295,7 +297,13 @@ export function expandSessionLogEnvelope(input: unknown, independent = false): S
       }),
     } as unknown as AcceptedDurableCommitFact;
   }
+  if (
+    !independent &&
+    value.kind !== "control_change" &&
+    typeof object(value.scope).runId !== "string"
+  )
+    throw Error("Missing family Run identity");
   return (independent
-    ? { ...value, scope: expandSessionTurnScope(value.scope) }
+    ? { ...value, scope: readSessionTurnScope(value.scope) }
     : value) as unknown as SessionLogFact;
 }

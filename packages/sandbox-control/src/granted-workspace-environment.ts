@@ -60,7 +60,6 @@ export async function grantedWorkspaceEnvironment(
     supervisorId: r.supervisor,
     bootId: r.boot,
     sandboxId: r.worker,
-    runId: s.turnId,
     sessionId: s.sessionId,
     turnId: s.turnId,
     executionReference: createExecutionReference(s.writerId, s.turnId, s.fencingToken),
@@ -81,7 +80,23 @@ export async function grantedWorkspaceEnvironment(
       r.environment,
       r.profile,
     ]),
-    executionContextSha256: digest([assignment, id]),
+    // This persisted digest also identifies prior resource reservations. Keep
+    // its original field order independently of the compact assignment object.
+    executionContextSha256: digest([
+      {
+        tenantId: s.tenantId,
+        projectId: r.project,
+        workspaceId: r.grant.workspaceId,
+        supervisorId: r.supervisor,
+        bootId: r.boot,
+        sandboxId: r.worker,
+        runId: s.turnId,
+        sessionId: s.sessionId,
+        turnId: s.turnId,
+        executionReference: assignment.executionReference,
+      },
+      id,
+    ]),
     allowedTools: r.grant.tools,
     executionMode: r.grant.executionMode,
     computeSessionId: r.grant.computeSessionId,

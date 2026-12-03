@@ -268,7 +268,7 @@ process.on("message", async (msg) => {
         opened.resumed && (await opened.storage.submissionByRequest(1, initialRequestId, ctx));
       root = await runtime.bind(
         {
-          runId: job.id,
+          turnId: job.id,
           initialRequestId,
           trackFreshDelegationOrigin: true,
           ...(cfg.versionedTools ? { toolHostVersion: tools.version } : {}),

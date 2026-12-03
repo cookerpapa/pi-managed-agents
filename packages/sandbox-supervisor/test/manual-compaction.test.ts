@@ -43,7 +43,7 @@ async function fixture() {
     retry: { maxRetries: 0 },
     compaction: { enabled: false, reserveTokens: 1024, keepRecentTokens: 64 },
   };
-  const run: Omit<DurableRunConfiguration, "openModel"> = {
+  const run = {
     runId: randomUUID(),
     conversationId: 1,
     model,
@@ -55,7 +55,7 @@ async function fixture() {
     prepareRemote: async () => {
       throw new Error("No tool expected");
     },
-  };
+  } satisfies Omit<DurableRunConfiguration, "openModel">;
   const request = {
     requestId: randomUUID(),
     fingerprint: "a".repeat(64),

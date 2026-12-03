@@ -347,7 +347,7 @@ export class SessionHistoryProjector {
                       tenantId: o.tenant,
                       sessionId: o.session,
                       writerId: o.writer,
-                      runId: o.turn,
+                      turnId: o.turn,
                       fencingToken: o.epoch,
                     },
                     first,
@@ -536,7 +536,7 @@ export class SessionHistoryProjector {
       for (const [key, owner] of this.#owners) {
         if (!matches(owner.session)) continue;
         this.projection.nativeStore.projection.releaseSettled({
-          runId: owner.turn,
+          turnId: owner.turn,
           writerId: owner.writer,
         });
         this.#owners.delete(key);

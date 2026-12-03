@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import type { CubeSandboxRuntimeClient } from "../src/cubesandbox-runtime-client.ts";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import { SandboxBindingView } from "../src/sandbox-binding-view.ts";
 
 function fixture() {
   let now = Date.now();
-  const scope: RuntimeObservationScope = {
+  const scope = {
     tenantId: randomUUID(),
     sessionId: randomUUID(),
     piSessionId: randomUUID(),
@@ -23,7 +24,7 @@ function fixture() {
     turnId: randomUUID(),
     writerId: randomUUID(),
     fencingToken: 1,
-  };
+  } satisfies RuntimeObservationScope;
   const target = {
     apiUrl: "http://cube.test",
     sandboxId: "a".repeat(32),
@@ -51,12 +52,12 @@ function fixture() {
         supervisorId: randomUUID(),
         bootId: randomUUID(),
         sandboxId: randomUUID(),
-        runId: scope.runId,
+        ...(scope.runId ? { runId: scope.runId } : {}),
         sessionId: scope.sessionId,
         turnId: scope.turnId,
         executionReference: createExecutionReference(
           scope.writerId,
-          scope.runId,
+          executionWorkId(scope),
           scope.fencingToken,
         ),
       },

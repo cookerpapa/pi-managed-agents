@@ -12,12 +12,18 @@ export type CandidateFact =
 export type AcceptedFactScope = Readonly<{
   tenantId: string;
   sessionId: string;
-  runId: string;
+  runId?: string;
   turnId: string;
   fencingToken: number;
   piSessionId: string;
   writerId: string;
 }>;
+
+export function assertFamilyOwner<T extends { runId?: string }>(
+  scope: T,
+): asserts scope is T & { runId: string } {
+  if (!scope.runId) throw Error("Shared family execution requires a root Run");
+}
 
 export type AcceptedAgentEventFact = Readonly<{
   kind: "agent_event";
@@ -115,7 +121,7 @@ export type AcceptedControlToolCommand = DurableControlToolDispatch & {
 };
 
 export type ExecutionPublication = Readonly<{
-  scope: AcceptedFactScope & { leaseId: string; piConversationId: number };
+  scope: AcceptedFactScope & { runId: string; leaseId: string; piConversationId: number };
 }>;
 export type AcceptedFact =
   | import("@pi-cloud/protocol").SessionActivity

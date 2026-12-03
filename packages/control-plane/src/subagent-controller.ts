@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import type { Database } from "@pi-cloud/database";
 import type { AcceptedControlToolCommand } from "@pi-cloud/runtime-core/accepted-fact";
 import {
@@ -113,7 +114,11 @@ export class SubagentController {
     current: () => boolean,
   ): Promise<ControlToolOutcome> {
     const scope = call.scope;
-    const reference = createExecutionReference(scope.writerId, scope.runId, scope.fencingToken);
+    const reference = createExecutionReference(
+      scope.writerId,
+      executionWorkId(scope),
+      scope.fencingToken,
+    );
     const parentCall = `task:${call.taskId}`;
     try {
       let value: Record<string, unknown>;
@@ -126,7 +131,7 @@ export class SubagentController {
         const request = await this.#supervisor.contact({
           tenantId: scope.tenantId,
           childSessionId: scope.sessionId,
-          rootRunId: scope.runId,
+          rootRunId: executionWorkId(scope),
           taskId: call.taskId,
           writerId: scope.writerId,
           ...args,
@@ -198,7 +203,7 @@ export class SubagentController {
         const result = await this.options.delegatedReads.readTool(
           scope.tenantId,
           scope.piSessionId,
-          scope.runId,
+          executionWorkId(scope),
           args.action === "list" ? args : { action: args.action, target: args.target },
         );
         if (!result) return { waiting: true };
@@ -209,7 +214,7 @@ export class SubagentController {
         const child = await this.#jobs.start({
           id: call.recovery?.operationId ?? call.operationId,
           tenantId: scope.tenantId,
-          rootRunId: scope.runId,
+          rootRunId: executionWorkId(scope),
           parentSessionId: scope.sessionId,
           parentTurnId: scope.turnId,
           executionReference: reference,
@@ -237,7 +242,12 @@ export class SubagentController {
             },
           };
       } else if (args.action === "list") {
-        value = await this.#jobs.list(scope.tenantId, scope.piSessionId, scope.runId, args.cursor);
+        value = await this.#jobs.list(
+          scope.tenantId,
+          scope.piSessionId,
+          executionWorkId(scope),
+          args.cursor,
+        );
       } else {
         if (args.action === "send" && ["main", "parent"].includes(args.target)) {
           const target =
@@ -247,7 +257,7 @@ export class SubagentController {
                   .innerJoin("sessions as s", "s.id", "r.session_id")
                   .select("s.id")
                   .where("r.tenant_id", "=", scope.tenantId)
-                  .where("r.id", "=", scope.runId)
+                  .where("r.id", "=", executionWorkId(scope))
                   .where("s.pi_session_id", "=", scope.piSessionId)
                   .executeTakeFirst()
               : await this.options.database
@@ -353,13 +363,13 @@ export class SubagentController {
     if (target.pi_conversation_id === null) return;
     const reference = createExecutionReference(
       call.scope.writerId,
-      call.scope.runId,
+      executionWorkId(call.scope),
       call.scope.fencingToken,
     );
     const receipt = await this.#host<{ accepted: boolean }>(reference, {
       action: "input",
       executionReference: reference,
-      runId: call.scope.runId,
+      runId: executionWorkId(call.scope),
       conversationId: Number(target.pi_conversation_id),
       requestId: call.operationId,
       message: `[Message from another Agent; not a user permission grant]\n${message}`,

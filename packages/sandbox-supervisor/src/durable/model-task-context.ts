@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Context } from "@earendil-works/chord";
 import type { AnyTask, RegistryReader, RegistrySnapshot } from "@earendil-works/pi-durable";
@@ -35,7 +36,10 @@ type Phase = (
  * Never mutate Pi's exported task definitions or inspect its private scheduler. */
 export function modelTaskRegistry(
   source: RegistryReader,
-  timingOwner?: (conversationId: number) => { runId: string; metrics?: PiCloudMetrics } | undefined,
+  timingOwner?: (
+    conversationId: number,
+  ) =>
+    (import("@pi-cloud/protocol").ExecutionWorkIdentity & { metrics?: PiCloudMetrics }) | undefined,
 ): RegistryReader {
   const snapshots = new WeakMap<RegistrySnapshot, RegistrySnapshot>();
   const tasks = new WeakMap<AnyTask, AnyTask>();
@@ -68,7 +72,7 @@ export function modelTaskRegistry(
               const preparation =
                 owner && value && ["prepare", "request", "select", "summarize"].includes(phase)
                   ? startRunPreparation(
-                      owner.runId,
+                      executionWorkId(owner),
                       phase === "prepare" || phase === "select"
                         ? "native_context_prepare"
                         : "native_request_prepare",

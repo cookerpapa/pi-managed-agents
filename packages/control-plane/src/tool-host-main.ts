@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { installWorkspaceToolAdmission } from "./workspace-tool-admission.ts";
 import { loadSessionCommandRoute } from "./session-command-publication.ts";
 import { McpToolHostRuntime, McpInvocationRefused } from "./mcp/tool-host-runtime.ts";
@@ -10,7 +11,7 @@ import { KafkaToolCatalogPublisher } from "@pi-cloud/event-log";
 import { operationalLog, startServiceObservability } from "@pi-cloud/observability";
 import {
   MAX_TOOL_RESPONSE_BYTES,
-  expandSessionTurnScope,
+  readSessionTurnScope,
   parseControlToolDispatch,
   parseToolResultPayload,
   type ToolCatalogPublication,
@@ -325,7 +326,7 @@ export async function startToolHost(
         let call = request.body?.command;
         if (options.independentWorkspaceGrants) {
           try {
-            call = { ...call, scope: expandSessionTurnScope(call?.scope) };
+            call = { ...call, scope: readSessionTurnScope(call?.scope) };
           } catch {
             return reply.code(400).send({ error: "invalid_turn_scope" });
           }
@@ -418,7 +419,7 @@ export async function startToolHost(
             images?.codec,
             options.independentWorkspaceGrants
               ? { tenantId: call.scope.tenantId, turnId: call.scope.turnId }
-              : { tenantId: call.scope.tenantId, runId: call.scope.runId },
+              : { tenantId: call.scope.tenantId, runId: executionWorkId(call.scope) },
             result,
           );
           return { operationId: call.operationId, releaseId, result: packed };

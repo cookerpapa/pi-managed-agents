@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { nativeBodyAtRecord } from "./record-body.ts";
 import {
   readSharedBase,
@@ -630,7 +631,7 @@ export class DurablePostgresProjection {
       const fields =
         inherited ??
         (source
-          ? { cloudSession: source.sessionId, run: source.runId, turn: source.turnId }
+          ? { cloudSession: source.sessionId, run: executionWorkId(source), turn: source.turnId }
           : undefined);
       effective.set(id, fields);
       return fields;

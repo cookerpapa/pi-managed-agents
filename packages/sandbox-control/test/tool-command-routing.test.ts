@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import {
   GuestExecutionRejected,
   SandboxRuntimeClientError,
@@ -68,7 +69,7 @@ function fixture() {
         supervisorId: "worker",
         bootId: randomUUID(),
         sandboxId: randomUUID(),
-        executionReference: createExecutionReference(scope.writerId, scope.runId, 1),
+        executionReference: createExecutionReference(scope.writerId, executionWorkId(scope), 1),
       },
       physicalActivationId: randomUUID(),
       turnContextSha256: "a".repeat(64),
@@ -312,7 +313,7 @@ it("orders retained cleanup for a deleted binding before future handoffs", async
         factId: randomUUID(),
         scope: { tenantId: f.command.scope.tenantId, piSessionId: f.command.scope.piSessionId },
         entityId: deleted,
-        runId: f.command.scope.runId,
+        runId: executionWorkId(f.command.scope),
         version: "1",
         closed: true,
         occurredAt: new Date().toISOString(),
@@ -462,7 +463,7 @@ describe("Projector native Cube handoff", () => {
       entity: "sandbox_binding" as const,
       entityId: f.route.bindingId,
       scope: f.command.scope,
-      runId: f.command.scope.runId,
+      runId: executionWorkId(f.command.scope),
       factId: randomUUID(),
       version: "2",
       occurredAt: new Date().toISOString(),
@@ -490,7 +491,7 @@ describe("Projector native Cube handoff", () => {
         {
           ...f.route,
           tenantId: f.command.scope.tenantId,
-          runId: f.command.scope.runId,
+          runId: executionWorkId(f.command.scope),
           writerId: f.command.scope.writerId,
           piSessionId: f.command.scope.piSessionId,
           revision: "1",

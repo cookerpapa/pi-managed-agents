@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { isDeepStrictEqual } from "node:util";
 import {
   EXECUTION_PROBE_TIMEOUT_MS,
@@ -164,7 +165,7 @@ export class ExecutionPathProbes {
         route && parseExecutionReference(route.snapshot.assignment.executionReference);
       if (
         !route ||
-        identity?.runId !== binding.scope.runId ||
+        identity?.runId !== executionWorkId(binding.scope) ||
         identity.leaseId !== binding.scope.writerId ||
         identity.fencingToken !== binding.scope.fencingToken
       ) {
@@ -271,7 +272,8 @@ export class ExecutionPathProbes {
               ? error.code
               : "handoff_unconfirmed";
           const unconfirmed = group.find((pending) => !pending.done && this.#valid(pending.scope));
-          if (unconfirmed) this.options.diagnostic?.(unconfirmed.scope.runId, "projector", reason);
+          if (unconfirmed)
+            this.options.diagnostic?.(executionWorkId(unconfirmed.scope), "projector", reason);
           for (const pending of group)
             if (
               current() &&
@@ -313,7 +315,7 @@ export class ExecutionPathProbes {
     if (!matches() || !route || route.dispatchClosed) return false;
     const identity = parseExecutionReference(route.snapshot.assignment.executionReference);
     if (
-      identity.runId !== value.scope.runId ||
+      identity.runId !== executionWorkId(value.scope) ||
       identity.leaseId !== value.scope.writerId ||
       identity.fencingToken !== value.scope.fencingToken ||
       executionTargetId(route.descriptor.target) !== value.evidence.targetId ||
@@ -385,7 +387,7 @@ export class ExecutionPathProbes {
         this.#pending.delete(key);
         if (!pending.done && this.#valid(pending.scope))
           this.options.diagnostic?.(
-            pending.scope.runId,
+            executionWorkId(pending.scope),
             pending.accepted ? "cube" : "projector",
             "reply_unconfirmed",
           );

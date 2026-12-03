@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { compactFingerprint } from "@pi-cloud/pi-session-postgres/durable";
 import assert from "node:assert/strict";
 import { applyImmutableBatches } from "@earendil-works/chord/delta";
@@ -24,7 +25,7 @@ function compactTransition(fact, frame, ordinal, task, record, role) {
     args: [
       fact.scope.tenantId,
       fact.scope.piSessionId,
-      fact.scope.runId,
+      executionWorkId(fact.scope),
       record.conversationId,
       fact.commit.seq,
       ordinal,
@@ -61,7 +62,7 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
         args: [
           f.scope.tenantId,
           f.scope.piSessionId,
-          f.scope.runId,
+          executionWorkId(f.scope),
           w.value.conversationId,
           f.commit.seq,
           ordinal,
@@ -74,7 +75,7 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
     }
     if (w.type === "document.create" && w.record.kind === "pi-cloud.compact-request") {
       const receipt = w.content.value;
-      assert(receipt.runId === f.scope.runId && receipt.requestId === w.record.key);
+      assert(receipt.runId === executionWorkId(f.scope) && receipt.requestId === w.record.key);
       latest = receipt.requestId;
       requests[latest] = receipt;
       if (commandHistory) {
@@ -99,7 +100,7 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
           args: [
             f.scope.tenantId,
             f.scope.piSessionId,
-            f.scope.runId,
+            executionWorkId(f.scope),
             task.conversationId,
             f.commit.seq,
             ordinal,
@@ -179,7 +180,7 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
     if (
       w.type === "document.create" &&
       w.record.kind === NATIVE_HUMAN_INPUT_DOCUMENT &&
-      w.record.key === f.scope.runId &&
+      w.record.key === executionWorkId(f.scope) &&
       w.record.scope.conversationId === 1
     ) {
       view.rootInputDoc = { id: w.record.id, value: w.content.value };
@@ -197,7 +198,7 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
     frame.nativeSeq = f.commit.seq;
     frame.ops.push({
       kind: "root-compact",
-      args: [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, f.scope.writerId],
+      args: [f.scope.tenantId, f.scope.piSessionId, executionWorkId(f.scope), f.scope.writerId],
       requests,
       tasks,
       submissions,
@@ -208,14 +209,14 @@ export function foldRootPresentation(view, f, frame, commandHistory = false) {
   }
   if (doc)
     assert(
-      doc.runId === f.scope.runId && doc.inputs && doc.receipts,
+      doc.runId === executionWorkId(f.scope) && doc.inputs && doc.receipts,
       "Root input metadata changed Run",
     );
   if (doc || Object.keys(receipts).length) {
     frame.nativeSeq = f.commit.seq;
     frame.ops.push({
       kind: "root-input",
-      args: [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, f.scope.writerId],
+      args: [f.scope.tenantId, f.scope.piSessionId, executionWorkId(f.scope), f.scope.writerId],
       receipts,
       document: doc ? JSON.stringify(doc) : undefined,
       count: 1,

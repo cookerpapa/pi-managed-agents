@@ -198,7 +198,7 @@ export class SegmentWarmHistory {
           fact.scope.sessionId !== job.logical_id ||
           fact.scope.fencingToken !== job.scope.fencingToken ||
           fact.scope.writerId !== job.scope.writerId ||
-          fact.scope.runId !== job.id
+          fact.scope.turnId !== job.id
         )
           return;
         finished = true;

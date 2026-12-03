@@ -273,7 +273,7 @@ export async function startIndependentWorker() {
           get skillCatalog() {
             return tools.skillCatalog();
           },
-          runId: job.id,
+          turnId: job.id,
           initialRequestId: initial,
           conversationId: 1,
           tools: [],

@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { isDeepStrictEqual } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { createWorkspaceSeed, encodeWorkspaceBlob } from "@pi-cloud/workspace-runtime";
@@ -41,15 +42,16 @@ export class ToolEnvironmentCoordinator {
     signal?: AbortSignal,
   ): Promise<SandboxBinding> {
     const request = parseToolEnvironmentRequest(input);
+    const execution = parseExecutionReference(request.assignment.executionReference);
     if (
       request.assignment.tenantId !== scope.tenantId ||
-      request.assignment.runId !== scope.runId ||
+      executionWorkId(request.assignment) !== executionWorkId(scope) ||
       request.assignment.sessionId !== scope.sessionId ||
       request.assignment.turnId !== scope.turnId ||
       request.piSessionId !== scope.piSessionId ||
-      parseExecutionReference(request.assignment.executionReference).leaseId !== scope.writerId ||
-      parseExecutionReference(request.assignment.executionReference).fencingToken !==
-        scope.fencingToken
+      execution.runId !== executionWorkId(scope) ||
+      execution.leaseId !== scope.writerId ||
+      execution.fencingToken !== scope.fencingToken
     )
       throw new Error("Logical environment belongs to another execution");
     signal?.throwIfAborted();

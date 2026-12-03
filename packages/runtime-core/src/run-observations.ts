@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { isDeepStrictEqual } from "node:util";
 import {
   RUN_OBSERVATION_STALE_MS,
@@ -11,7 +12,7 @@ import type { KafkaAcceptedFactRecord } from "./kafka-accepted-fact-consumer.ts"
 import type { SessionEventHub } from "./session-event-hub.ts";
 
 const observationKey = (scope: RuntimeObservationScope) =>
-  `${scope.writerId}:${scope.runId}:${scope.sessionId}`;
+  `${scope.writerId}:${executionWorkId(scope)}:${scope.sessionId}`;
 
 type Active = {
   scope: RuntimeObservationScope;
@@ -47,6 +48,7 @@ export class RunObservations {
       for (const id of [...(this.#families.get(scope.writerId) ?? [])]) this.#remove(id);
       return;
     }
+    if (!scope.turnId && !scope.runId) return; // No work identity to correlate.
     if (
       !open ||
       (fact.kind === "agent_event" &&
@@ -81,7 +83,15 @@ export class RunObservations {
     if (!active) {
       const { tenantId, sessionId, turnId, runId, writerId, fencingToken, piSessionId } = scope;
       active = {
-        scope: { tenantId, sessionId, turnId, runId, writerId, fencingToken, piSessionId },
+        scope: {
+          tenantId,
+          sessionId,
+          turnId,
+          ...(runId === undefined ? {} : { runId }),
+          writerId,
+          fencingToken,
+          piSessionId,
+        },
         partition,
         revision: 0,
         activityAt: 0,
@@ -115,7 +125,7 @@ export class RunObservations {
         type: "run.path",
         sessionId: target.scope.sessionId,
         turnId: target.scope.turnId,
-        runId: target.scope.runId,
+        ...(target.scope.runId === undefined ? {} : { runId: target.scope.runId }),
         generation: target.scope.fencingToken,
         sentAt,
         observedAt: now,
@@ -143,7 +153,7 @@ export class RunObservations {
       type: "run.activity",
       sessionId: active.scope.sessionId,
       turnId: active.scope.turnId,
-      runId: active.scope.runId,
+      ...(active.scope.runId === undefined ? {} : { runId: active.scope.runId }),
       generation: active.scope.fencingToken,
       revision: delivery.revision,
       phase: delivery.phase,
@@ -176,7 +186,7 @@ export class RunObservations {
         state,
         sessionId: parent.sessionId,
         turnId: parent.turnId,
-        runId: active.scope.runId,
+        ...(active.scope.runId === undefined ? {} : { runId: active.scope.runId }),
         generation: active.scope.fencingToken,
         childSessionId: active.scope.sessionId,
         childTurnId: active.scope.turnId,
@@ -238,7 +248,7 @@ export class RunObservations {
       type: "run.execution",
       sessionId: scope.sessionId,
       turnId: scope.turnId,
-      runId: scope.runId,
+      ...(scope.runId === undefined ? {} : { runId: scope.runId }),
       generation: scope.fencingToken,
       revision: active.executionRevision,
       observedAt: now,

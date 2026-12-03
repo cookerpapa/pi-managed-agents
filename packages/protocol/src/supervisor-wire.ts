@@ -418,6 +418,10 @@ export const ControlToSupervisorMessageSchema = Type.Union([
 export type SupervisorRegisterMessage = Static<typeof SupervisorRegisterMessageSchema>;
 export type SupervisorRegisteredMessage = Static<typeof SupervisorRegisteredMessageSchema>;
 export type ExecuteTurnCommandMessage = Static<typeof ExecuteTurnCommandMessageSchema>;
+/** Independent workers bind a Turn directly. The shared family supervisor's wire still requires a Run. */
+export type InProcessTurnCommand = Omit<ExecuteTurnCommandMessage, "payload"> & {
+  payload: Omit<ExecuteTurnCommandMessage["payload"], "runId"> & { runId?: string };
+};
 export type CancelTurnCommandMessage = Static<typeof CancelTurnCommandMessageSchema>;
 export type CommandAckMessage = Static<typeof CommandAckMessageSchema>;
 export type EventPublishMessage = Static<typeof EventPublishMessageSchema>;

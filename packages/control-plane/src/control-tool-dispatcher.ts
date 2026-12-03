@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { sql, type Kysely } from "kysely";
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "@pi-cloud/database";
@@ -171,7 +172,7 @@ export class ControlToolDispatcher {
           (pending.dispatch.scope.writerId === fact.scope.writerId ||
             (fact.kind === "work_finished" &&
               pending.dispatch.replyRecovery &&
-              pending.dispatch.scope.runId === fact.scope.runId))
+              executionWorkId(pending.dispatch.scope) === executionWorkId(fact.scope)))
         ) {
           if (fact.kind === "execution_seal" && fact.recover && pending.dispatch.replyRecovery) {
             // An accepted HTTP request belongs to its native task, not the old
@@ -608,7 +609,7 @@ export class ControlToolDispatcher {
               this.options.images,
               {
                 tenantId: command.scope.tenantId,
-                runId: command.scope.runId,
+                runId: executionWorkId(command.scope),
               },
               result!,
             );

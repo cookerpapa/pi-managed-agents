@@ -18,6 +18,8 @@ export * from "./model-catalog.ts";
 export {
   ExecutionReferenceSchema,
   createExecutionReference,
+  executionWorkId,
+  type ExecutionWorkIdentity,
   parseExecutionReference,
   type ExecutionReference,
   type ExecutionReferenceIdentity,
@@ -549,6 +551,7 @@ export {
   type EventPublishMessage,
   type EventRejectedMessage,
   type ExecuteTurnCommandMessage,
+  type InProcessTurnCommand,
   type SupervisorHeartbeatAckMessage,
   type SupervisorHeartbeatMessage,
   type SupervisorRegisterMessage,

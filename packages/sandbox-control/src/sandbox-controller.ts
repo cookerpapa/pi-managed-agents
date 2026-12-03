@@ -1,3 +1,5 @@
+import { sameToolAssignment } from "./sandbox-execution.ts";
+import { executionWorkId } from "@pi-cloud/protocol";
 import { RuntimeRetention } from "./runtime-retention.ts";
 import { retainTerminal, retainPreview } from "./interactive-resource-use.ts";
 import { SESSION_ACTIVITY_INTERVAL_MS } from "@pi-cloud/protocol";
@@ -262,21 +264,6 @@ function validActivationId(value: string): string {
   return value;
 }
 
-function sameAssignment(left: ToolSandboxAssignment, right: ToolSandboxAssignment): boolean {
-  return (
-    left.tenantId === right.tenantId &&
-    left.projectId === right.projectId &&
-    left.workspaceId === right.workspaceId &&
-    left.supervisorId === right.supervisorId &&
-    left.bootId === right.bootId &&
-    left.sandboxId === right.sandboxId &&
-    left.runId === right.runId &&
-    left.sessionId === right.sessionId &&
-    left.turnId === right.turnId &&
-    left.executionReference === right.executionReference
-  );
-}
-
 function handleMatches(
   handle: SandboxHandle,
   provider: Pick<SandboxLifecycle, "providerId">,
@@ -292,7 +279,7 @@ function handleMatches(
     handle.workspaceRoot === workspaceRoot &&
     /^[a-z0-9][a-z0-9_.-]{0,127}$/i.test(handle.runtimeName) &&
     /^[A-Za-z0-9._:-]{1,256}$/.test(handle.runtimeId) &&
-    sameAssignment(handle.assignment, assignment) &&
+    sameToolAssignment(handle.assignment, assignment) &&
     sameEnvironment(handle.environment, environment) &&
     handle.environmentValidation.profileKey === environment.profileKey &&
     handle.environmentValidation.profileVersion === environment.profileVersion &&
@@ -310,7 +297,7 @@ function sameSupervisorAssignment(
     left.supervisorId === right.supervisorId &&
     left.bootId === right.bootId &&
     left.sandboxId === right.sandboxId &&
-    left.runId === right.runId &&
+    executionWorkId(left) === executionWorkId(right) &&
     left.sessionId === right.sessionId &&
     left.turnId === right.turnId &&
     left.executionReference === right.executionReference
@@ -851,7 +838,7 @@ export class SandboxController {
       const expected = developmentEnvironmentAssignment(identity);
       if (
         handle.activationId !== identity.allocationId ||
-        !sameAssignment(handle.assignment, expected)
+        !sameToolAssignment(handle.assignment, expected)
       )
         throw new SandboxControlError(
           "persistent_machine_recovery_identity_mismatch",
@@ -2419,7 +2406,7 @@ export class SandboxController {
             if (!bytes.length || bytes.toString("base64") !== prepared.data)
               throw new Error("Invalid prepared Tool image");
             const image = await this.#inputImages!.put(
-              { tenantId: request.assignment.tenantId, runId: request.assignment.runId },
+              { tenantId: request.assignment.tenantId, runId: executionWorkId(request.assignment) },
               bytes,
               "image/png",
               combined,
@@ -2549,7 +2536,7 @@ export class SandboxController {
                   : await this.#inputImages!.put(
                       {
                         tenantId: activation.assignment.tenantId,
-                        runId: activation.assignment.runId,
+                        runId: executionWorkId(activation.assignment),
                       },
                       decoded,
                       prepared.mimeType,
@@ -2817,7 +2804,7 @@ export class SandboxController {
       activationId,
     );
     if (route) {
-      if (!sameAssignment(route.snapshot.assignment, assignment))
+      if (!sameToolAssignment(route.snapshot.assignment, assignment))
         throw new SandboxControlError(
           "tool_binding_identity_mismatch",
           "Closing binding identity did not match",
@@ -2913,7 +2900,7 @@ export class SandboxController {
         supervisorId: assignment.supervisorId,
         bootId: assignment.bootId,
         sandboxId: assignment.sandboxId,
-        runId: assignment.runId,
+        runId: executionWorkId(assignment),
         workspaceId: assignment.workspaceId,
         sessionId: assignment.sessionId,
         turnId: assignment.turnId,
@@ -3380,7 +3367,7 @@ export class SandboxController {
   #ownedBinding(activationId: string, assignment: ToolSandboxAssignment): ManagedToolBinding {
     this.#stateRepository.assertLocalOwnership();
     const activation = this.#toolBindings.get(activationId);
-    if (activation === undefined || !sameAssignment(activation.assignment, assignment)) {
+    if (activation === undefined || !sameToolAssignment(activation.assignment, assignment)) {
       throw new SandboxControlError(
         "tool_binding_identity_mismatch",
         "Tool binding assignment identity did not match",

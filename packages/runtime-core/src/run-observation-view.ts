@@ -48,13 +48,13 @@ export class RunObservationView {
     const at = value.type === "run.path" ? value.sentAt : value.observedAt;
     if (
       !run ||
-      (run.runId && run.runId !== value.runId) ||
+      (run.runId && run.runId !== (value.runId ?? value.turnId)) ||
       value.generation < run.generation ||
       at < Date.now() - RUN_OBSERVATION_STALE_MS ||
       at > Date.now() + 5_000
     )
       return false;
-    run.runId = value.runId;
+    if (value.runId !== undefined) run.runId = value.runId;
     if (value.generation > run.generation) {
       run.generation = value.generation;
       run.revision = 0;

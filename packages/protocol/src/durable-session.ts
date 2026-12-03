@@ -13,7 +13,7 @@ export type DurableSessionCommit = Readonly<{
 export type DurableRecordOrigin = Readonly<{
   recordId: number;
   sessionId: string;
-  runId: string;
+  runId?: string;
   turnId: string;
 }>;
 export type DurableCommitPublication = Readonly<{

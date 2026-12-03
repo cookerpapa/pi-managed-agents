@@ -1,3 +1,5 @@
+import { assertFamilyOwner } from "./accepted-fact.ts";
+import { executionWorkId } from "@pi-cloud/protocol";
 import { ExecutionStreamBoundary, type BoundaryCacheLimits } from "./execution-stream-boundary.ts";
 import { settleHistoryTurn } from "./presentation-settlement.ts";
 import { transitionLockedRun } from "./run-state.ts";
@@ -145,7 +147,7 @@ export class ExecutionStreamProjector {
       );
       if (
         !(await this.#boundary.isOpen(record, true, (sessionId) =>
-          this.#prefixes.has(`${fact.scope.writerId}:${fact.scope.runId}:${sessionId}`),
+          this.#prefixes.has(`${fact.scope.writerId}:${executionWorkId(fact.scope)}:${sessionId}`),
         ))
       ) {
         await this.#durable.replay(fact, record, current);
@@ -165,7 +167,7 @@ export class ExecutionStreamProjector {
       if (!projected.admitted) return result;
       // The native anchor need not be the Conversation that produced text.
       for (const scope of scopes.values()) {
-        const key = `${scope.writerId}:${scope.runId}:${scope.sessionId}`;
+        const key = `${scope.writerId}:${executionWorkId(scope)}:${scope.sessionId}`;
         const prefix = this.#prefixes.get(key) ?? new ExecutionPrefix();
         for (const event of result.events)
           if (event.sessionId === scope.sessionId) prefix.accept(event);
@@ -177,12 +179,12 @@ export class ExecutionStreamProjector {
     }
     if (
       !(await this.#boundary.isOpen(record, true, (sessionId) =>
-        this.#prefixes.has(`${fact.scope.writerId}:${fact.scope.runId}:${sessionId}`),
+        this.#prefixes.has(`${fact.scope.writerId}:${executionWorkId(fact.scope)}:${sessionId}`),
       ))
     ) {
       if (fact.kind === "execution_seal") {
         const prefix = this.#prefixes.get(
-          `${fact.scope.writerId}:${fact.scope.runId}:${fact.scope.sessionId}`,
+          `${fact.scope.writerId}:${executionWorkId(fact.scope)}:${fact.scope.sessionId}`,
         );
         const terminal = await this.#seal(fact, position, prefix, current);
         this.#boundary.close(fact.scope, record.offset);
@@ -192,7 +194,7 @@ export class ExecutionStreamProjector {
       return { admitted: false };
     }
     const existingPrefix = this.#prefixes.get(
-      `${fact.scope.writerId}:${fact.scope.runId}:${fact.scope.sessionId}`,
+      `${fact.scope.writerId}:${executionWorkId(fact.scope)}:${fact.scope.sessionId}`,
     );
     const prefix = existingPrefix ?? new ExecutionPrefix();
     for (const event of factEvents(fact)) {
@@ -210,7 +212,7 @@ export class ExecutionStreamProjector {
         // Lock before deciding: a concurrent advance or owner change must be
         // rechecked, even when this statement would otherwise be a no-op.
         const covered = await sql`with owner as materialized (
-          select id,session_id,turn_id from runs where tenant_id=${fact.scope.tenantId}::uuid and id=${fact.scope.runId}::uuid
+          select id,session_id,turn_id from runs where tenant_id=${fact.scope.tenantId}::uuid and id=${executionWorkId(fact.scope)}::uuid
             and lease_id=${fact.scope.writerId}::uuid
             and exists(select 1 from pi_durable_commits c where c.tenant_id=${fact.scope.tenantId}::uuid
               and c.session_id=${fact.scope.piSessionId} and c.seq=${fact.nativeSequence})
@@ -246,7 +248,7 @@ export class ExecutionStreamProjector {
               .selectFrom("subagent_conversations")
               .select("id")
               .where("tenant_id", "=", fact.scope.tenantId)
-              .where("root_run_id", "=", fact.scope.runId)
+              .where("root_run_id", "=", executionWorkId(fact.scope))
               .where("child_session_id", "=", fact.scope.sessionId)
               .where("child_turn_id", "=", fact.scope.turnId)
               .forUpdate()
@@ -261,7 +263,7 @@ export class ExecutionStreamProjector {
                 session_id: event.sessionId,
                 turn_id: event.turnId,
                 agent_id: event.agentId,
-                run_id: fact.scope.runId,
+                run_id: executionWorkId(fact.scope),
                 seq: event.seq,
                 schema_version: event.schemaVersion,
                 type: event.type as "turn.completed" | "turn.failed" | "turn.cancelled",
@@ -288,13 +290,13 @@ export class ExecutionStreamProjector {
             if (!current()) throw new Error("Conversation completion owner changed");
           });
           this.#prefixes.delete(
-            `${fact.scope.writerId}:${fact.scope.runId}:${fact.scope.sessionId}`,
+            `${fact.scope.writerId}:${executionWorkId(fact.scope)}:${fact.scope.sessionId}`,
           );
           return { terminal: event, canonicalThroughSequence: event.seq };
         }
         prefix.cover(fact.event.seq);
         this.#prefixes.set(
-          `${fact.scope.writerId}:${fact.scope.runId}:${fact.scope.sessionId}`,
+          `${fact.scope.writerId}:${executionWorkId(fact.scope)}:${fact.scope.sessionId}`,
           prefix,
         );
         return { canonicalThroughSequence: fact.event.seq };
@@ -311,12 +313,12 @@ export class ExecutionStreamProjector {
             output_first_offset: record.offset.toString(),
           })
           .where("tenant_id", "=", fact.scope.tenantId)
-          .where("id", "=", fact.scope.runId)
+          .where("id", "=", executionWorkId(fact.scope))
           .where("output_first_offset", "is", null)
           .execute();
       }
       this.#prefixes.set(
-        `${fact.scope.writerId}:${fact.scope.runId}:${fact.scope.sessionId}`,
+        `${fact.scope.writerId}:${executionWorkId(fact.scope)}:${fact.scope.sessionId}`,
         prefix,
       );
     }
@@ -330,7 +332,7 @@ export class ExecutionStreamProjector {
     let adopt = () => {},
       rootClosed: bigint | undefined,
       writerClosed: bigint | undefined;
-    const key = `${fact.scope.writerId}:${fact.scope.runId}:${fact.scope.sessionId}`;
+    const key = `${fact.scope.writerId}:${executionWorkId(fact.scope)}:${fact.scope.sessionId}`;
     const event = await projectionTransaction(this.#database, async (tx) => {
       const run = await tx
         .selectFrom("runs")
@@ -347,7 +349,7 @@ export class ExecutionStreamProjector {
           "output_first_partition",
         ])
         .where("tenant_id", "=", fact.scope.tenantId)
-        .where("id", "=", fact.scope.runId)
+        .where("id", "=", executionWorkId(fact.scope))
         .forNoKeyUpdate()
         .executeTakeFirst();
       const writer = await tx
@@ -446,7 +448,7 @@ export class ExecutionStreamProjector {
           "output_first_partition",
           "output_first_offset",
         ])
-        .where("id", "=", fact.scope.runId)
+        .where("id", "=", executionWorkId(fact.scope))
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (!run) return;
@@ -488,7 +490,9 @@ export class ExecutionStreamProjector {
       }
       if (
         run.output_first_offset !== null &&
-        !this.#prefixes.has(`${fact.scope.writerId}:${fact.scope.runId}:${fact.scope.sessionId}`) &&
+        !this.#prefixes.has(
+          `${fact.scope.writerId}:${executionWorkId(fact.scope)}:${fact.scope.sessionId}`,
+        ) &&
         BigInt(run.output_first_offset) !== position.offset
       )
         throw new Error("Unsealed execution prefix is missing before writer closure");
@@ -514,7 +518,7 @@ export class ExecutionStreamProjector {
           .updateTable("runs")
           .set({ execution_released_at: new Date() })
           .where("tenant_id", "=", fact.scope.tenantId)
-          .where("id", "=", fact.scope.runId)
+          .where("id", "=", executionWorkId(fact.scope))
           .where("lease_id", "=", fact.scope.writerId)
           .where("execution_released_at", "is", null)
           .execute();
@@ -535,7 +539,7 @@ export class ExecutionStreamProjector {
             last_event_seq: through,
           })
           .where("tenant_id", "=", fact.scope.tenantId)
-          .where("id", "=", fact.scope.runId)
+          .where("id", "=", executionWorkId(fact.scope))
           .execute();
         await transaction
           .updateTable("turn_control_requests")
@@ -547,13 +551,13 @@ export class ExecutionStreamProjector {
             failure_code: null,
           })
           .where("tenant_id", "=", fact.scope.tenantId)
-          .where("target_run_id", "=", fact.scope.runId)
+          .where("target_run_id", "=", executionWorkId(fact.scope))
           .where("kind", "=", "cancel")
           .where("state", "in", ["dispatched", "acknowledged"])
           .execute();
         await transitionLockedRun(
           transaction,
-          { tenantId: fact.scope.tenantId, runId: fact.scope.runId },
+          { tenantId: fact.scope.tenantId, runId: executionWorkId(fact.scope) },
           run,
           { runState: "queued", reason: "native_execution_recovery", now },
         );
@@ -575,7 +579,7 @@ export class ExecutionStreamProjector {
             ready_at: null,
           })
           .where("tenant_id", "=", fact.scope.tenantId)
-          .where("id", "=", fact.scope.runId)
+          .where("id", "=", executionWorkId(fact.scope))
           .execute();
         await transaction
           .updateTable("sessions")
@@ -611,7 +615,7 @@ export class ExecutionStreamProjector {
           session_id: fact.scope.sessionId,
           turn_id: fact.scope.turnId,
           agent_id: event.agentId,
-          run_id: fact.scope.runId,
+          run_id: executionWorkId(fact.scope),
           seq: event.seq,
           schema_version: event.schemaVersion,
           type: fact.terminal.type,
@@ -640,10 +644,13 @@ export class ExecutionStreamProjector {
           output_first_offset: run.output_first_offset ?? position.offset.toString(),
           last_event_seq: event.seq,
         })
-        .where("id", "=", fact.scope.runId)
+        .where("id", "=", executionWorkId(fact.scope))
         .execute();
       await recordFactProjection(transaction, position);
-      if (event.type === "turn.failed") await recoverQuarantinedSession(transaction, fact.scope);
+      if (event.type === "turn.failed") {
+        assertFamilyOwner(fact.scope);
+        await recoverQuarantinedSession(transaction, fact.scope);
+      }
       await (this.nativeStore?.settle ?? settleNativeHistory)(transaction, fact, position);
       if (
         event.type !== "turn.completed" &&
@@ -669,7 +676,7 @@ export class ExecutionStreamProjector {
       .selectFrom("session_terminal_events")
       .selectAll()
       .where("tenant_id", "=", scope.tenantId)
-      .where("run_id", "=", scope.runId)
+      .where("run_id", "=", executionWorkId(scope))
       .where("session_id", "=", scope.sessionId)
       .where("turn_id", "=", scope.turnId)
       .executeTakeFirstOrThrow();
@@ -692,7 +699,7 @@ export class ExecutionStreamProjector {
   /** Event sequences belong to views. A Session handoff must advance every
    * observed child, including a child that has no terminal presentation yet. */
   async #handoffViews(tx: Transaction<Database>, scope: AcceptedFact["scope"]): Promise<void> {
-    const start = `${scope.writerId}:${scope.runId}:`;
+    const start = `${scope.writerId}:${executionWorkId(scope)}:`;
     const rows = [...this.#prefixes].flatMap(([key, tail]) =>
       key.startsWith(start)
         ? [{ sessionId: key.slice(start.length), through: tail.highWaterMark }]

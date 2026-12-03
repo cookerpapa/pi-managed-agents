@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import type { PiCloudMetrics } from "@pi-cloud/observability";
 import { randomUUID } from "node:crypto";
 import {
@@ -249,7 +250,7 @@ export class DurableSessionPublisher {
           );
           const commit = await encodeSessionImages(
             this.options.images,
-            { tenantId: scope.tenantId, runId: scope.runId },
+            { tenantId: scope.tenantId, runId: executionWorkId(scope) },
             publication.commit,
           );
           fact = {

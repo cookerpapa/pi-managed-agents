@@ -56,3 +56,12 @@ export function parseExecutionReference(value: unknown): ExecutionReferenceIdent
     fencingToken,
   };
 }
+
+/** In the shared family runtime a child Turn can have a distinct root owner. */
+export type ExecutionWorkIdentity =
+  { turnId: string; runId?: string } | { runId: string; turnId?: string };
+export function executionWorkId(identity: ExecutionWorkIdentity): string {
+  if (identity.runId !== undefined) return identity.runId;
+  if (identity.turnId !== undefined) return identity.turnId;
+  throw Error("Execution has no work identity");
+}

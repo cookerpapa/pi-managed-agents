@@ -13,7 +13,6 @@ it("writes the Turn once and preserves Pi contents and physical operation identi
       tenantId: randomUUID(),
       sessionId,
       piSessionId: sessionId,
-      runId: turnId,
       turnId,
       writerId: randomUUID(),
       fencingToken: 7,
@@ -38,7 +37,9 @@ it("writes the Turn once and preserves Pi contents and physical operation identi
     assert.deepEqual(wire.commit, JSON.parse(JSON.stringify(commit)));
     const replay = decodeWorkspaceFact(Buffer.from(encoded)).fact;
     assert.deepEqual(replay.scope, scope);
+    assert(!Object.hasOwn(replay.scope, "runId"));
     assert.deepEqual(replay.origins, fact.origins);
+    assert(replay.origins.every((o) => !Object.hasOwn(o, "runId")));
     assert.throws(() => decodeWorkspaceFact(Buffer.from(JSON.stringify({ ...wire, scope }))));
   }
   assert(origins > 0);

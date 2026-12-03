@@ -121,7 +121,7 @@ export async function nativeBashTrace(scope, onCommit, options = {}) {
     const sub = await root.submit(
       {
         type: "input",
-        requestId: options.requestId ?? scope.runId,
+        requestId: options.requestId ?? scope.turnId ?? scope.runId,
         content: "Run the fixed test tool.",
       },
       ctx,
@@ -154,7 +154,7 @@ export function nativeBashFact(scope, commit, display, operationId, replyTopic) 
         recordId: w.value.id,
         sessionId: scope.sessionId,
         turnId: scope.turnId,
-        runId: scope.runId,
+        ...(scope.runId === undefined ? {} : { runId: scope.runId }),
       })),
     workspaceOperations: task
       ? [

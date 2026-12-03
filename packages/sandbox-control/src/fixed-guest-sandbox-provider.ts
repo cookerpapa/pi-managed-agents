@@ -1,3 +1,5 @@
+import { sameToolAssignment } from "./sandbox-execution.ts";
+import { executionWorkId } from "@pi-cloud/protocol";
 import type { GuestRuntimeClient, GuestRuntimeInstance } from "./guest-runtime-client.ts";
 import type { SandboxExecutionDescriptor, SandboxExecutionTarget } from "./sandbox-execution.ts";
 import { executionTargetId } from "./sandbox-execution.ts";
@@ -403,7 +405,7 @@ function assignmentMetadata(
     supervisorId: assignment.supervisorId,
     bootId: assignment.bootId,
     sandboxId: assignment.sandboxId,
-    runId: assignment.runId,
+    runId: executionWorkId(assignment),
     sessionId: assignment.sessionId,
     turnId: assignment.turnId,
     leaseId: execution.leaseId,
@@ -422,7 +424,7 @@ function assignmentMetadata(
     [METADATA.supervisorId]: assignment.supervisorId,
     [METADATA.bootId]: assignment.bootId,
     [METADATA.sandboxId]: assignment.sandboxId,
-    [METADATA.runId]: assignment.runId,
+    [METADATA.runId]: executionWorkId(assignment),
     [METADATA.sessionId]: assignment.sessionId,
     [METADATA.turnId]: assignment.turnId,
     [METADATA.leaseId]: execution.leaseId,
@@ -442,21 +444,6 @@ function sameWorkspace(left: ToolSandboxAssignment, right: ToolSandboxAssignment
     left.tenantId === right.tenantId &&
     left.projectId === right.projectId &&
     left.workspaceId === right.workspaceId
-  );
-}
-
-function sameAssignment(left: ToolSandboxAssignment, right: ToolSandboxAssignment): boolean {
-  return (
-    left.tenantId === right.tenantId &&
-    left.projectId === right.projectId &&
-    left.workspaceId === right.workspaceId &&
-    left.supervisorId === right.supervisorId &&
-    left.bootId === right.bootId &&
-    left.sandboxId === right.sandboxId &&
-    left.runId === right.runId &&
-    left.sessionId === right.sessionId &&
-    left.turnId === right.turnId &&
-    left.executionReference === right.executionReference
   );
 }
 
@@ -2716,7 +2703,7 @@ export class FixedGuestSandboxProvider<
       activation === undefined ||
       activation.handle.runtimeId !== handle.runtimeId ||
       activation.handle.runtimeName !== handle.runtimeName ||
-      !sameAssignment(activation.handle.assignment, handle.assignment)
+      !sameToolAssignment(activation.handle.assignment, handle.assignment)
     ) {
       throw new SandboxControlError(
         "tool_sandbox_identity_mismatch",

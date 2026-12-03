@@ -20,7 +20,8 @@ export type ToolLogRecord<T> = Readonly<{
 }>;
 export type ToolLogFact = {
   kind: string;
-  scope: Pick<AcceptedToolCommand["scope"], "runId" | "writerId"> &
+  scope: import("@pi-cloud/protocol").ExecutionWorkIdentity &
+    Pick<AcceptedToolCommand["scope"], "writerId"> &
     Partial<AcceptedToolCommand["scope"]>;
   bindingId?: string;
 };

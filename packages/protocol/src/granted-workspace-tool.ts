@@ -1,3 +1,4 @@
+import { executionWorkId } from "./execution-reference.ts";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { PositiveSafeIntegerSchema, UuidSchema } from "./protocol-primitives.ts";
@@ -22,18 +23,18 @@ const scope = Type.Object(
   strict,
 );
 export type SessionTurnScope = Static<typeof scope>;
-type FamilyScope = import("./tool-command.ts").AcceptedToolCommand["scope"];
+type ToolScope = import("./tool-command.ts").AcceptedToolCommand["scope"];
 
 /** Only independent Sessions have one public/physical owner and one work ID. */
-export function sessionTurnScope(identity: FamilyScope): SessionTurnScope {
-  if (identity.runId !== identity.turnId || identity.piSessionId !== identity.sessionId)
+export function sessionTurnScope(identity: ToolScope): SessionTurnScope {
+  if (executionWorkId(identity) !== identity.turnId || identity.piSessionId !== identity.sessionId)
     throw Error("Distinct Session or Turn identities on an independent publication");
   const { tenantId, sessionId, turnId, writerId, fencingToken } = identity;
   return { tenantId, sessionId, turnId, writerId, fencingToken };
 }
-export function expandSessionTurnScope(value: unknown): FamilyScope {
+export function readSessionTurnScope(value: unknown): SessionTurnScope & { piSessionId: string } {
   if (!Value.Check(scope, value)) throw Error("Invalid independent Turn scope");
-  return { ...value, piSessionId: value.sessionId, runId: value.turnId };
+  return { ...value, piSessionId: value.sessionId };
 }
 const identity = {
   scope,

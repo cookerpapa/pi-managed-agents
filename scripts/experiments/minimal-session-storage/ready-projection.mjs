@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { isSessionCommandTool, durableControlIntent } from "@pi-cloud/protocol";
 import { isMcpReference, isOrdinaryHostReference } from "./workspace-operations.mjs";
 import { bashLogFrames, foldBashProposals } from "./bash-intent-log.mjs";
@@ -114,7 +115,7 @@ class Draft {
         } else if (sql === inbox || sql === plainInbox) {
           kind = "inbox";
           canonical = inbox;
-          if (sql === plainInbox) args = [...args, f.scope.runId, f.scope.writerId];
+          if (sql === plainInbox) args = [...args, executionWorkId(f.scope), f.scope.writerId];
           opening = f.commit.writes.some(
             (w) =>
               w.type === "document.create" &&
@@ -323,9 +324,10 @@ export class ReadyProjection {
       draft.begin(r);
       kept.push(r);
       const f = r.fact;
+      const workId = executionWorkId(f.scope);
       const hasEffect = !!(f.tools?.length || f.cancellations?.length);
-      const previous = draft.views.get(f.scope.runId);
-      const owner = owners?.get(f.scope.runId);
+      const previous = draft.views.get(workId);
+      const owner = owners?.get(workId);
       if (
         owners &&
         (!owner ||
@@ -355,12 +357,12 @@ export class ReadyProjection {
       )
         assertFamilySettled(previous);
       await process(r, draft);
-      const view = draft.views.get(f.scope.runId);
+      const view = draft.views.get(workId);
       const opened = !previous && view;
       if (!this.independentSessions && opened && !covered) {
         // Remember even a memory-only first fact before another Run can advance
         // this partition's checkpoint beyond it.
-        const args = [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, f.scope.writerId];
+        const args = [f.scope.tenantId, f.scope.piSessionId, workId, f.scope.writerId];
         if (!draft.frame.ops.length) draft.frame.ops.push({ kind: "anchor", args, count: 1 });
         draft.frame.anchor = args;
       }
@@ -404,7 +406,7 @@ export class ReadyProjection {
               draft.frame.strict = true;
               draft.frame.ops.push({
                 kind: "session-input",
-                args: [f.scope.tenantId, f.scope.runId],
+                args: [f.scope.tenantId, workId],
                 receipts: [...receipts.values()],
                 count: 1,
               });
@@ -460,7 +462,7 @@ export class ReadyProjection {
           ) {
             const state = checkpoint(view, r, this.namedExecutor);
             if (state) {
-              draft.frame.snapshot = { run: f.scope.runId, writer: f.scope.writerId, state };
+              draft.frame.snapshot = { run: workId, writer: f.scope.writerId, state };
               delete view.pinOffset;
             }
           }
@@ -470,12 +472,12 @@ export class ReadyProjection {
             !draft.frame.snapshot &&
             previous?.pinOffset === undefined
           ) {
-            const args = [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, f.scope.writerId];
+            const args = [f.scope.tenantId, f.scope.piSessionId, workId, f.scope.writerId];
             view.pinOffset = r.offset;
             draft.frame.pin = args;
             if (!draft.frame.ops.length) draft.frame.ops.push({ kind: "pin", args, count: 1 });
           }
-          draft.views.set(f.scope.runId, view);
+          draft.views.set(workId, view);
           draft.frame.history =
             plainAnswer(draft.frame, f) ||
             (this.policy === "recorded-history" &&
@@ -536,7 +538,7 @@ export class ReadyProjection {
               : (draft.frame.childDisplays ??= [])
             ).push({
               tenant: f.scope.tenantId,
-              run: f.scope.runId,
+              run: workId,
               session: d.scope.sessionId,
               turn: d.scope.turnId,
               through,
@@ -547,7 +549,7 @@ export class ReadyProjection {
           draft.frame.rootDisplay = {
             tenant: f.scope.tenantId,
             session: f.scope.piSessionId,
-            run: f.scope.runId,
+            run: workId,
             writer: f.scope.writerId,
             through: rootThrough,
             seq: f.commit.seq,
@@ -562,7 +564,7 @@ export class ReadyProjection {
       ) {
         draft.frame.ops.push({
           kind: "catalog-selection",
-          args: [f.scope.tenantId, f.scope.piSessionId, f.scope.runId, f.catalogSelection],
+          args: [f.scope.tenantId, f.scope.piSessionId, workId, f.catalogSelection],
           count: 1,
         });
         draft.frame.strict = true;
@@ -629,7 +631,7 @@ export class ReadyProjection {
             args: [
               f.scope.tenantId,
               f.scope.piSessionId,
-              f.scope.runId,
+              workId,
               ordinal,
               intent,
               stableDisplayCoverage(f),
@@ -686,7 +688,7 @@ export class ReadyProjection {
             args: [
               f.scope.tenantId,
               f.scope.piSessionId,
-              f.scope.runId,
+              workId,
               f.commit.seq,
               JSON.stringify([native]),
               f.scope.writerId,
@@ -719,7 +721,7 @@ export class ReadyProjection {
             String(r.firstSourceOffset ?? r.offset),
           ];
           view.sourceRecorded = true;
-          draft.views.set(f.scope.runId, view);
+          draft.views.set(workId, view);
         }
       }
       if (hasEffect && !draft.frame.rejected) {
@@ -735,8 +737,7 @@ export class ReadyProjection {
         (f.tools?.length && !intentPrefix) ||
         f.cancellations?.length ||
         f.commit.writes.some(
-          (w) =>
-            w.type === "submission" && w.value.requestId && w.value.requestId !== f.scope.runId,
+          (w) => w.type === "submission" && w.value.requestId && w.value.requestId !== workId,
         )
       )
         break;
@@ -849,7 +850,7 @@ export class ReadyProjection {
     return kept.length;
   }
   async activeRuns(partition, records) {
-    const ids = [...new Set(records.map((r) => r.fact.scope.runId))];
+    const ids = [...new Set(records.map((r) => executionWorkId(r.fact.scope)))];
     const { rows } = await this.db.query(
       `select id,tenant_id,session_id,lease_id,state,projection_first,projection_pin from runs
       where state in ('running','cancel_requested') and projection_partition=$1 and projection_first is not null and id=any($2::uuid[])`,

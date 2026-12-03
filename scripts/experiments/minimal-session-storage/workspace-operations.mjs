@@ -154,7 +154,7 @@ export function decodeWorkspaceFact(bytes) {
     const origin = f.origins.find((o) => o.recordId === op.taskId);
     assert(
       task?.kind === "pi.tool" &&
-        origin?.runId === f.scope.runId &&
+        origin?.turnId === f.scope.turnId &&
         uuid.test(origin.sessionId) &&
         uuid.test(origin.turnId),
       "Missing native operation origin",

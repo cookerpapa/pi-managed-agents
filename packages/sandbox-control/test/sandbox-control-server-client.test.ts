@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import type {
   SupervisorRuntimeAssignment,
   ToolSandboxAssignment,
@@ -106,7 +107,7 @@ const runtimeAssignment: SupervisorRuntimeAssignment = {
   supervisorId: assignment.supervisorId,
   bootId: assignment.bootId,
   sandboxId: assignment.sandboxId,
-  runId: assignment.runId,
+  runId: executionWorkId(assignment),
   workspaceId: assignment.workspaceId,
   sessionId: assignment.sessionId,
   turnId: assignment.turnId,

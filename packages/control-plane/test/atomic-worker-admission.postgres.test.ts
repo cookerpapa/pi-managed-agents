@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import { registerTestWorker } from "./fixtures/registered-worker.ts";
 import { kafkaProducerLane } from "../../runtime-core/src/kafka-accepted-fact.ts";
 import { ConversationDeletionService } from "../src/conversation-deletion-service.ts";
@@ -118,7 +119,7 @@ describe.skipIf(!endpoint)("atomic Worker admission", () => {
       const a = await db
         .selectFrom("runs")
         .select(["state", "output_publication"])
-        .where("id", "=", fact.scope.runId)
+        .where("id", "=", executionWorkId(fact.scope))
         .executeTakeFirstOrThrow();
       expect(["running", "cancel_requested"]).toContain(a.state);
       expect(a.output_publication).not.toBeNull();
@@ -596,7 +597,12 @@ describe.skipIf(!endpoint)("atomic Worker admission", () => {
         ],
       },
       origins: [
-        { recordId: 2, sessionId: scope.sessionId, runId: scope.runId, turnId: scope.turnId },
+        {
+          recordId: 2,
+          sessionId: scope.sessionId,
+          runId: executionWorkId(scope),
+          turnId: scope.turnId,
+        },
       ],
       tools: [],
       cancellations: [],
@@ -631,7 +637,12 @@ describe.skipIf(!endpoint)("atomic Worker admission", () => {
         ],
       },
       origins: [
-        { recordId: 3, sessionId: scope.sessionId, runId: scope.runId, turnId: scope.turnId },
+        {
+          recordId: 3,
+          sessionId: scope.sessionId,
+          runId: executionWorkId(scope),
+          turnId: scope.turnId,
+        },
       ],
     };
     const position = { topic: f.worker, partition: 0, offset: 11n };
@@ -714,7 +725,9 @@ describe.skipIf(!endpoint)("atomic Worker admission", () => {
         r.output_first_offset,r.output_display_seq,r.output_display_native_seq,
         p.ctid::text as progress_tuple,p.xmin::text as progress_version,p.next_offset
       from runs r join accepted_fact_projection_offsets p on p.topic=${position.topic}
-        and p.partition=${position.partition} where r.id=${fact.scope.runId}::uuid`.execute(db)
+        and p.partition=${position.partition} where r.id=${executionWorkId(fact.scope)}::uuid`.execute(
+          db,
+        )
       ).rows[0]!;
     return { ...f, fact, position, checkpoint, versions };
   }
@@ -973,7 +986,7 @@ describe.skipIf(!endpoint)("atomic Worker admission", () => {
         await db
           .selectFrom("runs")
           .select("output_first_offset")
-          .where("id", "=", scope.runId)
+          .where("id", "=", executionWorkId(scope))
           .executeTakeFirstOrThrow(),
       ).toEqual({ output_first_offset: null });
       expect(
@@ -2393,7 +2406,7 @@ describe.skipIf(!endpoint)("atomic Worker admission", () => {
       const floor = await db
         .selectFrom("runs")
         .select("output_first_offset")
-        .where("id", "=", fact.scope.runId)
+        .where("id", "=", executionWorkId(fact.scope))
         .executeTakeFirstOrThrow();
       expect(floor.output_first_offset).toBe(phase === "before_commit" ? null : "10");
       await projector.project(record);

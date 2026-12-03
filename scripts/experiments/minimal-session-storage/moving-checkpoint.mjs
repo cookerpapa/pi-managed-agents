@@ -1,3 +1,4 @@
+import { executionWorkId } from "@pi-cloud/protocol";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -160,7 +161,10 @@ export function useSynchronousPolicy(fact, recoverableTools = false) {
       fact.display?.length
     ) ||
     fact.commit.writes.some(
-      (w) => w.type === "submission" && w.value.requestId && w.value.requestId !== fact.scope.runId,
+      (w) =>
+        w.type === "submission" &&
+        w.value.requestId &&
+        w.value.requestId !== executionWorkId(fact.scope),
     )
   );
 }
@@ -183,7 +187,7 @@ export function foldToolReferences(
     .filter((w) => w.type === "task" && w.value.kind === "pi.tool")
     .map((w) => w.value);
   const s = fact.scope,
-    scope = [s.tenantId, s.piSessionId, s.runId, s.writerId];
+    scope = [s.tenantId, s.piSessionId, executionWorkId(s), s.writerId];
   let registered = 0;
   for (const ref of fact.tools ?? []) {
     const mcp = ref.target === "control" && ref.implementation?.catalogScope;
@@ -203,7 +207,7 @@ export function foldToolReferences(
         ref.replyTopic === reply.topic &&
         toolName === reply.toolName &&
         ref.scope.writerId === s.writerId &&
-        ref.scope.runId === s.runId &&
+        executionWorkId(ref.scope) === executionWorkId(s) &&
         typeof operationId === "string",
       "Unmatched native sandbox intent",
     );
@@ -343,7 +347,7 @@ export function replayableMetadata(frame, fact) {
       (entry) =>
         entry.role === "pi.native" ||
         entry.document !== undefined ||
-        (entry.role === "user" && entry.input === fact.scope.runId),
+        (entry.role === "user" && entry.input === executionWorkId(fact.scope)),
     );
   });
 }

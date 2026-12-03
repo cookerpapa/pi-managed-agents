@@ -12,16 +12,19 @@ describe("Durable model calls under cloud authority", () => {
     base.setProvider(faux.provider);
     const leases: string[] = [],
       releases: string[] = [];
-    const router = new ScopedDurableModels(base, async ({ runId, conversationId, options }) => {
-      leases.push(`${runId}:${conversationId}`);
-      return {
-        model: faux.getModel(),
-        options: { ...options, apiKey: `private-${runId}` },
-        release: () => {
-          releases.push(`${runId}:${conversationId}`);
-        },
-      };
-    });
+    const router = new ScopedDurableModels(
+      base,
+      async ({ workId: runId, conversationId, options }) => {
+        leases.push(`${runId}:${conversationId}`);
+        return {
+          model: faux.getModel(),
+          options: { ...options, apiKey: `private-${runId}` },
+          release: () => {
+            releases.push(`${runId}:${conversationId}`);
+          },
+        };
+      },
+    );
     const rootRun = randomUUID();
     const a = router.register(rootRun, 1, {
       ...faux.getModel(),

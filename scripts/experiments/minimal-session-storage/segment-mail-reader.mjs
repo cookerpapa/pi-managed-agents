@@ -7,7 +7,7 @@ export class SegmentMailReader {
     const {
       rows: [row],
     } =
-      await sql`select native_id from user_or_agent_messages where tenant_id=${s.tenantId}::uuid and session_id=${s.sessionId}::uuid and turn_id=${s.runId}::uuid and state='placed' and mode<>'compact' order by native_id desc limit 1`.execute(
+      await sql`select native_id from user_or_agent_messages where tenant_id=${s.tenantId}::uuid and session_id=${s.sessionId}::uuid and turn_id=${s.turnId}::uuid and state='placed' and mode<>'compact' order by native_id desc limit 1`.execute(
         this.db,
       );
     return row ? Number(row.native_id) : undefined;
@@ -20,7 +20,7 @@ export class SegmentMailReader {
       await sql`update user_or_agent_messages m set state=case when m.withdrawing then 'withdrawn' else 'pending' end,withdrawing=false,boundary_task=case when m.withdrawing and m.mode='follow_up' then m.boundary_task end,
         turn_id=case when m.starts_turn or m.mode='compact' or (m.withdrawing and m.mode='follow_up') then m.turn_id end
       from turns r where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.id=${id}::uuid and m.turn_id=r.id
-      and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken} and r.output_seal_id is null and m.state='sending'`.execute(
+      and r.id=${s.turnId}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken} and r.output_seal_id is null and m.state='sending'`.execute(
         tx,
       );
     });
@@ -29,7 +29,7 @@ export class SegmentMailReader {
   async reservedFollowUp(s, id) {
     const { rows } =
       await sql`select m.* from user_or_agent_messages m join turns r on r.id=m.turn_id
-      where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.turn_id=${s.runId}::uuid
+      where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.turn_id=${s.turnId}::uuid
         and m.mode='follow_up' and m.state='sending' and m.boundary_task is not null
         ${id ? sql`and m.id=${id}::uuid` : sql``}
         and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken} and r.state='running'
@@ -52,7 +52,7 @@ export class SegmentMailReader {
         : at === "compact"
           ? sql`m.mode='compact'`
           : sql`m.mode<>'compact'`;
-    const belongs = tool || yieldPoint ? sql`m.turn_id is null` : sql`m.turn_id=${s.runId}::uuid`;
+    const belongs = tool || yieldPoint ? sql`m.turn_id is null` : sql`m.turn_id=${s.turnId}::uuid`;
     const eligible = sql`m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid
       and ${belongs} and m.state='pending' and ${mode}`;
     const maybe =
@@ -73,14 +73,14 @@ export class SegmentMailReader {
       } = await sql`with candidate as (
           select m.id,case when m.starts_turn
             then jsonb_build_object('initial',true,'position',r.mailbox_position,'acceptedAt',r.created_at) end as opening_display
-          from user_or_agent_messages m join turns r on r.id=${s.runId}::uuid and r.tenant_id=m.tenant_id
+          from user_or_agent_messages m join turns r on r.id=${s.turnId}::uuid and r.tenant_id=m.tenant_id
           where ${eligible} and
             r.session_id=${locked.rows[0].flow_id}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken}
             and r.state='running' and r.output_seal_id is null
             and (${taskId}::bigint is null or not exists(select from user_or_agent_messages prev
               where prev.turn_id=r.id and prev.mode=m.mode and prev.boundary_task=${taskId}::bigint))
           order by ${at === "start" ? sql`m.starts_turn desc,m.position` : sql`m.position`} limit 1)
-        update user_or_agent_messages m set state='sending',turn_id=${s.runId}::uuid,opening_display=c.opening_display,boundary_task=${taskId}::bigint from candidate c
+        update user_or_agent_messages m set state='sending',turn_id=${s.turnId}::uuid,opening_display=c.opening_display,boundary_task=${taskId}::bigint from candidate c
          where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.id=c.id returning m.*,
            ${
              at === "postTools"
