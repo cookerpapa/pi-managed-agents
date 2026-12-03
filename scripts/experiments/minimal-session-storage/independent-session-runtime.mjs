@@ -637,26 +637,32 @@ export class IndependentSessionRuntime {
       const epoch = Number(boundary.epoch);
       if (boundary.closed) this.#closedFence(key, epoch, partition);
       if (s.fencingToken < epoch || (boundary.closed && s.fencingToken === epoch)) return;
-      if (
-        !boundary.closed &&
-        (s.fencingToken !== epoch || s.runId !== boundary.run_id || s.writerId !== boundary.writer)
-      )
-        return;
     }
-    // Resolve the logical Session's immutable Turn-to-Flow association. A
-    // reclaimed/retired Flow cannot be reopened by an old retained publication.
-    const origin =
-      boundary && !boundary.closed
-        ? sql`select ${boundary.flow_id}::uuid as flow_id`
-        : sql`select t.session_id as flow_id from turns t join sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
-           where t.tenant_id=${s.tenantId}::uuid and t.id=${s.runId}::uuid and s.id=${s.sessionId}::uuid`;
+    // A retained open stamp can outlive its seal via a shared prefix. Confirm
+    // the live window and its retirement floor before accepting this generation.
     const {
       rows: [meta],
     } =
-      await sql`select origin.flow_id,segment_fault_cutoff(${s.tenantId}::uuid,${s.runId}::uuid) as predecessor_cutoff,
-       coalesce((select max(b.display_through) from messages b where b.run_id=${s.runId}::uuid and b.tenant_id=${s.tenantId}::uuid and b.sealed_writer_id is not null),0) as sealed_display
-       from (${origin}) origin`.execute(this.store.db);
+      await sql`select flow_id,retired_flow_fence,segment_fault_cutoff(tenant_id,${s.runId}::uuid) as predecessor_cutoff,
+       coalesce((select max(b.display_through) from messages b where b.run_id=${s.runId}::uuid and b.tenant_id=s.tenant_id and b.sealed_writer_id is not null),0) as sealed_display
+       from sessions s where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid`.execute(
+        this.store.db,
+      );
     if (!meta || !current()) return;
+    const floor = Number(meta.retired_flow_fence);
+    if (s.fencingToken <= floor) {
+      this.#closedFence(key, floor, partition);
+      return;
+    }
+    const open = boundary && !boundary.closed && Number(boundary.epoch) > floor;
+    if (
+      open &&
+      (boundary.flow_id !== meta.flow_id ||
+        s.fencingToken !== Number(boundary.epoch) ||
+        s.runId !== boundary.run_id ||
+        s.writerId !== boundary.writer)
+    )
+      return;
     const owner = {
       ...meta,
       tenant: s.tenantId,
@@ -664,8 +670,8 @@ export class IndependentSessionRuntime {
       run: s.runId,
       writer: s.writerId,
       epoch: s.fencingToken,
-      stampedAt: boundary && !boundary.closed ? BigInt(boundary.source_offset) : undefined,
-      firstOffset: boundary && !boundary.closed ? BigInt(boundary.first_offset) : offset,
+      stampedAt: open ? BigInt(boundary.source_offset) : undefined,
+      firstOffset: open ? BigInt(boundary.first_offset) : offset,
       displayThrough: Number(meta.sealed_display),
       text: new WriterText(),
     };

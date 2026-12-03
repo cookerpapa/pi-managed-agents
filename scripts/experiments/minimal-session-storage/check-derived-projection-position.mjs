@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import kafkaNative from "@confluentinc/kafka-javascript";
+import { KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
 import { decodeWorkspaceFact } from "./workspace-operations.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
@@ -111,17 +112,38 @@ export async function checkCursorGc({
     const last = await chat(other, "retired2");
     const high = await pos();
     assert(high > initial);
-    const anchor = String(
-      (
-        await c.query(
-          "select entry_id from messages where run_id=$1 and role='assistant' order by commit_seq desc limit 1",
-          [first],
-        )
-      ).rows[0].entry_id,
-    );
+    const lastAnswer = async (turn) =>
+      String(
+        (
+          await c.query(
+            "select entry_id from messages where run_id=$1 and role='assistant' order by commit_seq desc limit 1",
+            [turn],
+          )
+        ).rows[0].entry_id,
+      );
+    const anchor = await lastAnswer(first);
     const fork = (
-      await api.forkConversation(other, first, anchor, undefined, "fork:" + randomUUID())
+      await api.forkConversation(
+        other,
+        last,
+        await lastAnswer(last),
+        undefined,
+        "fork:" + randomUUID(),
+      )
     ).session.sessionId;
+    // This fork can prune inherited history before ever acquiring its own writer.
+    await api.pruneConversation(fork, first, anchor, "prune:" + randomUUID());
+    const {
+      rows: [emptyFork],
+    } = await c.query(
+      `select s.retired_flow_fence,
+      (select count(*)::int from turns t where t.tenant_id=s.tenant_id and t.session_id=s.flow_id) as own_turns
+      from sessions s where s.tenant_id=$1 and s.id=$2`,
+      [identity.tenantId, fork],
+    );
+    assert.equal(emptyFork.own_turns, 0);
+    assert.equal(Number(emptyFork.retired_flow_fence), 0);
+    assert(JSON.stringify(await api.getConversation(other)).includes("PMA_DONE retired2"));
     const key = "prune:" + randomUUID();
     await api.pruneConversation(other, first, anchor, key);
     const deadline = async () =>
@@ -216,40 +238,104 @@ export async function checkCursorGc({
     }
     await replayRetired(retainedBeforeDelete, retainedPublications, (f) => f.scope.runId === last);
     assert.equal(await stored(last), 0);
-    const stale = retainedPublications
-      .map((item) => decodeWorkspaceFact(item.value).fact)
-      .find((f) => f.kind === "durable_commit" && f.scope.runId === last);
-    assert(stale);
-    const originalFlow = facts.rows[0].old_flow_id;
+    const originalWire = retainedPublications.find((item) => {
+      const { fact } = decodeWorkspaceFact(item.value);
+      return (
+        fact.kind === "durable_commit" &&
+        fact.scope.runId === last &&
+        fact.commit.writes.some((w) => w.type === "entry")
+      );
+    });
+    assert(originalWire);
+    const { fact: stale } = decodeWorkspaceFact(originalWire.value);
     const {
       rows: [current],
-    } = await c.query("select flow_id from sessions where tenant_id=$1 and id=$2", [
-      identity.tenantId,
-      other,
-    ]);
+    } = await c.query(
+      "select flow_id,retired_flow_fence from sessions where tenant_id=$1 and id=$2",
+      [identity.tenantId, other],
+    );
+    assert.equal(current.flow_id, facts.rows[0].new_flow_id);
+    assert.notEqual(current.flow_id, facts.rows[0].old_flow_id);
+    assert.equal(Number(current.retired_flow_fence), stale.scope.fencingToken);
     const {
-      rows: [retainedFence],
+      rows: [remaining],
     } = await c.query(
       `select max(epoch)::int as epoch from (
       select source_generation as epoch from messages where tenant_id=$1 and source_session_id=$2
       union all select (content::jsonb->>'fencingToken')::bigint from messages where tenant_id=$1
         and sealed_writer_id is not null and content::jsonb->>'sessionId'=$2::text
-    ) fences`,
+    ) history`,
       [identity.tenantId, other],
     );
-    assert.equal(current.flow_id, facts.rows[0].new_flow_id);
-    assert.notEqual(current.flow_id, originalFlow);
-    assert.equal(stale.scope.piSessionId, other);
-    assert.equal(stale.scope.sessionId, other);
-    assert(stale.scope.fencingToken > (retainedFence.epoch ?? 0));
+    assert(
+      stale.scope.fencingToken > (remaining.epoch ?? 0),
+      "Only the logical Session retains this generation",
+    );
+    const lateAt = BigInt((await bounds()).high);
+    const delayed = new KafkaWorkerProducer({
+      brokers,
+      topic,
+      clientId: "late-retired-worker-" + randomUUID(),
+      independentSessionLog: true,
+    });
+    try {
+      await delayed.start();
+      await delayed.append(partition, {
+        sessionId: other,
+        factId: stale.factId,
+        value: originalWire.value,
+      });
+    } finally {
+      await delayed.close();
+    }
+    // A fresh Projector cannot use scheduling rows or the edit audit to decide
+    // whether this newly appended record may write or acquire dispatch permission.
+    const role = "fence_reader_" + randomUUID().replaceAll("-", "");
+    await c.query("create role " + role);
+    let cold;
+    try {
+      await c.query("grant usage on schema pma_segments to " + role);
+      await c.query("grant select on pma_segments.sessions,pma_segments.messages to " + role);
+      const url = new URL(paths(pool.options.connectionString).write);
+      url.searchParams.set("options", "-c search_path=pma_segments,public -c role=" + role);
+      cold = new IndependentSessionRuntime({
+        pool: new pg.Pool({ connectionString: url.href }),
+        topic,
+        partitions,
+      });
+      for (const relation of ["turns", "public.session_leases", "session_history_edits"])
+        await assert.rejects(cold.store.pool.query("select from " + relation + " limit 1"), {
+          code: "42501",
+        });
+      assert.equal(
+        await cold.consume(
+          { fact: stale, topic, partition, offset: lateAt },
+          () => true,
+          () => assert.fail("Old writer acquired a new dispatch grant"),
+        ),
+        false,
+      );
+    } finally {
+      await cold?.store.db.destroy();
+      await c.query("drop owned by " + role);
+      await c.query("drop role " + role);
+    }
+    const freshTurn = await chat(other, "after_prune");
+    const fresh = (
+      await c.query("select session_id,fencing_token from turns where id=$1", [freshTurn])
+    ).rows[0];
+    assert.equal(fresh.session_id, current.flow_id);
+    assert(Number(fresh.fencing_token) > Number(current.retired_flow_fence));
+    assert.equal(await stored(last), 0);
+
     console.log(
       JSON.stringify({
-        event: "prune.retained_publication",
-        originalFlow,
-        liveFlow: current.flow_id,
-        retainedFence: retainedFence.epoch,
-        replayedEpoch: stale.scope.fencingToken,
-        scopeKeys: Object.keys(stale.scope).sort(),
+        event: "prune.retained_fence",
+        retired: Number(current.retired_flow_fence),
+        survivingHistoryGeneration: remaining.epoch,
+        lateOffset: String(lateAt),
+        fresh: Number(fresh.fencing_token),
+        oldRows: await stored(last),
       }),
     );
     await api.deleteConversation(other);

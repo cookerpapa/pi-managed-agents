@@ -13,14 +13,17 @@ infrastructure, not merely a chat UI or a collection of framework integrations.
 
 ## Independent Session cutover (#52)
 
-For #52, use the current decision index and the integrated cutover plan on
+For #52, use the [current priorities and design decisions](docs/reports/independent-session-cutover-plan-20261128.zh.md#当前实施顺序与设计取舍), the decision index and the integrated cutover plan on
 `integrate/independent-session-runtime`. ADR-0379/0380/0383/0384/0385/0386 supersede
 earlier experiments on independent Session ownership, retained history,
 observed seals, first real output and multiplexed Session streams. When
 replacing a protocol, retire its producers, readers, schema dependencies and
 fixture assumptions together before measuring the replacement. Keep dated
 evidence labeled with its actual layout. A standalone writer-start publication
-and an upstream SSE per viewer are retired designs.
+and an upstream SSE per viewer are retired designs. For this candidate, ordinary
+tool recovery reports unknown outcomes and does not restart an old reply consumer.
+The control observer settles adopted mail and seals. See the current priorities
+above for accepted behavior, shipped paths and deferred work.
 
 ## Current development stage
 

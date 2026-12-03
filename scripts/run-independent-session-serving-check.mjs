@@ -233,6 +233,7 @@ try {
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
       !process.argv.includes("--receipt-upgrade") &&
+      !process.argv.includes("--retired-fence-upgrade") &&
       !process.argv.includes("--attachment-read-upgrade")
       ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" }
       : {},
@@ -335,7 +336,59 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 34 && process.argv.includes("--attachment-read-upgrade")) {
+      if (before === 35 && process.argv.includes("--retired-fence-upgrade")) {
+        // An upgraded Session can have a live window with no surviving old seal.
+        await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+          identity.tenantId,
+          second,
+        ]);
+        await c.query(
+          "insert into sessions(tenant_id,id,flow_id,family_id,agent_name) values($1,$2,$3,$2,'root')",
+          [identity.tenantId, logical, second],
+        );
+        await c.query("insert into public.pi_sessions(tenant_id,id,lease_epoch) values($1,$2,9)", [
+          identity.tenantId,
+          logical,
+        ]);
+        await c.query(
+          `insert into session_history_edits(tenant_id,requested_session_id,operation_key,session_id,old_flow_id,kind,
+          new_flow_id,anchor_flow_id,anchor_turn_id,anchor_lane,anchor_entry_id,through_seq)
+          values($1,$2,'prune:upgrade',$2,$2,'prune',$3,$2,$4,1,5,7)`,
+          [identity.tenantId, logical, second, first],
+        );
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(
+          docker(["wait", role("prune-active-guard", "migrate", {}, [])]).trim(),
+          "0",
+        );
+        assert.equal((await c.query("select version from installation")).rows[0].version, before);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.equal(docker(["wait", role("prune-fence-upgrade", "migrate", {}, [])]).trim(), "0");
+        assert.equal(
+          (await c.query("select retired_flow_fence from sessions where id=$1", [logical])).rows[0]
+            .retired_flow_fence,
+          "9",
+        );
+        console.log(
+          JSON.stringify({
+            event: "prune.fence_upgrade",
+            from: before,
+            to: installationVersion,
+            retired: 9,
+          }),
+        );
+      } else if (before === 34 && process.argv.includes("--attachment-read-upgrade")) {
+        // This multi-version upgrade now also includes the drained v36 fence backfill.
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
         assert.equal(
           docker(["wait", role("attachment-read-upgrade", "migrate", {}, [])]).trim(),
           "0",

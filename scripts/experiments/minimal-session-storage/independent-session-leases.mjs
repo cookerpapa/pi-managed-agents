@@ -53,6 +53,26 @@ export async function installIndependentSessionLeases(db) {
   await db.query("alter table turns drop column native_work_handoff");
   await installSealSettlement(db);
   await installSessionMailBoundaries(db);
+  await installRetiredFlowFence(db);
+}
+
+// The controller already locks a quiescent Session when it changes its writable Flow.
+// All epochs issued up to this cut have closed. Keep that fact with the logical
+// Session, including when a Fork is the last owner of the old message rows.
+export async function installRetiredFlowFence(db) {
+  await db.query(`alter table sessions add column if not exists retired_flow_fence bigint not null default 0 check(retired_flow_fence>=0);
+    create or replace function preserve_retired_flow_fence() returns trigger language plpgsql set search_path from current as $$
+    declare issued bigint;
+    begin
+      select lease_epoch into issued from public.pi_sessions where tenant_id=old.tenant_id and id=old.id::text for update;
+      if exists(select from public.session_leases where tenant_id=old.tenant_id and pi_session_id=old.id::text and released_at is null) then
+        raise exception 'Cannot retire a Flow with an open writer' using errcode='PZ004';
+      end if;
+      new.retired_flow_fence:=greatest(old.retired_flow_fence,new.retired_flow_fence,coalesce(issued,0));
+      return new;
+    end $$;
+    create or replace trigger preserve_retired_flow_fence before update of flow_id on sessions
+      for each row when (old.flow_id is distinct from new.flow_id) execute function preserve_retired_flow_fence();`);
 }
 
 export async function installSessionMailBoundaries(db) {

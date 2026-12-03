@@ -1,5 +1,6 @@
 import {
   installSealSettlement,
+  installRetiredFlowFence,
   installSessionMailBoundaries,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { installForkSql } from "../../experiments/minimal-session-storage/fork-sql.mjs";
@@ -588,6 +589,17 @@ export async function migrate(config) {
         await c.query("begin");
         await installForkSql(c, "fork-ranges.sql", true);
         await c.query("update installation set version=35");
+        await c.query("commit");
+      }
+      if (row.version < 36) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installRetiredFlowFence(c);
+        // Writers have drained. GC may already have removed the newest seal on v35.
+        await c.query(`update sessions s set retired_flow_fence=p.lease_epoch from public.pi_sessions p
+          where p.tenant_id=s.tenant_id and p.id=s.id::text and exists(
+          select from session_history_edits e where (e.tenant_id,e.session_id)=(s.tenant_id,s.id) and e.kind='prune')`);
+        await c.query("update installation set version=36");
         await c.query("commit");
       }
       const {

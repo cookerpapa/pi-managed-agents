@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-The current #52 candidate has integrated Session-owned mail, synchronous read receipts, fixed Guest tools and v35 shared-attachment reads. Integrate ordered pruning, the retained Session fence and broker-floor-gated collection before replacing the remaining admission checks and qualifying ordered Stop. Complete logical workspace preparation for incoming images and file-backed Skills, then exercise final production role composition, throughput, tail latency and matched release. [Acceptance and deferred decisions](reports/independent-session-cutover-plan-20261128.zh.md#12-月-3-日可独立实施的入口).
+The current #52 candidate has integrated Session-owned mail, synchronous read receipts, fixed Guest tools and v35 shared-attachment reads. v36 retains the closed Session fence across Flow reclamation. Integrate ordered prune and broker-floor-gated collection, retire the remaining seal-time authority lookups and qualify ordered Stop. Continue file-backed Skills, final role composition and throughput/tail acceptance. The owner deferred attachment transfers. [Acceptance and deferred decisions](reports/independent-session-cutover-plan-20261128.zh.md#12-月-3-日可独立实施的入口).
 
 The integrated candidate restores and verifies Kafka-backed draft chunks on partition transfer. It keeps execution recovery on the retained source. Include multi-owner backlog, late writes and actual provider acceptance in the final matched gate. [Shared draft acceptance](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 
