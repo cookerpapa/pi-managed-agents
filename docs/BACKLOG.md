@@ -22,6 +22,7 @@
 - [x] Consolidate independent Session addressing across Kafka, Tool grants and callbacks, command offers, model source receipts and Session input responses. Retire the old Session-log prefix at a drained matched cutover and preserve Kafka offsets and retained PG history.
 - [x] Keep the independent Turn identity through the in-process claim, native origin, projection, Pi binding, model permit and sandbox operation. Preserve a different root Run in the family runtime and the persisted identity of an existing resource reservation.
 - [x] Remove `capture_turn_skills` and `run_skill_catalogs` from the matched independent installation. The Skill Tool and model now resolve the scoped installation directory, and personal install/uninstall results carry the revision hint.
+- [x] Resolve name-only Skill reads at the original model request. Kill the Worker after the proposal, replace the selected package version, and verify both the recovered read and the next request against their native intents and returned package contents.
 
 - [x] Ship and cold-restore the shared draft changelog in the independent Projector. Verify an asynchronous suffix, source execution replay, interrupted text, fresh Web subscription and the previously expired duplicate-seal range. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 

@@ -273,6 +273,11 @@ export async function startIndependentWorker() {
           get skillCatalog() {
             return tools.skillCatalog();
           },
+          recoveredSkillRequest: async (lane, task, call) => {
+            const point = await opened.pendingProposalPoint?.(lane, task, call, "skill");
+            if (!point) throw Error("Missing original Skill request history");
+            return point.requestEntry;
+          },
           turnId: job.id,
           initialRequestId: initial,
           conversationId: 1,

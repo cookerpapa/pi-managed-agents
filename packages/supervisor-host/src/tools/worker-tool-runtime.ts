@@ -46,6 +46,9 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
     readonly options: {
       implementation(name: string): import("@pi-cloud/protocol").ToolImplementation | undefined;
       catalog: ControlToolCatalogSource;
+      skillVersion?(
+        id: string,
+      ): Promise<import("@pi-cloud/protocol").SkillCatalogEntry | undefined>;
       scopedCatalog?(scope: C["payload"]): ControlToolCatalogSource;
       nativeConversations: {
         recoveredControlToolNames?(reference: string, conversationId: number): readonly string[];
@@ -279,7 +282,18 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
           throw new Error("Recovered invocation differs from its original intent");
         let needsWorkspace = environment.kind === "workspace";
         if (environment.kind === "skill" && args.action === "read") {
-          const skill = selectRunSkill(scope.skillCatalog ?? [], args);
+          let skills = scope.skillCatalog ?? [];
+          if (this.options.skillVersion) {
+            if (typeof args.versionId !== "string")
+              throw new Error("Missing Skill version from the original model request");
+            if (!skills.some((s) => s.versionId === args.versionId)) {
+              const pinned = await this.options.skillVersion(args.versionId);
+              if (!pinned)
+                throw new Error("skill_unavailable: the requested version is no longer published");
+              skills = [pinned];
+            }
+          }
+          const skill = selectRunSkill(skills, args);
           if (
             skillAvailability(
               skill.requirements,
@@ -498,20 +512,6 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
                     name: definition.name,
                     description: definition.description,
                     parameters: definition.parameters as import("typebox").TSchema,
-                    ...(this.options.publishedSessionCommands &&
-                    definition.environment.kind === "skill"
-                      ? {
-                          prepareArguments: (input: unknown) => {
-                            const a = input as Record<string, unknown>;
-                            return a?.action === "read"
-                              ? {
-                                  ...a,
-                                  versionId: selectRunSkill(scope.skillCatalog ?? [], a).versionId,
-                                }
-                              : input;
-                          },
-                        }
-                      : {}),
                     replay:
                       definition.commandRelease && definition.name === "subagent"
                         ? "safe"

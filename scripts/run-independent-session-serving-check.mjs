@@ -136,7 +136,8 @@ try {
   const pictureCheck = process.argv.includes("--workspace-image-reply");
   let picture, imageFixture, imageKey;
   const sightings = [];
-  const skillCheck = process.argv.includes("--skill-read");
+  const skillHandoff = process.argv.includes("--skill-proposal-handoff");
+  const skillCheck = process.argv.includes("--skill-read") || skillHandoff;
   if (pictureCheck || skillCheck || process.argv.includes("--scoped-directories")) {
     const { testImageStore } = await import("./lib/test-image-store.mjs");
     const { fixturePng } = await import("./lib/fixture-png.mjs");
@@ -1005,6 +1006,7 @@ try {
         followupCut ||
         process.argv.includes("--compact-mail-handoff") ||
         process.argv.includes("--branch-proposal-handoff") ||
+        skillHandoff ||
         process.argv.includes("--stop-before-adoption") ||
         process.argv.includes("--stop-at-placement")) &&
       i === 0;
@@ -1027,8 +1029,8 @@ try {
         ...(process.argv.includes("--terminal-order") ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" } : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
-        ...(process.argv.includes("--branch-proposal-handoff")
-          ? { PMA_FIXTURE_HOLD_PROPOSAL: "1" }
+        ...(process.argv.includes("--branch-proposal-handoff") || skillHandoff
+          ? { PMA_FIXTURE_HOLD_PROPOSAL: skillHandoff ? "skill" : "subagent" }
           : {}),
         ...(process.argv.includes("--stop-at-placement")
           ? { PMA_FIXTURE_STOP_AT_PLACEMENT: "1" }
@@ -1136,7 +1138,17 @@ try {
   } else if (load && skillCheck) {
     const { checkPlainSkill } =
       await import("./experiments/minimal-session-storage/check-scoped-directories.mjs");
-    await checkPlainSkill({ api, session, pool, identity, fake, startWorker, claimedInput, until });
+    await checkPlainSkill({
+      api,
+      session,
+      pool,
+      identity,
+      fake,
+      startWorker,
+      claimedInput,
+      until,
+      replaceWorker: skillHandoff ? (worker) => docker(["kill", worker]) : undefined,
+    });
   } else if (load && realCube) {
     const { checkOwnedCubeFiles } =
       await import("./experiments/minimal-session-storage/check-serving-cube-files.mjs");

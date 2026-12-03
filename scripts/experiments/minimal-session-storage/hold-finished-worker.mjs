@@ -98,7 +98,8 @@ KafkaWorkerProducer.prototype.append = async function (partition, record) {
     }
     return result;
   }
-  if (process.env.PMA_FIXTURE_HOLD_PROPOSAL === "1") {
+  const proposalTool = process.env.PMA_FIXTURE_HOLD_PROPOSAL;
+  if (proposalTool) {
     await append.call(this, partition, record);
     if (
       fact.commit?.writes.some(
@@ -107,7 +108,7 @@ KafkaWorkerProducer.prototype.append = async function (partition, record) {
           w.value.model?.some(
             (m) =>
               m.role === "assistant" &&
-              m.content.some((b) => b.type === "toolCall" && b.name === "subagent"),
+              m.content.some((b) => b.type === "toolCall" && b.name === proposalTool),
           ),
       )
     )

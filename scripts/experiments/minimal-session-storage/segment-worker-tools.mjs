@@ -84,6 +84,7 @@ export async function segmentWorkerTools({
     namedSubagents: true,
     publishedSessionCommands: !!versions,
     independentSessions: true,
+    skillVersion: scoped?.skillVersion,
     maximumDepth: null,
     catalog: directory,
     implementation: (name) =>
@@ -208,7 +209,7 @@ export async function segmentWorkerTools({
       const point =
         v.toolName === "subagent" && !v.recovery
           ? ((await delegationPoint(v.conversationId, v.callId)) ??
-            (await opened.pendingDelegationPoint?.(v.conversationId, v.taskId, v.callId)))
+            (await opened.pendingProposalPoint?.(v.conversationId, v.taskId, v.callId, v.toolName)))
           : undefined;
       if (v.toolName === "subagent" && !v.recovery && !point)
         throw Error("Missing subagent model request boundary");

@@ -2,7 +2,11 @@ import { executionWorkId } from "@pi-cloud/protocol";
 import { CompactRequestDocument } from "./manual-compaction.ts";
 import { directoryFailure } from "./workspace-directory-failure.ts";
 import { durableToolState } from "@pi-cloud/protocol";
-import { skillCatalogSection } from "./skill-context.ts";
+import {
+  skillCatalogSection,
+  skillSectionAtRequest,
+  selectOfferedSkillVersion,
+} from "./skill-context.ts";
 import { withToolInvocation } from "../tool-invocation.ts";
 import {
   modelTaskRegistry,
@@ -41,6 +45,7 @@ import {
   defineDocFamily,
   configure,
   GenerationTask,
+  ToolTask,
   hook,
   watchEvents,
   type AgentEvent,
@@ -124,6 +129,7 @@ export type DurableRunConfiguration = (
   agent: Omit<AgentChange, "model" | "tools" | "extensions">;
   context: Record<string, JsonValue>;
   skillCatalog?: readonly import("@pi-cloud/protocol").SkillCatalogEntry[];
+  recoveredSkillRequest?(lane: number, task: number, call: string): Promise<number>;
   workspaceAvailable?: boolean;
   turnEnvironment?: string;
   remoteTools: () => readonly string[];
@@ -154,6 +160,7 @@ export type DurableRunConfiguration = (
 export class DurableAgentSession {
   readonly #independent: boolean;
   #request: { generation: number; through: number; at?: number; calls?: string[] } | undefined;
+  #skillRequest?: { generation: number; section: string | null };
   readonly #bindings = new Map<number, DurableRunConfiguration>();
   readonly #conversations = new Map<number, string>();
   readonly #waiters = new Map<string, Set<() => void>>();
@@ -292,39 +299,39 @@ export class DurableAgentSession {
               // Pi 1.0 resolves recovered ToolTask executions against agent.tools.
               // The public request hook hides reply-only MCP registrations without
               // changing native tasks, result history or committed storage batches.
-              return {
-                messages: request.messages.map((message) =>
-                  message.role !== "system"
-                    ? message
-                    : {
-                        ...message,
-                        ...(message.toolsAdded
-                          ? {
-                              toolsAdded: message.toolsAdded.filter(
-                                (tool) => !tool.name.startsWith("mcp_") || offered.has(tool.name),
-                              ),
-                            }
-                          : {}),
-                        ...(message.toolsRemoved
-                          ? {
-                              toolsRemoved: message.toolsRemoved.filter(
-                                (tool) => !tool.name.startsWith("mcp_") || offered.has(tool.name),
-                              ),
-                            }
-                          : {}),
-                      },
-                ),
-              };
+              let skillSection: string | null = null;
+              const messages = request.messages.map((message) => {
+                if (message.role !== "system") return message;
+                if (message.sections?.skills !== undefined) skillSection = message.sections.skills;
+                return {
+                  ...message,
+                  ...(message.toolsAdded
+                    ? {
+                        toolsAdded: message.toolsAdded.filter(
+                          (tool) => !tool.name.startsWith("mcp_") || offered.has(tool.name),
+                        ),
+                      }
+                    : {}),
+                  ...(message.toolsRemoved
+                    ? {
+                        toolsRemoved: message.toolsRemoved.filter(
+                          (tool) => !tool.name.startsWith("mcp_") || offered.has(tool.name),
+                        ),
+                      }
+                    : {}),
+                };
+              });
+              if (run.recoveredSkillRequest)
+                this.#skillRequest = { generation: api.taskId, section: skillSection };
+              return { messages };
             },
             afterResponse: async (message, api, context) => {
               if (message.stopReason !== "toolUse") return;
-              const includeFresh = this.#bindings.get(
-                api.conversationId,
-              )?.trackFreshDelegationOrigin;
+              const run = this.#bindings.get(api.conversationId);
               const calls = message.content.flatMap((block) =>
                 block.type === "toolCall" &&
                 block.name === "subagent" &&
-                (block.arguments.context === "branch" || includeFresh)
+                (block.arguments.context === "branch" || run?.trackFreshDelegationOrigin)
                   ? [block.id]
                   : [],
               );
@@ -337,7 +344,7 @@ export class DurableAgentSession {
                 !["request", "poll"].includes(checkpoint.phase ?? "") ||
                 !Number.isSafeInteger(checkpoint.cutoff)
               )
-                throw Error("Missing delegation model request cutoff");
+                throw Error("Missing tool proposal's model request cutoff");
               const at = checkpoint.cutoff!;
               if (this.#independent) {
                 if (this.#request?.generation === api.taskId) {
@@ -367,6 +374,26 @@ export class DurableAgentSession {
               const run = this.#bindings.get(api.conversationId);
               const next = await run?.beforeYield?.(answer, api.taskId);
               return next === undefined ? undefined : { continue: next };
+            },
+          }),
+          hook(ToolTask, {
+            beforeTool: async (call, api, context) => {
+              if (call.name !== "skill" || call.arguments.action !== "read") return;
+              const recover = this.#bindings.get(api.conversationId)?.recoveredSkillRequest;
+              if (!recover) return;
+              const task = await this.storage.task(api.taskId, context);
+              const request = this.#skillRequest;
+              const section =
+                request && task?.owner === request.generation
+                  ? request.section
+                  : await skillSectionAtRequest(
+                      this.storage,
+                      api.conversationId,
+                      (await recover(api.conversationId, api.taskId, call.id)) as EntryId,
+                      context,
+                    );
+              const versionId = selectOfferedSkillVersion(section, call.arguments);
+              return { arguments: { ...call.arguments, versionId } };
             },
           }),
         ],

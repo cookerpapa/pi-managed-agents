@@ -185,9 +185,9 @@ export function skillActivationNeedsWorkspace(
   return skill.runtimeMetadata.requiresWorkspaceFiles && !path.startsWith("references/");
 }
 
-/** Resolve a model-friendly name against the Run's immutable selection. The
+/** Resolve a model-friendly name against the supplied selection. The
  * explicit version reference is needed only to disambiguate duplicate names. */
-export function selectRunSkill<T extends SkillCatalogEntry>(
+export function selectRunSkill<T extends Pick<SkillCatalogEntry, "name" | "versionId">>(
   catalog: readonly T[],
   args: { name?: unknown; versionId?: unknown },
 ): T {
@@ -200,11 +200,11 @@ export function selectRunSkill<T extends SkillCatalogEntry>(
   );
   if (selected.length > 1)
     throw new TypeError(
-      "Several installed Skills share that name. Use action=list, then provide name and versionId to select one.",
+      "Several Skills share that name. Provide the versionId shown beside the desired Skill.",
     );
   if (!selected[0])
     throw new TypeError(
-      "Skill is not selected for this Run. Use its name from the current available_skills section, not a historical version ID. action=list shows the selected versions.",
+      "Skill not selected. Choose a name and version shown in the available_skills section for this request.",
     );
   return selected[0];
 }

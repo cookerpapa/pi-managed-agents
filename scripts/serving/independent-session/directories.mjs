@@ -63,6 +63,18 @@ export class SessionDirectories {
     };
     return {
       load,
+      // A proposal may predate an installation update. The history selected
+      // the exact version; execution still checks publication in this tenant.
+      skillVersion: async (id) => {
+        if (!owner) return;
+        const { rows } = await this.pool.query(
+          `select v.id as "versionId",v.package_id as "packageId",p.name,v.description,v.digest,v.requirements,v.runtime_metadata as "runtimeMetadata"
+           from public.skill_versions v join public.skill_packages p on p.tenant_id=v.tenant_id and p.id=v.package_id
+           where v.tenant_id=$1 and v.id=$2 and v.published`,
+          [tenant, id],
+        );
+        return rows[0];
+      },
       hint(hint) {
         if ((hint.scope.startsWith("mcp:") && mcp) || hint.scope === "skill:" + actor)
           entry.epoch++;

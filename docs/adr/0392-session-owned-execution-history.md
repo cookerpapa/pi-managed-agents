@@ -27,3 +27,7 @@ The matched cutover drains all writers and settles history before removing the o
 ### In-process execution identity
 
 An independent Session's work is identified by its Turn throughout the in-process execution path. A family publication can additionally have a distinct root Run. Shared code that needs the owner of a family operation selects the family Run when supplied and otherwise uses the Turn. The independent decoder, claim and tool-origin records never manufacture a second work ID. The original operation UUID, return address, Session fencing generation and source log position retain their separate roles.
+
+### Skill reads at the original request
+
+The assistant proposal preserves the arguments returned by the model. Before Pi commits a Skill read intent, the Worker resolves its name against the Skills shown at that generation's request cutoff. An explicit version must also occur in that selection. A replacement Worker uses the same native history and cutoff. The executor checks the named version's tenant and publication when reading its package. Subsequent model requests render the current installation directory. These rules use existing Pi history and require no Turn snapshot.

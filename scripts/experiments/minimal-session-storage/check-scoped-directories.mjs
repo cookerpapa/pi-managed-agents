@@ -195,35 +195,81 @@ export async function checkPlainSkill({
   identity,
   fake,
   startWorker,
+  replaceWorker,
   claimedInput,
   until,
 }) {
   const name = "plain-session-skill",
     marker = "IMMUTABLE_SKILL_TEXT_" + randomUUID();
-  const file = {
+  const file = (text) => ({
     path: "SKILL.md",
     base64: Buffer.from(
-      "---\nname: " + name + "\ndescription: Read this fixture instruction.\n---\n" + marker + "\n",
+      "---\nname: " + name + "\ndescription: Read this fixture instruction.\n---\n" + text + "\n",
     ).toString("base64"),
-  };
+  });
   const published = await api.importSkill({
     label: "v1",
     requirements: { tools: [], software: [], runtime: "none" },
-    source: { kind: "files", files: [file] },
+    source: { kind: "files", files: [file(marker)] },
   });
-  const installation = await api.installSkill(published.packageId, {
+  let installation = await api.installSkill(published.packageId, {
     scope: { kind: "personal" },
     versionId: published.versionId,
     enabled: true,
     revision: null,
   });
   assert(installation.enabled);
-  await startWorker(0);
+  const worker = await startWorker(0);
   const { turnId } = await claimedInput(
     session,
-    fake.prompt("plain_skill", { kind: "skill", skillName: name, rounds: 1 }),
+    fake.prompt("plain_skill", { kind: "skill", skillName: name, rounds: replaceWorker ? 2 : 1 }),
     randomUUID(),
   );
+  let replacement;
+  const nextMarker = "UPDATED_SKILL_" + randomUUID();
+  if (replaceWorker) {
+    await until("name-only proposal reached PG before admission", async () => {
+      const { rows } = await pool.query(
+        `select content::jsonb#>'{model,0,content}' as blocks from pma_segments.messages
+         where tenant_id=$1 and pi_session_id=(select flow_id from pma_segments.sessions where id=$2) and role='assistant'`,
+        [identity.tenantId, session],
+      );
+      return rows.some((r) =>
+        r.blocks?.some(
+          (b) =>
+            b.type === "toolCall" &&
+            b.name === "skill" &&
+            b.arguments.name === name &&
+            !Object.hasOwn(b.arguments, "versionId"),
+        ),
+      );
+    });
+    assert.equal(
+      (
+        await pool.query(
+          `select from pma_segments.messages where tenant_id=$1 and
+      pi_session_id=(select flow_id from pma_segments.sessions where id=$2) and role='pma.tool-intent'`,
+          [identity.tenantId, session],
+        )
+      ).rowCount,
+      0,
+    );
+    replaceWorker(worker);
+    replacement = await api.importSkill({
+      packageId: published.packageId,
+      label: "v2",
+      requirements: { tools: [], software: [], runtime: "none" },
+      source: { kind: "files", files: [file(nextMarker)] },
+    });
+    assert.notEqual(replacement.versionId, published.versionId);
+    installation = await api.installSkill(published.packageId, {
+      scope: { kind: "personal" },
+      versionId: replacement.versionId,
+      enabled: true,
+      revision: installation.revision,
+    });
+    await startWorker(1);
+  }
   await until(
     "Skill read finished",
     async () =>
@@ -235,17 +281,37 @@ export async function checkPlainSkill({
     45000,
   );
   const { rows } = await pool.query(
-    "select m.content::jsonb#>'{model,0}' as result,(select count(*)::int from public.sandbox_tool_bindings sb where sb.tenant_id=t.tenant_id and sb.run_id=t.id) as bindings from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) where m.tenant_id=$1 and t.id=$2 and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult'",
+    "select m.content::jsonb#>'{model,0}' as result,(select count(*)::int from public.sandbox_tool_bindings sb where sb.tenant_id=t.tenant_id and sb.run_id=t.id) as bindings from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) where m.tenant_id=$1 and t.id=$2 and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult' order by m.commit_seq,m.ordinal",
     [identity.tenantId, turnId],
   );
-  assert.equal(rows.length, 1);
+  assert.equal(rows.length, replaceWorker ? 2 : 1);
   assert.equal(rows[0].result.toolName, "skill");
   assert(!rows[0].result.isError, JSON.stringify(rows[0].result.content).slice(0, 320));
   assert(JSON.stringify(rows[0].result.content).includes(marker));
   assert.equal(rows[0].bindings, 0);
+  if (replaceWorker) {
+    assert(!rows[1].result.isError);
+    assert(JSON.stringify(rows[1].result.content).includes(nextMarker));
+    assert(!JSON.stringify(rows[0].result.content).includes(nextMarker));
+    assert(!JSON.stringify(rows[1].result.content).includes(marker));
+    const { rows: intents } = await pool.query(
+      `select w.write#>>'{value,state,checkpoint,arguments,versionId}' as version
+      from pma_segments.messages i join pma_segments.messages n using(tenant_id,pi_session_id,commit_seq)
+      cross join lateral json_to_recordset(n.content::json->'writes') w(write json)
+      where i.tenant_id=$1 and i.pi_session_id=(select flow_id from pma_segments.sessions where id=$2)
+        and i.role='pma.tool-intent' and n.role='pi.native' and w.write->>'type'='task'
+        and w.write#>>'{value,state,checkpoint,phase}'='execute' and w.write#>>'{value,id}'=i.tool_task_id::text
+      order by i.commit_seq,i.ordinal`,
+      [identity.tenantId, session],
+    );
+    assert.deepEqual(
+      intents.map((i) => i.version),
+      [published.versionId, replacement.versionId],
+    );
+  }
   await api.uninstallSkill(published.packageId, {
     scope: { kind: "personal" },
-    versionId: published.versionId,
+    versionId: installation.versionId,
     enabled: false,
     revision: installation.revision,
   });
@@ -271,6 +337,7 @@ export async function checkPlainSkill({
     JSON.stringify({
       event: "session.skill_read",
       publicImport: true,
+      proposalTakeover: Boolean(replaceWorker),
       nextTurnRefusedAfterUninstall: true,
       pinned: published.versionId,
       source: "object_store",

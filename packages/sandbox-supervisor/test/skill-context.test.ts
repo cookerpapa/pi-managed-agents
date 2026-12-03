@@ -3,6 +3,9 @@ import { expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import {
   MemoryStorage,
+  type ConversationId,
+  type EntryId,
+  type EntryRecord,
   type StorageWrite,
   type Seq,
   type ToolRegistration,
@@ -16,7 +19,11 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { BACKGROUND_CONTEXT as context, awaitWithContext } from "@earendil-works/chord/context";
 import type { SkillCatalogEntry } from "@pi-cloud/protocol";
-import { skillCatalogSection } from "../src/durable/skill-context.ts";
+import {
+  skillCatalogSection,
+  skillSectionAtRequest,
+  selectOfferedSkillVersion,
+} from "../src/durable/skill-context.ts";
 import { DurableAgentSession, type DurableRunConfiguration } from "../src/durable/agent-session.ts";
 const entry = (name = "team-review"): SkillCatalogEntry => ({
   versionId: randomUUID(),
@@ -59,6 +66,62 @@ class Journal extends MemoryStorage {
     return prepared.apply();
   }
 }
+it("selects only Skill versions shown at the request cutoff, through forks, edits and compaction", async () => {
+  const storage = new MemoryStorage();
+  const root = await storage.mintId<ConversationId>();
+  await storage.commit([{ type: "conversation", value: { id: root } }], context);
+  async function append(lane: ConversationId, fields: Omit<EntryRecord, "id" | "conversationId">) {
+    const id = await storage.mintId<EntryId>();
+    await storage.commit(
+      [{ type: "entry", value: { ...fields, id, conversationId: lane } }],
+      context,
+    );
+    return id;
+  }
+  const v1 = entry(),
+    v2 = entry();
+  const section = (...skills: SkillCatalogEntry[]) => ({
+    role: "system" as const,
+    content: "",
+    timestamp: 1,
+    sections: { skills: skillCatalogSection(skills, ["skill"], false) ?? null },
+  });
+  const first = await append(root, { kind: "pi.system", model: [section(v1)] });
+  const child = await storage.mintId<ConversationId>();
+  await storage.commit(
+    [{ type: "conversation", value: { id: child, parent: { conversationId: root, at: first } } }],
+    context,
+  );
+  const latest = await append(root, { kind: "pi.system", model: [section(v2)] });
+  const request = await append(child, {
+    kind: "pi.user",
+    model: [{ role: "user", timestamp: 1, content: section(v2).sections.skills! }],
+  });
+  const read = async (lane: ConversationId, id: EntryId, versionId?: string) =>
+    selectOfferedSkillVersion(await skillSectionAtRequest(storage, lane, id, context), {
+      name: v1.name,
+      versionId,
+    });
+  expect(await read(root, latest)).toBe(v2.versionId);
+  expect(await read(child, request)).toBe(v1.versionId);
+  await expect(read(child, request, v2.versionId)).rejects.toThrow(/not selected/);
+  const compact = await append(child, {
+    kind: "pi.compaction",
+    head: request,
+    model: [section(v2)],
+  });
+  expect(await read(child, compact)).toBe(v2.versionId);
+  const both = await append(child, { kind: "pi.system", model: [section(v1, v2)] });
+  await expect(read(child, both)).rejects.toThrow(/share that name/);
+  expect(await read(child, both, v1.versionId)).toBe(v1.versionId);
+  const edited = await append(child, {
+    kind: "pi.system",
+    edits: [{ action: "omit", target: both }],
+  });
+  expect(await read(child, edited)).toBe(v2.versionId);
+  const removed = await append(child, { kind: "pi.system", model: [section()] });
+  await expect(read(child, removed)).rejects.toThrow(/not selected/);
+});
 it("native Pi announces the catalog before a Tool, persists its system section and restores the same selection", async () => {
   const models = createModels(),
     provider = fauxProvider({ tokensPerSecond: 1000000 });

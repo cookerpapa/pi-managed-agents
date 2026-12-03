@@ -181,7 +181,7 @@ export async function openSegmentNative(
         // Pi serializes mailbox adoption and manual compaction at tool/answer boundaries.
         // A pending tool task names its own assistant proposal, even for sequential
         // siblings whose tasks were minted later. Never use the current chat tail.
-        async pendingDelegationPoint(lane, taskId, callId) {
+        async pendingProposalPoint(lane, taskId, callId, toolName) {
           const task = await mem.task(taskId, BACKGROUND_CONTEXT);
           const assistant = task?.input?.assistant;
           if (
@@ -190,16 +190,16 @@ export async function openSegmentNative(
             task.input.callId !== callId ||
             !Number.isSafeInteger(assistant)
           )
-            throw Error("Missing original subagent proposal");
+            throw Error("Missing original tool proposal");
           const proposal = await mem.entry(lane, assistant, BACKGROUND_CONTEXT);
           const entry = proposal?.entry;
           if (
             entry?.byTaskId !== task.owner ||
             !entry?.model?.[0]?.content?.some(
-              (b) => b.type === "toolCall" && b.name === "subagent" && b.id === callId,
+              (b) => b.type === "toolCall" && b.name === toolName && b.id === callId,
             )
           )
-            throw Error("Subagent proposal does not match its generation");
+            throw Error("Tool proposal does not match its generation");
           // Pi fixed this cutoff when preparing the request, before a deferred
           // response or a later retry. Only read the generation for this proposal.
           const {
@@ -214,7 +214,7 @@ export async function openSegmentNative(
               order by m.commit_seq desc,o.ordinal desc limit 1`,
             [s.tenantId, s.piSessionId, proposal.commitSeq, String(task.owner), String(lane)],
           );
-          if (!point) throw Error("Original subagent request history is missing");
+          if (!point) throw Error("Original tool request history is missing");
           return { requestEntry: Number(point.entry_id), through: Number(point.through) };
         },
         originalControlIntent(lane, task) {
