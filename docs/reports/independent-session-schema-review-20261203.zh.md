@@ -14,6 +14,22 @@
 
 ## 优先评审的发现
 
+### v40 复核与退役顺序
+
+用 v40 正式安装器在隔离 PostgreSQL 新建库。下列五张 `public` 表各有一个已验证的 `CHECK(false)`。查询 `pg_rewrite`、`pg_depend` 与 `pg_constraint` 得到以下直接依赖。
+
+| 旧表 | 直接读取它的视图 | 指向它的外键来源 |
+| --- | --- | --- |
+| `runs` | `conversation_turns`、`subagent_executions` | 无 |
+| `subagent_conversations` | `subagent_executions` | 本表的父节点、`subagent_supervisor_requests` |
+| `run_transitions`、`turn_control_requests`、`session_terminal_events` | 无 | 无 |
+
+五表都列入 #52 退役计划。还须核对应用 SQL、动态 SQL 和运维读取器；PG 的直接依赖清单不能覆盖这些调用。先落实[资源与设备的派发边界](../adr/0381-tool-driven-elastic-retention.md#52-decision-after-the-v40-schema-review)，再迁移仍有业务用途的旧名，例如 `execution_target_bindings.run_id` 指向当前 Turn。迁移旧读取器、解除外键依赖后，以 `DROP … RESTRICT` 分别验证新装与升级。
+
+`pma_segments.prefix_finish(uuid,uuid,uuid,uuid,text)` 在 v40 系统目录中为 SQL 函数，返回 `SETOF uuid`。测试在空库直接调用，得到 `42703: column "projection_tools" does not exist`。旧函数原来在投影收尾时检查待结工具、更新 Run 并清理恢复字段。当前控制侧[按有序封口结算](../../scripts/experiments/minimal-session-storage/seal-settlement.sql)。退役项包括候选库中的函数和令它出现在候选安装中的步骤；历史实验的调用单独核对。
+
+### v38 初查
+
 集成分支已验证 Pi 在整批工具结束后采用 steer，独立 Session 的共享执行适配器使用一个 Turn ID。Skill 换 Worker 后沿用原请求的选版。MCP 的新调用按用户当前连接执行，在途调用接手后可返回结果未知。GitHub 的 #52 正文还保留早期版本的实验描述。本次以提交、实际安装和调用者核对新版状态。[最近的换机验收](independent-session-cutover-plan-20261128.zh.md#单个-turn-标识与故障接手)
 
 | 顺序 | 实际路径和证据 | 建议及验收边界 |

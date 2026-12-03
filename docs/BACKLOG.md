@@ -7,6 +7,8 @@
 - [x] Isolate a demonstrably inactive Session at the first authority read of a batch; verify healthy claims execute and takeover still requires the ordered fault boundary.
 - [x] Move pending ordinary mail to Session ownership, enforce the seven sender/mode combinations and migrate all first-input paths including fresh child creation.
 - [x] Remove manual withdrawal of the accepted ordinary opener and the six Turn input copies. Keep subsequent queue actions and Stop returns. [v40 acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v40-普通首信与-turn-字段).
+- [ ] Carry the Projector's operation grant through cloud and device binding. Qualify first dispatch after writer loss, resource revocation, exact cancellation, and closure of the direct Worker binding path. [Agreed authority boundary](adr/0381-tool-driven-elastic-retention.md#52-decision-after-the-v40-schema-review).
+- [ ] Retire the five disabled public legacy tables and the independent installation's obsolete `prefix_finish`. Migrate live readers and check restrictive drops on fresh and upgraded installations. [v40 dependency inventory](reports/independent-session-schema-review-20261203.zh.md#v40-复核与退役顺序).
 - [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
 - [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).
 - [ ] Extend that ordered observation to work-scoped Stop commands and their mailbox cutoff.
