@@ -18,6 +18,31 @@ v42 的变更见 [托管执行决策](../adr/0393-managed-execution-only.md)。�
 
 浏览器导航、按位置 Fork、裁剪与共享分支读取在配套服务镜像通过。真实 Cube Guest 完成 write、edit、read、bash 的 HTTPS 回包，Stop 命中原 Guest；另一组验证中，执行侧延迟接单时同分区的另一会话正常封口，Worker 失联后的未知操作只派发一次。BoxLite 通过托管部署配置检查，本轮未重新启动 BoxLite VM。
 
+## 12 月 4 日复核 Stop
+
+基线为 v42 提交 `64abc622`。下面是隔离 PG、三副本 Kafka、配套 Session API、Projector 和 Worker 镜像的观测，模型使用测试上游。一次测试中的 offset 只与该分区内的记录比较。
+
+| 人为控制的时机 | 公开 API 和最终 PG 结果 |
+| --- | --- |
+| A 的 `work_finished(turn.completed)` 已在 Kafka offset 7。用 `LOCK TABLE pma_segments.messages IN SHARE MODE` 暂缓投影。给会话投一封用户 follow-up 和一封 Agent follow-up，随后用两个不同请求键同时点 Stop。 | 两次获准点击共用一个操作 ID，API 返回 pending，PG 将 Turn 标为 cancel_requested，并暂停 Agent 信。放开投影后，唯一生效封口仍是 offset 7 的 completed，Turn 也是 completed。用户信却成了 withdrawn 并出现在退回接口，Agent 信成了 held。会话的暂停标志仍为真，此后新投的 Agent 信也会暂挂。 |
+| 只挡住 `pma_segments.control_seal_positions` 的结算，让正常封口先对 PG 可见。此时 Turn 仍是 running，再投 follow-up、点 Stop。 | 返回 HTTP 409。Turn 上没有 Stop 回执，信继续 pending。放开控制观察后，该信开启下一 Turn；再次对旧 Turn 点 Stop 仍返回 409，下一 Turn 继续运行。对正在运行的新 Turn 点 Stop，最终得到 cancelled。 |
+| 将 Worker 卡在正常结束记录已构造、尚未写入 Kafka 的位置。投 follow-up，收到 Stop 的 HTTP 202，再放行原来的正常结束记录。 | Stop 回执当时已提交，PG 尚无封口。随后会话仍以 completed 封口，用户信被退回。当前分区没有 Stop 记录，无法用一个 Stop offset 重建本次点击与正常结束的顺序。 |
+| A 已流出 32 字节后终止进程。故障封口已投影，控制侧尚未释放租约时点 Stop，再启动 B。 | B 接手同一个 Turn 并以 cancelled 收尾。网页刷新只显示一份中断文字。该项可以用服务验收入口的 `--load --stream-handoff --stop-after-loss --stop-before-control` 重跑。 |
+
+对于前两行，相同的用户意图和相同的执行先后，仅改变点击时 PG 能看到的历史，就改变了后续消息的命运。第三行还说明，API 先接受 Stop 也不足以保证用户侧报告已停止。这两个结果都违背[已定的工作级 Stop 语义](../adr/0391-session-mail-adoption-and-work-scoped-stop.md#停止当前工作)。
+
+原因可以在三处直接对应。Session API 在同步事务中锁住目标 Session 和 Turn，读取已投影封口，将请求回执和不可变的信箱到达上界写入 Turn。PG 通知经调度器定向送到持有该租约的 Worker，Worker 触发 Pi 中断。Projector 按 Worker 的结束记录追加有效封口，控制观察器按封口结果结算 Turn；收信触发器却会因 Turn 的旧状态为 `cancel_requested` 而执行退信，即使新状态为 `completed`。PG 中持续前进的观察游标无法给一条从未进入有序日志的 Stop 排序。[请求入口](../../scripts/experiments/minimal-session-storage/segment-inputs.mjs) · [封口投影](../../scripts/experiments/minimal-session-storage/flow-seal.mjs) · [控制结算](../../scripts/experiments/minimal-session-storage/seal-settlement.sql) · [信箱触发器](../../scripts/experiments/minimal-session-storage/session-mail-boundaries.sql)
+
+| 现有字段或证据 | 审查意见 |
+| --- | --- |
+| `turns.stop_request` 和其中的 `mailThrough` | 保住原目标、同一次有效点击的操作 ID、重试回执和信箱截止。采用、退回与暂挂以控制观察的同一次有效 Stop 裁决为准。首次固定的截止按到达编号计算，用户上下移动草稿只改投递位置。 |
+| `turns.stop_on_resume` | 目前 queued 同时表示等待接手。该标志让 B 在领回 T17 时带着停止信号启动。须先验证从持久的 Stop 事实和待发布命令能挡住同一工作的提前续跑，才可删列。 |
+| `sessions.agent_mail_paused`、信箱的 `held` 和 `control_seal_positions.through_offset` | 暂挂是跨 Turn 的 Session 行为。观察进度和信件处置应在同一笔同步控制事务推进。旧点击遇到已正常结束的工作时，不得暂停 Session 或操作后续待发信。 |
+
+信箱已有按 Session 和到达编号降序的索引，可复用来取得退信上界。本次没有测量 Stop 吞吐。Stop 回执的 `targetRunId` 与 `turnId` 当前取同一个值。`gracePeriodMs` 在独立入口保存并参与同 key 重试校验，所审路径中的故障接手由租约到期触发；不能用该字段推断 Guest 已经停止。
+
+实施顺序应先确立同一 Session 分区内的 Stop 事实和稳定命令身份，再将控制侧的生效判断和信箱结算接入已有的范围观察。分别验收 Stop 在正常结束前后、故障交接前后、同命令在不同 offset 重现、Stop 后迟到的普通输出，以及原工具的精确取消。用户可见输出截止使用有效 Stop 的 Kafka 位置，退信范围使用 `mailThrough`。旧的 `--terminal-order --with-stop` 脚本还引用 v39 之前的列名，并期待迟到的 Stop 覆盖已先进入 Kafka 的正常结束，不能作为新语义的通过依据。
+
 ## 优先评审的发现
 
 ### v40 复核与退役顺序
