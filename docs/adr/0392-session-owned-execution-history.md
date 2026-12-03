@@ -12,6 +12,10 @@ The cutover removes the scheduling column from the physical messages table. Rena
 
 During cold assignment, a retained source suffix and the shared draft log must cover any draft-only first publication. If both prefixes are unavailable and a Session still exists in that partition, recovery reports the gap. An empty partition namespace can resume at its broker floor.
 
+## Session and Flow identifiers
+
+For the independent schema, `session_id` denotes the logical Session used by the client and the mailbox. `flow_id` denotes the physical history branch. Keep `user_or_agent_messages.session_id`. Rename the existing `turns.session_id` and `messages.pi_session_id` columns to `flow_id` when migrating their readers and writers together. The former records the Flow bound at claim. The latter identifies where the record was written. The decision preserves the existing foreign-key targets and requires no additional Session column on each Turn or message. Native Pi and wire identifiers require their own consumer review. This naming decision is accepted and pending implementation.
+
 ## Elastic compute and tool completion
 
 The control-side Turn freezes the logical Workspace, directory, allowed tools and environment version. Execution selects the currently authorized physical instance for each fresh command. Completion carries an opaque identity of the instance that actually handled the command. A confirmed change is included in the canonical tool result on both success and command error. The initial model context describes the selected directory and sandbox type.
