@@ -16,12 +16,12 @@ export async function readDelegationIntent(pool, s, topic, lane, task) {
     rows: [r],
   } = await pool.query(
     `select i.content from messages i
-    join messages b on b.tenant_id=i.tenant_id and b.pi_session_id=i.pi_session_id and b.source_topic=i.source_topic
+    join messages b on b.tenant_id=i.tenant_id and b.flow_id=i.flow_id and b.source_topic=i.source_topic
       and b.source_partition=i.source_partition and b.sealed_writer_id is not null and b.source_offset>i.source_offset
-    where i.tenant_id=$1 and i.pi_session_id=$2 and i.role='pma.delegation' and i.tool_task_id=$3
+    where i.tenant_id=$1 and i.flow_id=$2 and i.role='pma.delegation' and i.tool_task_id=$3
       and i.conversation_id=$4 and i.source_topic=$5 and b.content::jsonb->>'sessionId'=$6
       and b.content::jsonb->>'fencingToken'=$7 and b.content::jsonb->>'outcome'='worker_lost'
-      and not exists(select from messages stop where stop.tenant_id=i.tenant_id and stop.pi_session_id=i.pi_session_id
+      and not exists(select from messages stop where stop.tenant_id=i.tenant_id and stop.flow_id=i.flow_id
         and stop.sealed_writer_id is not null and stop.source_topic=i.source_topic and stop.source_partition=i.source_partition
         and stop.source_offset between i.source_offset and b.source_offset and stop.content::jsonb->>'outcome'<>'worker_lost')`,
     [
@@ -65,7 +65,7 @@ export async function openSegmentNative(
         .query(
           `select receipt.instance from chat_history_ranges($1,$2) f cross join lateral (
           select m.content::jsonb#>>'{model,0,details,pmaWorkspaceInstance}' as instance from messages m
-          where m.tenant_id=$1 and m.pi_session_id=f.physical and m.conversation_id=f.source_lane
+          where m.tenant_id=$1 and m.flow_id=f.physical and m.conversation_id=f.source_lane
             and m.entry_id between f.entry_lo and f.entry_hi and m.commit_seq<=f.cut_seq and m.role='toolResult'
             and m.content::jsonb#>>'{model,0,toolName}' in ('read','write','edit','bash')
             and m.content::jsonb#>>'{model,0,details,pmaWorkspaceInstance}' ~ '^[0-9a-f]{64}$'
@@ -207,7 +207,7 @@ export async function openSegmentNative(
           } = await store.pool.query(
             `select (o.write#>>'{value,state,checkpoint,cutoff}')::bigint as entry_id,m.commit_seq as through
                from messages m cross join lateral json_to_recordset(m.content::json->'writes') o(ordinal int,write json)
-              where m.tenant_id=$1 and m.pi_session_id=$2 and m.role='pi.native'
+              where m.tenant_id=$1 and m.flow_id=$2 and m.role='pi.native'
                 and m.commit_seq<$3 and o.write->>'type'='task' and o.write#>>'{value,kind}'='pi.generation'
                 and o.write#>>'{value,id}'=$4 and o.write#>>'{value,conversationId}'=$5
                 and o.write#>>'{value,state,checkpoint,phase}'='request'

@@ -4,6 +4,8 @@ Accepted for the integrated #52 cutover after v19. Web and Worker resolve the pu
 
 ## Web pages
 
+The independent v39 installation supersedes Turn-addressed Web cursors below. History requests use a Session and its opaque message position (`before`, `after`, or `at`). The same position is accepted by manual Fork and prune. Navigation entries carry positions and can page around a visible record. A historical group carries its opening input ID; active controls can separately carry their actual Turn ID. See [the accepted position and Flow contract](0392-session-owned-execution-history.md#web-history-positions).
+
 Page the visible history by message coordinates and the existing record and byte limits. The public client can group entries by `turnId` and address a Stop to a specific Turn. Remove Turn enumeration and header lookups from ordinary transcript paging. Supply adopted prompts, Steers, follow-ups, origin and attachment references with their visible history, including after source deletion. Deliver queued work and control status through their existing observation paths. Reject a cursor from an obsolete Flow after a prune. A compaction marker bounds model input while Web can still page back to the start of the visible branch.
 
 Keep subscribe-before-snapshot and the existing multiplexed Session stream. For stable output, projection commits before Projector settles the corresponding message draft and publishes its display events. Ordinary tool events carry the call identity and display payload. Keep per-viewer transcript reads independent of the number of live tool events.

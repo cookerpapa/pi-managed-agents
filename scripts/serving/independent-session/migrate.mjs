@@ -1,3 +1,5 @@
+import { installFlowIdentities } from "../../experiments/minimal-session-storage/flow-identities.mjs";
+import { encodeFlowPosition } from "@pi-cloud/runtime-core/flow-history-position";
 import { Admin } from "@platformatic/kafka";
 import { setTimeout as delay } from "node:timers/promises";
 import { KafkaDraftLog } from "../../experiments/minimal-session-storage/kafka-draft-log.mjs";
@@ -43,6 +45,62 @@ const physicalTurnBinding = () =>
   readFile(new URL("./physical-turn-binding.sql", import.meta.url), "utf8");
 const workspaceComputeGrants = () =>
   readFile(new URL("./workspace-compute-grants.sql", import.meta.url), "utf8");
+export async function installPublicPositionMetadata(db) {
+  await db.query(`alter table public.sessions add column conversation_fork_position text;
+    alter table public.conversation_fork_operations add column source_position text,
+      alter column source_turn_id drop not null, alter column source_entry_id drop not null,
+      add check ((source_position is not null and num_nonnulls(source_turn_id,source_entry_id)=0)
+             or (source_position is null and num_nonnulls(source_turn_id,source_entry_id)=2));
+    alter table public.conversation_prune_operations add column anchor_position text,
+      alter column anchor_turn_id drop not null, alter column anchor_entry_id drop not null,
+      add check ((anchor_position is not null and num_nonnulls(anchor_turn_id,anchor_entry_id)=0)
+             or (anchor_position is null and num_nonnulls(anchor_turn_id,anchor_entry_id)=2));
+    do $$ declare c name; begin select conname into strict c from pg_constraint
+      where conrelid='public.sessions'::regclass and contype='c' and pg_get_constraintdef(oid) like '%conversation_parent_session_id%';
+      execute format('alter table public.sessions drop constraint %I',c); end $$;
+    alter table public.sessions add check ((conversation_parent_session_id is null and
+      num_nonnulls(conversation_fork_turn_id,conversation_fork_entry_id,conversation_fork_position)=0)
+      or (conversation_parent_session_id is not null and ((conversation_fork_position is not null and
+      num_nonnulls(conversation_fork_turn_id,conversation_fork_entry_id)=0) or (conversation_fork_position is null and
+      num_nonnulls(conversation_fork_turn_id,conversation_fork_entry_id)=2))));
+    `);
+}
+// Translate retained v38 source links while the old Turn association is still
+// available. Deleted sources and already-pruned anchors may have no visible target.
+async function migrateForkSourcePositions(db) {
+  let after = null;
+  for (;;) {
+    const { rows } = await db.query(
+      `select c.id,c.conversation_parent_session_id parent,s.flow_id as window,
+      m.flow_id source,m.commit_seq::text seq,m.ordinal from public.sessions c
+      join pma_segments.sessions s on s.tenant_id=c.tenant_id and s.id=c.conversation_parent_session_id
+      join pma_segments.turns w on w.tenant_id=c.tenant_id and w.id=c.conversation_fork_turn_id
+      join pma_segments.messages m on m.tenant_id=c.tenant_id and m.flow_id=w.flow_id and m.entry_id=
+        case when c.conversation_fork_entry_id ~ '^[1-9][0-9]{0,15}$' then c.conversation_fork_entry_id::bigint end
+      where c.conversation_fork_position is null and ($1::uuid is null or c.id>$1)
+      order by c.id limit 256`,
+      [after],
+    );
+    if (!rows.length) return;
+    const positions = rows.map((r) =>
+      encodeFlowPosition({
+        version: 3,
+        session: r.parent,
+        window: r.window,
+        source: r.source,
+        kind: "message",
+        seq: r.seq,
+        ordinal: r.ordinal,
+      }),
+    );
+    await db.query(
+      `update public.sessions c set conversation_fork_position=p.token,
+      conversation_fork_turn_id=null,conversation_fork_entry_id=null from unnest($1::uuid[],$2::text[]) p(id,token) where c.id=p.id`,
+      [rows.map((r) => r.id), positions],
+    );
+    after = rows.at(-1).id;
+  }
+}
 async function installExecutionScopes(db) {
   await installFlowDisplayCoverage(db);
   await db.query(await readFile(new URL("./execution-scopes.sql", import.meta.url), "utf8"));
@@ -814,6 +872,18 @@ export async function migrate(config) {
         await c.query("update installation set version=38");
         await c.query("commit");
       }
+      if (row.version < 39) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installFlowIdentities(c);
+        await installPublicPositionMetadata(c);
+        await c.query(
+          "create or replace view pma_session_reads.sessions as select * from public.sessions",
+        );
+        await migrateForkSourcePositions(c);
+        await c.query("update installation set version=39");
+        await c.query("commit");
+      }
       await migratePublicStore(config);
       return;
     }
@@ -840,7 +910,7 @@ export async function migrate(config) {
       await installForkTables(c, { turnPaging: false });
       await installForkLayout(c);
       await installForkAttachmentChecks(c);
-      await installIndependentSessionLeases(c);
+      await installIndependentSessionLeases(c, { deferFlowNames: true });
       await c.query("create view " + readSchema + ".sessions as select * from public.sessions");
       await c.query(
         "create table installation(singleton boolean primary key default true check(singleton),version int not null,topic text not null,partitions int not null)",
@@ -852,6 +922,11 @@ export async function migrate(config) {
       await c.query(await workspaceComputeGrants());
       await installProjectionPrivileges(c);
       await c.query("alter table turns drop column turn_id restrict");
+      await installFlowIdentities(c);
+      await installPublicPositionMetadata(c);
+      await c.query(
+        "create or replace view pma_session_reads.sessions as select * from public.sessions",
+      );
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

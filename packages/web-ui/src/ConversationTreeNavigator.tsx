@@ -37,7 +37,7 @@ function entryElements(scroller: HTMLElement): ReadonlyMap<string, HTMLElement> 
 export function selectConversationNavigationTarget<T>(
   entries: ReadonlyMap<string, T>,
   _turns: ReadonlyMap<string, T>,
-  target: { turnId: string; entryId: string },
+  target: { turnId?: string; entryId: string },
 ): T | undefined {
   return entries.get(target.entryId);
 }
@@ -79,6 +79,9 @@ type TreePage = (
     beforeEntryId?: string;
     aroundTurnId?: string;
     aroundEntryId?: string;
+    aroundPosition?: string;
+    beforePosition?: string;
+    afterPosition?: string;
     afterEntryId?: string;
     flowId?: string;
   },
@@ -158,7 +161,10 @@ type NavigatorProps = {
   scrollerRef: RefObject<HTMLElement | null>;
   loadChildren?: LoadChildren | undefined;
   onDeleteChild?: ((sessionId: string, title: string) => void) | undefined;
-  onNavigate: (sessionId: string, target?: { turnId: string; entryId: string }) => void;
+  onNavigate: (
+    sessionId: string,
+    target?: { position: string } | { turnId: string; entryId: string },
+  ) => void;
   onPage?: TreePage | undefined;
   onJump?: () => void;
 };
@@ -178,7 +184,8 @@ function viewportPosition(scroller: HTMLElement) {
   }
   if (!current) return;
   return {
-    turn: current.dataset.conversationTurnId,
+    position: current.dataset.historyPosition,
+    turn: current.dataset.openingInputId ?? current.dataset.conversationTurnId,
     entry: current.dataset.navigationEntry ?? current.dataset.conversationEntryId,
     bottom:
       scroller.dataset.historyHasNewer !== "true" &&
@@ -218,7 +225,7 @@ export function ConversationTreeNavigator(props: NavigatorProps) {
       let index = pos.bottom
         ? entries.length - 1
         : numeric === undefined
-          ? entries.findIndex((e) => e.turnId === pos.turn)
+          ? entries.findIndex((e) => (e.openingInputId ?? e.turnId) === pos.turn)
           : entries.reduce(
               (last, entry, i) =>
                 /^\d+$/.test(entry.entryId) && BigInt(entry.entryId) <= numeric ? i : last,
@@ -238,13 +245,19 @@ export function ConversationTreeNavigator(props: NavigatorProps) {
         (index >= entries.length - 3 && !!branch.hasLaterEntries);
       let cursor: Parameters<TreePage>[1];
       if (tree?.inputPath && (outsideTurn || nearEdge) && !pos.bottom) {
-        if (numeric !== undefined) cursor = { aroundEntryId: String(numeric) };
-        else if (pos.turn) cursor = { aroundTurnId: pos.turn };
+        if (pos.position && entries.some((e) => e.position))
+          cursor = { aroundPosition: pos.position };
+        else if (numeric !== undefined) cursor = { aroundEntryId: String(numeric) };
+        else if (pos.turn) {
+          const current = entries.find((e) => e.openingInputId === pos.turn);
+          if (current?.position) cursor = { aroundPosition: current.position };
+          else if (!entries.some((e) => e.position)) cursor = { aroundTurnId: pos.turn };
+        }
       }
       const latestPage = pos.bottom && branch.hasLaterEntries;
       const requested = latestPage
         ? "latest"
-        : (cursor?.aroundEntryId ?? cursor?.aroundTurnId ?? "");
+        : (cursor?.aroundPosition ?? cursor?.aroundEntryId ?? cursor?.aroundTurnId ?? "");
       if (!requested || requested === lastRequested.current) {
         clearTimeout(timer);
         pending = "";
@@ -300,7 +313,15 @@ export function ConversationTreeNavigator(props: NavigatorProps) {
     const el =
       scroller &&
       selectConversationNavigationTarget(entryElements(scroller), turnElements(scroller), entry);
-    if (!el || el.dataset.conversationTurnId !== entry.turnId) onNavigate(branch.sessionId, entry);
+    if (!el || el.dataset.conversationTurnId !== entry.turnId)
+      onNavigate(
+        branch.sessionId,
+        entry.position
+          ? { position: entry.position }
+          : entry.turnId
+            ? { turnId: entry.turnId, entryId: entry.entryId }
+            : undefined,
+      );
     else
       el.scrollIntoView({
         block: "start",
@@ -321,9 +342,11 @@ export function ConversationTreeNavigator(props: NavigatorProps) {
           onClick={() =>
             onNavigate(
               branch.parentSessionId!,
-              branch.forkedFromTurnId && branch.forkedFromEntryId
-                ? { turnId: branch.forkedFromTurnId, entryId: branch.forkedFromEntryId }
-                : undefined,
+              branch.parentPosition
+                ? { position: branch.parentPosition }
+                : branch.forkedFromTurnId && branch.forkedFromEntryId
+                  ? { turnId: branch.forkedFromTurnId, entryId: branch.forkedFromEntryId }
+                  : undefined,
             )
           }
         >

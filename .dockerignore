@@ -83,6 +83,8 @@
 !scripts/experiments/minimal-session-storage/fork-pin.sql
 !scripts/experiments/minimal-session-storage/fork-storage.mjs
 !scripts/experiments/minimal-session-storage/fork-sql.mjs
+!scripts/experiments/minimal-session-storage/flow-identities.mjs
+!scripts/experiments/minimal-session-storage/message-positions.sql
 !scripts/experiments/minimal-session-storage/independent-session-leases.mjs
 !scripts/experiments/minimal-session-storage/independent-session-leases.sql
 !scripts/experiments/minimal-session-storage/flow-seal.mjs

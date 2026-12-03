@@ -33,35 +33,35 @@ export const segmentRootOpeningHead = `select r.state,r.lease_id,r.mailbox_posit
  coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as has_handoff,
  case when cut.native_seq is not null then jsonb_strip_nulls(jsonb_build_object(
    'seq',cut.native_seq,'floor',cut.entry_floor,'version',p.output_seal_id,
-   'nextId',segment_next_native_id(r.tenant_id,r.session_id,cut.native_seq),
+   'nextId',segment_next_native_id(r.tenant_id,r.flow_id,cut.native_seq),
    'agentRoutes',case when a.content<>'null' then jsonb_build_object(a.document_id::text,1) end,
    'worldRoutes',case when w.id is not null then jsonb_build_object(w.id,1) end)) end as prior_head,
  i.doc_id as inbox_id,i.items as inbox_items,
  case when i.created_seq<=cut.native_seq then jsonb_build_object(i.doc_id::text,1) end as inbox_routes,
  case when a.content<>'null' then json_build_object('id',a.document_id::text,'seq',a.commit_seq::text,'content',a.content) end as agent_config
- from turns r left join turns p on p.tenant_id=r.tenant_id and p.session_id=r.session_id and p.mailbox_position=r.mailbox_position-1
- left join lateral segment_previous_cut(r.tenant_id,r.session_id,r.mailbox_position) cut on p.id is not null
- left join lateral agent_config_at(r.tenant_id,r.session_id,1,cut.native_seq) a on true
- left join lateral (select nullif(m.native_world_change,0)::text as id from messages m where m.tenant_id=r.tenant_id and m.pi_session_id=r.session_id
+ from turns r left join turns p on p.tenant_id=r.tenant_id and p.flow_id=r.flow_id and p.mailbox_position=r.mailbox_position-1
+ left join lateral segment_previous_cut(r.tenant_id,r.flow_id,r.mailbox_position) cut on p.id is not null
+ left join lateral agent_config_at(r.tenant_id,r.flow_id,1,cut.native_seq) a on true
+ left join lateral (select nullif(m.native_world_change,0)::text as id from messages m where m.tenant_id=r.tenant_id and m.flow_id=r.flow_id
    and m.native_world_change is not null and m.commit_seq<=cut.native_seq order by m.commit_seq desc limit 1) w on true
- left join inboxes i on i.tenant_id=r.tenant_id and i.pi_session_id=r.session_id and i.conversation_id=1
- where r.id=$1 and r.tenant_id=$2 and r.session_id=$3`;
+ left join inboxes i on i.tenant_id=r.tenant_id and i.pi_session_id=r.flow_id and i.conversation_id=1
+ where r.id=$1 and r.tenant_id=$2 and r.flow_id=$3`;
 // A Projector starts from the terminal that precedes the first retained record
 // of this generation. A fault continuation is restored from its own sealed suffix.
 export const flowOpeningHistory = `select jsonb_strip_nulls(jsonb_build_object(
   'seq',cut.seq,'version',cut.seal,'nextId',segment_next_native_id($1,$2,cut.seq),
-  'floor',coalesce((select m.context_head from messages m where m.tenant_id=$1 and m.pi_session_id=$2
+  'floor',coalesce((select m.context_head from messages m where m.tenant_id=$1 and m.flow_id=$2
     and m.conversation_id=1 and m.context_head is not null and m.commit_seq<=cut.seq order by m.entry_id desc limit 1),1),
   'agentRoutes',case when a.content<>'null' then jsonb_build_object(a.document_id::text,1) end,
   'worldRoutes',case when world.id is not null then jsonb_build_object(world.id,1) end)) as prior_head,
   i.doc_id as inbox_id,i.items as inbox_items,
   case when i.created_seq<=cut.seq then jsonb_build_object(i.doc_id::text,1) end as inbox_routes
   from (select b.content::jsonb->>'sealId' as seal,(b.content::jsonb->>'nativeSequence')::bigint as seq
-    from messages b where b.tenant_id=$1 and b.pi_session_id=$2 and b.source_topic=$3 and b.source_partition=$4
+    from messages b where b.tenant_id=$1 and b.flow_id=$2 and b.source_topic=$3 and b.source_partition=$4
     and b.source_offset<$5 and b.sealed_writer_id is not null and b.content::jsonb->>'outcome'<>'worker_lost'
     order by b.source_offset desc limit 1) cut
   left join lateral agent_config_at($1,$2,1,cut.seq) a on true
-  left join lateral (select nullif(m.native_world_change,0)::text as id from messages m where m.tenant_id=$1 and m.pi_session_id=$2
+  left join lateral (select nullif(m.native_world_change,0)::text as id from messages m where m.tenant_id=$1 and m.flow_id=$2
     and m.native_world_change is not null and m.commit_seq<=cut.seq order by m.commit_seq desc limit 1) world on true
   left join inboxes i on i.tenant_id=$1 and i.pi_session_id=$2 and i.conversation_id=1`;
 export const rootOpeningHead = openHead("r.native_work_handoff is not null as has_handoff,");
@@ -239,7 +239,7 @@ export function toolEvidence(messages) {
   );
 }
 
-export async function readPrefix(db, row, head, cache) {
+export async function readPrefix(db, row, head, cache, independent = false) {
   if (!head.version) return { records: [], status: "new", readBytes: 0 };
   let hit = await cache?.get(scopeKey(row.tenant_id, row.session_id), head.version, head);
   if (
@@ -253,7 +253,7 @@ export async function readPrefix(db, row, head, cache) {
   if (hit) records = hit.records;
   else {
     const { rows } = await db.query(
-      `select entry_id,commit_seq,content from messages where tenant_id=$1 and pi_session_id=$2
+      `select entry_id,commit_seq,content from messages where tenant_id=$1 and ${independent ? "flow_id" : "pi_session_id"}=$2
       and conversation_id=1 and entry_id >= $3 and entry_id < $4 and commit_seq <= $5 order by commit_seq,ordinal`,
       [row.tenant_id, row.session_id, head.floor, head.nextId, head.seq],
     );

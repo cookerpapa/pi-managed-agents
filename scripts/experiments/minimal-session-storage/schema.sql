@@ -23,7 +23,7 @@ create index messages_conversation_entry on messages(tenant_id,pi_session_id,con
 create index visible_context_markers on messages(tenant_id,pi_session_id,conversation_id,entry_id desc)
   include(context_head,commit_seq) where context_head is not null;
 create index messages_agent_at on messages(tenant_id,pi_session_id,conversation_id,commit_seq desc,ordinal desc) where document_id is not null;
-create view message_entries as select * from messages where entry_id is not null;
+create view message_entries as select m.*,m.pi_session_id as flow_id from messages m where entry_id is not null;
 create function agent_config_at(t uuid,s uuid,lane bigint,through_seq bigint) returns setof messages language sql stable as $$
   select m.* from messages m where m.tenant_id=t and m.pi_session_id=s and m.conversation_id=lane
     and m.document_id is not null and m.commit_seq<=through_seq order by m.commit_seq desc,m.ordinal desc limit 1

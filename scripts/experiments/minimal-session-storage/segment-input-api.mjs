@@ -135,8 +135,8 @@ export function installSegmentInputApi(app, inputs, authorize) {
           rows: [latest],
         } =
           await sql`select m.source_input_id as "inputId",u.turn_id as "turnId",m.input_display ? 'initial' as initial
-          from sessions s join messages m on m.tenant_id=s.tenant_id and m.pi_session_id=s.flow_id and m.conversation_id=1
-          join user_or_agent_messages u on u.tenant_id=s.tenant_id and u.session_id=s.id and u.turn_id=m.run_id and u.id::text=m.source_input_id
+          from sessions s join messages m on m.tenant_id=s.tenant_id and m.flow_id=s.flow_id and m.conversation_id=1
+          join user_or_agent_messages u on u.tenant_id=s.tenant_id and u.session_id=s.id and u.id::text=m.source_input_id
           where s.tenant_id=${a.tenant}::uuid and s.id=${a.session}::uuid and u.sender_id=${a.sender}::uuid and u.source='user'
           and u.state='placed' and m.input_display is not null order by m.entry_id desc limit 1`.execute(
             tx,

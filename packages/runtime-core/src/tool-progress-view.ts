@@ -5,7 +5,7 @@ export class ToolProgressView {
   readonly #running = new Map<string, Map<string, { operationId?: string; revision: number }>>();
   constructor(conversation: ConversationDetailResource) {
     for (const turn of conversation.turns) {
-      if (!["running", "cancelling"].includes(turn.state)) continue;
+      if (!turn.turnId || !["running", "cancelling"].includes(turn.state)) continue;
       for (const item of turn.transcript?.items ?? []) {
         if (item.kind === "tool" && item.status === "running")
           this.#start(turn.turnId, item.toolCallId);

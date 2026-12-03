@@ -99,7 +99,7 @@ export function ConversationTimeline({
   live: SessionViewState;
   scrollerRef: RefObject<HTMLElement | null>;
   controlRef: RefObject<TimelineControl | null>;
-  jump: Target | null;
+  jump: Target | { position: string } | null;
   onJumpSettled(): void;
   renderRow(row: VirtualConversationRow): ReactNode;
   inherited?: ReactNode;
@@ -417,9 +417,11 @@ export function ConversationTimeline({
   useEffect(() => {
     if (!jump || !sessionId) return;
     void load(
-      { turnId: jump.turnId, ...(jump.entryId ? { entryId: jump.entryId } : {}) },
+      "position" in jump
+        ? { at: jump.position }
+        : { turnId: jump.turnId, ...(jump.entryId ? { entryId: jump.entryId } : {}) },
       "replace",
-      jump,
+      "position" in jump ? { cursor: jump.position } : jump,
     );
     onJumpSettled();
   }, [jump, sessionId, load, onJumpSettled]);
@@ -860,6 +862,10 @@ export function ConversationTimeline({
                   data-navigation-entry={row?.navigationEntryId}
                   data-virtual-selection-key={row?.key ?? "inherited"}
                   {...(row ? { "data-conversation-turn-id": row.turn.turnId } : {})}
+                  {...(row?.turn.mailboxInputId
+                    ? { "data-opening-input-id": row.turn.mailboxInputId }
+                    : {})}
+                  {...(row?.cursor ? { "data-history-position": row.cursor } : {})}
                   {...(row?.entryId ? { "data-conversation-entry-id": row.entryId } : {})}
                   style={{
                     position: "absolute",

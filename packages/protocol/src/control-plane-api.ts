@@ -519,8 +519,9 @@ export const ConversationSessionResourceSchema = Type.Object(
       Type.Object(
         {
           sessionId: UuidSchema,
-          turnId: UuidSchema,
-          entryId: PiEntryIdSchema,
+          turnId: Type.Optional(UuidSchema),
+          entryId: Type.Optional(PiEntryIdSchema),
+          position: Type.Optional(HistoryCursorSchema),
           title: Type.Union([Type.String({ minLength: 1, maxLength: 256 }), Type.Null()]),
         },
         { additionalProperties: false },
@@ -716,6 +717,7 @@ export const ConversationTranscriptItemResourceSchema = Type.Union([
     {
       historyCursor: Type.Optional(HistoryCursorSchema),
       kind: Type.Literal("text"),
+      interrupted: Type.Optional(Type.Literal(true)),
       messageId: Type.Optional(OpaqueIdSchema),
       text: Type.String(),
       phase: Type.Optional(AssistantMessagePhaseSchema),
@@ -877,6 +879,7 @@ export const ConversationTurnTranscriptResourceSchema = Type.Object(
 
 export const ConversationTurnResourceSchema = Type.Object(
   {
+    openingInputId: Type.Optional(UuidSchema),
     operation: Type.Optional(
       Type.Object(
         {
@@ -892,7 +895,7 @@ export const ConversationTurnResourceSchema = Type.Object(
     historyCursor: Type.Optional(HistoryCursorSchema),
     runId: Type.Optional(UuidSchema),
     scheduledOrigin: Type.Optional(ScheduledOriginSchema),
-    turnId: UuidSchema,
+    turnId: Type.Optional(UuidSchema),
     mailboxPosition: PositiveSafeIntegerSchema,
     prompt: Type.String({ maxLength: MAX_AGENT_INPUT_CHARACTERS }),
     uploads: Type.Optional(UserUploadsSchema),
@@ -972,9 +975,11 @@ export function parseNavigationChildren(value: unknown): NavigationChildren {
 export const ConversationTreeEntryResourceSchema = Type.Object(
   {
     entryId: PiEntryIdSchema,
+    position: Type.Optional(HistoryCursorSchema),
+    openingInputId: Type.Optional(UuidSchema),
     children: Type.Optional(NavigationChildrenSchema),
     parentEntryId: Type.Union([PiEntryIdSchema, Type.Null()]),
-    turnId: UuidSchema,
+    turnId: Type.Optional(UuidSchema),
     role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
     source: Type.Optional(
       Type.Union([Type.Literal("user"), Type.Literal("agent"), Type.Literal("schedule")]),
@@ -992,6 +997,7 @@ export const ConversationTreeBranchResourceSchema = Type.Object(
     sessionId: UuidSchema,
     title: Type.String({ minLength: 1, maxLength: 256 }),
     parentSessionId: Type.Union([UuidSchema, Type.Null()]),
+    parentPosition: Type.Optional(HistoryCursorSchema),
     forkedFromTurnId: Type.Union([UuidSchema, Type.Null()]),
     forkedFromEntryId: Type.Union([PiEntryIdSchema, Type.Null()]),
     current: Type.Boolean(),
@@ -999,6 +1005,8 @@ export const ConversationTreeBranchResourceSchema = Type.Object(
     sandboxMode: Type.Optional(DelegatedSessionSandboxModeSchema),
     delegatedState: Type.Optional(DelegatedSessionStateSchema),
     earlierEntryId: Type.Optional(PiEntryIdSchema),
+    earlierPosition: Type.Optional(HistoryCursorSchema),
+    laterPosition: Type.Optional(HistoryCursorSchema),
     laterEntryId: Type.Optional(PiEntryIdSchema),
     flowId: Type.Optional(UuidSchema),
     hasLaterEntries: Type.Optional(Type.Literal(true)),
@@ -1007,8 +1015,10 @@ export const ConversationTreeBranchResourceSchema = Type.Object(
       Type.Array(
         Type.Object(
           {
-            turnId: UuidSchema,
-            entryId: PiEntryIdSchema,
+            turnId: Type.Optional(UuidSchema),
+            openingInputId: Type.Optional(UuidSchema),
+            entryId: Type.Optional(PiEntryIdSchema),
+            position: Type.Optional(HistoryCursorSchema),
           },
           { additionalProperties: false },
         ),
@@ -1031,41 +1041,55 @@ export const ConversationTreeResourceSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const CreateConversationForkRequestSchema = Type.Object(
-  {
-    turnId: UuidSchema,
-    entryId: PiEntryIdSchema,
-    title: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
-  },
-  { additionalProperties: false },
-);
+export const CreateConversationForkRequestSchema = Type.Union([
+  Type.Object(
+    {
+      turnId: UuidSchema,
+      entryId: PiEntryIdSchema,
+      title: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object(
+    {
+      position: HistoryCursorSchema,
+      title: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+    },
+    { additionalProperties: false },
+  ),
+]);
 
 export const ConversationForkResourceSchema = Type.Object(
   {
     session: SessionResourceSchema,
     parentSessionId: UuidSchema,
-    forkedFromTurnId: UuidSchema,
-    forkedFromEntryId: PiEntryIdSchema,
+    forkedFromTurnId: Type.Optional(UuidSchema),
+    forkedFromEntryId: Type.Optional(PiEntryIdSchema),
+    forkedFromPosition: Type.Optional(HistoryCursorSchema),
     replayed: Type.Boolean(),
   },
   { additionalProperties: false },
 );
 
-export const CreateConversationPruneRequestSchema = Type.Object(
-  {
-    turnId: UuidSchema,
-    entryId: PiEntryIdSchema,
-  },
-  { additionalProperties: false },
-);
+export const CreateConversationPruneRequestSchema = Type.Union([
+  Type.Object(
+    {
+      turnId: UuidSchema,
+      entryId: PiEntryIdSchema,
+    },
+    { additionalProperties: false },
+  ),
+  Type.Object({ position: HistoryCursorSchema }, { additionalProperties: false }),
+]);
 
 export const ConversationPruneResourceSchema = Type.Object(
   {
     sessionId: UuidSchema,
-    anchorTurnId: UuidSchema,
-    anchorEntryId: PiEntryIdSchema,
+    anchorTurnId: Type.Optional(UuidSchema),
+    anchorEntryId: Type.Optional(PiEntryIdSchema),
     prunedTurnCount: NonNegativeSafeIntegerSchema,
     prunedSessionCount: NonNegativeSafeIntegerSchema,
+    anchorPosition: Type.Optional(HistoryCursorSchema),
     replayed: Type.Boolean(),
     createdAt: UtcTimestampSchema,
   },

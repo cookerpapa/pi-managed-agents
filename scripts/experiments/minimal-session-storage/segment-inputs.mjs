@@ -84,7 +84,7 @@ export class SegmentInputs extends SegmentMailReader {
     // modes belong to the Session until a Worker selects a native boundary.
     if (strict || mode === "input") {
       const { rows } = await sql`select 1 where exists(select from turns
-        where tenant_id=${tenant}::uuid and session_id=${s.flow_id}::uuid
+        where tenant_id=${tenant}::uuid and flow_id=${s.flow_id}::uuid
           and state not in ('completed','failed','timed_out','cancelled'))
         or exists(select from user_or_agent_messages where tenant_id=${tenant}::uuid
           and session_id=${session}::uuid and turn_id is null and state='pending')`.execute(tx);
@@ -121,7 +121,7 @@ export class SegmentInputs extends SegmentMailReader {
       const {
         rows: [old],
       } =
-        await sql`select id,stop_request from turns where tenant_id=${tenant}::uuid and session_id=${window.flow_id}::uuid and stop_request is not null and stop_request->>'key'=${key}`.execute(
+        await sql`select id,stop_request from turns where tenant_id=${tenant}::uuid and flow_id=${window.flow_id}::uuid and stop_request is not null and stop_request->>'key'=${key}`.execute(
           tx,
         );
       if (old) {
@@ -137,7 +137,7 @@ export class SegmentInputs extends SegmentMailReader {
         rows: [target],
       } =
         await sql`select state,started_at,stop_request,output_seal_id,scheduled_origin,(select b.content::jsonb->>'outcome'
-          from messages b where b.tenant_id=turns.tenant_id and b.pi_session_id=turns.session_id and b.sealed_writer_id=turns.lease_id) as effective_seal from turns where tenant_id=${tenant}::uuid and session_id=${window.flow_id}::uuid and id=${turn}::uuid for no key update`.execute(
+          from messages b where b.tenant_id=turns.tenant_id and b.flow_id=turns.flow_id and b.sealed_writer_id=turns.lease_id) as effective_seal from turns where tenant_id=${tenant}::uuid and flow_id=${window.flow_id}::uuid and id=${turn}::uuid for no key update`.execute(
           tx,
         );
       if (scheduleId && target?.scheduled_origin?.scheduleId !== scheduleId)
@@ -188,7 +188,7 @@ export class SegmentInputs extends SegmentMailReader {
       const {
         rows: [source],
       } =
-        await sql`select s.* from sessions s join turns r on r.tenant_id=s.tenant_id and r.session_id=s.flow_id
+        await sql`select s.* from sessions s join turns r on r.tenant_id=s.tenant_id and r.flow_id=s.flow_id
         where s.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and r.id=${o.root}::uuid and r.state='running' and r.lease_id=${o.writer}::uuid
         and r.fencing_token=${o.epoch} and r.output_seal_id is null`.execute(tx);
       if (!source) throw new InputConflict("Sender Turn closed");
@@ -261,7 +261,7 @@ export class SegmentInputs extends SegmentMailReader {
      case when m.starts_turn and r.state='queued' then r.mailbox_position end as initial_position,
      (m.steer_seen_epoch=r.fencing_token and r.state='running' and r.output_seal_id is null and l.released_at is null and l.writer_failed_at is null and l.valid_until>statement_timestamp()) as owner_notified
      from user_or_agent_messages m join sessions s on s.tenant_id=m.tenant_id and s.id=m.session_id
-     left join lateral (select t.* from turns t where t.tenant_id=m.tenant_id and t.session_id=s.flow_id
+     left join lateral (select t.* from turns t where t.tenant_id=m.tenant_id and t.flow_id=s.flow_id
        and ((m.turn_id is not null and t.id=m.turn_id) or (m.turn_id is null and t.state in ('running','cancel_requested')))
        order by t.mailbox_position limit 1) r on true
      left join session_leases l on l.lease_id=r.lease_id where m.tenant_id=${tenant}::uuid and m.session_id=${session}::uuid and m.sender_id=${sender}::uuid and m.source='user'

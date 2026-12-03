@@ -38,7 +38,7 @@ export async function loadPriorRoot(db, scope, storage, { cache, beforeRestore }
     inbox_items: [],
   };
   const head = priorState(prior),
-    prefix = await readPrefix(db, prior, head, cache);
+    prefix = await readPrefix(db, prior, head, cache, !!scope.leaseSessionId);
   await beforeRestore?.(prefix, head);
   if (head.version) {
     assert.deepEqual(

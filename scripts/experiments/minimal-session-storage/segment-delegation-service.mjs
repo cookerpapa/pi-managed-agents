@@ -22,7 +22,7 @@ async function refuseOffer(db, o, call, message) {
     await sql`insert into subagent_deliveries as d(operation_id,root_id,writer,caller_task,caller_lane,operation_hash,destination,call_id,tool,kind,value,due_at)
     select ${o.operation}::uuid,r.id,${o.writer}::uuid,${o.task},${o.lane},${hash},${o.destination},${call},${o.tool},'fixed',
       jsonb_build_object('isError',true,'text',${message}::text),clock_timestamp()
-    from (select t.id from turns t join sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
+    from (select t.id from turns t join sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.flow_id
       where t.id=${o.root}::uuid and t.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and t.state='running'
         and t.lease_id=${o.writer}::uuid and t.fencing_token=${o.epoch} and t.output_seal_id is null for share of t) r
     on conflict(operation_id) do update set operation_hash=d.operation_hash
@@ -84,7 +84,7 @@ export async function serveSegmentDelegations(
       const {
         rows: [caller],
       } =
-        await sql`select s.flow_id,r.model_snapshot from sessions s join turns r on r.tenant_id=s.tenant_id and r.session_id=s.flow_id
+        await sql`select s.flow_id,r.model_snapshot from sessions s join turns r on r.tenant_id=s.tenant_id and r.flow_id=s.flow_id
         where s.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and r.id=${o.root}::uuid and r.lease_id=${o.writer}::uuid
         and r.fencing_token=${o.epoch} and r.state='running' and r.output_seal_id is null`.execute(
           store.db,

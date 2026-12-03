@@ -148,9 +148,9 @@ export async function checkScopedDirectories({
     return until("same-Turn " + change.action + " followed by a current Skill list", async () => {
       const { rows } = await pool.query(
         `select m.content::jsonb#>'{model,0}' as result from pma_segments.turns t
-        join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id
+        join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
         where t.idempotency_key=$1 and t.state='completed' and m.role='toolResult' and m.source_offset<=t.output_seal_offset
-        and m.source_offset>coalesce((select max(prev.output_seal_offset) from pma_segments.turns prev where prev.tenant_id=t.tenant_id and prev.session_id=t.session_id and prev.mailbox_position<t.mailbox_position),-1)
+        and m.source_offset>coalesce((select max(prev.output_seal_offset) from pma_segments.turns prev where prev.tenant_id=t.tenant_id and prev.flow_id=t.flow_id and prev.mailbox_position<t.mailbox_position),-1)
         order by m.commit_seq,m.ordinal`,
         [mail.inputId],
       );
@@ -231,7 +231,7 @@ export async function checkPlainSkill({
     await until("name-only proposal reached PG before admission", async () => {
       const { rows } = await pool.query(
         `select content::jsonb#>'{model,0,content}' as blocks from pma_segments.messages
-         where tenant_id=$1 and pi_session_id=(select flow_id from pma_segments.sessions where id=$2) and role='assistant'`,
+         where tenant_id=$1 and flow_id=(select flow_id from pma_segments.sessions where id=$2) and role='assistant'`,
         [identity.tenantId, session],
       );
       return rows.some((r) =>
@@ -248,7 +248,7 @@ export async function checkPlainSkill({
       (
         await pool.query(
           `select from pma_segments.messages where tenant_id=$1 and
-      pi_session_id=(select flow_id from pma_segments.sessions where id=$2) and role='pma.tool-intent'`,
+      flow_id=(select flow_id from pma_segments.sessions where id=$2) and role='pma.tool-intent'`,
           [identity.tenantId, session],
         )
       ).rowCount,
@@ -281,7 +281,7 @@ export async function checkPlainSkill({
     45000,
   );
   const { rows } = await pool.query(
-    "select m.content::jsonb#>'{model,0}' as result,(select count(*)::int from public.sandbox_tool_bindings sb where sb.tenant_id=t.tenant_id and sb.run_id=t.id) as bindings from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) where m.tenant_id=$1 and t.id=$2 and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult' order by m.commit_seq,m.ordinal",
+    "select m.content::jsonb#>'{model,0}' as result,(select count(*)::int from public.sandbox_tool_bindings sb where sb.tenant_id=t.tenant_id and sb.run_id=t.id) as bindings from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) where m.tenant_id=$1 and t.id=$2 and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult' order by m.commit_seq,m.ordinal",
     [identity.tenantId, turnId],
   );
   assert.equal(rows.length, replaceWorker ? 2 : 1);
@@ -296,9 +296,9 @@ export async function checkPlainSkill({
     assert(!JSON.stringify(rows[1].result.content).includes(marker));
     const { rows: intents } = await pool.query(
       `select w.write#>>'{value,state,checkpoint,arguments,versionId}' as version
-      from pma_segments.messages i join pma_segments.messages n using(tenant_id,pi_session_id,commit_seq)
+      from pma_segments.messages i join pma_segments.messages n using(tenant_id,flow_id,commit_seq)
       cross join lateral json_to_recordset(n.content::json->'writes') w(write json)
-      where i.tenant_id=$1 and i.pi_session_id=(select flow_id from pma_segments.sessions where id=$2)
+      where i.tenant_id=$1 and i.flow_id=(select flow_id from pma_segments.sessions where id=$2)
         and i.role='pma.tool-intent' and n.role='pi.native' and w.write->>'type'='task'
         and w.write#>>'{value,state,checkpoint,phase}'='execute' and w.write#>>'{value,id}'=i.tool_task_id::text
       order by i.commit_seq,i.ordinal`,
@@ -325,7 +325,7 @@ export async function checkPlainSkill({
     async () =>
       (
         await pool.query(
-          "select m.content::jsonb#>'{model,0}' as result from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) where m.tenant_id=$1 and t.id=$2 and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult' and t.state='completed'",
+          "select m.content::jsonb#>'{model,0}' as result from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) where m.tenant_id=$1 and t.id=$2 and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult' and t.state='completed'",
           [identity.tenantId, next.turnId],
         )
       ).rows[0]?.result,

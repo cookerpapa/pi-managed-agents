@@ -158,7 +158,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
     async function enqueue(session, n, prompt = "Continue " + n) {
       const id = randomUUID();
       await pool.query(
-        "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) select $1,$2,s.flow_id,$4,$1,$5,'queued' from sessions s where s.id=$3 and s.tenant_id=$2",
+        "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) select $1,$2,s.flow_id,$4,$1,$5,'queued' from sessions s where s.id=$3 and s.tenant_id=$2",
         [id, tenant, session, n, prompt],
       );
       return id;
@@ -406,7 +406,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         version = randomUUID(),
         count = process.env.PMA_WARM_LARGE === "1" ? 104 : 17;
       await pool.query(
-        "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state,settled_at) values($1,$2,$3,1,$1,'Pictures','completed',clock_timestamp())",
+        "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state,settled_at) values($1,$2,$3,1,$1,'Pictures','completed',clock_timestamp())",
         [first, tenant, root],
       );
       let id = 3,
@@ -420,7 +420,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
               : value,
           );
         await pool.query(
-          "insert into messages(tenant_id,pi_session_id,entry_id,conversation_id,role,content,commit_seq,ordinal) values($1,$2,$3,1,$4,$5,$3,0)",
+          "insert into messages(tenant_id,flow_id,entry_id,conversation_id,role,content,commit_seq,ordinal) values($1,$2,$3,1,$4,$5,$3,0)",
           [tenant, root, id, message.role, body],
         );
         totalBytes += Buffer.byteLength(body);
@@ -456,7 +456,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       const seedOffset = String(offset++);
       await pool.query("insert into control_seal_positions values($1,0,$2)", [topic, seedOffset]);
       await pool.query(
-        `insert into messages(tenant_id,pi_session_id,role,content,sealed_writer_id,source_topic,source_partition,source_offset)
+        `insert into messages(tenant_id,flow_id,role,content,sealed_writer_id,source_topic,source_partition,source_offset)
         values($1,$2,'pma.writer-seal',$3,$4,$5,0,$6)`,
         [
           tenant,
@@ -490,8 +490,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         const proof = (
           await pool.query(
             `select r.state,segment_cache_version(r.tenant_id,r.id,r.state::text,r.output_seal_id,r.output_seal_offset) as version,
-          (select count(*)::int from messages where pi_session_id=r.session_id and role='pma.interrupted-text') as uncovered,
-          (select count(*)::int from messages where pi_session_id=r.session_id and entry_id is not null and content like '%[Reply interrupted]%') as preserved
+          (select count(*)::int from messages where flow_id=r.flow_id and role='pma.interrupted-text') as uncovered,
+          (select count(*)::int from messages where flow_id=r.flow_id and entry_id is not null and content like '%[Reply interrupted]%') as preserved
           from turns r where r.id=$1`,
             [second],
           )
@@ -506,8 +506,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         try {
           await verification.query("begin");
           await verification.query(
-            `insert into messages(tenant_id,pi_session_id,role,content,source_topic,source_partition,source_offset)
-            select tenant_id,pi_session_id,'pma.interrupted-text','{}',source_topic,source_partition,source_offset
+            `insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset)
+            select tenant_id,flow_id,'pma.interrupted-text','{}',source_topic,source_partition,source_offset
             from messages where sealed_writer_id=(select lease_id from turns where id=$1)`,
             [second],
           );
@@ -518,7 +518,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
             );
           assert.equal((await accepted()).rows[0].version, null);
           await verification.query(
-            "delete from messages where pi_session_id=(select session_id from turns where id=$1) and role='pma.interrupted-text'",
+            "delete from messages where flow_id=(select flow_id from turns where id=$1) and role='pma.interrupted-text'",
             [second],
           );
           await verification.query(
@@ -565,7 +565,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       assert.equal(initial.images, count - 1);
       assert(imageReads > 0);
       const storedMedia = await pool.query(
-        "select octet_length(content) n from messages where pi_session_id=(select session_id from turns where id=$1) and role='user' and attachment_refs is not null",
+        "select octet_length(content) n from messages where flow_id=(select flow_id from turns where id=$1) and role='user' and attachment_refs is not null",
         [two.job.id],
       );
       assert(storedMedia.rows.length > 0 && storedMedia.rows.every((row) => row.n < 65536));
@@ -681,7 +681,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         const anchor = Number(
           (
             await pool.query(
-              "select max(entry_id) id from messages m join settled_history_turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.commit_seq<=t.native_seq where t.id=$1 and m.role='assistant'",
+              "select max(entry_id) id from messages m join settled_history_turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and m.commit_seq<=t.native_seq where t.id=$1 and m.role='assistant'",
               [second],
             )
           ).rows[0].id,
@@ -842,7 +842,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       const entry = Number(
         (
           await pool.query(
-            "select max(entry_id) as id from messages m join settled_history_turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.commit_seq<=t.native_seq where t.id=$1 and m.role='assistant'",
+            "select max(entry_id) as id from messages m join settled_history_turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and m.commit_seq<=t.native_seq where t.id=$1 and m.role='assistant'",
             [second],
           )
         ).rows[0].id,
@@ -868,7 +868,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       const lastInParent = Number(
         (
           await pool.query(
-            "select max(entry_id) id from messages m join settled_history_turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.commit_seq<=t.native_seq where t.id=$1 and m.role='assistant'",
+            "select max(entry_id) id from messages m join settled_history_turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and m.commit_seq<=t.native_seq where t.id=$1 and m.role='assistant'",
             [branch1],
           )
         ).rows[0].id,

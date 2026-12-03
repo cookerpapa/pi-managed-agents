@@ -102,6 +102,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/conversation-world.mjs \
   scripts/experiments/minimal-session-storage/family-inboxes.mjs \
   scripts/experiments/minimal-session-storage/family-presentation.mjs \
+  scripts/experiments/minimal-session-storage/flow-identities.mjs \
   scripts/experiments/minimal-session-storage/fork-sql.mjs \
   scripts/experiments/minimal-session-storage/independent-session-leases.mjs \
   scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \

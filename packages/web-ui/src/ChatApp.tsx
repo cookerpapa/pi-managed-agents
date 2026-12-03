@@ -241,6 +241,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     beforeEntryId?: string;
     aroundTurnId?: string;
     aroundEntryId?: string;
+    aroundPosition?: string;
+    beforePosition?: string;
+    afterPosition?: string;
     afterEntryId?: string;
     flowId?: string;
   }>({});
@@ -399,14 +402,19 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   const [workingDirectory, setWorkingDirectory] = useState("/workspace");
   const [pendingInitialPrompt, setPendingInitialPrompt] = useState<string | null>(null);
   const [reconnectGeneration, setReconnectGeneration] = useState(0);
-  const [pendingTreeJump, setPendingTreeJump] = useState<{
-    turnId: string;
-    entryId?: string;
-  } | null>(null);
+  const [pendingTreeJump, setPendingTreeJump] = useState<
+    | { position: string }
+    | {
+        turnId: string;
+        entryId?: string;
+      }
+    | null
+  >(null);
   const [forkTarget, setForkTarget] = useState<{
     sourceSessionId: string;
     turnId: string;
-    entryId: string;
+    entryId?: string;
+    position?: string;
   } | null>(null);
   const [forkTitle, setForkTitle] = useState("");
   const chatScrollerRef = useRef<HTMLElement | null>(null);
@@ -491,14 +499,20 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     return children;
   }, [delegatedSessions]);
   const forkTargets = useMemo(() => {
-    const targets = new Map<string, { sourceSessionId: string; turnId: string; entryId: string }>();
+    const targets = new Map<
+      string,
+      { sourceSessionId: string; turnId: string; entryId?: string; position?: string }
+    >();
     for (const branch of conversationTree?.branches ?? []) {
       for (const entry of branch.answerAnchors ??
         branch.entries.filter((item) => item.finalAssistant)) {
-        targets.set(entry.turnId, {
+        const group = entry.openingInputId ?? entry.turnId;
+        if (!group) continue;
+        targets.set(group, {
           sourceSessionId: branch.sessionId,
-          turnId: entry.turnId,
-          entryId: entry.entryId,
+          turnId: group,
+          ...(entry.entryId ? { entryId: entry.entryId } : {}),
+          ...(entry.position ? { position: entry.position } : {}),
         });
       }
     }
@@ -1079,7 +1093,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
 
   async function openConversationSession(
     sessionId: string,
-    jumpTarget?: { turnId: string; entryId?: string },
+    jumpTarget?: { position: string } | { turnId: string; entryId?: string },
     allowDuringOperation = false,
     delegatedSession: typeof selectedDelegatedSession = null,
   ): Promise<void> {
@@ -1123,12 +1137,16 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     setOperation("opening-fork-source");
     try {
       const tree = await api.getConversationTree(source.sessionId, "focus");
-      let target: { turnId: string; entryId: string } | undefined = {
-        turnId: source.turnId,
-        entryId: source.entryId,
-      };
+      let target = source.position
+        ? { position: source.position }
+        : source.turnId && source.entryId
+          ? { turnId: source.turnId, entryId: source.entryId }
+          : undefined;
       try {
-        await api.getConversation(source.sessionId, target);
+        await api.getConversation(
+          source.sessionId,
+          target?.position ? { at: target.position } : target,
+        );
       } catch (error) {
         if (!(error instanceof PiCloudApiError) || error.status !== 404) throw error;
         target = undefined; // The source survives, but its original point may have been pruned.
@@ -1156,20 +1174,29 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     update({ type: "api.error.cleared" });
     try {
       const title = forkTitle.trim();
-      const forked = await api.forkConversation(
-        forkTarget.sourceSessionId,
-        forkTarget.turnId,
-        forkTarget.entryId,
-        title.length === 0 ? undefined : title,
-        newIdempotencyKey("fork"),
-      );
+      const forked = forkTarget.position
+        ? await api.forkAtPosition(
+            forkTarget.sourceSessionId,
+            forkTarget.position,
+            title || undefined,
+            newIdempotencyKey("fork"),
+          )
+        : await api.forkConversation(
+            forkTarget.sourceSessionId,
+            forkTarget.turnId,
+            forkTarget.entryId!,
+            title.length === 0 ? undefined : title,
+            newIdempotencyKey("fork"),
+          );
       setTreeView("focus");
       setForkTarget(null);
       setForkTitle("");
       await Promise.all([
         openConversationSession(
           forked.session.sessionId,
-          { turnId: forkTarget.turnId, entryId: forkTarget.entryId },
+          forkTarget.position
+            ? undefined
+            : { turnId: forkTarget.turnId, entryId: forkTarget.entryId! },
           true,
         ),
         refreshConversations(),
@@ -1184,7 +1211,8 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   async function pruneConversationTail(target: {
     sourceSessionId: string;
     turnId: string;
-    entryId: string;
+    entryId?: string;
+    position?: string;
   }): Promise<void> {
     if (
       operation !== null ||
@@ -1196,12 +1224,19 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     setOperation("pruning");
     update({ type: "api.error.cleared" });
     try {
-      await api.pruneConversation(
-        target.sourceSessionId,
-        target.turnId,
-        target.entryId,
-        newIdempotencyKey("prune"),
-      );
+      if (target.position)
+        await api.pruneAtPosition(
+          target.sourceSessionId,
+          target.position,
+          newIdempotencyKey("prune"),
+        );
+      else
+        await api.pruneConversation(
+          target.sourceSessionId,
+          target.turnId,
+          target.entryId!,
+          newIdempotencyKey("prune"),
+        );
       const loaded = await loadConversation(target.sourceSessionId);
       update({
         type: "conversation.loaded",
@@ -2149,7 +2184,12 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
         }}
         loading={treeLoading}
         onNavigate={(sessionId, target) => {
-          if (conversationTree?.inputPath && target && currentStreamSession.current !== sessionId)
+          if (
+            conversationTree?.inputPath &&
+            target &&
+            "entryId" in target &&
+            currentStreamSession.current !== sessionId
+          )
             returnTreePage.current = {
               session: sessionId,
               around: target.entryId,
@@ -2773,12 +2813,43 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                 }
                 renderRow={(row) => {
                   const turn = row.turn;
-                  const target = forkTargets.get(turn.turnId);
+                  const offered = forkTargets.get(turn.mailboxInputId ?? turn.turnId);
+                  // A historical page may stop before the actual answer of this group.
+                  // Give its footer a mutation action only when it displays that answer.
+                  const target =
+                    !offered?.position ||
+                    !turn.historyCursor ||
+                    turn.items.some(
+                      (item) =>
+                        item.kind === "text" &&
+                        (item.historyCursor === offered.position ||
+                          (offered.entryId &&
+                            item.messageId?.startsWith("entry:" + offered.entryId + ":"))),
+                    )
+                      ? offered
+                      : undefined;
                   return (
                     <ConversationTurn
                       api={api}
                       {...(commands.compact?.runId === turn.runId
                         ? { compaction: commands.compact }
+                        : {})}
+                      {...(target?.position ? { footerPosition: target.position } : {})}
+                      {...(canMutate &&
+                      conversationTree?.inputPath &&
+                      !currentTurn &&
+                      !operation &&
+                      state.session
+                        ? {
+                            onForkInterrupted: (position: string) => {
+                              setForkTitle("");
+                              setForkTarget({
+                                sourceSessionId: state.session!.sessionId,
+                                turnId: turn.turnId,
+                                position,
+                              });
+                            },
+                          }
                         : {})}
                       progressStore={toolProgress}
                       observationStore={runObservations}
@@ -2793,6 +2864,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                       connected={state.connection.phase === "live"}
                       canFork={
                         canMutate &&
+                        (!conversationTree?.inputPath || currentTurn === undefined) &&
                         (selectedDelegatedSession === null ||
                           conversationTree?.inputPath === true) &&
                         operation === null &&

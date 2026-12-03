@@ -33,7 +33,7 @@ import { registerTestWorker } from "../../../packages/control-plane/test/fixture
 import { PiCloudApi } from "../../../packages/web-ui/src/api.ts";
 import { IndependentSessionRuntime, openSegmentNative } from "./independent-session-runtime.mjs";
 import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
-import { installPagingProjection } from "./flow-paging-fixture.mjs";
+import { installPositionTestMetadata, installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installWorkspaceRoutes } from "./workspace-route-spans.mjs";
 import { connectSessionInputs } from "./segment-input-worker.mjs";
@@ -114,6 +114,7 @@ it.skipIf(!endpoint)(
       await setForkLayout(pool, true, false);
       await installWorkspaceRoutes(pool);
       await installIndependentSessionLeases(pool);
+      await installPositionTestMetadata(pool, web);
       await rt.store.register(tenant, [session]);
       await rt.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);
       const registeredUploads = new Map();
@@ -135,7 +136,17 @@ it.skipIf(!endpoint)(
       assert.equal(puts.filter((r) => r.status === "fulfilled").length, 1);
       assert(puts.filter((r) => r.status === "rejected").every((r) => r.reason.status === 409));
       const inputsPage = (limit = 20, before, after, around) =>
-        placedInputNavigation(rt.store.db, schema, tenant, session, limit, before, after, around);
+        placedInputNavigation(
+          rt.store.db,
+          schema,
+          tenant,
+          session,
+          limit,
+          session,
+          before,
+          after,
+          around,
+        );
       assert.deepEqual((await inputsPage()).entries, [], "queued input has no navigation entry");
       assert.equal((await api.getInputQueue(session)).latestRead, null);
       const put = (text, mode = "follow_up", key = "turn:" + randomUUID()) =>
@@ -591,8 +602,7 @@ it.skipIf(!endpoint)(
       assert.deepEqual(tree.branches[0].entries, nav.entries);
       const target = nav.entries.find((e) => e.text === "two");
       const detail = await client.getConversation(session, {
-        turnId: target.turnId,
-        entryId: target.entryId,
+        at: target.position,
       });
       assert(
         detail.turns.some((t) =>
@@ -709,8 +719,10 @@ it.skipIf(!endpoint)(
         { run: job.id, writer: job.scope.writerId },
       );
       assert.deepEqual(
-        (await placedInputNavigation(rt.store.db, schema, tenant, inherited, 80)).entries,
-        nav.entries.slice(0, 2),
+        (
+          await placedInputNavigation(rt.store.db, schema, tenant, inherited, 80, inherited)
+        ).entries.map(({ position, ...entry }) => entry),
+        nav.entries.slice(0, 2).map(({ position, ...entry }) => entry),
         "a child sees only the already placed prefix frozen at its anchor",
       );
       // Stop the active Turn with both kinds of unadopted input. The API
@@ -832,8 +844,8 @@ it.skipIf(!endpoint)(
       const after = await agentMail("after stop");
       assert.equal(after.turn_id, null);
       assert.equal(
-        (await pool.query("select count(*)::int n from turns where session_id=$1", [session]))
-          .rows[0].n,
+        (await pool.query("select count(*)::int n from turns where flow_id=$1", [session])).rows[0]
+          .n,
         1,
       );
       const resumedInput = await api.acceptTurn(
@@ -958,7 +970,7 @@ it.skipIf(!endpoint)(
         await rt.store.register(tenant, [sid]);
         const t17 = randomUUID();
         await pool.query(
-          "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,1,$1,'previous','queued')",
+          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,1,$1,'previous','queued')",
           [t17, tenant, sid],
         );
         const active = await racer.claimNext([tenant, sid, t17, randomUUID(), sid, sid]);
@@ -971,8 +983,7 @@ it.skipIf(!endpoint)(
         assert.equal(m.turn_id, null);
         assert.equal(n.turn_id, null);
         assert.equal(
-          (await pool.query("select count(*)::int n from turns where session_id=$1", [sid])).rows[0]
-            .n,
+          (await pool.query("select count(*)::int n from turns where flow_id=$1", [sid])).rows[0].n,
           1,
         );
         assert(
@@ -1009,8 +1020,7 @@ it.skipIf(!endpoint)(
           ],
         );
         assert.equal(
-          (await pool.query("select count(*)::int n from turns where session_id=$1", [sid])).rows[0]
-            .n,
+          (await pool.query("select count(*)::int n from turns where flow_id=$1", [sid])).rows[0].n,
           1,
         );
         await rt.inputs.withdraw(tenant, sid, sender, m.id);

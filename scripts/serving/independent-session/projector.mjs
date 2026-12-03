@@ -179,9 +179,9 @@ export async function startIndependentProjector() {
       if (!live.eventHub.hasSubscribers(tenant, session)) return;
       try {
         const { rows } =
-          await sql`select u.turn_id,m.pi_session_id,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
+          await sql`select u.turn_id,m.flow_id,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
           from user_or_agent_messages u join sessions s on s.id=u.session_id and s.tenant_id=u.tenant_id
-          join messages m on m.tenant_id=u.tenant_id and m.pi_session_id=s.flow_id and m.source_input_id=u.id::text
+          join messages m on m.tenant_id=u.tenant_id and m.flow_id=s.flow_id and m.source_input_id=u.id::text
           where u.tenant_id=${tenant}::uuid and u.session_id=${session}::uuid and u.id=${id}::uuid and u.state='placed'
             and m.conversation_id=1 and m.input_display->>'source' in ('user','schedule')`.execute(
             rt.store.db,
@@ -201,7 +201,7 @@ export async function startIndependentProjector() {
               ...(r.origin ? { scheduledOrigin: r.origin } : {}),
               uploads: r.uploads,
             },
-            r.pi_session_id,
+            r.flow_id,
           );
       } catch {
         live.eventHub.resyncSession(tenant, session);

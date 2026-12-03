@@ -1,3 +1,8 @@
+import {
+  encodeFlowPosition,
+  decodeFlowPosition,
+} from "@pi-cloud/runtime-core/flow-history-position";
+import { ControlPlaneStoreError } from "./control-plane-store-error.ts";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import type { ConversationTreeEntryResource, NavigationChildren } from "@pi-cloud/protocol";
@@ -9,61 +14,94 @@ export async function placedInputNavigation(
   tenant: string,
   session: string,
   limit: number,
+  window: string,
   before?: string,
   after?: string | null,
   around?: string,
+  aroundPosition?: string,
+  beforePosition?: string,
+  afterPosition?: string,
 ) {
-  async function read(before?: string, after?: string | null) {
-    const order = after ? sql`asc` : sql`desc`;
+  let target: { segment_no: number; seq: string; ord: number } | undefined;
+  const token = aroundPosition ?? beforePosition ?? afterPosition;
+  if (token) {
+    let decoded;
+    try {
+      decoded = decodeFlowPosition(token, session);
+    } catch {
+      throw new ControlPlaneStoreError("invalid_request", "Invalid navigation position");
+    }
+    const point = await sql<{
+      segment_no: number;
+      seq: string;
+      ord: number;
+    }>`select segment_no,seq,ord from ${sql.id(schema, "visible_history_point")}(${tenant}::uuid,${session}::uuid,${JSON.stringify(decoded)}::jsonb)`.execute(
+      database,
+    );
+    target = point.rows[0];
+    if (!target) throw new ControlPlaneStoreError("not_found", "Navigation history changed");
+  }
+  async function read(before?: string, after?: string | null, newer = false) {
+    const order = after || newer ? sql`asc` : sql`desc`;
     const { rows } = await sql<{
       entry_id: string;
-      turn_id: string;
+      opening_id: string;
+      flow: string;
+      seq: string;
+      ordinal: number;
       source: "user" | "agent" | "schedule";
       preview: string;
       created_at: Date;
     }>`
-    with own as (select flow_id from ${sql.id(schema, "sessions")} where tenant_id=${tenant}::uuid and id=${session}::uuid),
-    ranges as (
-      select flow_id physical,1::bigint source_lane,1::bigint entry_lo,null::bigint entry_hi,null::bigint cut_seq from own
-      union all select source_flow,conversation_id,first_entry,last_entry,through_seq
-        from ${sql.id(schema, "flow_segments")} g join own on g.destination_flow=own.flow_id where g.tenant_id=${tenant}::uuid
-    )
-    select page.* from ranges f
+    with ranges as (select * from ${sql.id(schema, "web_history_ranges")}(${tenant}::uuid,${session}::uuid))
+    select f.segment_no,page.* from ranges f
     cross join lateral (
-      select m.entry_id, m.run_id as turn_id, m.input_display->>'source' as source,
+      select m.entry_id, h.input_id as opening_id, m.flow_id as flow,m.commit_seq as seq,m.ordinal, m.input_display->>'source' as source,
         left(coalesce(nullif(coalesce(m.input_display->>'text',m.navigation_caption),''),m.input_display#>>'{uploads,0,name}',''),240) as preview,m.created_at
-      from ${sql.id(schema, "messages")} m
-      where m.tenant_id=${tenant}::uuid and m.pi_session_id=f.physical and m.conversation_id=f.source_lane
+      from ${sql.id(schema, "messages")} m cross join lateral ${sql.id(schema, "history_opening")}(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
+      where m.tenant_id=${tenant}::uuid and m.flow_id=f.physical and m.conversation_id=f.source_lane
         and m.input_display is not null
-        and (f.cut_seq is null or m.commit_seq<=f.cut_seq)
+        and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
         and m.entry_id between greatest(coalesce(f.entry_lo,1),${after ?? 0}::bigint+1)
             and least(coalesce(f.entry_hi,9007199254740991),${before ?? "9007199254740992"}::bigint-1)
-      order by m.entry_id ${order} limit ${limit + 1}
-    ) page order by page.entry_id ${order} limit ${limit + 1}`.execute(database);
+      ${target ? sql`and (f.segment_no,m.commit_seq,m.ordinal) ${newer ? sql`>` : beforePosition ? sql`<` : sql`<=`} (${target.segment_no},${target.seq}::bigint,${target.ord})` : sql``}
+      order by m.commit_seq ${order},m.ordinal ${order} limit ${limit + 1}
+    ) page order by f.segment_no ${order},page.seq ${order},page.ordinal ${order} limit ${limit + 1}`.execute(
+      database,
+    );
     return rows;
   }
   let ordered;
   let hasEarlier;
   let hasLater;
-  if (around) {
-    const older = await read((BigInt(around) + 1n).toString());
-    const newer = await read(undefined, around);
+  if (around || aroundPosition) {
+    const older = await read(around ? (BigInt(around) + 1n).toString() : undefined);
+    const newer = await read(undefined, around, true);
     const left = Math.min(older.length, Math.max(Math.ceil(limit / 2), limit - newer.length));
     const right = Math.min(newer.length, limit - left);
     ordered = [...older.slice(0, left).reverse(), ...newer.slice(0, right)];
     hasEarlier = older.length > left;
     hasLater = newer.length > right;
   } else {
-    const rows = await read(before, after);
+    const rows = await read(before, after, !!afterPosition);
     ordered = rows.slice(0, limit);
-    if (!after) ordered.reverse();
-    hasEarlier = after || rows.length > limit;
-    hasLater = after ? rows.length > limit : before;
+    if (!after && !afterPosition) ordered.reverse();
+    hasEarlier = after || afterPosition || rows.length > limit;
+    hasLater = after || afterPosition ? rows.length > limit : before || beforePosition;
   }
   const entries: ConversationTreeEntryResource[] = ordered.map((r, n, all) => ({
     entryId: String(r.entry_id),
     parentEntryId: n ? String(all[n - 1]!.entry_id) : null,
-    turnId: r.turn_id,
+    openingInputId: r.opening_id,
+    position: encodeFlowPosition({
+      version: 3,
+      session,
+      window,
+      source: r.flow,
+      kind: "message",
+      seq: r.seq,
+      ordinal: r.ordinal,
+    }),
     role: "user",
     source: r.source,
     text: r.preview,
@@ -72,9 +110,15 @@ export async function placedInputNavigation(
   }));
   return {
     entries,
-    ...(hasEarlier && entries[0] ? { earlierEntryId: entries[0].entryId } : {}),
+    ...(hasEarlier && entries[0]
+      ? { earlierEntryId: entries[0].entryId, earlierPosition: entries[0].position! }
+      : {}),
     ...(hasLater && entries.length
-      ? { hasLaterEntries: true as const, laterEntryId: entries.at(-1)!.entryId }
+      ? {
+          hasLaterEntries: true as const,
+          laterEntryId: entries.at(-1)!.entryId,
+          laterPosition: entries.at(-1)!.position!,
+        }
       : {}),
   };
 }

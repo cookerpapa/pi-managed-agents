@@ -349,3 +349,32 @@ if (import.meta.main) {
   assert(url && new URL(url).hostname === "127.0.0.1");
   await withPagingFixture(url, randomUUID(), async () => {});
 }
+
+// These tests install just the selected history schema alongside a shared
+// public control fixture. Apply the same public Fork metadata as the matched installer.
+export async function installPositionTestMetadata(pool, web) {
+  if (!/^[a-z0-9_]+$/.test(web)) throw Error("Invalid fixture namespace");
+  const c = await pool.connect();
+  try {
+    await c.query("begin");
+    await c.query("select pg_advisory_xact_lock(379052,1)");
+    if (
+      !(
+        await c.query(
+          "select from pg_attribute where attrelid='public.sessions'::regclass and attname='conversation_fork_position' and not attisdropped",
+        )
+      ).rowCount
+    ) {
+      const { installPublicPositionMetadata } =
+        await import("../../serving/independent-session/migrate.mjs");
+      await installPublicPositionMetadata(c);
+    }
+    await c.query("create or replace view " + web + ".sessions as select * from public.sessions");
+    await c.query("commit");
+  } catch (e) {
+    await c.query("rollback");
+    throw e;
+  } finally {
+    c.release();
+  }
+}

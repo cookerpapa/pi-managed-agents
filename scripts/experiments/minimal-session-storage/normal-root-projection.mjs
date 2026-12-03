@@ -123,7 +123,7 @@ export function normalRootProjection(
         "Completion lacks a native answer receipt",
       );
       const answer = await sql`select from messages where tenant_id=${f.scope.tenantId}::uuid
-          and pi_session_id=${f.scope.piSessionId}::uuid and conversation_id=1
+          and flow_id=${f.scope.piSessionId}::uuid and conversation_id=1
           and role='assistant' and entry_id=any(${s.settledAnswers}::bigint[]) and commit_seq<=${s.seq} limit 1`.execute(
         tx,
       );

@@ -163,7 +163,9 @@ function AssistantTextItem({
   streaming,
   windowed = false,
   copyText,
+  onForkInterrupted,
 }: {
+  onForkInterrupted?: () => void;
   windowed?: boolean;
   copyText?: string;
   item: Extract<TranscriptItem, { kind: "text" }>;
@@ -203,6 +205,14 @@ function AssistantTextItem({
             label={t("turn.copyAssistantMessage")}
             copiedLabel={t("turn.copied")}
           />
+        </div>
+      ) : null}
+      {onForkInterrupted ? (
+        <div className="product-answer-actions">
+          <button type="button" onClick={onForkInterrupted}>
+            <span aria-hidden="true">↳</span>
+            {t("turn.fork")}
+          </button>
         </div>
       ) : null}
     </div>
@@ -357,6 +367,8 @@ export function ConversationTurn({
   connected = true,
   canFork = false,
   onFork,
+  onForkInterrupted,
+  footerPosition,
   canPrune = false,
   onPrune,
   onPresentationProgress,
@@ -382,6 +394,8 @@ export function ConversationTurn({
   connected?: boolean;
   canFork?: boolean;
   onFork?: () => void;
+  onForkInterrupted?: (position: string) => void;
+  footerPosition?: string;
   canPrune?: boolean;
   onPrune?: () => void;
   onPresentationProgress?: () => void;
@@ -506,6 +520,12 @@ export function ConversationTurn({
                     <AssistantTextItem
                       item={row.item}
                       key={row.key}
+                      {...(onForkInterrupted &&
+                      row.item.interrupted &&
+                      row.item.historyCursor &&
+                      row.item.historyCursor !== footerPosition
+                        ? { onForkInterrupted: () => onForkInterrupted(row.item.historyCursor!) }
+                        : {})}
                       onPresentationProgress={onPresentationProgress}
                       processNarration={row.processNarration}
                       windowed={fragment !== undefined}
@@ -562,7 +582,8 @@ export function ConversationTurn({
                 </div>
               ) : null}
               {showFooter &&
-              turn.status === "completed" &&
+              (turn.status === "completed" ||
+                (turn.status === "cancelled" && (onFork || onPrune))) &&
               !turn.items.some((item) => item.kind === "text" && item.frozenStreaming) &&
               (answerCopyText || onFork || onPrune) ? (
                 <div className="product-answer-actions">

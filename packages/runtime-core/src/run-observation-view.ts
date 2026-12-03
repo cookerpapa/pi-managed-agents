@@ -20,7 +20,7 @@ export class RunObservationView {
   >();
   constructor(conversation: ConversationDetailResource) {
     for (const turn of conversation.turns)
-      if (["running", "cancelling"].includes(turn.state))
+      if (turn.turnId && ["running", "cancelling"].includes(turn.state))
         this.#running.set(turn.turnId, {
           ...(turn.runId ? { runId: turn.runId } : {}),
           generation: 0,

@@ -1,3 +1,4 @@
+import { encodeFlowPosition } from "@pi-cloud/runtime-core/flow-history-position";
 import { childrenAtInputs, placedInputNavigation } from "./placed-input-navigation.ts";
 import {
   flowRootMessageTurns,
@@ -185,7 +186,7 @@ function mappedConversationEntries(
   if (allMessages) return all;
   const result: MappedEntry[] = [];
   for (const final of [...finals.values()].sort((a, b) => a.index - b.index)) {
-    const user = users.get(final.turnId);
+    const user = final.turnId ? users.get(final.turnId) : undefined;
     if (user !== undefined) result.push(user);
     result.push(final);
   }
@@ -329,6 +330,9 @@ export class ConversationTreeService {
       beforeEntryId?: string;
       aroundTurnId?: string;
       aroundEntryId?: string;
+      aroundPosition?: string;
+      beforePosition?: string;
+      afterPosition?: string;
       afterEntryId?: string;
       flowId?: string;
     } = {},
@@ -344,6 +348,9 @@ export class ConversationTreeService {
             navigation.afterEntryId,
             navigation.aroundEntryId,
             navigation.aroundTurnId,
+            navigation.aroundPosition,
+            navigation.beforePosition,
+            navigation.afterPosition,
           ].filter(Boolean).length > 1
         )
           throw new ControlPlaneStoreError("invalid_request", "Choose one navigation direction");
@@ -376,28 +383,22 @@ export class ConversationTreeService {
         if (!session) throw new ControlPlaneStoreError("not_found", "Conversation was not found");
         if (navigation.flowId && navigation.flowId !== session.flow_id)
           throw new ControlPlaneStoreError("conflict", "Navigation history changed");
-        let around = navigation.aroundEntryId;
-        if (navigation.aroundTurnId) {
-          // A virtualized viewport can contain only tool output. Locate this
-          // Turn's first visible input without walking empty navigation pages.
-          const { rows } = await sql<{ id: string }>`select m.entry_id::text id from
-            ${sql.id(store.schema, "message_root_ranges")}(${tenantId}::uuid,${currentSessionId}::uuid,${session.flow_id}::uuid,true) f
-            join ${sql.id(store.schema, "messages")} m on m.tenant_id=${tenantId}::uuid and m.pi_session_id=f.stream and m.conversation_id=f.lane
-            where m.run_id=${navigation.aroundTurnId}::uuid and m.input_display is not null
-              and m.entry_id between f.lo and f.hi and m.commit_seq<=f.seq order by m.entry_id limit 1`.execute(
-            database,
-          );
-          around = rows[0]?.id;
-        }
+        if (navigation.aroundTurnId)
+          throw new ControlPlaneStoreError("invalid_request", "Use a visible message position");
+        const around = navigation.aroundEntryId;
         const page = await placedInputNavigation(
           database,
           store.schema,
           tenantId,
           currentSessionId,
           20,
+          session.flow_id,
           navigation.beforeEntryId,
           navigation.afterEntryId,
           around,
+          navigation.aroundPosition,
+          navigation.beforePosition,
+          navigation.afterPosition,
         );
         const children = await childrenAtInputs(
           database,
@@ -411,22 +412,79 @@ export class ConversationTreeService {
           const group = children.get(entry.entryId);
           if (group) entry.children = group;
         }
-        // Only completed, fully visible Turns can offer history mutation targets.
-        const turnIds = [...new Set(page.entries.map((e) => e.turnId))];
-        const { rows: answerAnchors } = await sql<{
-          turnId: string;
-          entryId: string;
-        }>`select distinct on (m.run_id) m.run_id as "turnId",m.entry_id as "entryId"
-          from ${sql.id(store.schema, "chat_history_ranges")}(${tenantId}::uuid,${currentSessionId}::uuid) f
-          join ${sql.id(store.schema, "messages")} m on m.tenant_id=${tenantId}::uuid and m.pi_session_id=f.physical
-            and m.run_id=any(${turnIds}::uuid[]) and m.conversation_id=f.source_lane and m.role='assistant'
-            and m.navigation_caption is not null and m.entry_id between f.entry_lo and f.entry_hi and m.commit_seq<=f.cut_seq
-          where exists(select from ${sql.id(store.schema, "messages")} b where b.tenant_id=m.tenant_id and b.run_id=m.run_id
-            and b.sealed_writer_id is not null and b.content::jsonb->>'outcome'='completed')
-          and (f.tail_coverage is null or not exists(select from ${sql.id(store.schema, "messages")} tail
-            where tail.tenant_id=m.tenant_id and tail.pi_session_id=f.physical and tail.conversation_id=f.source_lane
-            and tail.entry_id=f.entry_hi and tail.run_id=m.run_id))
-          order by m.run_id,m.commit_seq desc,m.ordinal desc`.execute(database);
+        const openings = [...new Set(page.entries.map((e) => e.openingInputId))];
+        const { rows: answers } = await sql<{
+          group_id: string;
+          flow_id: string;
+          seq: string;
+          ordinal: number;
+          entry_id: string | null;
+          role: string;
+          source_topic: string;
+          source_partition: number;
+          source_offset: string;
+        }>`select distinct on (o.input_id) o.input_id group_id,a.* from ${sql.id(store.schema, "web_history_ranges")}(${tenantId}::uuid,${currentSessionId}::uuid) f
+          join ${sql.id(store.schema, "messages")} h on h.tenant_id=${tenantId}::uuid and h.flow_id=f.physical and h.input_display ? 'initial'
+            and h.source_input_id=any(${openings}::text[])
+          cross join lateral (select h.source_input_id input_id) o
+          cross join lateral(select b.source_offset,b.content::jsonb->>'outcome' outcome from ${sql.id(store.schema, "messages")} b
+            where b.tenant_id=h.tenant_id and b.flow_id=h.flow_id and b.sealed_writer_id is not null
+              and b.source_offset>=h.source_offset and b.content::jsonb->>'outcome'<>'worker_lost' order by b.source_offset limit 1) end_of_work
+          cross join lateral (select m.flow_id,m.commit_seq seq,m.ordinal,m.entry_id,m.role,m.source_topic,m.source_partition,m.source_offset
+            from ${sql.id(store.schema, "chat_history_records")} m where m.tenant_id=h.tenant_id and m.flow_id=f.physical
+              and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal) and m.source_offset between h.source_offset and end_of_work.source_offset
+              and (m.role='assistant' and m.entry_id between f.entry_lo and f.entry_hi and m.content::jsonb#>>'{model,0,stopReason}' in ('stop','length','aborted')
+                 or m.role='pma.interrupted-text' and (f.cut_offset is null or m.source_offset<=f.cut_offset)
+                    and (m.commit_seq<f.cut_seq or f.tail_coverage is null or m.display_through<=f.tail_coverage))
+              order by m.source_offset desc,m.ordinal desc limit 1) a
+          where end_of_work.outcome in ('completed','cancelled') order by o.input_id,a.source_offset desc`.execute(
+          database,
+        );
+        const answerAnchors = answers.map((a) => ({
+          openingInputId: a.group_id,
+          ...(a.entry_id ? { entryId: a.entry_id } : {}),
+          position: encodeFlowPosition({
+            version: 3,
+            session: currentSessionId,
+            window: session.flow_id,
+            source: a.flow_id,
+            ...(a.role === "pma.interrupted-text"
+              ? {
+                  kind: "interrupted",
+                  topic: a.source_topic,
+                  partition: a.source_partition,
+                  offset: a.source_offset,
+                }
+              : { kind: "message", seq: a.seq, ordinal: a.ordinal }),
+          }),
+        }));
+        let parentPosition: string | undefined;
+        if (session.parent_session_id && session.parent_input_entry) {
+          const parent = session.parent_session_id;
+          const {
+            rows: [input],
+          } = await sql<{
+            window: string;
+            src: string;
+            seq: string;
+            ordinal: number;
+          }>`select s.flow_id as window,m.flow_id as src,m.commit_seq seq,m.ordinal
+            from ${sql.id(store.schema, "sessions")} s cross join lateral ${sql.id(store.schema, "web_history_ranges")}(s.tenant_id,s.id) f
+            join ${sql.id(store.schema, "messages")} m on m.tenant_id=s.tenant_id and m.flow_id=f.physical
+              and m.conversation_id=f.source_lane and m.entry_id=${session.parent_input_entry}::bigint and m.input_display is not null
+              and m.entry_id between f.entry_lo and f.entry_hi and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
+            where s.tenant_id=${tenantId}::uuid and s.id=${parent}::uuid`.execute(database);
+          if (input)
+            parentPosition = encodeFlowPosition({
+              version: 3,
+              session: parent,
+              window: input.window,
+              source: input.src,
+              kind: "message",
+              seq: input.seq,
+              ordinal: input.ordinal,
+            });
+        }
         return {
           rootSessionId: session.family_id,
           currentSessionId,
@@ -440,6 +498,7 @@ export class ConversationTreeService {
               title: session.title,
               parentSessionId: session.parent_session_id,
               ...(session.context_mode ? { contextMode: session.context_mode } : {}),
+              ...(parentPosition ? { parentPosition } : {}),
               forkedFromTurnId: session.parent_turn_id,
               forkedFromEntryId: session.parent_input_entry,
               current: true,
@@ -486,6 +545,9 @@ export class ConversationTreeService {
       beforeEntryId?: string;
       aroundTurnId?: string;
       aroundEntryId?: string;
+      aroundPosition?: string;
+      beforePosition?: string;
+      afterPosition?: string;
       afterEntryId?: string;
       flowId?: string;
     } = {},
@@ -967,9 +1029,19 @@ export class ConversationTreeService {
     idempotencyKey: string,
     request: CreateConversationPruneRequest,
   ): Promise<ConversationPruneResource> {
+    const position = "position" in request ? request.position : undefined;
+    if (position && !this.#messageHistory?.placedInputNavigation)
+      throw new ControlPlaneStoreError(
+        "invalid_request",
+        "Message positions require a Flow history",
+      );
     const requestSha256 = sha256(request);
     try {
       return await this.#database.transaction().execute(async (transaction) => {
+        if (position)
+          await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([tenantId, sessionId, idempotencyKey])},23))`.execute(
+            transaction,
+          );
         const session = await transaction
           .selectFrom("sessions")
           .select([
@@ -999,8 +1071,9 @@ export class ConversationTreeService {
           }
           return {
             sessionId,
-            anchorTurnId: replay.anchor_turn_id,
-            anchorEntryId: replay.anchor_entry_id,
+            ...(position
+              ? { anchorPosition: position }
+              : { anchorTurnId: replay.anchor_turn_id!, anchorEntryId: replay.anchor_entry_id! }),
             prunedTurnCount: replay.pruned_turn_count,
             prunedSessionCount: replay.pruned_session_count,
             replayed: true,
@@ -1049,8 +1122,9 @@ export class ConversationTreeService {
               session_id: sessionId,
               idempotency_key: idempotencyKey,
               request_sha256: requestSha256,
-              anchor_turn_id: request.turnId,
-              anchor_entry_id: request.entryId,
+              ...("position" in request
+                ? { anchor_position: request.position }
+                : { anchor_turn_id: request.turnId, anchor_entry_id: request.entryId }),
               pruned_turn_count: count.turns,
               pruned_session_count: count.children,
               created_at: now,
@@ -1058,14 +1132,17 @@ export class ConversationTreeService {
             .executeTakeFirstOrThrow();
           return {
             sessionId,
-            anchorTurnId: request.turnId,
-            anchorEntryId: request.entryId,
+            ...("position" in request
+              ? { anchorPosition: request.position }
+              : { anchorTurnId: request.turnId, anchorEntryId: request.entryId }),
             prunedTurnCount: count.turns,
             prunedSessionCount: count.children,
             replayed: false,
             createdAt: now.toISOString(),
           };
         }
+        if ("position" in request)
+          throw new ControlPlaneStoreError("invalid_request", "Unknown history layout");
         const unsettled = await transaction
           .selectFrom("runs")
           .select("id")
@@ -1271,9 +1348,19 @@ export class ConversationTreeService {
     request: CreateConversationForkRequest,
     retry = 0,
   ): Promise<ConversationForkResource> {
+    const position = "position" in request ? request.position : undefined;
+    if (position && !this.#messageHistory?.placedInputNavigation)
+      throw new ControlPlaneStoreError(
+        "invalid_request",
+        "Message positions require a Flow history",
+      );
     const requestSha256 = sha256(request);
     try {
       return await this.#database.transaction().execute(async (transaction) => {
+        if (position)
+          await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([tenantId, sourceSessionId, idempotencyKey])},23))`.execute(
+            transaction,
+          );
         const replay = await transaction
           .selectFrom("conversation_fork_operations as operation")
           .innerJoin("sessions as child", (join) =>
@@ -1333,8 +1420,12 @@ export class ConversationTreeService {
               createdAt: new Date(replay.createdAt).toISOString(),
             },
             parentSessionId: sourceSessionId,
-            forkedFromTurnId: replay.sourceTurnId,
-            forkedFromEntryId: replay.sourceEntryId,
+            ...(position
+              ? { forkedFromPosition: position }
+              : {
+                  forkedFromTurnId: replay.sourceTurnId!,
+                  forkedFromEntryId: replay.sourceEntryId!,
+                }),
             replayed: true,
           };
         }
@@ -1407,7 +1498,8 @@ export class ConversationTreeService {
           ? undefined
           : await sessionBindings(transaction, tenantId, [sourceSessionId]);
         const valid = bindings
-          ? await completedNavigationTarget(transaction, tenantId, bindings[0], request)
+          ? !("position" in request) &&
+            (await completedNavigationTarget(transaction, tenantId, bindings[0], request))
           : await this.#messageHistory!.fork(
               transaction,
               tenantId,
@@ -1450,8 +1542,12 @@ export class ConversationTreeService {
             sandbox_profile_key: source.sandbox_profile_key,
             working_directory: source.working_directory,
             conversation_parent_session_id: sourceSessionId,
-            conversation_fork_turn_id: request.turnId,
-            conversation_fork_entry_id: request.entryId,
+            ...("position" in request
+              ? { conversation_fork_position: request.position }
+              : {
+                  conversation_fork_turn_id: request.turnId,
+                  conversation_fork_entry_id: request.entryId,
+                }),
           })
           .returning(["id", "title", "created_at"])
           .executeTakeFirstOrThrow();
@@ -1462,7 +1558,7 @@ export class ConversationTreeService {
             id: childSessionId,
           })
           .executeTakeFirstOrThrow();
-        if (bindings) {
+        if (bindings && !("position" in request)) {
           const imported = await this.#measureFork("native", () =>
             importForkHistory(
               transaction,
@@ -1502,8 +1598,9 @@ export class ConversationTreeService {
             source_session_id: sourceSessionId,
             idempotency_key: idempotencyKey,
             request_sha256: requestSha256,
-            source_turn_id: request.turnId,
-            source_entry_id: request.entryId,
+            ...("position" in request
+              ? { source_position: request.position }
+              : { source_turn_id: request.turnId, source_entry_id: request.entryId }),
             child_session_id: childSessionId,
           })
           .executeTakeFirstOrThrow();
@@ -1527,8 +1624,9 @@ export class ConversationTreeService {
             createdAt: new Date(child.created_at).toISOString(),
           },
           parentSessionId: sourceSessionId,
-          forkedFromTurnId: request.turnId,
-          forkedFromEntryId: request.entryId,
+          ...("position" in request
+            ? { forkedFromPosition: request.position }
+            : { forkedFromTurnId: request.turnId, forkedFromEntryId: request.entryId }),
           replayed: false,
         };
       });

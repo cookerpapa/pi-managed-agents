@@ -13,7 +13,7 @@ import { registerTestWorker } from "../../../packages/control-plane/test/fixture
 import { PiCloudApi } from "../../../packages/web-ui/src/api.ts";
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
 import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
-import { installPagingProjection } from "./flow-paging-fixture.mjs";
+import { installPositionTestMetadata, installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { openPageApi } from "./flow-page-api.mjs";
 
@@ -62,6 +62,7 @@ it.skipIf(!endpoint)(
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
       await installIndependentSessionLeases(pool);
+      await installPositionTestMetadata(pool, schema + "_web");
       await rt.store.register(tenant, [root]);
       const wid = randomUUID();
       await db
@@ -121,11 +122,10 @@ it.skipIf(!endpoint)(
             ],
           };
         await pool.query(
-          "insert into messages(tenant_id,pi_session_id,run_id,entry_id,conversation_id,role,commit_seq,ordinal,content,navigation_caption,source_input_id,display_through) values($1,$2,$3,$4,1,$5,$4,0,$6,$7,$8,$4)",
+          "insert into messages(tenant_id,flow_id,entry_id,conversation_id,role,commit_seq,ordinal,content,navigation_caption,source_input_id,display_through,source_topic,source_partition,source_offset) values($1,$2,$3,1,$4,$3,0,$5,$6,$7,$3,'nav',0,$3)",
           [
             tenant,
             job.flow_id,
-            job.id,
             id,
             role,
             JSON.stringify(content),
@@ -248,7 +248,9 @@ it.skipIf(!endpoint)(
       assert.deepEqual(await labels(y), ["Y"]);
       assert(!(await path(x)).entries.some((e) => e.children));
       assert.equal((await api.getSessionModel(x)).sessionId, x);
-      const shown = await api.getConversation(x, { turnId: first.id, entryId: String(b) });
+      const shown = await api.getConversation(x, {
+        at: (await path(x)).entries.find((e) => e.entryId === String(b)).position,
+      });
       assert(
         shown.turns.some((t) =>
           t.transcript.items.some((i) => i.kind === "user" && i.text === "B"),
@@ -281,17 +283,21 @@ it.skipIf(!endpoint)(
         await verifyDelegationNavigationBrowser(apiServer.origin, identity.credential.token, root);
       }
       const key = randomUUID();
-      await assert.rejects(
-        api.pruneConversation(root, first.id, cutoff, key),
-        (e) => e.status === 409,
-      );
+      const rootPoint = (await path(root)).answerAnchors.find((a) => a.entryId === cutoff).position;
+      await assert.rejects(api.pruneAtPosition(root, rootPoint, key), (e) => e.status === 409);
       assert.deepEqual(await labels(n), ["A", "B", "P", "M", "N"]);
       const nEnd = await finish(nJob);
-      const g = (await api.forkConversation(n, nJob.id, nEnd, "Independent", randomUUID())).session
-        .sessionId;
+      const g = (
+        await api.forkAtPosition(
+          n,
+          (await path(n)).answerAnchors.find((a) => a.entryId === nEnd).position,
+          "Independent",
+          randomUUID(),
+        )
+      ).session.sessionId;
       const oldFlow = (await path(root)).flowId;
       assert(oldFlow);
-      const result = await api.pruneConversation(root, first.id, cutoff, key);
+      const result = await api.pruneAtPosition(root, rootPoint, key);
       await assert.rejects(
         api.getConversationTree(root, "focus", {
           branchSessionId: root,
@@ -303,10 +309,7 @@ it.skipIf(!endpoint)(
       assert.notEqual((await path(root)).flowId, oldFlow);
 
       assert.equal(result.prunedSessionCount, 2);
-      assert.equal(
-        (await api.pruneConversation(root, first.id, cutoff, key)).prunedSessionCount,
-        2,
-      );
+      assert.equal((await api.pruneAtPosition(root, rootPoint, key)).prunedSessionCount, 2);
       await assert.rejects(path(n), (e) => e.status === 404);
       await assert.rejects(api.getConversation(m), (e) => e.status === 404);
       assert.deepEqual(await labels(x), ["A", "B", "X"]);

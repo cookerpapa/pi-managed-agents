@@ -330,7 +330,7 @@ it.each([false, true])(
           .filter((e) => e.finalAssistant)
           .at(-1)!;
         await tree.prune(f.scope.tenantId, f.scope.sessionId, crypto.randomUUID(), {
-          turnId: end.turnId,
+          turnId: end.turnId!,
           entryId: end.entryId,
         });
         const binding = await f.database

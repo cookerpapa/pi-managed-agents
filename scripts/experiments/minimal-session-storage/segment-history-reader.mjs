@@ -20,7 +20,7 @@ export class SegmentHistoryReader {
     limit,
     cursor,
     floor = 1,
-    { coordinatesOnly = false, marker = false } = {},
+    { coordinatesOnly = false, marker = false, onRange } = {},
   ) {
     assert(Number.isSafeInteger(limit) && limit > 0, "Invalid page size");
     if (cursor) assert(cursor.flow === s.flow_id, "History cursor is obsolete");
@@ -43,19 +43,24 @@ export class SegmentHistoryReader {
              and segment_no<=${segment} order by segment_no desc limit 1`.execute(tx)
             ).rows[0];
       if (!range) break;
+      onRange?.(range);
       const before = cursor?.segment === range.segment_no ? cursor.entry : null;
       const page =
-        await sql`select entry_id,commit_seq,ordinal${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from messages
-        where tenant_id=${t}::uuid and pi_session_id=${range.source_flow}::uuid and conversation_id=${range.conversation_id}
+        await sql`select entry_id,commit_seq,ordinal${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from message_entries
+        where tenant_id=${t}::uuid and flow_id=${range.source_flow}::uuid and conversation_id=${range.conversation_id}
         and entry_id is not null ${marker ? sql`and context_head is not null` : sql``}
         and entry_id between ${Math.max(floor, Number(range.first_entry))} and ${range.last_entry}
-        and commit_seq<=${range.through_seq} ${before == null ? sql`` : sql`and entry_id<${before}`}
+        and (commit_seq,ordinal)<=(${range.through_seq}::bigint,${range.through_ordinal ?? 2147483647}::int) ${before == null ? sql`` : sql`and entry_id<${before}`}
         order by entry_id desc limit ${limit - rows.length}`.execute(tx);
       for (const r of page.rows)
         rows.push({
           ...r,
           sourceFlow: range.source_flow,
           lane: Number(range.conversation_id),
+          selectedAnswer:
+            range.cut_offset != null &&
+            Number(r.commit_seq) === Number(range.through_seq) &&
+            r.ordinal === range.through_ordinal,
           cursor: { flow: s.flow_id, segment: range.segment_no, entry: r.entry_id },
         });
       if (segment === local) segment = local - 1;
@@ -70,16 +75,47 @@ export class SegmentHistoryReader {
   async coldRecords(tx, t, s, inheritedOnly = false, onReadBytes, minimum = 1) {
     let receivedBytes = 0;
     const records = [];
+    const frozen = new Set();
     let cursor = inheritedOnly ? { flow: s.flow_id, segment: 2147483646 } : null;
     const floor = minimum > 1 ? minimum : await this.contextFloor(tx, t, s, cursor);
     for (;;) {
-      const rows = await this.readPage(tx, t, s, 64, cursor, floor);
+      const rows = await this.readPage(tx, t, s, 64, cursor, floor, {
+        onRange: (r) => {
+          if (r.interrupted_entry_id != null && Number(r.interrupted_entry_id) >= floor)
+            frozen.add(r.source_flow);
+        },
+      });
       for (const row of rows) {
         const bytes = Buffer.byteLength(row.content);
         receivedBytes += bytes;
         const entry = JSON.parse(row.content);
         if (entry.id < floor) continue;
         const { byTaskId, ...value } = entry;
+        if (
+          row.selectedAnswer &&
+          entry.kind === "pi.assistant" &&
+          value.model?.[0]?.stopReason === "aborted"
+        ) {
+          const body = value.model[0].content
+            .filter((b) => b.type === "text" && b.text)
+            .map((b) => ({ type: "text", text: b.text }));
+          if (body.length) {
+            body.at(-1).text += "\n\n[Reply interrupted]";
+            const { api, provider, model, timestamp, usage } = value.model[0];
+            value.model = [
+              {
+                role: "assistant",
+                api,
+                provider,
+                model,
+                timestamp,
+                usage,
+                content: body,
+                stopReason: "stop",
+              },
+            ];
+          }
+        }
         records.push({
           entry: { ...value, conversationId: 1 },
           seq: Number(row.commit_seq),
@@ -89,8 +125,53 @@ export class SegmentHistoryReader {
       if (rows.length < 64 || Number(rows.at(-1).entry_id) <= floor) break;
       cursor = rows.at(-1).cursor;
     }
+    records.reverse();
+    const pins = frozen.size
+      ? (
+          await sql`select g.interrupted_entry_id as id,g.through_seq as seq,m.created_at,m.content
+      from flow_segments g join messages m on m.tenant_id=g.tenant_id and m.flow_id=g.source_flow
+        and (m.source_topic,m.source_partition,m.source_offset)=(g.cut_topic,g.cut_partition,g.cut_offset)
+        and m.role='pma.interrupted-text' where g.tenant_id=${t}::uuid and g.destination_flow=${s.flow_id}::uuid
+        and g.source_flow=any(${[...frozen]}::uuid[]) and g.interrupted_entry_id>=${floor} order by g.segment_no`.execute(
+            tx,
+          )
+        ).rows
+      : [];
+    for (const pin of pins) {
+      const blocks = JSON.parse(pin.content).blocks;
+      const text = blocks.map((b) => b.text).join("");
+      // A read-only context contribution gets a reserved ID in the child. No
+      // provider completion, usage receipt or copy of the parent body is written.
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: text + "\n\n[Reply interrupted]" }],
+        provider: "pi-cloud",
+        api: "openai-responses",
+        model: "interrupted-history",
+        timestamp: pin.created_at.getTime(),
+        stopReason: "stop",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      };
+      const entry = {
+        id: Number(pin.id),
+        conversationId: 1,
+        kind: "pi-cloud.interrupted-text-context",
+        model: [message],
+      };
+      const bytes = Buffer.byteLength(JSON.stringify(entry));
+      receivedBytes += bytes;
+      records.push({ entry, seq: Number(pin.seq), bytes });
+    }
+    if (pins.length) records.sort((a, b) => a.entry.id - b.entry.id);
     onReadBytes?.(receivedBytes);
-    return records.reverse();
+    return records;
   }
   async contextPrefix(t, id, inheritedOnly = false, onReadBytes, minimum = 1) {
     return this.db
@@ -104,14 +185,14 @@ export class SegmentHistoryReader {
   }
   async cachedFork(tx, t, s, cache) {
     const { rows: ranges } =
-      await sql`select g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,h.cache_version
+      await sql`select g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,g.interrupted_entry_id,g.cut_offset,h.cache_version
       from flow_segments g left join lateral (
-        select segment_cache_version(r.tenant_id,r.id,r.state::text,r.output_seal_id,r.output_seal_offset) as cache_version from turns r where r.tenant_id=g.tenant_id and r.session_id=g.source_flow
+        select segment_cache_version(r.tenant_id,r.id,r.state::text,r.output_seal_id,r.output_seal_offset) as cache_version from turns r where r.tenant_id=g.tenant_id and r.flow_id=g.source_flow
           and r.state in ('completed','cancelled') and r.output_sealed_at is not null order by r.mailbox_position desc limit 1
       ) h on true where g.tenant_id=${t}::uuid and g.destination_flow=${s.flow_id}::uuid order by g.segment_no desc`.execute(
         tx,
       );
-    if (!ranges.length) return;
+    if (!ranges.length || ranges.some((g) => g.interrupted_entry_id != null)) return;
     const sources = new Map();
     let diskBytes = 0;
     for (const [i, range] of ranges.entries()) {
@@ -169,6 +250,7 @@ export class SegmentHistoryReader {
         if (id < floor) continue;
         const r = sources.get(row.sourceFlow)?.get(id);
         if (!r || r.seq !== Number(row.commit_seq) || r.entry.conversationId !== row.lane) return;
+        if (row.selectedAnswer && r.entry.model?.[0]?.stopReason === "aborted") return;
         const { byTaskId, ...entry } = r.entry;
         records.push({ entry: { ...entry, conversationId: 1 }, seq: r.seq, bytes: r.bytes });
       }

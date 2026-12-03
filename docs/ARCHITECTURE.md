@@ -1,5 +1,7 @@
 # Architecture
 
+In the #52 v39 candidate, mailbox recipients use a logical Session ID, while Turns and messages identify their physical Flow. Web history positions bind a source record to the current visible branch. A manual Fork can inherit frozen interrupted text through a segment reference. [History position contract](adr/0392-session-owned-execution-history.md#web-history-positions).
+
 In the #52 v38 candidate, the independent Session wire uses one Turn ID. A tool operation has its own operation ID across dispatch and completion. Effective Skill selections are read from the scoped installation directory. Market changes wake interested Workers; an Agent's personal install or uninstall returns a directory revision with the result. [Session transport and directory ownership](adr/0392-session-owned-execution-history.md#independent-session-transport).
 
 

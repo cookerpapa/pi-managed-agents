@@ -175,7 +175,7 @@ export class SessionDefaults {
       }
       if (s.parent_session_id) throw conflict("Delegated Session settings belong to its grant");
       const busy =
-        await sql`select 1 from turns where tenant_id=${tenant}::uuid and session_id=${s.flow_id}::uuid and
+        await sql`select 1 from turns where tenant_id=${tenant}::uuid and flow_id=${s.flow_id}::uuid and
         (state in ('queued','running','settling','cancel_requested') or (output_seal_id is not null and output_sealed_at is null))
         union all select 1 from session_leases where tenant_id=${tenant}::uuid and pi_session_id=${session} and released_at is null limit 1`.execute(
           tx,

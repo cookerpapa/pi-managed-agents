@@ -65,7 +65,7 @@ export const ConversationSearchResultSchema = Type.Object(
     results: Type.Array(
       Type.Object(
         {
-          turnId: UuidSchema,
+          turnId: Type.Optional(UuidSchema),
           cursor: HistoryCursorSchema,
           kind: Type.String(),
           snippet: Type.String({ maxLength: 1000 }),

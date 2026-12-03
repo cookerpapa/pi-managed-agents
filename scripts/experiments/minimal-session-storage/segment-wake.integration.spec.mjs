@@ -71,7 +71,7 @@ it.skipIf(!endpoint)(
       async function enqueue(s, position = 1, client = pool) {
         const id = randomUUID();
         await client.query(
-          "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'wake','queued')",
+          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'wake','queued')",
           [id, t, s, position],
         );
         return id;
@@ -175,19 +175,19 @@ it.skipIf(!endpoint)(
         const {
           rows: [first],
         } = await pool.query(
-          "select session_id from turns where ready_at is not null and tenant_id=$1 order by ready_at,id limit 1",
+          "select flow_id from turns where ready_at is not null and tenant_id=$1 order by ready_at,id limit 1",
           [t],
         );
         await pool.query(
           "update pi_sessions set lease_epoch=9007199254740991 where tenant_id=$1 and id=$2",
-          [t, first.session_id],
+          [t, first.flow_id],
         );
         await assert.rejects(bulk[0].claimBatch(8), /grant every reserved Session/);
         await assertRolledBack();
         await pool.query("update pi_sessions set lease_epoch=$3 where tenant_id=$1 and id=$2", [
           t,
-          first.session_id,
-          queued.indexOf(first.session_id) + 1,
+          first.flow_id,
+          queued.indexOf(first.flow_id) + 1,
         ]);
         const before = reads;
         const batches = await Promise.all(bulk.map((w) => w.claimBatch(32)));

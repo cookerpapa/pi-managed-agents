@@ -34,7 +34,7 @@ export async function acceptSessionCompact(db, tenant, session, sender, id, key,
       const {
         rows: [native],
       } = await sql`select content::jsonb->>'fingerprint' as fingerprint from messages
-        where tenant_id=${tenant}::uuid and pi_session_id=${owner.flow_id}::uuid and compact_request_id=${id}::uuid limit 1`.execute(
+        where tenant_id=${tenant}::uuid and flow_id=${owner.flow_id}::uuid and compact_request_id=${id}::uuid limit 1`.execute(
         tx,
       );
       if (native) {
@@ -53,7 +53,7 @@ export async function acceptSessionCompact(db, tenant, session, sender, id, key,
       const {
         rows: [turn],
       } =
-        await sql`select id,state,operation_kind,stop_request from turns where tenant_id=${tenant}::uuid and session_id=${owner.flow_id}::uuid
+        await sql`select id,state,operation_kind,stop_request from turns where tenant_id=${tenant}::uuid and flow_id=${owner.flow_id}::uuid
           and state in ('running','queued','cancel_requested','settling') order by mailbox_position limit 1`.execute(
           tx,
         );

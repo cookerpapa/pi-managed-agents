@@ -107,7 +107,7 @@ export class SessionHistoryProjector {
          (select min(m.source_first_offset) from messages m
           where m.source_topic=$1 and m.source_partition=p and m.source_writer_id is not null
             and m.source_first_offset < bounds.lo
-            and not exists(select from messages b where b.tenant_id=m.tenant_id and b.pi_session_id=m.pi_session_id and b.sealed_writer_id=m.source_writer_id)) as opening
+            and not exists(select from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id and b.sealed_writer_id=m.source_writer_id)) as opening
        from unnest($2::int[], $3::bigint[]) bounds(p,lo)`,
       [this.topic, bounds.map((b) => b.partition), bounds.map((b) => String(b.low))],
     );
@@ -175,7 +175,7 @@ export class SessionHistoryProjector {
                 `select from jsonb_to_recordset($1::jsonb) x(tenant uuid,session uuid,flow uuid,epoch bigint,writer uuid)
                 join sessions s on s.tenant_id=x.tenant and s.id=x.session and s.flow_id=x.flow
                 where s.retired_flow_fence<x.epoch
-                  and not exists(select from messages b where b.tenant_id=x.tenant and b.pi_session_id=x.flow and b.sealed_writer_id=x.writer) limit 1`,
+                  and not exists(select from messages b where b.tenant_id=x.tenant and b.flow_id=x.flow and b.sealed_writer_id=x.writer) limit 1`,
                 [JSON.stringify(missing)],
               );
               if (rowCount) throw Error("Required native writer prefix before Kafka floor");
@@ -580,13 +580,13 @@ export class SessionHistoryProjector {
     const {
       rows: [boundary],
     } = await sql`select * from (
-      (select pi_session_id as flow_id,source_generation as epoch,source_writer_id as writer,
+      (select flow_id,source_generation as epoch,source_writer_id as writer,
           source_first_offset as first_offset,source_offset,false as closed
         from messages where tenant_id=${s.tenantId}::uuid and source_session_id=${s.sessionId}::uuid
           and source_topic=${this.topic} and source_partition=${partition} and source_writer_id is not null
         order by source_generation desc,source_offset desc limit 1)
       union all
-      (select pi_session_id,(content::jsonb->>'fencingToken')::bigint,sealed_writer_id,null::bigint,source_offset,true
+      (select flow_id,(content::jsonb->>'fencingToken')::bigint,sealed_writer_id,null::bigint,source_offset,true
         from messages where tenant_id=${s.tenantId}::uuid and content::jsonb->>'sessionId'=${s.sessionId}
           and source_topic=${this.topic} and source_partition=${partition} and sealed_writer_id is not null
         order by source_offset desc limit 1)
@@ -603,10 +603,10 @@ export class SessionHistoryProjector {
       rows: [meta],
     } =
       await sql`select flow_id,retired_flow_fence,(select (z.content::jsonb->>'nativeSequence')::bigint from messages z
-        where z.tenant_id=s.tenant_id and z.pi_session_id=s.flow_id and z.sealed_writer_id is not null and z.source_topic=${this.topic}
+        where z.tenant_id=s.tenant_id and z.flow_id=s.flow_id and z.sealed_writer_id is not null and z.source_topic=${this.topic}
           and z.source_partition=${partition} and z.content::jsonb->>'fencingToken'=${String(s.fencingToken - 1)}
           and z.content::jsonb->>'outcome'='worker_lost' limit 1) as predecessor_cutoff,
-       coalesce((select max(b.display_through) from messages b where b.pi_session_id=s.flow_id and b.tenant_id=s.tenant_id and b.sealed_writer_id is not null and b.source_offset<${String(offset)}::bigint),0) as sealed_display
+       coalesce((select max(b.display_through) from messages b where b.flow_id=s.flow_id and b.tenant_id=s.tenant_id and b.sealed_writer_id is not null and b.source_offset<${String(offset)}::bigint),0) as sealed_display
        from sessions s where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid`.execute(
         this.store.db,
       );
@@ -670,16 +670,16 @@ export class SessionHistoryProjector {
     const { rows } = await this.store.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=off`.execute(tx);
       return sql`with effective as materialized (
-      select tenant_id,pi_session_id,source_offset,content::jsonb->>'sealId' as seal_id
+      select tenant_id,flow_id,source_offset,content::jsonb->>'sealId' as seal_id
       from messages where sealed_writer_id is not null and tenant_id=${s.tenantId}::uuid and content::jsonb->>'sessionId'=${s.sessionId} and content::jsonb->>'fencingToken'=${String(s.fencingToken)}
         and source_topic=${topic} and source_partition=${partition}
-    ), late as (insert into messages(tenant_id,pi_session_id,role,content,source_topic,source_partition,source_offset)
-      select b.tenant_id,b.pi_session_id,'pma.late-seal',
+    ), late as (insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset)
+      select b.tenant_id,b.flow_id,'pma.late-seal',
         (cast(${JSON.stringify(observed)} as jsonb) || jsonb_build_object('effectiveSealId', b.seal_id))::text,
         ${topic},${partition},${String(offset)}::bigint
       from effective b where b.source_offset<${String(offset)}::bigint and b.seal_id<>${fact.factId}
       on conflict do nothing)
-      select pi_session_id as flow_id,source_offset from effective where source_offset<=${String(offset)}::bigint and seal_id=${fact.factId}`.execute(
+      select flow_id,source_offset from effective where source_offset<=${String(offset)}::bigint and seal_id=${fact.factId}`.execute(
         tx,
       );
     });
@@ -785,7 +785,7 @@ export class SessionHistoryProjector {
               reason: fact.kind === "execution_seal" ? "worker_lost" : state,
               blocks: fragments,
             };
-            await sql`insert into messages(tenant_id,pi_session_id,role,content,source_topic,source_partition,source_offset,display_through)
+            await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through)
               values(${s.tenantId}::uuid,${r.flow_id}::uuid,'pma.interrupted-text',
                 ${JSON.stringify(interrupted)},${topic},${partition},${String(offset)}::bigint,${owner.displayThrough}::bigint)`.execute(
               tx,

@@ -14,7 +14,11 @@ During cold assignment, a retained source suffix and the shared draft log must c
 
 ## Session and Flow identifiers
 
-For the independent schema, `session_id` denotes the logical Session used by the client and the mailbox. `flow_id` denotes the physical history branch. Keep `user_or_agent_messages.session_id`. Rename the existing `turns.session_id` and `messages.pi_session_id` columns to `flow_id` when migrating their readers and writers together. The former records the Flow bound at claim. The latter identifies where the record was written. The decision preserves the existing foreign-key targets and requires no additional Session column on each Turn or message. Native Pi and wire identifiers require their own consumer review. This naming decision is accepted and pending implementation.
+For the independent schema, `session_id` denotes the logical Session used by the client and the mailbox. `flow_id` denotes the physical history branch. Keep `user_or_agent_messages.session_id`. Rename the existing `turns.session_id` and `messages.pi_session_id` columns to `flow_id` when migrating their readers and writers together. The former records the Flow bound at claim. The latter identifies where the record was written. The decision preserves the existing foreign-key targets and requires no additional Session column on each Turn or message. Native Pi and wire identifiers require their own consumer review. The v39 matched installation applies both physical column renames.
+
+## Web history positions
+
+Web history positions bind the logical Session and its current writable Flow to a record on a visible source Flow. Native records use their commit sequence and ordinal. Frozen interrupted text uses its seal's source topic, partition and offset. Manual Fork checks quiescence at mutation time and pins the visible prefix, including a selected interrupted reply, independently of scheduling identifiers. Stop and fault seals retain uncovered text under the existing rules.
 
 ## Elastic compute and tool completion
 

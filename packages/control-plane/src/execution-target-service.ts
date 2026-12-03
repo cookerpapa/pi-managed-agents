@@ -209,7 +209,7 @@ export class ExecutionTargetService {
         fencing_token: string;
       }>`
         select t.tenant_id,t.id,s.id as session_id,t.execution_target_snapshot,l.pi_session_id,1::bigint as pi_conversation_id,
-          l.lease_id,l.fencing_token from pma_segments.turns t join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
+          l.lease_id,l.fencing_token from pma_segments.turns t join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.flow_id
           join public.session_leases l on l.tenant_id=t.tenant_id and l.pi_session_id=s.id::text and l.lease_id=t.lease_id
         where t.id=${identity.runId}::uuid and l.lease_id=${identity.leaseId}::uuid and l.fencing_token=${identity.fencingToken}::bigint
           and t.fencing_token=l.fencing_token and s.parent_session_id is null and t.state='running' and t.output_seal_id is null

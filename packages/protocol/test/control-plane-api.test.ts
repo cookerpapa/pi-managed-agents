@@ -56,8 +56,14 @@ describe("control-plane public API schemas", () => {
   it("keeps native Pi Entry IDs opaque across tree navigation, Fork and prune", () => {
     const entryId = `pc-${UUID}-a`,
       parentEntryId = `pc-${UUID}-9`;
-    expect(parseCreateConversationForkRequest({ turnId: UUID, entryId }).entryId).toBe(entryId);
-    expect(parseCreateConversationPruneRequest({ turnId: UUID, entryId }).entryId).toBe(entryId);
+    expect(parseCreateConversationForkRequest({ turnId: UUID, entryId })).toMatchObject({
+      entryId,
+    });
+    expect(parseCreateConversationForkRequest({ position: "p" })).toEqual({ position: "p" });
+    expect(parseCreateConversationPruneRequest({ turnId: UUID, entryId })).toMatchObject({
+      entryId,
+    });
+    expect(parseCreateConversationPruneRequest({ position: "p" })).toEqual({ position: "p" });
     const tree = parseConversationTreeResource({
       rootSessionId: UUID,
       currentSessionId: UUID,

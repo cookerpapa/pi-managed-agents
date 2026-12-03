@@ -2,6 +2,16 @@
 
 2026-11-28 · #52 候选实施中，目标存储尚待整体验收 · 分支 `integrate/independent-session-runtime` · [GitHub #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)。早期运行基线为 `fcae7dee`。11 月 29 日修订了分区恢复、封口与流式输出的实施顺序，以及第 5 节的个人目录规则。
 
+## v39 的消息位置与分支
+
+信箱用 `session_id` 指逻辑会话，Turn 和正文的 `flow_id` 指当前写入的物理分支。v38 排空后可在一个事务中改名、重绑存储函数并升级读取接口。普通网页位置使用源 Flow、Pi 提交号和批内行号；中断文字使用源 Flow 和封口的 Kafka 位置。两种地址均绑定打开页面时的 Session 和可写 Flow。裁剪改变可写 Flow，旧页面地址失效。
+
+详情页以 `at` 跳转、以 `before` 和 `after` 翻页。导航按钮使用对应输入的位置，Fork 和裁剪提交 `{position}`。历史分组由已采用的开场输入标识。活动工作的控制 ID 另供实时显示和取消使用。服务端在同一事务中复核权限、可见范围与封口状态。继承的分段记录上界；选中的半句从原封口行引用，分支冷读时仅将其呈给模型一次。正常停止及 Worker 故障均沿用原有的中断文字保存规则。
+
+两项联合验收使用 `--load --flow-history --browser-positions` 和 `--load --stream-handoff --stop-after-loss --fork-at-stop`。前者通过网页和 HTTP 测试正常回答、跳转、裁剪、旧位置拒绝及原会话删除。后者在真实 Worker 已输出半句时终止进程，等待交接与 Stop 后选中保存的文字，检查 Fork、回收和下一次模型请求。冻结文字没有对应 Pi 条目的情况另用真实 PG 测试二次 Fork 和冷加载。输入副本清理、Stop/裁剪指令顺序及整版发布继续按其余审查项推进。
+
+在三副本 Kafka 演练中，A 失联前网页已看到 32 字节，当时 PG 有一条冻结记录，尚无包含该文字的原生 Entry。B 接手并完成 Stop 后，网页只显示一次。删除源 Session 并执行实际回收函数后，从 Fork 发出的模型请求仍包含这段文字一次。另在 PG 中以同一提交的 70 条记录跨页读取，确认批内游标与跨页 Bash 调用参数、结果配对。带历史的 v38→v39 演练还核对了旧 Fork 来源链接迁移后仍命中原 Entry。
+
 ## 单个 Turn 标识与故障接手
 
 按 v38 新装库整理的[数据库表、字段与职责审查](independent-session-schema-review-20261203.zh.md)列出了网页和 Fork 的旧定位方式、Turn 的输入副本、控制事件顺序及仍随候选安装的旧对象。

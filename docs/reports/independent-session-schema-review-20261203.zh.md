@@ -1,5 +1,7 @@
 # #52 数据库与职责审查
 
+这是一份 v38 安装快照。后续 v39 在同一分支实施了 Session/Flow 字段改名及网页消息位置、导航、Fork 和裁剪；当前入口与验收命令见[切换计划](independent-session-cutover-plan-20261128.zh.md#v39-的消息位置与分支)。下表保留审查时的实际列名。
+
 审查基线为集成分支 `6470651f`。在两套独立的空 PostgreSQL 上运行正式 v38 安装器，读取安装后的系统目录、函数体、外键、触发器和角色权限，并调用候选版网页读取器与正文追加函数。以下结果针对新装候选库；生产实例与生产数据未参与。本次审查没有修改运行代码、DDL 或发布配置。[安装入口](../../scripts/serving/independent-session/migrate.mjs) · [集成计划](independent-session-cutover-plan-20261128.zh.md) · [Issue #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)
 
 | PG schema | 实表 | 实表字段数 | 视图 | 用途 |

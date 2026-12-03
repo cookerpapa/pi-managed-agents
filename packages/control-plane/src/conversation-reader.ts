@@ -149,9 +149,9 @@ export class ConversationReader {
           this.placedInputHistory && this.flowRootHistory
             ? sql<{
                 count: string;
-              }>`(select count(*) as count from chat_history_ranges(${this.#tenantId}::uuid,session_row.id) f
-              join messages m on m.tenant_id=session_row.tenant_id and m.pi_session_id=f.physical and m.conversation_id=f.source_lane
-                and m.entry_id between f.entry_lo and f.entry_hi and m.commit_seq<=f.cut_seq
+              }>`(select count(*) as count from web_history_ranges(${this.#tenantId}::uuid,session_row.id) f
+              join messages m on m.tenant_id=session_row.tenant_id and m.flow_id=f.physical and m.conversation_id=f.source_lane
+                and m.entry_id between f.entry_lo and f.entry_hi and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
               where m.input_display ? 'initial' and m.role='user')`.as("turn_count")
             : query
                 .selectFrom(
@@ -258,7 +258,12 @@ export class ConversationReader {
   async getConversationView(
     sessionId: string,
     query: ConversationHistoryQuery = {},
-    filters: { completedOnly?: boolean; stopAtTurnId?: string; includeCompact?: boolean } = {},
+    filters: {
+      completedOnly?: boolean;
+      stopAtTurnId?: string;
+      stopAtPosition?: string;
+      includeCompact?: boolean;
+    } = {},
   ): Promise<{
     conversation: ConversationDetailResource;
     canonicalThroughSequence: number;
@@ -289,7 +294,7 @@ export class ConversationReader {
   async *completedHistoryPages(sessionId: string): AsyncGenerator<ConversationDetailResource> {
     const latest = (await this.getConversationView(sessionId, {}, { completedOnly: true }))
       .conversation;
-    const last = latest.turns.at(-1)?.turnId;
+    const last = this.placedInputHistory ? latest.history.after : latest.turns.at(-1)?.turnId;
     if (!last) {
       yield latest;
       return;
@@ -300,7 +305,9 @@ export class ConversationReader {
       const page = (
         await this.getConversationView(sessionId, query, {
           completedOnly: true,
-          stopAtTurnId: last,
+          ...(this.placedInputHistory && latest.history.after
+            ? { stopAtPosition: latest.history.after }
+            : { stopAtTurnId: last }),
         })
       ).conversation;
       yield page;
@@ -315,7 +322,7 @@ export class ConversationReader {
   async #readConversation(
     sessionId: string,
     query: ConversationHistoryQuery = {},
-    filters: { completedOnly?: boolean; stopAtTurnId?: string } = {},
+    filters: { completedOnly?: boolean; stopAtTurnId?: string; stopAtPosition?: string } = {},
   ): Promise<{
     conversation: ConversationDetailResource;
     canonicalThroughSequence: number;
@@ -367,6 +374,10 @@ export class ConversationReader {
         "project.name as projectName",
         "session_row.conversation_fork_turn_id as forkTurnId",
         "session_row.conversation_fork_entry_id as forkEntryId",
+        (this.placedInputHistory
+          ? sql<string | null>`session_row.conversation_fork_position`
+          : sql<null>`null`
+        ).as("forkPosition"),
         "project.created_at as projectCreatedAt",
         "workspace.deleted_at as workspaceDeletedAt",
         "workspace.seed_kind as workspaceSeedKind",
@@ -409,7 +420,26 @@ export class ConversationReader {
           filters,
         )
       : await this.#historyDirectoryPage(sessionId, query, filters, conversation);
-    const { turns, history } = page;
+    const { history } = page;
+    const turns: ConversationDetailResource["turns"] = page.turns;
+    // A live cancellation/stream uses the claim ID. Message pagination and
+    // inherited groups remain addressable when the source mailbox is gone.
+    const activeOpeners = independent
+      ? turns.flatMap((g) => (g.openingInputId && g.state === "running" ? [g.openingInputId] : []))
+      : [];
+    if (activeOpeners.length) {
+      const { rows } = await sql<{
+        id: string;
+        turn_id: string;
+      }>`select id,turn_id from user_or_agent_messages
+        where tenant_id=${this.#tenantId}::uuid and session_id=${sessionId}::uuid and starts_turn and turn_id is not null
+        and id=any(${activeOpeners}::uuid[])`.execute(this.#database);
+      const work = new Map(rows.map((r) => [r.id, r.turn_id]));
+      for (const group of turns) {
+        const id = work.get(group.openingInputId!);
+        if (id) group.turnId = id;
+      }
+    }
     const canonicalThroughSequence = Math.max(
       page.coverage,
       nonNegativeSafeInteger(conversation.nextEventSequence, "Conversation next event sequence") -
@@ -459,8 +489,11 @@ export class ConversationReader {
             : {
                 forkSource: {
                   sessionId: conversation.parentSessionId,
-                  turnId: conversation.forkTurnId!,
-                  entryId: conversation.forkEntryId!,
+                  ...(conversation.forkPosition
+                    ? { position: conversation.forkPosition }
+                    : independent
+                      ? {}
+                      : { turnId: conversation.forkTurnId!, entryId: conversation.forkEntryId! }),
                   title: conversation.forkSourceTitle,
                 },
               }),
@@ -475,7 +508,7 @@ export class ConversationReader {
   async #historyDirectoryPage(
     sessionId: string,
     query: ConversationHistoryQuery,
-    filters: { completedOnly?: boolean; stopAtTurnId?: string },
+    filters: { completedOnly?: boolean; stopAtTurnId?: string; stopAtPosition?: string },
     conversation: {
       sessionKind: string;
       sessionState: SessionState;

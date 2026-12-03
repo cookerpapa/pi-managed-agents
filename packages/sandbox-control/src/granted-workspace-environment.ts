@@ -38,7 +38,7 @@ export async function grantedWorkspaceEnvironment(
       ws.seed_kind as seed,coalesce(d.profile_key,config.sandbox_profile_key) as profile,
       jsonb_build_object('environmentVersionId',e.id,'versionNumber',e.version_number,'profileKey',e.profile_key,'profileVersion',e.profile_version,
         'imageRevision',e.image_revision,'specSha256',e.spec_sha256,'recipe',e.recipe,'recipeSha256',e.recipe_sha256) as environment
-    from pma_segments.turns t join pma_segments.sessions win on win.tenant_id=t.tenant_id and win.flow_id=t.session_id
+    from pma_segments.turns t join pma_segments.sessions win on win.tenant_id=t.tenant_id and win.flow_id=t.flow_id
     join public.session_leases l on l.lease_id=t.lease_id and l.tenant_id=t.tenant_id and l.fencing_token=t.fencing_token
     join public.workers w on w.id=l.worker_id
     join public.workspaces ws on ws.id=(t.workspace_grant->>'workspaceId')::uuid and ws.tenant_id=t.tenant_id and ws.deleted_at is null

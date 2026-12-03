@@ -43,13 +43,13 @@ export async function projectWriterSeal(
     // finalization rolls back both the seal and any frozen text.
     const {
       rows: [won],
-    } = await sql`insert into messages(tenant_id,pi_session_id,role,content,sealed_writer_id,
+    } = await sql`insert into messages(tenant_id,flow_id,role,content,sealed_writer_id,
           source_topic,source_partition,source_offset,display_through)
         select ${s.tenantId}::uuid,w.flow_id,'pma.writer-seal',${JSON.stringify(seal)},${s.writerId}::uuid,
           ${topic},${partition},${String(offset)}::bigint,${through}::bigint
         from sessions w where w.tenant_id=${s.tenantId}::uuid and w.id=${s.sessionId}::uuid
           and w.retired_flow_fence<${s.fencingToken}::bigint
-        on conflict do nothing returning pi_session_id as flow_id`.execute(tx);
+        on conflict do nothing returning flow_id`.execute(tx);
     if (!won) return false;
     const head = await projectHistory(tx, won, terminal, outcome, through);
     if (

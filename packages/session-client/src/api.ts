@@ -330,6 +330,9 @@ export class SessionApi {
       beforeEntryId?: string;
       aroundTurnId?: string;
       aroundEntryId?: string;
+      aroundPosition?: string;
+      beforePosition?: string;
+      afterPosition?: string;
       afterEntryId?: string;
       flowId?: string;
     } = {},
@@ -339,6 +342,35 @@ export class SessionApi {
         this.#fetch,
         `/v1/conversations/${encodeURIComponent(sessionId)}/tree?${new URLSearchParams({ view, ...navigation })}`,
         { method: "GET" },
+        this.#authorizationToken,
+      ),
+    );
+  }
+  async forkAtPosition(
+    sessionId: string,
+    position: string,
+    title: string | undefined,
+    idempotencyKey: string,
+  ): Promise<ConversationForkResource> {
+    return parseConversationForkResource(
+      await request(
+        this.#fetch,
+        `/v1/conversations/${encodeURIComponent(sessionId)}/forks`,
+        jsonRequest({ position, ...(title === undefined ? {} : { title }) }, idempotencyKey),
+        this.#authorizationToken,
+      ),
+    );
+  }
+  async pruneAtPosition(
+    sessionId: string,
+    position: string,
+    idempotencyKey: string,
+  ): Promise<ConversationPruneResource> {
+    return parseConversationPruneResource(
+      await request(
+        this.#fetch,
+        `/v1/conversations/${encodeURIComponent(sessionId)}/prunes`,
+        jsonRequest({ position }, idempotencyKey),
         this.#authorizationToken,
       ),
     );

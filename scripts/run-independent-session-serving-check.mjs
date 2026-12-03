@@ -160,6 +160,8 @@ try {
               tools: body.tools?.map((t) => t.name) ?? [],
               skill: JSON.stringify(body).includes("SCOPED_SKILL_CHECK"),
               sawInterrupted: JSON.stringify(body.input).includes("PMA_DONE handoff_text"),
+              interruptedCopies:
+                JSON.stringify(body.input).split("PMA_DONE handoff_text").length - 1,
               incremental: !!body.previous_response_id,
               sawUnknownMcp: JSON.stringify(body.input).includes(
                 "result was recorded. The operation may have run",
@@ -1123,7 +1125,27 @@ try {
     docker(["restart", "-t", "3", commandRole]);
     await until("command executor restarted", () => health(executorPort), 30000);
   };
-  if (receiptGateway) {
+  if (load && process.argv.includes("--flow-history")) {
+    const { checkVisiblePositions } =
+      await import("./experiments/minimal-session-storage/check-visible-positions.mjs");
+    await checkVisiblePositions({
+      api,
+      pool,
+      identity,
+      session,
+      startWorker,
+      claimedInput,
+      fake,
+      until,
+      browser: process.argv.includes("--browser-positions")
+        ? async (id) => {
+            const { verifyPositionBrowser } =
+              await import("./experiments/minimal-session-storage/delegation-navigation-browser.mjs");
+            await verifyPositionBrowser(apiUrl, identity.credential.token, id);
+          }
+        : undefined,
+    });
+  } else if (receiptGateway) {
     const { checkServingGatewayReceipts } =
       await import("./experiments/minimal-session-storage/check-serving-gateway-receipts.mjs");
     await checkServingGatewayReceipts({
@@ -1845,6 +1867,7 @@ try {
       session,
       stopAfterLoss: process.argv.includes("--stop-after-loss"),
       holdControl: process.argv.includes("--stop-before-control"),
+      forkAtStop: process.argv.includes("--fork-at-stop"),
       observedRequests: offeredDirectories,
       fake,
       until,

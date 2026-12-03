@@ -21,9 +21,9 @@ export async function checkCommandReleases({
   activate,
 }) {
   // Fixture queries verify the Turn's physical Flow between its adjacent terminal seals.
-  const inTurn = `m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id
+  const inTurn = `m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
     and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((
-    select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id
+    select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id
       and p.mailbox_position<t.mailbox_position),-1)`;
   const afterProposal = process.argv.includes("--branch-proposal-handoff");
   const reader = new kafka.KafkaConsumer(
@@ -111,7 +111,7 @@ export async function checkCommandReleases({
         const { rows } = await pool.query(
           `select distinct m.content::json#>>'{model,0,toolName}' as tool
         from pma_segments.messages m join pma_segments.turns t on ${inTurn}
-        join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id
+        join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.flow_id
         where m.role='toolResult' and (t.id=$1 or s.id=$2)
           and m.content::json#>>'{model,0,toolName}' in ('subagent','send_message')
           and (m.content::json#>>'{model,0,isError}')::boolean is not true`,

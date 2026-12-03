@@ -808,6 +808,9 @@ export class ControlPlaneController {
     @Query("flowId") flowValue?: unknown,
     @Query("aroundEntryId") aroundValue?: unknown,
     @Query("aroundTurnId") turnValue?: unknown,
+    @Query("aroundPosition") positionValue?: string,
+    @Query("beforePosition") beforePosition?: string,
+    @Query("afterPosition") afterPosition?: string,
   ): Promise<ConversationTreeResource> {
     const sessionId = parseUuidPathParameter(sessionIdValue, "sessionId");
     const identity = this.tenantRequestContext.resolve(request);
@@ -827,6 +830,9 @@ export class ControlPlaneController {
             ...(afterValue === undefined
               ? {}
               : { afterEntryId: parseNativeEntryPosition(afterValue) }),
+            ...(beforePosition === undefined ? {} : { beforePosition }),
+            ...(afterPosition === undefined ? {} : { afterPosition }),
+            ...(positionValue === undefined ? {} : { aroundPosition: positionValue }),
             ...(turnValue === undefined
               ? {}
               : { aroundTurnId: parseUuidPathParameter(turnValue, "aroundTurnId") }),

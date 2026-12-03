@@ -31,12 +31,22 @@ export async function searchConversationPage(
   const page = await reader.getConversation(sessionId, query);
   const results: ConversationSearchResult["results"] = [];
   const found = new Set<string>();
-  const add = (turnId: string, cursor: string | undefined, kind: string, body: string) => {
+  const add = (
+    turnId: string | undefined,
+    cursor: string | undefined,
+    kind: string,
+    body: string,
+  ) => {
     if (!cursor || found.has(cursor)) return;
     const at = body.toLowerCase().indexOf(needle);
     if (at < 0) return;
     found.add(cursor);
-    results.push({ turnId, cursor, kind, snippet: body.slice(Math.max(0, at - 100), at + 200) });
+    results.push({
+      ...(turnId ? { turnId } : {}),
+      cursor,
+      kind,
+      snippet: body.slice(Math.max(0, at - 100), at + 200),
+    });
   };
   for (const turn of [...page.turns].reverse()) {
     for (const item of [...(turn.transcript?.items ?? [])].reverse())

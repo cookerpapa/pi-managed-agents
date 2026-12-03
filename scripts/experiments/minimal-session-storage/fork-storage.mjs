@@ -128,7 +128,7 @@ export class ForkStorage extends SegmentHistoryReader {
         tx,
       );
       await sql`insert into flow_segments
-          select g.tenant_id,x,g.segment_no,g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,g.through_position,g.tail_coverage
+          select g.tenant_id,x,g.segment_no,g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,g.through_position,g.tail_coverage${this.inputs ? sql`,g.through_ordinal,g.cut_topic,g.cut_partition,g.cut_offset,g.interrupted_entry_id` : sql``}
           from flow_segments g cross join unnest(${ids}::uuid[]) x
           where g.tenant_id=${tenant}::uuid and g.destination_flow=${templateFlow}::uuid`.execute(
         tx,
@@ -136,6 +136,16 @@ export class ForkStorage extends SegmentHistoryReader {
     }
   }
   async freeze(tx, t, s, dest, point, requestCut = false) {
+    if (this.inputs && requestCut) {
+      const {
+        rows: [pointRow],
+      } =
+        await sql`select pin_request_prefix(${t}::uuid,${s.id}::uuid,${dest}::uuid,${point.lane}::bigint,${point.entry}::bigint,${point.through}::bigint) pinned`.execute(
+          tx,
+        );
+      assert(pointRow?.pinned, "Missing visible model request cutoff");
+      return;
+    }
     const kind = requestCut ? "request" : "entry";
     const {
       rows: [row],
@@ -265,7 +275,7 @@ export class ForkStorage extends SegmentHistoryReader {
         const {
           rows: [receipt],
         } =
-          await sql`select id from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and session_id=(select flow_id from sessions where tenant_id=${t}::uuid and id=${source}::uuid)
+          await sql`select id from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and ${this.inputs ? sql`flow_id` : sql`session_id`}=(select flow_id from sessions where tenant_id=${t}::uuid and id=${source}::uuid)
           and lease_id=${child.caller.writer}::uuid and state='running' and output_seal_id is null for share`.execute(
             tx,
           );
@@ -335,7 +345,7 @@ export class ForkStorage extends SegmentHistoryReader {
       childModel;
     if (child) {
       const caller =
-        await sql`select id,workspace_grant${this.inputs ? sql`,model_snapshot` : sql``} from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and session_id=${parent.flow_id}::uuid
+        await sql`select id,workspace_grant${this.inputs ? sql`,model_snapshot` : sql``} from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and ${this.inputs ? sql`flow_id` : sql`session_id`}=${parent.flow_id}::uuid
           and lease_id=${child.caller.writer}::uuid and state='running' and output_seal_id is null for share`.execute(
           tx,
         );
@@ -397,13 +407,13 @@ export class ForkStorage extends SegmentHistoryReader {
         await sql`update sessions s set parent_call_entry=m.entry_id,parent_call_seq=m.commit_seq,
         parent_call_id=${o.call},parent_call_block=b.ordinality,parent_input_entry=i.entry_id
         from messages m cross join lateral (
-          select entry_id from messages where tenant_id=m.tenant_id and pi_session_id=m.pi_session_id
+          select entry_id from messages where tenant_id=m.tenant_id and flow_id=m.flow_id
             and conversation_id=m.conversation_id and input_display is not null
             and entry_id<=${o.request}::bigint and commit_seq<=${o.through}::bigint
             order by entry_id desc limit 1
         ) i cross join lateral jsonb_array_elements(m.content::jsonb#>'{model,0,content}') with ordinality b(block,ordinality)
         where s.tenant_id=${t}::uuid and s.id=${target}::uuid and m.tenant_id=s.tenant_id
-          and m.pi_session_id=${parent.flow_id}::uuid and m.conversation_id=1
+          and m.flow_id=${parent.flow_id}::uuid and m.conversation_id=1
           and m.entry_id=${o.assistant}::bigint and m.role='assistant'
           and b.block->>'type'='toolCall' and b.block->>'name'='subagent' and b.block->>'id'=${o.call} returning s.id`.execute(
           tx,

@@ -82,6 +82,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/bash-intent-log.mjs \
   scripts/experiments/minimal-session-storage/flow-display-coverage.sql \
   scripts/experiments/minimal-session-storage/flow-message-layout.sql \
+  scripts/experiments/minimal-session-storage/message-positions.sql \
   scripts/experiments/minimal-session-storage/flow-projection.sql \
   scripts/experiments/minimal-session-storage/flow-message-reads.sql \
   scripts/experiments/minimal-session-storage/catalog-history.sql \
@@ -96,6 +97,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/fork-maintenance.sql \
   scripts/experiments/minimal-session-storage/fork-pin.sql \
   scripts/experiments/minimal-session-storage/fork-storage.mjs \
+  scripts/experiments/minimal-session-storage/flow-identities.mjs \
   scripts/experiments/minimal-session-storage/fork-sql.mjs \
   scripts/experiments/minimal-session-storage/independent-session-leases.mjs \
   scripts/experiments/minimal-session-storage/independent-session-leases.sql \

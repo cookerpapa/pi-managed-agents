@@ -14,6 +14,7 @@ export async function checkStreamHandoff({
   prune,
   stopAfterLoss,
   holdControl,
+  forkAtStop = false,
   observedRequests,
 }) {
   assert(!holdControl || stopAfterLoss);
@@ -27,21 +28,21 @@ export async function checkStreamHandoff({
         async () =>
           (
             await pool.query(
-              `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id
-           where t.idempotency_key=$1 and t.session_id=$2 and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
+              `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id
+           where t.idempotency_key=$1 and t.flow_id=(select flow_id from pma_segments.sessions where id=$2) and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
               [accepted.inputId, session],
             )
           ).rows[0],
         30000,
       );
-      anchor ??= message;
+      if (!anchor) {
+        const details = await api.getConversation(session);
+        anchor = details.turns
+          .at(-1)
+          .transcript.items.findLast((i) => i.kind === "text").historyCursor;
+      }
     }
-    await api.pruneConversation(
-      session,
-      anchor.id,
-      String(anchor.entry_id),
-      "prune:" + randomUUID(),
-    );
+    await api.pruneAtPosition(session, anchor, "prune:" + randomUUID());
   }
   const abort = new AbortController();
   let connected = false;
@@ -98,7 +99,7 @@ export async function checkStreamHandoff({
             (
               await pool.query(
                 `select from pma_segments.messages b
-        join public.session_leases l on l.lease_id=b.sealed_writer_id where b.run_id=$1 and b.content::jsonb->>'outcome'='worker_lost' and l.released_at is null`,
+        join public.session_leases l on l.lease_id=b.sealed_writer_id where b.flow_id=(select flow_id from pma_segments.turns where id=$1) and b.content::jsonb->>'outcome'='worker_lost' and l.released_at is null`,
                 [turn],
               )
             ).rowCount,
@@ -119,7 +120,7 @@ export async function checkStreamHandoff({
         (
           await pool.query(
             `select m.content::jsonb as seal
-       from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.role='pma.writer-seal'
+       from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.role='pma.writer-seal'
        join public.session_leases l on l.lease_id=m.sealed_writer_id and l.writer_seal_offset=m.source_offset
        where t.id=$1 and t.state='queued' and l.released_at is not null`,
             [turn],
@@ -133,9 +134,8 @@ export async function checkStreamHandoff({
     const published = Math.max(...positions);
     const refresher = await api.getConversation(session);
     const displayed =
-      refresher.turns
-        .find((t) => t.turnId === turn)
-        ?.transcript?.items.filter((i) => i.kind === "text") ?? [];
+      refresher.turns.flatMap((t) => t.transcript?.items ?? []).filter((i) => i.kind === "text") ??
+      [];
     assert.equal(
       displayed.filter((i) => i.text.startsWith(visible)).length,
       1,
@@ -147,10 +147,10 @@ export async function checkStreamHandoff({
         rows: [r],
       } = await pool.query(
         `select
-        exists(select from pma_segments.messages m where m.run_id=t.id and m.entry_id is not null and m.content like '%PMA_DONE handoff_text%') as stable,
+        exists(select from pma_segments.messages m where m.flow_id=t.flow_id and m.entry_id is not null and m.content like '%PMA_DONE handoff_text%') as stable,
         (select count(*)::int from pma_segments.messages frozen join pma_segments.messages seal
-        on seal.run_id=frozen.run_id and seal.sealed_writer_id is not null and seal.source_offset=frozen.source_offset
-        where frozen.run_id=t.id and frozen.role='pma.interrupted-text' and frozen.content::jsonb#>>'{blocks,0,text}' like '%PMA_DONE handoff_text%') as interrupted
+        on seal.flow_id=frozen.flow_id and seal.sealed_writer_id is not null and seal.source_offset=frozen.source_offset
+        where frozen.flow_id=t.flow_id and frozen.role='pma.interrupted-text' and frozen.content::jsonb#>>'{blocks,0,text}' like '%PMA_DONE handoff_text%') as interrupted
         from pma_segments.turns t where t.id=$1`,
         [turn],
       );
@@ -170,23 +170,80 @@ export async function checkStreamHandoff({
         rows: [saved],
       } = await pool.query(
         `select count(*)::int as native from pma_segments.messages
-        where run_id=$1 and entry_id is not null and content like '%PMA_DONE handoff_text%'`,
+        where flow_id=(select flow_id from pma_segments.turns where id=$1) and entry_id is not null and content like '%PMA_DONE handoff_text%'`,
         [turn],
       );
       const afterStop = await api.getConversation(session);
       const shown = afterStop.turns
-        .find((t) => t.turnId === turn)
-        ?.transcript?.items.filter((i) => i.kind === "text" && i.text.startsWith(visible));
+        .flatMap((t) => t.transcript?.items ?? [])
+        .filter((i) => i.kind === "text" && i.text.startsWith(visible));
       assert.equal(
         shown?.length,
         1,
         "The restored native answer and the frozen draft appeared twice",
       );
+      let continuation = session;
+      if (forkAtStop) {
+        const untilSettled = () =>
+          pool.query(
+            "select from pma_segments.turns where id=$1 and state='cancelled' and output_sealed_at is not null",
+            [turn],
+          );
+        await until("Stop settled for manual Fork", async () => (await untilSettled()).rowCount);
+        const selected = shown[0].historyCursor;
+        const tree = await api.getConversationTree(session, "focus");
+        const marker = tree.branches[0].entries[0].position;
+        assert((await api.getConversation(session, { at: marker })).turns.length);
+        const key = "fork:" + randomUUID();
+        const fork = await api.forkAtPosition(session, selected, "Interrupted answer", key);
+        continuation = fork.session.sessionId;
+        assert.equal(
+          (await api.forkAtPosition(session, selected, "Interrupted answer", key)).session
+            .sessionId,
+          continuation,
+        );
+        await assert.rejects(() => api.getConversation(continuation, { at: selected }));
+        const inherited = await api.getConversation(continuation);
+        assert.equal(
+          inherited.turns
+            .flatMap((g) => g.transcript.items)
+            .filter((i) => i.kind === "text" && i.text.startsWith(visible)).length,
+          1,
+        );
+        await api.deleteConversation(session);
+        const {
+          rows: [owner],
+        } = await pool.query("select tenant_id from pma_segments.sessions where id=$1", [
+          continuation,
+        ]);
+        await pool.query("update pma_segments.fork_gc set not_before=now() where tenant_id=$1", [
+          owner.tenant_id,
+        ]);
+        while (
+          (await pool.query("select pma_segments.collect_flow_batch($1) more", [owner.tenant_id]))
+            .rows[0].more
+        ) {}
+        const retained = await api.getConversation(continuation);
+        assert.equal(
+          retained.turns
+            .flatMap((g) => g.transcript.items)
+            .filter((i) => i.kind === "text" && i.text.startsWith(visible)).length,
+          1,
+        );
+        console.log(
+          JSON.stringify({
+            event: "session.position.fork",
+            sourceDeleted: true,
+            afterGc: true,
+            replayed: true,
+          }),
+        );
+      }
       const before = observedRequests.length;
       // The browser posts its chosen delivery mode even if the projected
       // cancellation is visible before the synchronous control sweep finishes.
       await api.acceptTurn(
-        session,
+        continuation,
         fake.prompt("after_interruption"),
         "turn:" + randomUUID(),
         undefined,
@@ -200,6 +257,7 @@ export async function checkStreamHandoff({
       );
       const next = observedRequests.at(-1);
       assert.equal(next.incremental, false);
+      if (forkAtStop) assert.equal(next.interruptedCopies, 1);
       assert.equal(
         next.sawInterrupted,
         true,
@@ -222,10 +280,10 @@ export async function checkStreamHandoff({
     } = await pool.query(
       `select t.state, (select count(distinct worker_id)::int from public.session_leases l
         where l.pi_session_id=$2 and l.writer_seal_offset is not null) as owners,
-        (select count(*)::int from pma_segments.messages where run_id=t.id and role='assistant'
+        (select count(*)::int from pma_segments.messages where flow_id=t.flow_id and role='assistant'
           and content::jsonb#>>'{model,0,stopReason}'='stop') as answers
         ,(select array_agg(m.content::jsonb->>'outcome' order by m.source_offset) from pma_segments.messages m
-           where m.run_id=t.id and m.role='pma.writer-seal') as seals
+           where m.flow_id=t.flow_id and m.role='pma.writer-seal') as seals
         from pma_segments.turns t where t.id=$1`,
       [turn, session],
     );

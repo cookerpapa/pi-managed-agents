@@ -75,7 +75,7 @@ export class SegmentMailReader {
             then jsonb_build_object('initial',true,'position',r.mailbox_position,'acceptedAt',r.created_at) end as opening_display
           from user_or_agent_messages m join turns r on r.id=${s.turnId}::uuid and r.tenant_id=m.tenant_id
           where ${eligible} and
-            r.session_id=${locked.rows[0].flow_id}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken}
+            r.flow_id=${locked.rows[0].flow_id}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken}
             and r.state='running' and r.output_seal_id is null
             and (${taskId}::bigint is null or not exists(select from user_or_agent_messages prev
               where prev.turn_id=r.id and prev.mode=m.mode and prev.boundary_task=${taskId}::bigint))

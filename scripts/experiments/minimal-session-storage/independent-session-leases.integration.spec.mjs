@@ -134,7 +134,7 @@ it.skipIf(!endpoint)(
       await pool.query(`create function check_seal_precedes_control() returns trigger language plpgsql as $$
         begin
           if not exists (select from turns t join session_leases l on l.lease_id=t.lease_id and l.tenant_id=t.tenant_id
-            where t.session_id=new.pi_session_id and t.tenant_id=new.tenant_id and t.lease_id=new.sealed_writer_id
+            where t.flow_id=new.flow_id and t.tenant_id=new.tenant_id and t.lease_id=new.sealed_writer_id
             and t.state in ('running','cancel_requested') and l.released_at is null) then
             raise exception 'control was settled before execution history';
           end if;
@@ -146,7 +146,7 @@ it.skipIf(!endpoint)(
         turn = randomUUID();
       await store.register(t, [parent]);
       await pool.query(
-        "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,1,$1,'parent','queued')",
+        "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,1,$1,'parent','queued')",
         [turn, t, parent],
       );
       const a = await nextWorker(),
@@ -161,7 +161,7 @@ it.skipIf(!endpoint)(
         model: [{ role: "user", content: "parent evidence", timestamp: 1 }],
       };
       await pool.query(
-        "insert into messages(tenant_id,pi_session_id,conversation_id,entry_id,role,commit_seq,ordinal,content) values($1,$2,1,10,'user',1,0,$3)",
+        "insert into messages(tenant_id,flow_id,conversation_id,entry_id,role,commit_seq,ordinal,content) values($1,$2,1,10,'user',1,0,$3)",
         [t, parent, JSON.stringify(original)],
       );
       const caller = { writer: p.writerId, run: turn },
@@ -229,7 +229,7 @@ it.skipIf(!endpoint)(
       // the Turn claimable. The same source record must remain retryable.
       await pool.query(`create function reject_handoff() returns trigger language plpgsql as $$
         begin
-          if not exists(select from messages where pi_session_id=old.session_id and sealed_writer_id=old.lease_id) then
+          if not exists(select from messages where flow_id=old.flow_id and sealed_writer_id=old.lease_id) then
             raise exception 'missing effective seal';
           end if;
           raise exception 'control settlement interrupted';
@@ -245,7 +245,7 @@ it.skipIf(!endpoint)(
       );
       assert.equal(
         (
-          await pool.query("select from messages where pi_session_id=$1 and sealed_writer_id=$2", [
+          await pool.query("select from messages where flow_id=$1 and sealed_writer_id=$2", [
             parent,
             p.writerId,
           ])
@@ -551,7 +551,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         async () =>
           (
             await pool.query(
-              "select s.id,r.id as turn from sessions s join turns r on r.session_id=s.flow_id and r.tenant_id=s.tenant_id where s.parent_session_id=$1",
+              "select s.id,r.id as turn from sessions s join turns r on r.flow_id=s.flow_id and r.tenant_id=s.tenant_id where s.parent_session_id=$1",
               [parentSession],
             )
           ).rows[0],
@@ -667,7 +667,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           async () =>
             (
               await pool.query(
-                "select source_offset from messages where pi_session_id=(select session_id from turns where id=$1) and source_writer_id is not null",
+                "select source_offset from messages where flow_id=(select flow_id from turns where id=$1) and source_writer_id is not null",
                 [child.turn],
               )
             ).rowCount,
@@ -800,7 +800,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
           async () =>
             (
               await pool.query(
-                "select 1 from messages where pi_session_id=(select session_id from turns where id=$1) and source_input_id=$2",
+                "select 1 from messages where flow_id=(select flow_id from turns where id=$1) and source_input_id=$2",
                 [child.turn, steerIds[0]],
               )
             ).rowCount,
@@ -865,7 +865,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       assert.equal(
         (
           await pool.query(
-            "select 1 from messages where pi_session_id=(select session_id from turns where id=$1) and entry_id=110001",
+            "select 1 from messages where flow_id=(select flow_id from turns where id=$1) and entry_id=110001",
             [child.turn],
           )
         ).rowCount,
@@ -966,7 +966,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       );
       const { rows: boundaries } = await pool.query(
         `select sealed_writer_id as writer, (content::jsonb->>'fencingToken')::bigint as epoch
-         from messages where pi_session_id=(select session_id from turns where id=$1) and source_offset<= (select output_seal_offset from turns where id=$1) and source_offset>coalesce((select max(p.output_seal_offset) from turns t join turns p on p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position where t.id=$1),-1) and sealed_writer_id is not null order by source_offset`,
+         from messages where flow_id=(select flow_id from turns where id=$1) and source_offset<= (select output_seal_offset from turns where id=$1) and source_offset>coalesce((select max(p.output_seal_offset) from turns t join turns p on p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position where t.id=$1),-1) and sealed_writer_id is not null order by source_offset`,
         [child.turn],
       );
       assert.equal(boundaries.length, 3);
@@ -978,7 +978,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       assert.equal(
         (
           await pool.query(
-            "select count(*)::int n from messages where pi_session_id=(select session_id from turns where id=$1) and source_offset<= (select output_seal_offset from turns where id=$1) and source_offset>coalesce((select max(p.output_seal_offset) from turns t join turns p on p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position where t.id=$1),-1) and role='user'",
+            "select count(*)::int n from messages where flow_id=(select flow_id from turns where id=$1) and source_offset<= (select output_seal_offset from turns where id=$1) and source_offset>coalesce((select max(p.output_seal_offset) from turns t join turns p on p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position where t.id=$1),-1) and role='user'",
             [child.turn],
           )
         ).rows[0].n,
@@ -1058,7 +1058,7 @@ it.skipIf(!endpoint)(
               kind: "pi.assistant",
               model: [{ role: "assistant", stopReason: "stop", timestamp: 0, content: [] }],
             };
-            await sql`insert into messages(tenant_id,pi_session_id,conversation_id,entry_id,role,commit_seq,ordinal,content)
+            await sql`insert into messages(tenant_id,flow_id,conversation_id,entry_id,role,commit_seq,ordinal,content)
         values(${job.tenant_id}::uuid,${job.flow_id}::uuid,1,${entry},'assistant',1,0,${JSON.stringify(value)})`.execute(
               tx,
             );
@@ -1095,7 +1095,7 @@ it.skipIf(!endpoint)(
       async function enqueue(flow, pos) {
         const id = randomUUID();
         await pool.query(
-          "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'task','queued')",
+          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'task','queued')",
           [id, t, flow, pos],
         );
         return id;

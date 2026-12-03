@@ -1,3 +1,4 @@
+import { installFlowIdentities } from "./flow-identities.mjs";
 import { installFlowDisplayCoverage, installForkSql } from "./fork-sql.mjs";
 import { lockMailboxHeads, openMailboxTurns } from "./mailbox-claims.mjs";
 // Ownership adapter for the #52 segmented Run queue. Public Worker identities,
@@ -25,7 +26,7 @@ export function createUnsettledTurnIndex(db, concurrently = false) {
        or (output_seal_id is not null and output_sealed_at is null)`);
 }
 
-export async function installIndependentSessionLeases(db) {
+export async function installIndependentSessionLeases(db, { deferFlowNames = false } = {}) {
   for (const file of [
     "subagent-deliveries.sql",
     "independent-session-leases.sql",
@@ -54,6 +55,7 @@ export async function installIndependentSessionLeases(db) {
   await installSessionMailBoundaries(db);
   await installRetiredFlowFence(db);
   await installFlowMessages(db);
+  if (!deferFlowNames) await installFlowIdentities(db);
 }
 
 export async function installFlowMessages(db) {
@@ -268,20 +270,20 @@ export class SegmentWorker {
           let eligible = sql`r.ready_at<=statement_timestamp()`;
           if (target) {
             const [tenant, session, turn, , flow] = target;
-            eligible = sql`r.ready_at is not null and r.tenant_id=${tenant}::uuid and s.id=${session}::uuid and r.id=${turn}::uuid and r.session_id=${flow}::uuid`;
+            eligible = sql`r.ready_at is not null and r.tenant_id=${tenant}::uuid and s.id=${session}::uuid and r.id=${turn}::uuid and r.flow_id=${flow}::uuid`;
           }
-          return sql`select r.id,r.tenant_id,r.session_id as flow_id,s.id as logical_id,
+          return sql`select r.id,r.tenant_id,r.flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
-          coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.pi_session_id=r.session_id
+          coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id
             and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,
           prev.workspace_grant as previous_workspace,
           segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs
-          from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id
-          left join turns prev on prev.tenant_id=r.tenant_id and prev.session_id=r.session_id and prev.mailbox_position=r.mailbox_position-1
+          from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
+          left join turns prev on prev.tenant_id=r.tenant_id and prev.flow_id=r.flow_id and prev.mailbox_position=r.mailbox_position-1
           where ${eligible} ${ids ? sql`and r.id=any(${ids}::uuid[])` : sql``} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.lease_id is null and r.output_seal_id is null
             and not exists(select from session_leases l where l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.released_at is null)
-            and not exists(select from turns p where p.tenant_id=r.tenant_id and p.session_id=r.session_id and p.mailbox_position<r.mailbox_position and
+            and not exists(select from turns p where p.tenant_id=r.tenant_id and p.flow_id=r.flow_id and p.mailbox_position<r.mailbox_position and
               (p.state not in ('completed','failed','timed_out','cancelled') or (p.output_seal_id is not null and p.output_sealed_at is null)))
           order by r.ready_at,r.id limit ${count} for update of r,s skip locked`.execute(tx);
         };
@@ -461,7 +463,7 @@ export class SegmentWorker {
     const owners = [...tickets.keys()];
     const { rows } =
       await sql`(select distinct on(r.lease_id) r.lease_id,m.steer_notice,'steer' as kind
-      from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id
+      from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
       join user_or_agent_messages m on m.session_id=s.id and m.tenant_id=r.tenant_id and m.turn_id is null
       where r.lease_id=any(${owners}::uuid[]) and r.state='running' and r.output_seal_id is null
         and m.state='pending' and m.mode='steer' and m.steer_notice is not null ${outstanding}
@@ -631,10 +633,10 @@ export class SessionLeaseExpiry {
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
       const { rows } =
-        await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,flow_display_through(r.tenant_id,r.session_id,r.output_seal_offset) as output_display_seq
-        from session_leases l join turns r on r.tenant_id=l.tenant_id and r.lease_id=l.lease_id join sessions s on s.id::text=l.pi_session_id and s.tenant_id=r.tenant_id and s.flow_id=r.session_id
+        await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,flow_display_through(r.tenant_id,r.flow_id,r.output_seal_offset) as output_display_seq
+        from session_leases l join turns r on r.tenant_id=l.tenant_id and r.lease_id=l.lease_id join sessions s on s.id::text=l.pi_session_id and s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
         where r.state in ('running','cancel_requested') and l.released_at is null and l.valid_until<=clock_timestamp() and (r.seal_offer_after is null or r.seal_offer_after<=clock_timestamp())
-          and not exists(select from messages b where b.tenant_id=r.tenant_id and b.pi_session_id=r.session_id and b.sealed_writer_id=r.lease_id)
+          and not exists(select from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id and b.sealed_writer_id=r.lease_id)
         order by l.valid_until,r.id limit ${limit} for update of r,l skip locked`.execute(tx);
       const seals = [];
       for (const r of rows) {

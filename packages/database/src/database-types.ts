@@ -611,6 +611,7 @@ export interface SessionTable {
   next_mailbox_position: GeneratedInt8;
   row_version: GeneratedInt8;
   conversation_parent_session_id: GeneratedNullable<string>;
+  conversation_fork_position: GeneratedNullable<string>;
   conversation_fork_turn_id: GeneratedNullable<string>;
   conversation_fork_entry_id: GeneratedNullable<string>;
   pruned_at: NullableTimestamp;
@@ -695,8 +696,9 @@ export interface ConversationForkOperationTable {
   source_session_id: string;
   idempotency_key: string;
   request_sha256: string;
-  source_turn_id: string;
-  source_entry_id: string;
+  source_position: GeneratedNullable<string>;
+  source_turn_id: GeneratedNullable<string>;
+  source_entry_id: GeneratedNullable<string>;
   child_session_id: string;
   created_at: GeneratedTimestamp;
 }
@@ -706,8 +708,9 @@ export interface ConversationPruneOperationTable {
   session_id: string;
   idempotency_key: string;
   request_sha256: string;
-  anchor_turn_id: string;
-  anchor_entry_id: string;
+  anchor_position: GeneratedNullable<string>;
+  anchor_turn_id: GeneratedNullable<string>;
+  anchor_entry_id: GeneratedNullable<string>;
   pruned_turn_count: number;
   pruned_session_count: number;
   created_at: GeneratedTimestamp;

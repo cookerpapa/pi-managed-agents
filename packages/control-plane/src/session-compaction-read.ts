@@ -57,14 +57,14 @@ export async function readSessionCompactionView(
     left join lateral (
       select (q.mail->>'turn') as run, m.content::jsonb as receipt, j.content as task, v.content as submission
       from lateral (select m.content from messages m
-        where m.tenant_id=s.tenant_id and m.pi_session_id=s.flow_id and m.compact_request_id is not null
+        where m.tenant_id=s.tenant_id and m.flow_id=s.flow_id and m.compact_request_id is not null
         ${command ? sql`and m.compact_request_id=${command}::uuid` : sql``}
         order by m.commit_seq desc,m.ordinal desc limit 1) m
       left join lateral (select z.content from messages z where z.tenant_id=s.tenant_id
-        and z.pi_session_id=s.flow_id and z.compact_task_id=(m.content::jsonb->>'taskId')::bigint and z.role='pma.compact-task'
+        and z.flow_id=s.flow_id and z.compact_task_id=(m.content::jsonb->>'taskId')::bigint and z.role='pma.compact-task'
         order by z.commit_seq desc nulls last,z.ordinal desc nulls last limit 1) j on true
       left join lateral (select z.content from messages z where z.tenant_id=s.tenant_id
-        and z.pi_session_id=s.flow_id and z.compact_task_id=(m.content::jsonb->>'taskId')::bigint and z.role='pma.compact-submission'
+        and z.flow_id=s.flow_id and z.compact_task_id=(m.content::jsonb->>'taskId')::bigint and z.role='pma.compact-submission'
         order by z.commit_seq desc nulls last,z.ordinal desc nulls last limit 1) v on true
     ) c on true where s.tenant_id=${tenant}::uuid and s.id=${session}::uuid`.execute(db);
   if (!row) throw new ControlPlaneStoreError("not_found", "Conversation was not found");

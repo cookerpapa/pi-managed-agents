@@ -37,6 +37,7 @@ export type TranscriptItem = { historyCursor?: string; pageKey?: string } & (
     }
   | {
       kind: "text";
+      interrupted?: true;
       messageId?: string;
       key: string;
       text: string;
@@ -110,6 +111,7 @@ export type TurnView = {
   /** Browser-only identity connecting a provisional bubble to its actual receipt. */
   presentationKey?: string;
   mailboxInputId?: string;
+  historyOnly?: true;
   localSubmission?: import("./composer-submission.ts").ComposerSubmissionView;
   scheduledOrigin?: import("@pi-cloud/protocol").ScheduledOrigin;
   continuesBefore?: true;
@@ -814,6 +816,7 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
     };
   }
   if (action.type === "turn.discovered") {
+    if (!action.turn.turnId) return state;
     if (state.session?.sessionId !== action.sessionId) return state;
     return {
       ...state,
@@ -878,8 +881,14 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
               cancellation: turn.transcript.cancellation,
             }),
         runId: turn.runId ?? null,
-        turnId: turn.turnId,
+        turnId: turn.turnId ?? turn.openingInputId!,
         mailboxPosition: turn.mailboxPosition,
+        ...(turn.openingInputId
+          ? {
+              mailboxInputId: turn.openingInputId,
+              ...(turn.turnId ? {} : { historyOnly: true as const }),
+            }
+          : {}),
         prompt: turn.prompt,
         ...(turn.scheduledOrigin ? { scheduledOrigin: turn.scheduledOrigin } : {}),
         ...(turn.operation ? { operation: turn.operation } : {}),
@@ -1047,7 +1056,9 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
 
 export function activeTurn(state: SessionViewState): TurnView | undefined {
   return state.turns.find(
-    (turn) => turn.status === "queued" || turn.status === "running" || turn.status === "cancelling",
+    (turn) =>
+      !turn.historyOnly &&
+      (turn.status === "queued" || turn.status === "running" || turn.status === "cancelling"),
   );
 }
 

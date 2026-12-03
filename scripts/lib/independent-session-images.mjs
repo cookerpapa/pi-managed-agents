@@ -9,6 +9,7 @@ const sqlAssets = [
   "seal-settlement",
   "flow-display-coverage",
   "flow-message-layout",
+  "message-positions",
   "flow-projection",
   "flow-message-reads",
   "catalog-history",

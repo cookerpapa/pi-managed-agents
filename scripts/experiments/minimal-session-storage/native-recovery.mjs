@@ -134,20 +134,20 @@ async function readRecoveryCut(tx, scope, topic) {
     await sql`select b.content::jsonb as seal,b.source_offset,b.source_partition,b.sealed_writer_id,
       prior.source_offset as after_offset,prior.native_seq as prior_seq,world.native_world_change as world_id,
       world.commit_seq as world_seq,w.state as world_state,selection.content::jsonb as selection,
-      segment_next_native_id(b.tenant_id,b.pi_session_id,(b.content::jsonb->>'nativeSequence')::bigint) as next_id
+      segment_next_native_id(b.tenant_id,b.flow_id,(b.content::jsonb->>'nativeSequence')::bigint) as next_id
     from messages b
     left join lateral (select z.source_offset,(z.content::jsonb->>'nativeSequence')::bigint as native_seq
-      from messages z where z.tenant_id=b.tenant_id and z.pi_session_id=b.pi_session_id and z.sealed_writer_id is not null
+      from messages z where z.tenant_id=b.tenant_id and z.flow_id=b.flow_id and z.sealed_writer_id is not null
       and z.source_topic=b.source_topic and z.source_partition=b.source_partition and z.source_offset<b.source_offset
       and z.content::jsonb->>'outcome'<>'worker_lost' order by z.source_offset desc limit 1) prior on true
-    left join lateral (select m.content from messages m where m.tenant_id=b.tenant_id and m.pi_session_id=b.pi_session_id
+    left join lateral (select m.content from messages m where m.tenant_id=b.tenant_id and m.flow_id=b.flow_id
       and m.role='pma.tool-catalog' and m.source_topic=b.source_topic and m.source_partition=b.source_partition
       and m.source_offset between coalesce(prior.source_offset,-1)+1 and b.source_offset-1 order by m.source_offset desc limit 1) selection on true
-    left join lateral (select m.native_world_change,m.commit_seq from messages m where m.tenant_id=b.tenant_id and m.pi_session_id=b.pi_session_id
+    left join lateral (select m.native_world_change,m.commit_seq from messages m where m.tenant_id=b.tenant_id and m.flow_id=b.flow_id
       and m.native_world_change is not null and m.commit_seq<=(b.content::jsonb->>'nativeSequence')::bigint order by m.commit_seq desc limit 1) world on true
-    left join conversation_worlds w on world.native_world_change>0 and w.tenant_id=b.tenant_id and w.pi_session_id=b.pi_session_id and w.conversation_id=1
+    left join conversation_worlds w on world.native_world_change>0 and w.tenant_id=b.tenant_id and w.pi_session_id=b.flow_id and w.conversation_id=1
       and (w.seen_offset is null or w.seen_offset<b.source_offset)
-    where b.tenant_id=${scope.tenantId}::uuid and b.pi_session_id=${scope.piSessionId}::uuid and b.source_topic=${topic}
+    where b.tenant_id=${scope.tenantId}::uuid and b.flow_id=${scope.piSessionId}::uuid and b.source_topic=${topic}
       and b.sealed_writer_id is not null and b.content::jsonb->>'sessionId'=${scope.leaseSessionId}
       and b.content::jsonb->>'fencingToken'=${String(scope.fencingToken - 1)} and b.content::jsonb->>'outcome'='worker_lost'`.execute(
       tx,
@@ -260,7 +260,7 @@ export async function readIndependentRecovery(
         nextId = Number(cut.next_id),
         prior = Number(cut.prior_seq ?? 0);
       assert(Number.isSafeInteger(seq) && seq > 0 && Number.isSafeInteger(nextId) && nextId >= 2);
-      const source = sql`tenant_id=${scope.tenantId}::uuid and pi_session_id=${scope.piSessionId}::uuid`;
+      const source = sql`tenant_id=${scope.tenantId}::uuid and flow_id=${scope.piSessionId}::uuid`;
       const suffix = sql`${source} and source_topic=${topic} and source_partition=${cut.source_partition}
         and source_offset > ${cut.after_offset ?? "-1"}::bigint and source_offset < ${cut.source_offset}::bigint`;
       const { records, documents, tasks, submissions } = await readNativeObjects(tx, suffix, seq);
@@ -374,11 +374,11 @@ export async function readIndependentRecovery(
       if (generation && ["request", "poll"].includes(generation.state.checkpoint.phase)) {
         const result =
           await sql`select i.content,b.content::jsonb->>'occurredAt' as at from messages i join messages b
-        on b.tenant_id=i.tenant_id and b.pi_session_id=i.pi_session_id and b.source_topic=i.source_topic and b.source_partition=i.source_partition
+        on b.tenant_id=i.tenant_id and b.flow_id=i.flow_id and b.source_topic=i.source_topic and b.source_partition=i.source_partition
         and b.source_offset=i.source_offset and b.sealed_writer_id is not null
-        where i.tenant_id=${scope.tenantId}::uuid and i.pi_session_id=${scope.piSessionId}::uuid and i.source_offset>${cut.after_offset ?? "-1"}::bigint
+        where i.tenant_id=${scope.tenantId}::uuid and i.flow_id=${scope.piSessionId}::uuid and i.source_offset>${cut.after_offset ?? "-1"}::bigint
         and i.source_topic=${topic} and i.source_partition=${cut.source_partition} and i.role='pma.interrupted-text' and i.source_offset<=${cut.source_offset}::bigint
-        and not exists(select from messages e where e.tenant_id=i.tenant_id and e.pi_session_id=i.pi_session_id and e.source_partition=i.source_partition and e.source_topic=i.source_topic and e.role='assistant'
+        and not exists(select from messages e where e.tenant_id=i.tenant_id and e.flow_id=i.flow_id and e.source_partition=i.source_partition and e.source_topic=i.source_topic and e.role='assistant'
           and e.source_offset>i.source_offset and e.source_offset<${cut.source_offset}::bigint and e.content::json->>'byTaskId'=${String(generation.id)})
         order by i.source_offset desc limit 1`.execute(tx);
         text = result.rows[0];
