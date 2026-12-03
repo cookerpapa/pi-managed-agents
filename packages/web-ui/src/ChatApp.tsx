@@ -2774,17 +2774,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
               if (draftKey && readComposerDraft(draftKey)?.returned?.requestId === requestId)
                 saveComposerDraft(draftKey, { returned: null });
             }}
-            onInitialWithdrawn={(item) => {
-              if (!state.session || !item.runId) return;
-              update({
-                type: "turn.admission.observed",
-                sessionId: state.session.sessionId,
-                turnId: queuedOpeningTurnId(item) ?? item.inputId,
-                runId: item.runId,
-                state: "withdrawn",
-              });
-              if (!queuedOpeningTurnId(item)) restoreInputDraft(item.text, item.uploads ?? []);
-            }}
           >
             <div className={`product-content ${inspectorOpen ? "with-inspector" : ""}`}>
               <ConversationTimeline

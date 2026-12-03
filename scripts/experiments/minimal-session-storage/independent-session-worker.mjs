@@ -215,7 +215,7 @@ process.on("message", async (msg) => {
               ),
               { stopReason: "toolUse" },
             );
-          return fauxAssistantMessage("independent answer: " + job.initial_input);
+          return fauxAssistantMessage("independent answer: " + history.at(-1));
         },
         (context) => {
           if (msg.hostCall) captureHostOffer(context);
@@ -321,8 +321,6 @@ process.on("message", async (msg) => {
       });
       if (!attached && job.has_inputs) await inputPump.start();
       if (opened.resumed) native.resume();
-      else if (!job.has_inputs && !job.stopSignal.aborted)
-        await root.submit({ type: "input", content: job.initial_input, requestId: job.id }, ctx);
       const receipt = await inputPump.finish();
       await inputPump?.close();
       if (msg.holdBeforeFinish) {
@@ -390,7 +388,7 @@ process.on("message", async (msg) => {
           history = context.messages.map((m) =>
             typeof m.content === "string" ? m.content : m.content.map((c) => c.text ?? "").join(""),
           );
-          return fauxAssistantMessage("checked: " + job.initial_input);
+          return fauxAssistantMessage("checked: " + mail.body);
         },
       ]);
       native = await Harness.open(memory, { models, registry: createRegistry() }, ctx);

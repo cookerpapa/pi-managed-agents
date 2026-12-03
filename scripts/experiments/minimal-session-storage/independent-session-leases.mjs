@@ -55,7 +55,30 @@ export async function installIndependentSessionLeases(db, { deferFlowNames = fal
   await installSessionMailBoundaries(db);
   await installRetiredFlowFence(db);
   await installFlowMessages(db);
-  if (!deferFlowNames) await installFlowIdentities(db);
+  if (!deferFlowNames) {
+    await installFlowIdentities(db);
+    await retireTurnInputCopies(db);
+  }
+}
+
+export async function retireTurnInputCopies(db) {
+  // Queued work from an earlier installation may still own its only input bytes.
+  // The serving Worker needs a mailbox identity to continue such a Turn safely.
+  await db.query(`do $$ begin
+      if exists(select from turns t where t.state='queued' and t.started_at is null
+        and (t.initial_input<>'' or t.input_uploads<>'[]'::jsonb)
+        and not exists(select from user_or_agent_messages m where m.tenant_id=t.tenant_id and m.turn_id=t.id
+          and m.starts_turn and m.state in ('pending','sending','placed'))) then
+        raise exception 'Queued Turn has input without a mailbox record';
+      end if;
+    end $$;
+    drop trigger if exists fork_header_uploads on turns;
+    drop trigger if exists fork_followup_uploads on turns;
+    drop function if exists pin_turn_header_uploads() restrict;
+    drop function if exists pin_followup_uploads() restrict;
+    alter table turns drop column input_text restrict, drop column initial_input restrict,
+      drop column input_uploads restrict, drop column root_input_receipts restrict,
+      drop column root_human_inputs restrict, drop column root_input_seq restrict`);
 }
 
 export async function installFlowMessages(db) {
@@ -275,7 +298,7 @@ export class SegmentWorker {
           return sql`select r.id,r.tenant_id,r.flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
           coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id
-            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,
+            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.model_snapshot,
           prev.workspace_grant as previous_workspace,
           segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs

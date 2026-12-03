@@ -61,8 +61,8 @@ export function withLocalSubmission(
     ) &&
     queue?.latestRead?.inputId !== head.inputId
   ) {
-    // A display-only bubble is derived from the current queue and vanishes on
-    // withdrawal. Never send its provisional ID to a Turn control endpoint.
+    // Show the accepted opening message until its history arrives. Its
+    // provisional ID is only a display key while the Worker claim is pending.
     return [
       ...turns,
       {

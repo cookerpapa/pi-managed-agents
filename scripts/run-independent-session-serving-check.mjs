@@ -565,12 +565,17 @@ try {
             "insert into turns(id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'upgrade','queued')",
             [id, identity.tenantId, logical, i + 1],
           );
-        await c.query(
-          "insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,fingerprint,turn_id,request_key) values($1,$2,$3,$4,'user','follow_up','upgrade','fixture',$5,'stable')",
-          [identity.tenantId, logical, input, owner, first],
-        );
-        if (before === 2)
-          await c.query("update user_or_agent_messages set starts_turn=true where id=$1", [input]);
+        for (const [turn, mail] of [
+          [first, input],
+          [second, randomUUID()],
+        ]) {
+          await c.query(
+            "insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,fingerprint,turn_id,request_key) values($1,$2,$3,$4,'user','input','upgrade','fixture',$5,($3::uuid)::text)",
+            [identity.tenantId, logical, mail, owner, turn],
+          );
+          if (before === 2)
+            await c.query("update user_or_agent_messages set starts_turn=true where id=$1", [mail]);
+        }
         const denied = role("old-boot-guard", "migrate", {}, []);
         assert.notEqual(docker(["wait", denied]).trim(), "0");
         assert.equal((await c.query("select version from installation")).rows[0].version, before);
@@ -598,7 +603,7 @@ try {
           true,
         );
         const { rows } = await c.query(
-          "select id,ready_at is not null as ready from turns where session_id=$1 order by mailbox_position",
+          "select id,ready_at is not null as ready from turns where flow_id=$1 order by mailbox_position",
           [logical],
         );
         assert.deepEqual(rows, [
@@ -609,7 +614,7 @@ try {
           (await c.query("select starts_turn from user_or_agent_messages where id=$1", [input]))
             .rows[0].starts_turn,
         );
-        await c.query("delete from turns where session_id=$1", [logical]);
+        await c.query("delete from turns where flow_id=$1", [logical]);
         console.log(
           "Matched queue upgrade rejected an active old boot, preserved both Turns and their input, and promoted only the head.",
         );
@@ -934,8 +939,8 @@ try {
         await writer.query("set local lock_timeout='1s'");
         const inserted = await writer.query(
           `insert into pma_segments.turns
-          (id,tenant_id,session_id,mailbox_position,idempotency_key,initial_input,state)
-          select gen_random_uuid(),tenant_id,flow_id,1,gen_random_uuid(),'index check','queued'
+          (id,tenant_id,flow_id,mailbox_position,idempotency_key,state)
+          select gen_random_uuid(),tenant_id,flow_id,1,gen_random_uuid(),'queued'
           from pma_segments.sessions where id=$1`,
           [session],
         );
@@ -997,6 +1002,7 @@ try {
     tapeHash = createHash("sha256").update(tape).digest("hex");
     mixedFile = await file("mixed-trace", tape);
   }
+  const immutableOpener = load && process.argv.includes("--immutable-opener");
   const finishTakeover = load && process.argv.includes("--finish-takeover");
   const followupCut = ["before-answer", "after-answer", "after-placement"].find((at) =>
     process.argv.includes("--followup-" + at),
@@ -1004,7 +1010,8 @@ try {
   const startWorker = async (i) => {
     const finishProbe = "scripts/experiments/minimal-session-storage/hold-finished-worker.mjs";
     const holdFinish =
-      (finishTakeover ||
+      (immutableOpener ||
+        finishTakeover ||
         followupCut ||
         process.argv.includes("--compact-mail-handoff") ||
         process.argv.includes("--branch-proposal-handoff") ||
@@ -1037,7 +1044,7 @@ try {
         ...(process.argv.includes("--stop-at-placement")
           ? { PMA_FIXTURE_STOP_AT_PLACEMENT: "1" }
           : {}),
-        ...(process.argv.includes("--stop-before-adoption")
+        ...(immutableOpener || process.argv.includes("--stop-before-adoption")
           ? { PMA_FIXTURE_STOP_BEFORE_INPUT: "1" }
           : {}),
         ...(process.argv.includes("--after-empty-compact")
@@ -1520,6 +1527,10 @@ try {
       host: url(toolPort),
       activate: () => selectCommands(second),
     });
+  } else if (immutableOpener) {
+    const { checkImmutableOpener } =
+      await import("./experiments/minimal-session-storage/check-immutable-opener.mjs");
+    await checkImmutableOpener({ api, session, identity, pool, fake, startWorker, until, docker });
   } else if (load && process.argv.includes("--schedule-behaviors")) {
     const readUrl = new URL(pgFix.url);
     readUrl.searchParams.set("options", "-c search_path=pma_session_reads,pma_segments,public");

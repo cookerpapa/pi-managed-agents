@@ -4586,12 +4586,6 @@ body.product-panel-resizing {
   color: #aaa;
   padding-top: 5px;
 }
-.initial-input-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  opacity: 1;
-}
 .initial-input-message button:not(.product-message-copy),
 .composer-delivery button {
   border: 0;
@@ -4613,9 +4607,6 @@ body.product-panel-resizing {
 .composer-delivery button:disabled {
   opacity: 0.4;
   cursor: default;
-}
-.initial-input-message .initial-input-more {
-  font-size: 18px;
 }
 .initial-input-message .pending-input-editor {
   width: min(480px, 100%);

@@ -37,10 +37,8 @@ export function InputQueueProvider({
   onReturnAcknowledged,
   returnRecovery,
   children,
-  onInitialWithdrawn,
 }: {
   children: ReactNode;
-  onInitialWithdrawn?: (item: InputQueueResource["items"][number]) => void;
   api: PiCloudApi;
   sessionId: string | null;
   canMutate: boolean;
@@ -72,7 +70,6 @@ export function InputQueueProvider({
     inputId: string;
     text: string;
     uploads: UserUpload[];
-    initial: boolean;
   } | null>(null);
   const mounted = useRef(true);
   const editorUploads = useComposerUploads(api, sessionId ?? undefined, sessionId ?? "");
@@ -90,7 +87,6 @@ export function InputQueueProvider({
     onRestoreDraft,
     onRestoreReturned,
     onReturnAcknowledged,
-    onInitialWithdrawn,
     t,
   });
   callbacks.current = {
@@ -98,7 +94,6 @@ export function InputQueueProvider({
     onRestoreDraft,
     onRestoreReturned,
     onReturnAcknowledged,
-    onInitialWithdrawn,
     t,
   };
   useEffect(() => {
@@ -283,15 +278,6 @@ export function InputQueueProvider({
         result = await send();
       }
       apply(result.queue);
-      if (mounted.current && action.action === "cancel") {
-        const item = snapshot.items.find((item) => item.inputId === inputId);
-        if (
-          item?.runMailboxPosition !== undefined &&
-          (result.queue.latestRead === undefined ||
-            result.withdrawnTurnId === queuedOpeningTurnId(item))
-        )
-          callbacks.current.onInitialWithdrawn?.(item);
-      }
       succeeded = true;
       return mounted.current;
     } catch (cause) {
@@ -424,7 +410,7 @@ export type InputQueueModel = {
   busy: string | null;
   error: "queue.loadError" | "queue.actionError" | "queue.changed" | "queue.noActive" | null;
   setError: (value: InputQueueModel["error"]) => void;
-  editing: { inputId: string; text: string; uploads: UserUpload[]; initial: boolean } | null;
+  editing: { inputId: string; text: string; uploads: UserUpload[] } | null;
   setEditing: (value: InputQueueModel["editing"]) => void;
   expanded: boolean;
   setExpanded: (value: boolean) => void;
@@ -442,7 +428,7 @@ export type InputQueueModel = {
 };
 export const useInputQueue = () => useContext(InputQueueContext);
 
-export function PendingInputEditor({ started = false }: { started?: boolean }) {
+function PendingInputEditor() {
   const model = useInputQueue();
   const { t } = useI18n();
   if (!model) return null;
@@ -459,7 +445,11 @@ export function PendingInputEditor({ started = false }: { started?: boolean }) {
   } = model;
   const busy = preparing ? "attachments" : model.busy;
   const editingItem = editing && queue?.items.find((item) => item.inputId === editing.inputId);
-  const editable = Boolean(editingItem) && !started;
+  const editable =
+    editingItem &&
+    !queuedOpeningTurnId(editingItem) &&
+    !editingItem.pendingOpener &&
+    editingItem.runMailboxPosition === undefined;
   const editor = editing ? (
     <form
       className="pending-input-editor"
@@ -531,21 +521,19 @@ export function PendingInputEditor({ started = false }: { started?: boolean }) {
         >
           {t("queue.save")}
         </button>
-        {!editing.initial ? (
-          <button
-            type="button"
-            disabled={
-              !editable ||
-              !canMutate ||
-              busy !== null ||
-              !queue?.activeTurnId ||
-              (!editing.text.trim() && !editorUploads.items.length)
-            }
-            onClick={() => void saveEditor("steer")}
-          >
-            {t("queue.steer")}
-          </button>
-        ) : null}
+        <button
+          type="button"
+          disabled={
+            !editable ||
+            !canMutate ||
+            busy !== null ||
+            !queue?.activeTurnId ||
+            (!editing.text.trim() && !editorUploads.items.length)
+          }
+          onClick={() => void saveEditor("steer")}
+        >
+          {t("queue.steer")}
+        </button>
         {!editable ? (
           <button
             type="button"
@@ -593,13 +581,11 @@ export function PendingInputQueue() {
       (item) =>
         item.runMailboxPosition === undefined && !queuedOpeningTurnId(item) && !item.pendingOpener,
     ) ?? [];
-  const nativeEditing = editing && !editing.initial ? editing : null;
-  const editingItem =
-    nativeEditing && nativeItems.find((item) => item.inputId === nativeEditing.inputId);
-  const showAll = expanded || nativeEditing !== null;
+  const editingItem = editing && nativeItems.find((item) => item.inputId === editing.inputId);
+  const showAll = expanded || editing !== null;
   const visibleItems = showAll ? nativeItems : nativeItems.slice(0, 3);
   const editor = <PendingInputEditor />;
-  if (!nativeItems.length && !nativeEditing && !queue?.hasMore && !error && returnStatus === "idle")
+  if (!nativeItems.length && !editing && !queue?.hasMore && !error && returnStatus === "idle")
     return null;
   return (
     <section className="pending-input-queue" aria-label={t("queue.title")}>
@@ -617,7 +603,7 @@ export function PendingInputQueue() {
               aria-controls={listId}
               aria-label={t(showAll ? "queue.collapse" : "queue.expand")}
               title={t(showAll ? "queue.collapse" : "queue.expand")}
-              disabled={nativeEditing !== null}
+              disabled={editing !== null}
               onClick={() => {
                 setExpanded(!showAll);
                 setMenuInputId(null);
@@ -648,7 +634,7 @@ export function PendingInputQueue() {
       <div id={listId} className="pending-input-list">
         {visibleItems?.map((item, index) => (
           <div
-            className={`pending-input-row${nativeEditing?.inputId === item.inputId ? " editing" : ""}`}
+            className={`pending-input-row${editing?.inputId === item.inputId ? " editing" : ""}`}
             data-input-id={item.inputId}
             key={item.inputId}
             onBlur={(event) => {
@@ -687,7 +673,7 @@ export function PendingInputQueue() {
               }
             }}
           >
-            {nativeEditing?.inputId === item.inputId ? (
+            {editing?.inputId === item.inputId ? (
               editor
             ) : (
               <>
@@ -749,7 +735,6 @@ export function PendingInputQueue() {
                             inputId: item.inputId,
                             text: item.text,
                             uploads: item.uploads ?? [],
-                            initial: false,
                           });
                           setError(null);
                         }}
@@ -801,7 +786,7 @@ export function PendingInputQueue() {
           </div>
         ))}
         {/* A consumed input or a superseded pagination view must not discard an edit. */}
-        {nativeEditing && !editingItem ? editor : null}
+        {editing && !editingItem ? editor : null}
       </div>
       {showAll && queue?.hasMore ? (
         <button type="button" disabled={busy !== null} onClick={() => void loadMore()}>

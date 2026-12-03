@@ -47,7 +47,7 @@ if (holdInput) {
   const select = SegmentMailReader.prototype.selectAt;
   SegmentMailReader.prototype.selectAt = async function (scope, at, ...args) {
     if (at === "start") {
-      await writeFile("/tmp/held-before-input.json", JSON.stringify({ turn: scope.runId }));
+      await writeFile("/tmp/held-before-input.json", JSON.stringify({ turn: scope.turnId }));
       for (;;) {
         try {
           await access("/tmp/release-before-input");
@@ -85,7 +85,7 @@ KafkaWorkerProducer.prototype.append = async function (partition, record) {
   if (process.env.PMA_FIXTURE_STOP_AT_PLACEMENT === "1") {
     const result = await append.call(this, partition, record);
     if (fact.commit?.writes.some((w) => w.type === "submission" && w.value.status === "placed")) {
-      await writeFile("/tmp/held-before-input.json", JSON.stringify({ turn: fact.scope.runId }));
+      await writeFile("/tmp/held-before-input.json", JSON.stringify({ turn: fact.scope.turnId }));
       for (;;) {
         try {
           await access("/tmp/release-before-input");

@@ -80,16 +80,20 @@ export class SegmentInputs extends SegmentMailReader {
       return { ...old, replayed: true };
     }
     const held = source === "agent" && s.agent_mail_paused;
-    // Only strict user input requires an idle Session. The other delivery
-    // modes belong to the Session until a Worker selects a native boundary.
+    // The Session lock serializes classification with another admission and with claim.
+    // Keep the requested mode in the fingerprint; an idempotent retry returns the stored mode.
+    const occupied = sql`exists(select from turns where tenant_id=${tenant}::uuid and flow_id=${s.flow_id}::uuid
+      and (state not in ('completed','failed','timed_out','cancelled') or (output_seal_id is not null and output_sealed_at is null)))
+      or exists(select from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid
+        and turn_id is null and state='pending')`;
     if (strict || mode === "input") {
-      const { rows } = await sql`select 1 where exists(select from turns
-        where tenant_id=${tenant}::uuid and flow_id=${s.flow_id}::uuid
-          and state not in ('completed','failed','timed_out','cancelled'))
-        or exists(select from user_or_agent_messages where tenant_id=${tenant}::uuid
-          and session_id=${session}::uuid and turn_id is null and state='pending')`.execute(tx);
+      const { rows } = await sql`select 1 where ${occupied}`.execute(tx);
       if (rows.length) throw new InputConflict("Session is busy");
     }
+    const admittedMode =
+      source === "user" && mode !== "input"
+        ? sql`case when ${occupied} then ${mode}::text else 'input' end`
+        : sql`${mode}::text`;
     if (
       source === "user" &&
       (
@@ -103,7 +107,7 @@ export class SegmentInputs extends SegmentMailReader {
       rows: [row],
     } =
       await sql`insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,uploads,fingerprint,turn_id,request_key,state,scheduled_origin)
-      values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${mode},${text},${JSON.stringify(uploads)}::jsonb,${hash},null,${requestKey},${held ? "held" : "pending"},${scheduledOrigin ? JSON.stringify(scheduledOrigin) : null}::jsonb) returning *`.execute(
+      values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${admittedMode},${text},${JSON.stringify(uploads)}::jsonb,${hash},null,${requestKey},${held ? "held" : "pending"},${scheduledOrigin ? JSON.stringify(scheduledOrigin) : null}::jsonb) returning *`.execute(
         tx,
       );
     return row;
@@ -257,7 +261,7 @@ export class SegmentInputs extends SegmentMailReader {
   async queue(tenant, session, sender, tx = this.db, after = 0, limit = 64) {
     return (
       await sql`select m.id,m.mode,m.body,m.uploads,m.state,m.withdrawing,m.position,m.turn_id,m.accepted_at,m.starts_turn,r.id as active_turn,
-     (r.id is null and m.turn_id is null and m.state='pending' and not exists(select from user_or_agent_messages prior where prior.tenant_id=m.tenant_id and prior.session_id=m.session_id and prior.turn_id is null and prior.state='pending' and prior.position<m.position)) as pending_opener,
+     (m.mode='input' and m.turn_id is null and m.state='pending') as pending_opener,
      case when m.starts_turn and r.state='queued' then r.mailbox_position end as initial_position,
      (m.steer_seen_epoch=r.fencing_token and r.state='running' and r.output_seal_id is null and l.released_at is null and l.writer_failed_at is null and l.valid_until>statement_timestamp()) as owner_notified
      from user_or_agent_messages m join sessions s on s.tenant_id=m.tenant_id and s.id=m.session_id
@@ -277,9 +281,6 @@ export class SegmentInputs extends SegmentMailReader {
       await sql`select id from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
         tx,
       );
-      await sql`select r.id from turns r join user_or_agent_messages m on m.turn_id=r.id where m.tenant_id=${tenant}::uuid and m.session_id=${session}::uuid and m.sender_id=${sender}::uuid and m.source='user' and m.id=${id}::uuid and r.state='queued' and r.started_at is null for no key update of r`.execute(
-        tx,
-      );
       const {
         rows: [m],
       } =
@@ -287,6 +288,8 @@ export class SegmentInputs extends SegmentMailReader {
           tx,
         );
       if (!m) throw new InputConflict("Unknown user input");
+      if (m.mode === "input" || m.starts_turn)
+        throw new InputConflict("The opening message has already been accepted");
       if (terminal.has(m.state)) return m;
       const {
         rows: [changed],
@@ -295,23 +298,6 @@ export class SegmentInputs extends SegmentMailReader {
         withdrawing=state<>'pending' where tenant_id=${tenant}::uuid and session_id=${session}::uuid and id=${id}::uuid returning *`.execute(
           tx,
         );
-      if (!changed.withdrawing && changed.turn_id !== null) {
-        if (m.starts_turn) {
-          await sql`with first_pending as (
-              select id from user_or_agent_messages where turn_id=${m.turn_id}::uuid and state='pending' order by position limit 1
-            ), promoted as (
-              update user_or_agent_messages u set starts_turn=true from first_pending p
-              where u.turn_id=${m.turn_id}::uuid and u.id=p.id returning u.body,u.uploads
-            ) update turns set initial_input=coalesce((select body from promoted),''),
-                input_uploads=coalesce((select uploads from promoted),'[]'::jsonb)
-              where id=${m.turn_id}::uuid and state='queued' and started_at is null`.execute(tx);
-        }
-        await sql`update turns set state=case when state='running' then 'cancel_requested' else 'cancelled' end,
-          settled_at=case when state='queued' then clock_timestamp() else settled_at end where id=${m.turn_id}::uuid and state in ('queued','running') and exists(select from user_or_agent_messages where turn_id=${m.turn_id}::uuid and starts_turn) and
-          not exists(select from user_or_agent_messages where turn_id=${m.turn_id}::uuid and state<>'withdrawn')`.execute(
-          tx,
-        );
-      }
       return changed;
     });
   }
@@ -337,18 +323,22 @@ export class SegmentInputs extends SegmentMailReader {
       if (version !== undefined && (await this.version(tx, tenant, session, sender)) !== version)
         throw new InputConflict("Queue changed");
       const { rows } =
-        await sql`select id,state,turn_id,withdrawing,position from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid and sender_id=${sender}::uuid and source='user' and state in ('pending','sending') order by position for update`.execute(
+        await sql`select id,state,mode,starts_turn,turn_id,withdrawing,position from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid and sender_id=${sender}::uuid and source='user' and state in ('pending','sending') order by position for update`.execute(
           tx,
         );
       const i = rows.findIndex((m) => m.id === id),
         neighbor = rows[i + (action === "up" ? -1 : 1)];
       if (
         i < 0 ||
+        rows[i].mode === "input" ||
+        rows[i].starts_turn ||
         rows[i].withdrawing ||
         (action === "steer"
           ? other !== null
           : !neighbor ||
             neighbor.id !== other ||
+            neighbor.mode === "input" ||
+            neighbor.starts_turn ||
             neighbor.withdrawing ||
             neighbor.turn_id !== rows[i].turn_id)
       )

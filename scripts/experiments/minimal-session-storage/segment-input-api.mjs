@@ -75,7 +75,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
   );
   const status = async (a, id) =>
     (
-      await sql`select m.*,r.mailbox_position,r.idempotency_key as opening_key from user_or_agent_messages m left join turns r on r.id=m.turn_id
+      await sql`select m.state,m.withdrawing from user_or_agent_messages m
     where m.id=${id}::uuid and m.tenant_id=${a.tenant}::uuid and m.session_id=${a.session}::uuid and m.sender_id=${a.sender}::uuid and m.source='user'`.execute(
         inputs.db,
       )
@@ -235,8 +235,8 @@ export function installSegmentInputApi(app, inputs, authorize) {
       kind: "input",
       sessionId: a.session,
       inputId: id,
-      turnId: input.mode === "input" ? null : m.turn_id,
-      delivery: input.mode,
+      turnId: m.mode === "input" ? null : m.turn_id,
+      delivery: m.mode,
       state: "accepted",
       acceptedAt: at,
       replayed: Boolean(m.replayed),
@@ -246,7 +246,6 @@ export function installSegmentInputApi(app, inputs, authorize) {
     const id = req.params.id,
       action = parseQueuedInputAction(req.body),
       op = sessionInputId(req.headers["idempotency-key"], a.sender, a.session);
-    let withdrawnTurnId;
     if (action.action === "cancel") {
       let item = await inputs.withdraw(a.tenant, a.session, a.sender, id);
       const until = Date.now() + 6500;
@@ -257,13 +256,6 @@ export function installSegmentInputApi(app, inputs, authorize) {
       if (item?.withdrawing) return { queue: await snapshot(a), replayed: false };
       if (item?.state !== "withdrawn")
         throw new InputConflict("Input already entered the conversation");
-      if (item.starts_turn) {
-        const cancelled =
-          await sql`select id from turns where tenant_id=${a.tenant}::uuid and id=${item.turn_id}::uuid and state='cancelled' and started_at is null`.execute(
-            inputs.db,
-          );
-        withdrawnTurnId = cancelled.rows[0]?.id;
-      }
     } else {
       if (action.action === "edit" || action.text !== undefined || action.uploadIds !== undefined)
         throw new InputConflict("Take back the message before rewriting");
@@ -296,7 +288,6 @@ export function installSegmentInputApi(app, inputs, authorize) {
     return {
       queue: await snapshot(a),
       replayed: false,
-      ...(withdrawnTurnId ? { withdrawnTurnId } : {}),
     };
   });
 }

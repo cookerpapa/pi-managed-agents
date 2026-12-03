@@ -4,7 +4,11 @@
 
 ## 信寄给 Session
 
-普通信保留稳定 input ID、来源、Session、队列位置和请求的投递方式。允许的组合为用户 input/steer/follow-up、Agent steer/follow-up、定时计划 steer/follow-up。input 要求空闲且没有更早的待领首信。空闲时三种方式都可开启工作。忙碌时 steer 在工具边界采用，follow-up 的截止点是本次回答的 onYield。用户可在采用前按既有规则撤回、重写、排序，保留附件引用。手动 compact 走已有维护命令。定时信保留计划来源、投递策略和原有去重规则。
+v40 起，Session API 接受的普通开场信固定下来。网页提交的 `whenBusy` 决定忙碌时的投递方式；Session 空闲且没有更早待发信时，这封用户信按 `input` 入队。客户端重试同一请求得到首次确定的投递方式。用户的待发 steer/follow-up 仍可取回或调整顺序，领取时已选为新 Turn 首信的输入同样固定。已生效的 Stop 沿用其未采用输入退回规则。
+
+Turn 保存开轮输入 ID、调度状态和冻结配置。Worker 按信箱记录取正文与附件，在故障封口前的历史中核对 Pi 的采用回执。附件由信箱和已采用历史的持有关系保护。Turn 上的正文、附件和旧信箱汇总字段在配套升级中移除。升级保留已入队信的原投递方式；遗留的排队 Turn 若仍独占开场正文或附件，须先用旧版本排空。
+
+普通信保留稳定 input ID、来源、Session、队列位置和请求的投递方式。允许的组合为用户 input/steer/follow-up、Agent steer/follow-up、定时计划 steer/follow-up。input 要求空闲且没有更早的待领首信。空闲时三种方式都可开启工作。忙碌时 steer 在工具边界采用，follow-up 的截止点是本次回答的 onYield。用户可在后续信被预留前调整顺序，或按取回流程重写并保留附件引用。手动 compact 走已有维护命令。定时信保留计划来源、投递策略和原有去重规则。
 
 普通待发信归 Session。预留时才记哪次执行、哪个边界取走了它，实际采用的历史记录给出最终 Turn。控制侧结算正常结束后，最早仍可用的信使 Session 可调度。Worker 批量领取的同步事务创建下一 Turn。故障接手续领原 Turn 的更高 fencing 代际。
 

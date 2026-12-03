@@ -120,6 +120,7 @@ import {
 import {
   createUnsettledTurnIndex,
   installIndependentSessionLeases,
+  retireTurnInputCopies,
   retireCompactAggregate,
   installSerialInbox,
   installMailboxClaims,
@@ -884,6 +885,13 @@ export async function migrate(config) {
         await c.query("update installation set version=39");
         await c.query("commit");
       }
+      if (row.version < 40) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retireTurnInputCopies(c);
+        await c.query("update installation set version=40");
+        await c.query("commit");
+      }
       await migratePublicStore(config);
       return;
     }
@@ -927,6 +935,7 @@ export async function migrate(config) {
       await c.query(
         "create or replace view pma_session_reads.sessions as select * from public.sessions",
       );
+      await retireTurnInputCopies(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

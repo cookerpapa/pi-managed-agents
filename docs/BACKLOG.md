@@ -6,6 +6,7 @@
 
 - [x] Isolate a demonstrably inactive Session at the first authority read of a batch; verify healthy claims execute and takeover still requires the ordered fault boundary.
 - [x] Move pending ordinary mail to Session ownership, enforce the seven sender/mode combinations and migrate all first-input paths including fresh child creation.
+- [x] Remove manual withdrawal of the accepted ordinary opener and the six Turn input copies. Keep subsequent queue actions and Stop returns. [v40 acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v40-普通首信与-turn-字段).
 - [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
 - [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).
 - [ ] Extend that ordered observation to work-scoped Stop commands and their mailbox cutoff.

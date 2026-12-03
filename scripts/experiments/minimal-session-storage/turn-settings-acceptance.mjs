@@ -1,3 +1,4 @@
+import { installPositionTestMetadata } from "./flow-paging-fixture.mjs";
 import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import { openPageApi } from "./flow-page-api.mjs";
 // Acceptance through the public Session client, an RF3 projector, and two Worker processes.
@@ -71,9 +72,8 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
   });
   const schema = (await pool.query("select current_schema() as name")).rows[0].name,
     web = schema + "_web";
-  await pool.query(
-    "create schema " + web + "; create view " + web + ".sessions as select * from public.sessions",
-  );
+  await pool.query("create schema " + web);
+  await installPositionTestMetadata(pool, web);
   const base = process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL,
     readUrl = new URL(base);
   readUrl.searchParams.set("options", "-c search_path=" + web + "," + schema + ",public");
@@ -165,7 +165,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       async () =>
         (
           await pool.query(
-            "select 1 from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.session_id=m.pi_session_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.session_id=target.session_id and p.mailbox_position<target.mailbox_position),-1) and source_writer_id is not null",
+            "select 1 from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.flow_id=m.flow_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.flow_id=target.flow_id and p.mailbox_position<target.mailbox_position),-1) and source_writer_id is not null",
             [t17],
           )
         ).rowCount,
@@ -182,14 +182,6 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(resumed.modelId, pickA.modelId);
     assert.equal(resumed.cwd, "/workspace/game");
     await where(t17, "completed");
-    const entry = Number(
-      (
-        await pool.query(
-          "select entry_id from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.session_id=m.pi_session_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.session_id=target.session_id and p.mailbox_position<target.mailbox_position),-1) and role='assistant' order by entry_id desc limit 1",
-          [t17],
-        )
-      ).rows[0].entry_id,
-    );
     historyServer = await openPageApi(
       base,
       readUrl.href,
@@ -203,8 +195,13 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       (path, opts) => fetch(new URL(path, historyServer.origin), opts),
       tenant.credential.token,
     );
+    const detail = await historyApi.getConversation(s);
+    const answerPosition = detail.turns
+      .flatMap((turn) => turn.transcript?.items ?? [])
+      .findLast((item) => item.kind === "text")?.historyCursor;
+    assert(answerPosition, "The completed assistant answer must have a Fork position");
     const branch = (
-      await historyApi.forkConversation(s, t17, String(entry), "Peer", "fork:" + randomUUID())
+      await historyApi.forkAtPosition(s, answerPosition, "Peer", "fork:" + randomUUID())
     ).session.sessionId;
     assert.equal((await rt.inputs.settings.model(t, branch)).modelId, pickB.modelId);
     await assert.rejects(
@@ -254,7 +251,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       [t18, pickB],
     ]) {
       const { rows } = await pool.query(
-        "select content::jsonb#>>'{model,0,model}' model,content::jsonb#>>'{model,0,provider}' provider from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.session_id=m.pi_session_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.session_id=target.session_id and p.mailbox_position<target.mailbox_position),-1) and role='assistant'",
+        "select content::jsonb#>>'{model,0,model}' model,content::jsonb#>>'{model,0,provider}' provider from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.flow_id=m.flow_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.flow_id=target.flow_id and p.mailbox_position<target.mailbox_position),-1) and role='assistant'",
         [id],
       );
       assert(
@@ -284,7 +281,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal((await other.ask({ op: "claimed" })).scope.sessionId, child);
     const childSettings = (
       await pool.query(
-        "select model_snapshot m,workspace_grant g from turns where session_id=(select flow_id from sessions where id=$1)",
+        "select model_snapshot m,workspace_grant g from turns where flow_id=(select flow_id from sessions where id=$1)",
         [child],
       )
     ).rows[0];
@@ -385,8 +382,8 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(
       (
         await pool.query(
-          "select count(*)::int n from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.session_id=m.pi_session_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.session_id=target.session_id and p.mailbox_position<target.mailbox_position),-1) and input_display is not null",
-          [t17],
+          "select count(*)::int n from messages where tenant_id=$1 and flow_id=$2 and input_display is not null",
+          [t, s],
         )
       ).rows[0].n,
       0,

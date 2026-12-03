@@ -71,7 +71,7 @@ it.skipIf(!endpoint)(
       async function enqueue(s, position = 1, client = pool) {
         const id = randomUUID();
         await client.query(
-          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'wake','queued')",
+          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,state) values($1,$2,$3,$4,$1,'queued')",
           [id, t, s, position],
         );
         return id;

@@ -26,10 +26,10 @@ export async function openMailboxTurns(tx, heads) {
   // Refresh eligibility after acquiring the Session and capacity locks. A previous
   // transaction may have acquired and released the row during candidate selection.
   const { rows: turns } =
-    await sql`insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,input_uploads,scheduled_origin,state,operation_kind)
+    await sql`insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,scheduled_origin,state,operation_kind)
     select gen_random_uuid(),s.tenant_id,s.flow_id,coalesce((select mailbox_position from turns p where
       p.tenant_id=s.tenant_id and p.flow_id=s.flow_id order by mailbox_position desc limit 1),0)+1,
-      m.id,case when m.mode='compact' then '' else m.body end,m.uploads,m.scheduled_origin,'queued',case when m.mode='compact' then 'compact' else 'chat' end
+      m.id,m.scheduled_origin,'queued',case when m.mode='compact' then 'compact' else 'chat' end
     from ${tuples} join sessions s on s.tenant_id=h.tenant and s.id=h.session
     join user_or_agent_messages m on (m.tenant_id,m.session_id,m.id)=(h.tenant,h.session,h.input)
     where m.turn_id is null and m.state='pending'

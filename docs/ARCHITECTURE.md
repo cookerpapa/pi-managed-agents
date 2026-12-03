@@ -1,5 +1,7 @@
 # Architecture
 
+The #52 v40 candidate keeps accepted input text and attachment references in Session mail. The opening input ID links the claimed Turn to that mail. An accepted ordinary opener is fixed even while waiting for a Worker. A user can still take back later queued messages, and Stop returns unread user inputs. [Input admission and recovery](adr/0391-session-mail-adoption-and-work-scoped-stop.md).
+
 In the #52 v39 candidate, mailbox recipients use a logical Session ID, while Turns and messages identify their physical Flow. Web history positions bind a source record to the current visible branch. A manual Fork can inherit frozen interrupted text through a segment reference. [History position contract](adr/0392-session-owned-execution-history.md#web-history-positions).
 
 In the #52 v38 candidate, the independent Session wire uses one Turn ID. A tool operation has its own operation ID across dispatch and completion. Effective Skill selections are read from the scoped installation directory. Market changes wake interested Workers; an Agent's personal install or uninstall returns a directory revision with the result. [Session transport and directory ownership](adr/0392-session-owned-execution-history.md#independent-session-transport).

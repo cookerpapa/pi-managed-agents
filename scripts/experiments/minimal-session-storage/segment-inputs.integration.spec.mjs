@@ -158,6 +158,8 @@ it.skipIf(!endpoint)(
           { action: "cancel", revision: (await api.getInputQueue(session)).revision },
           "turn:" + randomUUID(),
         );
+      const opener = puts.find((result) => result.status === "fulfilled").value;
+      await assert.rejects(withdraw(opener.inputId), (e) => e.status === 409);
       const blobs = new Map();
       const objects = new PostgresAttachmentStore(
         admin,
@@ -646,8 +648,8 @@ it.skipIf(!endpoint)(
       );
       assert.equal(earlierEnd.earlierEntryId, undefined);
       await assert.rejects(withdraw(two.inputId), (e) => e.status === 409);
-      // The last initial input can be withdrawn after a claim but before
-      // startup. Later mail must open a successor, not join the cancelled Turn.
+      // Browser fallback is an ordinary opener on an idle Session. Claim and
+      // reservation preserve its identity even before Pi places the input.
       const spareSession = randomUUID(),
         spareUser = randomUUID(),
         id = randomUUID();
@@ -658,9 +660,9 @@ it.skipIf(!endpoint)(
         sender: spareUser,
         id,
         source: "user",
-        mode: "input",
+        mode: "follow_up",
         model: "fixture",
-        text: "take this back",
+        text: "opening message",
       });
       const spareId = randomUUID(),
         bootId = randomUUID();
@@ -684,13 +686,10 @@ it.skipIf(!endpoint)(
             .turn_id,
           claimed.id,
         );
-        assert.equal(
-          (await rt.inputs.withdraw(tenant, spareSession, spareUser, id)).state,
-          "withdrawn",
-        );
-        assert.equal(
-          (await pool.query("select state from turns where id=$1", [claimed.id])).rows[0].state,
-          "cancel_requested",
+        assert.equal(pending.mode, "input");
+        await assert.rejects(
+          rt.inputs.withdraw(tenant, spareSession, spareUser, id),
+          /opening message/,
         );
         const successor = await rt.inputs.admit({
           tenant,
@@ -703,7 +702,15 @@ it.skipIf(!endpoint)(
           text: "replacement",
         });
         assert.notEqual(successor.turn_id, claimed.id);
-        assert.equal(await rt.inputs.selectAt(claimed.scope, "start"), undefined);
+        assert.equal(
+          (await rt.inputs.withdraw(tenant, spareSession, spareUser, successor.id)).state,
+          "withdrawn",
+        );
+        assert.equal((await rt.inputs.selectAt(claimed.scope, "start")).id, id);
+        await assert.rejects(
+          rt.inputs.withdraw(tenant, spareSession, spareUser, id),
+          /opening message/,
+        );
         await claimed.release();
       } finally {
         await spare.close();
@@ -970,7 +977,7 @@ it.skipIf(!endpoint)(
         await rt.store.register(tenant, [sid]);
         const t17 = randomUUID();
         await pool.query(
-          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,1,$1,'previous','queued')",
+          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,state) values($1,$2,$3,1,$1,'queued')",
           [t17, tenant, sid],
         );
         const active = await racer.claimNext([tenant, sid, t17, randomUUID(), sid, sid]);
@@ -1027,7 +1034,8 @@ it.skipIf(!endpoint)(
         await active.release();
         const promoted = await racer.claimNext([tenant, sid, n.id, randomUUID(), sid, sid]);
         assert(promoted && promoted.id !== t17);
-        assert.equal(promoted.initial_input, "urgent");
+        assert.equal((await rt.inputs.selectAt(promoted.scope, "start")).body, "urgent");
+        await assert.rejects(rt.inputs.withdraw(tenant, sid, sender, n.id), /opening message/);
         assert.equal(
           (await pool.query("select starts_turn from user_or_agent_messages where id=$1", [n.id]))
             .rows[0].starts_turn,

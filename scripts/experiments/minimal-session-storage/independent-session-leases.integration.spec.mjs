@@ -146,7 +146,7 @@ it.skipIf(!endpoint)(
         turn = randomUUID();
       await store.register(t, [parent]);
       await pool.query(
-        "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,1,$1,'parent','queued')",
+        "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,state) values($1,$2,$3,1,$1,'queued')",
         [turn, t, parent],
       );
       const a = await nextWorker(),
@@ -1095,7 +1095,7 @@ it.skipIf(!endpoint)(
       async function enqueue(flow, pos) {
         const id = randomUUID();
         await pool.query(
-          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,initial_input,state) values($1,$2,$3,$4,$1,'task','queued')",
+          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,state) values($1,$2,$3,$4,$1,'queued')",
           [id, t, flow, pos],
         );
         return id;
