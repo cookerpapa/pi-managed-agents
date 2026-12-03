@@ -56,9 +56,9 @@ v34 同 topic 升级后，无 Turn 权限的读者可以翻页和读取已删除
 
 本次直接使用 control-plane、supervisor-host、web-ui 的正式 Dockerfile 生成本机验收镜像。Worker 文件工具模块改名后，旧 .dockerignore 排除了新文件，正式 COPY 失败；已修正白名单并在镜像源检查中校验显式 Session 例外路径。验收脚本指定 PI_CLOUD_CHECK_CONTROL_IMAGE、PI_CLOUD_CHECK_WORKER_IMAGE 和 PI_CLOUD_CHECK_WEB_IMAGE 运行同一组制品。真实浏览器两次换机续聊、带图片的 Fork、早于图片的分支拒读、四个真实 Guest 文件操作、原操作取消均已通过。物理 VM 和独立卷测试使用临时测试资源，正式资源管理全链路仍待匹配发布联验。
 
-12 月 3 日的 npm 高危／严重发布门槛初次报告 4 个包。保留 Pi Durable 和 Pi MCP 1.0.0、Confluent JS 1.10.1，更新 ws 至 8.23.1、cross-spawn 至 7.1.2、tar 至当前兼容的 7.5.24。独立空目录 npm ci、原生模块重建与正式 Docker 镜像核对皆得到预期版本；加载的 librdkafka 为 2.15.1。轻量角色镜像也检查基础镜像中的这些依赖，避免同一锁文件误配旧的已安装模块。高危门槛现在仍报告 tar 一个包，未增加例外。
+12 月 3 日的 npm 高危／严重发布门槛初次报告 4 个包。保留 Pi Durable 和 Pi MCP 1.0.0、Confluent JS 1.10.1，更新 ws 至 8.23.1、cross-spawn 至 7.1.2、tar 至当前兼容的 7.5.24。独立空目录 npm ci、原生模块重建与正式 Docker 镜像核对皆得到预期版本；加载的 librdkafka 为 2.15.1。轻量角色镜像也检查基础镜像中的这些依赖，避免同一锁文件误配旧的已安装模块。当时的高危门槛仍报告 tar 一个包。
 
-已在独立目录试验 tar 8.0.5。锁文件审计降到零个高危／严重，但官方预编译安装器将下载流 pipe 到 tar.extract(options)，在这台 Linux 上重建失败；8.0.2 至 8.0.5 的同一调用均要求显式 input 或 file。Kafka JS 和其 node-pre-gyp 稳定版的依赖范围仍是 tar 7。使用同一包的强制源码编译选项，当前环境也未得到可用制品，串行尝试在构建 libcurl 时失败。源码构建或安装器变更需要单独评审。还有一条已验证的路线可以保住同一个官方二进制。在 Linux x64、glibc、Node ABI 137 的隔离试验中，从 Confluent 官方发布元数据取得 SHA-256，验证 5,323,236 字节归档后，用 tar 8.0.5 的文件接口解包。13,738,776 字节的原生模块与常规安装逐字节相同，SHA-256 为 6523243932837575e0e068f44ff1472721df56ab21c3e8f75c6996a5a4962094，可以加载。尚未把专用下载／解包步骤带入构建。采用它需把支持的 Node ABI、平台、架构和已审摘要一起固定，验证不匹配时停止构建，并复验各平台；本次只验了上述 x64 组合。[官方发行件](https://github.com/confluentinc/confluent-kafka-javascript/releases/tag/v1.10.1)。生产未放行。
+现已接入正式安装。修复版 tar 8.0.5 通过文件接口解包；Confluent JS 1.10.1 与 librdkafka 2.15.1 沿用上游原件。先按平台和 Node ABI 校验官方归档的 SHA-256，仅提取原生模块到临时目录，再校验模块并原子替换。Linux x64/glibc 的 Node 22 与 24 均经加载验证。仓库安装、Control 和 Worker Dockerfile 共用此入口。两份正式镜像内的模块摘要一致，两条依赖链均使用修复版解包器。修改下载内容的测试在解包前失败并保留已有模块。仓库审计报告高危 0、严重 0，未增加例外；三副本 Kafka 和 PG 套件 31 个文件、57 项全部通过。[官方发行件](https://github.com/confluentinc/confluent-kafka-javascript/releases/tag/v1.10.1)。
 
 ### 裁剪、冷启动与物理回收
 

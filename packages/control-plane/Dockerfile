@@ -8,7 +8,7 @@ FROM os-base AS dependencies
 WORKDIR /app
 COPY --from=pma-dependencies package.json package-lock.json ./
 COPY tsconfig.base.json ./
-COPY scripts/prepare-json-parser.mjs scripts/prepare-json-parser.mjs
+COPY scripts/prepare-json-parser.mjs scripts/install-kafka-native.mjs scripts/
 COPY scripts/retry-npm-command.sh scripts/retry-npm-command.sh
 COPY --from=pma-dependencies packages/accounting/package.json packages/accounting/package.json
 COPY --from=pma-dependencies packages/cube-completion/package.json packages/cube-completion/package.json
@@ -26,7 +26,7 @@ COPY --from=pma-dependencies packages/sandbox-control/package.json packages/sand
 COPY --from=pma-dependencies packages/subagent-control/package.json packages/subagent-control/package.json
 COPY --from=pma-dependencies packages/workspace-runtime/package.json packages/workspace-runtime/package.json
 RUN sh scripts/retry-npm-command.sh ci --omit=dev --ignore-scripts \
-    && sh scripts/retry-npm-command.sh rebuild @confluentinc/kafka-javascript \
+    && node scripts/install-kafka-native.mjs \
     && node scripts/prepare-json-parser.mjs \
     && node scripts/prepare-json-parser.mjs --check \
     && npm cache clean --force

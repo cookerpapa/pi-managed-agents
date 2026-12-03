@@ -17,7 +17,7 @@ It never queues or replays Tool commands after reconnection.
 
 The supported launcher requires Linux, Node satisfying the repository engine
 requirement, and Bubblewrap **0.9.0** with working unprivileged namespaces. Run
-`npm ci` in a clean checkout. The launcher mounts the explicitly selected project
+`npm ci --ignore-scripts` in a clean checkout. The device launcher uses the JS dependencies. The launcher mounts the explicitly selected project
 at `/workspace`, supplies read-only fixed runtime files and a temporary directory,
 and starts one persistent receiver namespace. The host root/home, Docker socket,
 PG/Kafka credentials and cloud management token are not mounted. Network access

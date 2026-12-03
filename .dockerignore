@@ -4,6 +4,7 @@
 !package-lock.json
 !tsconfig.base.json
 !scripts/prepare-json-parser.mjs
+!scripts/install-kafka-native.mjs
 !scripts/retry-npm-command.sh
 !scripts/install-node-os-security-updates.sh
 !scripts/install-host-os-security-updates.sh

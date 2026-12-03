@@ -15,6 +15,7 @@
     "fastify": "5.12.5"
   },
   "overrides": {
+    "tar": "8.0.5",
     "cross-spawn": "7.1.2",
     "vite": "7.3.7",
     "nanoid": "3.3.18",
@@ -29,7 +30,7 @@
   },
   "scripts": {
     "postinstall": "node scripts/prepare-json-parser.mjs",
-    "dependencies:harden": "node scripts/prepare-json-parser.mjs && npm rebuild @confluentinc/kafka-javascript",
+    "dependencies:harden": "node scripts/prepare-json-parser.mjs && node scripts/install-kafka-native.mjs",
     "dependencies:check": "node scripts/prepare-json-parser.mjs --check",
     "ci": "npm run dependencies:harden && npm run format:check && npm run docs:check && npm run production:install:check && npm run runtime-policy:check && npm run guest:admission-check && npm run cubesandbox:native-check && npm run helm:check && npm run observability:check && npm run image:closure-check && npm run build && npm run check && npm run test:transport && npm run eval:faults && npm run security:audit",
     "build": "npm run build --workspaces --if-present",

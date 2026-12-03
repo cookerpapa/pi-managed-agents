@@ -336,7 +336,8 @@ package scopes, protocol names and deployment resource identifiers use `pi-cloud
 these are stable technical identities, not separate product editions.
 
 ```bash
-npm ci
+npm ci --ignore-scripts
+npm run dependencies:harden
 npm run check
 npm run docs:check
 ```

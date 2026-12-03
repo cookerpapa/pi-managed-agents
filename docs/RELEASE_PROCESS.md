@@ -18,7 +18,11 @@ must be read with that current inventory.
 - use a clean checkout at the intended release commit;
 - install only the lockfile with `npm ci --ignore-scripts`, then run
   `npm run dependencies:harden` to apply the reviewed JSON parser correction and
-  build the pinned Kafka native dependency;
+  install the official Confluent native module for Linux x64 with glibc and Node 22
+  or 24. The host and the two Kafka-using images check the pinned release archive
+  before extraction and the native module digest before installation. A version,
+  target or checksum mismatch fails the build. The installer verifies a prepared
+  module locally when run again;
 - run `npm run ci`, `npm run cubesandbox:live-check`, and
   `PI_CLOUD_LIVE_CUBESANDBOX_CHECK=1 npm run production:check`;
 - install the Cube platform images and register the immutable Tool template

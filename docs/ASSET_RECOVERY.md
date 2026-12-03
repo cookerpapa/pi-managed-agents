@@ -9,7 +9,7 @@ Workspace-only uploads without retained originals are not reconstructed. Restore
 fresh empty Workspaces. No old task, VM, Kafka queue or lease is resumed by restore.
 
 The operator needs Docker for the pinned PostgreSQL client image, access to PG/S3,
-and this matching checkout (`npm ci`). This is a database recovery procedure for
+and this matching checkout (`npm ci --ignore-scripts`). This is a database recovery procedure for
 trusted owner-generated archives, not a public import endpoint. It does not add
 a second runtime storage backend. The PG archive contains private conversation and
 account/configuration data; store it privately and do not put it in Git. Deployment

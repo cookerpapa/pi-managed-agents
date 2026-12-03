@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, cp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, cp, symlink, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -122,4 +122,27 @@ it("does not disclose thrown gRPC handler details through the installed telemetr
   );
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
+});
+
+it("rejects a changed Kafka archive before extraction and preserves the prior install", async () => {
+  await fixture(async ({ root, pkg }) => {
+    const script = join(root, "scripts/install-kafka-native.mjs");
+    await cp(new URL("../install-kafka-native.mjs", import.meta.url), script);
+    await pkg("@confluentinc/kafka-javascript", "1.10.1");
+    await symlink(
+      new URL("../../node_modules/undici", import.meta.url),
+      join(root, "node_modules/undici"),
+      "dir",
+    );
+    const dir = join(root, "node_modules/@confluentinc/kafka-javascript/build/Release");
+    await mkdir(dir, { recursive: true });
+    const target = join(dir, "confluent-kafka-javascript.node");
+    await writeFile(target, "prior install");
+    const mock = join(root, "fixture.mjs");
+    await writeFile(mock, 'globalThis.fetch = async () => new Response("changed archive");');
+    const result = spawnSync(process.execPath, ["--import", mock, script], { encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Kafka native archive SHA-256 mismatch");
+    expect(await readFile(target, "utf8")).toBe("prior install");
+  });
 });

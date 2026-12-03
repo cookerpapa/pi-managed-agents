@@ -15,6 +15,7 @@
     "@pi-cloud/protocol": "0.1.0",
     "@confluentinc/kafka-javascript": "1.10.1",
     "@pi-cloud/observability": "0.1.0",
-    "undici": "6.29.1"
+    "undici": "6.29.1",
+    "tar": "8.0.5"
   }
 }
