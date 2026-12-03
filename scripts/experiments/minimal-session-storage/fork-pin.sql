@@ -6,16 +6,17 @@ declare target record; config record; ceiling bigint; last_id bigint;
 begin
   if kind not in ('web','entry','request') then raise exception 'Invalid Fork policy'; end if;
   if target_run is null and kind='request' then
-    select m.run_id into strict target_run from (
+    select r.id into strict target_run from (
       select src as physical,1::bigint as lo,9223372036854775807::bigint as hi,9223372036854775807::bigint as visible
       union all select g.source_flow,g.first_entry,g.last_entry,g.through_seq from flow_segments g
         where g.tenant_id=t and g.destination_flow=src and g.conversation_id=lane
     ) path join message_entries m on m.tenant_id=t and m.pi_session_id=path.physical and m.conversation_id=lane
-      and m.entry_id=anchor and m.entry_id between path.lo and path.hi and m.commit_seq<=path.visible;
+      and m.entry_id=anchor and m.entry_id between path.lo and path.hi and m.commit_seq<=path.visible
+      join TURN_RELATION r on r.tenant_id=t and r.session_id=m.pi_session_id and TURN_CONTAINS_ENTRY;
   end if;
   select m.pi_session_id,m.entry_id,m.commit_seq,r.mailbox_position,r.state,settled.native_seq,settled.next_open_id,m.role,
     g.segment_no,g.through_seq,g.last_entry,g.tail_coverage,g.through_position,TURN_DISPLAY as output_display_seq into target
-    from TURN_RELATION r join messages m on m.tenant_id=r.tenant_id and m.pi_session_id=r.session_id and m.run_id=r.id
+    from TURN_RELATION r join messages m on m.tenant_id=r.tenant_id and m.pi_session_id=r.session_id and TURN_CONTAINS_ENTRY
     left join settled_history_turns settled on kind<>'request' and settled.id=r.id and settled.tenant_id=t and settled.session_id=r.session_id
     left join flow_segments g on g.tenant_id=t and g.destination_flow=src and g.source_flow=m.pi_session_id
       and g.conversation_id=lane and m.entry_id between g.first_entry and g.last_entry and m.commit_seq<=g.through_seq
@@ -38,7 +39,7 @@ begin
     select m.entry_id into strict last_id from messages m where m.tenant_id=t and m.pi_session_id=target.pi_session_id
       and m.conversation_id=lane and m.commit_seq<=ceiling and m.entry_id between anchor and least(coalesce(target.last_entry,9007199254740991),coalesce(target.next_open_id-1,9007199254740991))
       order by m.entry_id desc limit 1;
-    if exists(select from messages m where m.tenant_id=t and m.run_id=target_run and m.pi_session_id=target.pi_session_id
+    if exists(select from messages m where m.tenant_id=t and m.pi_session_id=target.pi_session_id
       and m.conversation_id=lane and m.role='assistant' and m.entry_id>anchor and m.entry_id<=last_id
       and m.commit_seq<=ceiling and m.content::json#>>'{model,0,stopReason}' in ('stop','length')) then return false; end if;
   elsif kind='request' then

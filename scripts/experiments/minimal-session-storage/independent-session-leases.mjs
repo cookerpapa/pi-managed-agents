@@ -1,6 +1,5 @@
-import { installForkSql } from "./fork-sql.mjs";
+import { installFlowDisplayCoverage, installForkSql } from "./fork-sql.mjs";
 import { lockMailboxHeads, openMailboxTurns } from "./mailbox-claims.mjs";
-import { installPhysicalTurnProjection } from "./ready-projection-sql.mjs";
 // Ownership adapter for the #52 segmented Run queue. Public Worker identities,
 // renewable leases and the on-disk epoch are the same ones the serving coordinator uses.
 import { homedir } from "node:os";
@@ -54,6 +53,21 @@ export async function installIndependentSessionLeases(db) {
   await installSealSettlement(db);
   await installSessionMailBoundaries(db);
   await installRetiredFlowFence(db);
+  await installFlowMessages(db);
+}
+
+export async function installFlowMessages(db) {
+  await installFlowDisplayCoverage(db);
+  await installForkSql(db, "fork-pin.sql", true);
+  await installForkSql(db, "fork-maintenance.sql", true);
+  for (const file of [
+    "flow-message-layout.sql",
+    "flow-projection.sql",
+    "flow-message-reads.sql",
+    "history-input-display.sql",
+    "seal-settlement.sql",
+  ])
+    await db.query(await readFile(new URL(file, import.meta.url), "utf8"));
 }
 
 // The controller already locks a quiescent Session when it changes its writable Flow.
@@ -152,7 +166,6 @@ export async function installSerialInbox(db) {
 export async function installRetainedProjection(db) {
   const ddl = await readFile(new URL("retained-projection.sql", import.meta.url), "utf8");
   await db.query(ddl);
-  await installPhysicalTurnProjection(db);
   await db.query(
     `do $$ begin execute format('drop table if exists %I.accepted_fact_projection_offsets',current_schema()); end $$`,
   );
@@ -183,7 +196,6 @@ export async function installSessionFenceIndex(db) {
 export async function installCatalogHistory(db) {
   await db.query(await readFile(new URL("catalog-history.sql", import.meta.url), "utf8"));
   await installSessionFenceIndex(db);
-  await installPhysicalTurnProjection(db);
 }
 
 export async function installCompactMail(db) {
@@ -261,7 +273,7 @@ export class SegmentWorker {
           return sql`select r.id,r.tenant_id,r.session_id as flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
           coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.pi_session_id=r.session_id
-            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,r.environment_snapshot,
+            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.initial_input,r.model_snapshot,
           prev.workspace_grant as previous_workspace,
           segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs
@@ -607,10 +619,9 @@ export class SegmentWorker {
   }
 }
 
-// Only the owner of the ordered Session partition invokes projectBoundary.
 // On expiry PG records one immutable seal intent. Publication may be retried
 // after process loss; the lease remains allocated until the seal is consumed.
-export class SegmentLeaseProjection {
+export class SessionLeaseExpiry {
   constructor(db, topic, partitions) {
     this.db = db;
     this.topic = topic;
@@ -621,10 +632,10 @@ export class SegmentLeaseProjection {
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
       const { rows } =
-        await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,segment_display_seq(r.tenant_id,r.id,r.projection_tools) as output_display_seq
+        await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,flow_display_through(r.tenant_id,r.session_id,r.output_seal_offset) as output_display_seq
         from session_leases l join turns r on r.tenant_id=l.tenant_id and r.lease_id=l.lease_id join sessions s on s.id::text=l.pi_session_id and s.tenant_id=r.tenant_id and s.flow_id=r.session_id
         where r.state in ('running','cancel_requested') and l.released_at is null and l.valid_until<=clock_timestamp() and (r.seal_offer_after is null or r.seal_offer_after<=clock_timestamp())
-          and not exists(select from messages b where b.run_id=r.id and b.sealed_writer_id=r.lease_id)
+          and not exists(select from messages b where b.tenant_id=r.tenant_id and b.pi_session_id=r.session_id and b.sealed_writer_id=r.lease_id)
         order by l.valid_until,r.id limit ${limit} for update of r,l skip locked`.execute(tx);
       const seals = [];
       for (const r of rows) {
@@ -681,91 +692,5 @@ export class SegmentLeaseProjection {
         if (!signal.aborted) throw e;
       }
     }
-  }
-  async projectBoundary(
-    { fact, topic, partition, offset },
-    projectHistory,
-    observedThrough = 0,
-    nativeCutoff = 0,
-  ) {
-    const { scope: s } = fact;
-    if (
-      topic !== this.topic ||
-      partition !== kafkaProducerLane(s.piSessionId, this.partitions) ||
-      offset < 0n ||
-      s.sessionId !== s.piSessionId ||
-      s.turnId !== s.runId
-    )
-      throw Error("Invalid Session boundary position");
-    const recover = fact.kind === "execution_seal" && fact.recover === true;
-    if (!recover && fact.kind !== "work_finished") throw Error("Unexpected Session boundary");
-    return this.db.transaction().execute(async (tx) => {
-      await sql`set local synchronous_commit=off`.execute(tx);
-      const {
-        rows: [r],
-      } =
-        await sql`with target as materialized (select * from sessions where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid for no key update)
-        select r.state,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.stop_request,r.output_seal_id,r.session_id as flow_id,l.writer_failed_at,
-          r.projection_tools='{}'::jsonb as tools_settled
-        from turns r join target s on s.tenant_id=r.tenant_id and s.flow_id=r.session_id join session_leases l on l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.lease_id=r.lease_id
-        where r.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid and r.id=${s.runId}::uuid and r.lease_id=${s.writerId}::uuid
-          and r.fencing_token=${s.fencingToken} and l.fencing_token=r.fencing_token and l.released_at is null and r.state in ('running','cancel_requested')
-        for update of r,l`.execute(tx);
-      // The PG expiry intent already revokes new tool effects. Retirement of
-      // the writer itself is ordered by this partition's first valid boundary.
-      if (!r || (recover && (r.output_seal_id !== fact.factId || !r.writer_failed_at)))
-        return false;
-      // The control lease may remain open until the next range sweep. Recheck
-      // after taking its lock so concurrent, previously dispatched SQL observes
-      // the winner under READ COMMITTED.
-      if (
-        (
-          await sql`select from messages where run_id=${s.runId}::uuid and sealed_writer_id=${s.writerId}::uuid`.execute(
-            tx,
-          )
-        ).rows.length
-      )
-        return false;
-      const through = Math.max(fact.baseSequence ?? 0, observedThrough) + (recover ? 0 : 1);
-      const stopped = r.state === "cancel_requested" || r.stop_on_resume || r.stop_request !== null;
-      const terminal = recover
-        ? undefined
-        : stopped && fact.terminal.type !== "turn.cancelled"
-          ? { type: "turn.cancelled", payload: { reason: "user_request", forced: false } }
-          : fact.terminal;
-      const outcome = recover
-        ? "worker_lost"
-        : {
-            "turn.completed": "completed",
-            "turn.failed": "failed",
-            "turn.cancelled": "cancelled",
-          }[terminal.type];
-      if (!outcome) throw Error("Invalid terminal outcome");
-      if (!recover && !r.tools_settled) throw Error("Terminal still has an outstanding tool");
-      const head = await projectHistory(tx, r, terminal, outcome, through);
-      if (
-        !recover &&
-        fact.nativeSequence > 0 &&
-        (head?.version !== fact.factId || head.seq !== fact.nativeSequence)
-      ) {
-        throw Error("Terminal native state is not projected");
-      }
-      const seal = {
-        sealId: fact.factId,
-        sessionId: s.sessionId,
-        fencingToken: s.fencingToken,
-        outcome,
-        nativeSequence: recover ? nativeCutoff : fact.nativeSequence,
-        ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
-        occurredAt: fact.occurredAt,
-      };
-      await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,sealed_writer_id,
-        source_topic,source_partition,source_offset,display_through)
-        values(${s.tenantId}::uuid,${r.flow_id}::uuid,${s.runId}::uuid,'pma.writer-seal',
-          ${JSON.stringify(seal)},${s.writerId}::uuid,${topic},${partition},${String(offset)}::bigint,${through}::bigint)`.execute(
-        tx,
-      );
-      return true;
-    });
   }
 }

@@ -64,6 +64,10 @@
 # Matched independent Session runtime sources and SQL assets.
 !scripts/experiments/minimal-session-storage/agent-configuration.mjs
 !scripts/experiments/minimal-session-storage/bash-intent-log.mjs
+!scripts/experiments/minimal-session-storage/flow-display-coverage.sql
+!scripts/experiments/minimal-session-storage/flow-message-layout.sql
+!scripts/experiments/minimal-session-storage/flow-projection.sql
+!scripts/experiments/minimal-session-storage/flow-message-reads.sql
 !scripts/experiments/minimal-session-storage/catalog-history.sql
 !scripts/experiments/minimal-session-storage/child-outcomes.mjs
 !scripts/experiments/minimal-session-storage/continuation-environment.mjs
@@ -81,6 +85,7 @@
 !scripts/experiments/minimal-session-storage/fork-sql.mjs
 !scripts/experiments/minimal-session-storage/independent-session-leases.mjs
 !scripts/experiments/minimal-session-storage/independent-session-leases.sql
+!scripts/experiments/minimal-session-storage/flow-seal.mjs
 !scripts/experiments/minimal-session-storage/independent-session-runtime.mjs
 !scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs
 !scripts/experiments/minimal-session-storage/mailbox-claims.mjs
@@ -150,6 +155,7 @@
 !scripts/serving/independent-session/api.mjs
 !scripts/serving/independent-session/compact-admission.mjs
 !scripts/serving/independent-session/config.mjs
+!scripts/serving/independent-session/control-settlement.mjs
 !scripts/serving/independent-session/history-collection.mjs
 !scripts/serving/independent-session/migrate.mjs
 !scripts/serving/independent-session/process.mjs

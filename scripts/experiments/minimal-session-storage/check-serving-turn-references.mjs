@@ -58,16 +58,12 @@ export async function checkServingTurnReferences({
     ),
     [],
   );
-  const [recoveryIndex] =
-    await query(`select i.indisvalid, pg_get_indexdef(i.indexrelid,1,true) as key,
-    i.indnatts::int as columns, pg_get_expr(i.indpred,i.indrelid) as predicate,
-    to_regclass('pma_segments.active_projection_start') as old
-    from pg_index i where i.indrelid='pma_segments.turns'::regclass
-    and i.indexrelid=to_regclass('pma_segments.active_projection_partition')`);
-  assert(recoveryIndex?.indisvalid && recoveryIndex.old === null);
-  assert.equal(recoveryIndex.key, "projection_partition");
-  assert.equal(recoveryIndex.columns, 1);
-  assert(!recoveryIndex.predicate.includes("projection_first"));
+  assert.deepEqual(
+    await query(
+      "select 1 from pg_attribute where attrelid='pma_segments.turns'::regclass and not attisdropped and attname like 'projection_%'",
+    ),
+    [],
+  );
   const foreignKeys =
     await query(`select r.relname,c.confdeltype as deletion,pg_get_constraintdef(c.oid) as definition
     from pg_constraint c join pg_class r on r.oid=c.conrelid and r.relnamespace='public'::regnamespace

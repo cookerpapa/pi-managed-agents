@@ -1,3 +1,4 @@
+import { projectWriterSeal } from "./flow-seal.mjs";
 // Direct tests drive source offsets in order without a Kafka group. Supply the
 // same certified range that their missing group member would advertise.
 import { sql } from "kysely";
@@ -17,7 +18,7 @@ export async function observeFixtureSeal(db, { topic, partition, offset }) {
   } while (through < offset);
 }
 export async function projectFixtureBoundary(leases, record, ...args) {
-  const changed = await leases.projectBoundary(record, ...args);
+  const changed = await projectWriterSeal(leases, record, ...args);
   if (changed) await observeFixtureSeal(leases.db, record);
   return changed;
 }

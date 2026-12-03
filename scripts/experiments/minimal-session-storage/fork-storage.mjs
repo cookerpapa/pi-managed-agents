@@ -398,12 +398,12 @@ export class ForkStorage extends SegmentHistoryReader {
         parent_call_id=${o.call},parent_call_block=b.ordinality,parent_input_entry=i.entry_id
         from messages m cross join lateral (
           select entry_id from messages where tenant_id=m.tenant_id and pi_session_id=m.pi_session_id
-            and run_id=m.run_id and conversation_id=m.conversation_id and input_display is not null
+            and conversation_id=m.conversation_id and input_display is not null
             and entry_id<=${o.request}::bigint and commit_seq<=${o.through}::bigint
             order by entry_id desc limit 1
         ) i cross join lateral jsonb_array_elements(m.content::jsonb#>'{model,0,content}') with ordinality b(block,ordinality)
         where s.tenant_id=${t}::uuid and s.id=${target}::uuid and m.tenant_id=s.tenant_id
-          and m.pi_session_id=${parent.flow_id}::uuid and m.conversation_id=1 and m.run_id=s.parent_turn_id
+          and m.pi_session_id=${parent.flow_id}::uuid and m.conversation_id=1
           and m.entry_id=${o.assistant}::bigint and m.role='assistant'
           and b.block->>'type'='toolCall' and b.block->>'name'='subagent' and b.block->>'id'=${o.call} returning s.id`.execute(
           tx,

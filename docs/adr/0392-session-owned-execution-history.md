@@ -1,0 +1,19 @@
+# ADR-0392. Keep execution history in Flows and scheduling in Turns
+
+Accepted for the #52 candidate. A Session has at most one unfinished Turn and one open writer generation. Its visible history is a set of physical Flow ranges. The coordinates of a Pi entry and the source log position identify history independently of its producer's scheduling ticket.
+
+The Projector accepts a Session generation, appends its native records and records its first effective seal. A fault closes the generation; the next generation can continue the same work. A terminal seal ends that work. The control observer resolves adopted input by its stable input ID and resolves a seal by its logical Session and fencing generation. It updates the matching work, lease and observed partition position in one synchronous transaction. A stale or repeated fact cannot settle different work.
+
+Recovery uses the fault seal as its upper bound. The preceding terminal seal in the same Flow separates an earlier completed execution from the interrupted one. Other fault seals within this interval preserve multiple handoffs. Read the visible compaction marker, its retained entries and the native facts needed by active objects. Worker configuration belongs to the claim. Projector admission and history reads do not derive authority from a Turn row.
+
+A Web history position addresses a visible record in a Session's history. A manual Fork needs a quiescent source Session after normal completion or Stop and a committed, visible, eligible anchor. Inherited entries keep their physical coordinates. A branch subagent created by an active parent freezes the model-request cutoff and has a separate admission rule. A Session history edit does not create schedulable work.
+
+The cutover removes the scheduling column from the physical messages table. Renaming it, copying it into each payload or introducing a per-message mapping would preserve the old dependency. Upgrade, source replay, duplicate seals, active tool handoff, Stop, cold loading, shared history and GC require combined acceptance through the serving entrypoints.
+
+During cold assignment, a retained source suffix and the shared draft log must cover any draft-only first publication. If both prefixes are unavailable and a Session still exists in that partition, recovery reports the gap. An empty partition namespace can resume at its broker floor.
+
+## Elastic compute and tool completion
+
+The control-side Turn freezes the logical Workspace, directory, allowed tools and environment version. Execution selects the currently authorized physical instance for each fresh command. Completion carries an opaque identity of the instance that actually handled the command. A confirmed change is included in the canonical tool result on both success and command error. The initial model context describes the selected directory and sandbox type.
+
+Cancellation uses an operation-specific target, including its original Guest boot. A cold cancellation requires evidence of that exact operation before sending a cancel. A transport failure after submission leaves the outcome unknown and never starts the operation on another Guest.

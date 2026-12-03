@@ -1,5 +1,5 @@
 import { segmentWorkspaceTools } from "./segment-workspace-tools.mjs";
-// An independent Session sees scoped directory definitions and its own original reply waits.
+// An independent Session sees scoped directory definitions and its interrupted calls.
 import assert from "node:assert/strict";
 import {
   CLOUD_TOOL_NAMES,
@@ -26,17 +26,8 @@ export async function segmentWorkerTools({
   versions,
   scoped,
 }) {
-  const workspace = segmentWorkspaceTools(job, mailbox, codec);
+  const workspace = segmentWorkspaceTools(job, mailbox, codec, opened.storage);
   const scope = job.scope;
-  const originals = new Map(
-    (opened.originalToolIntents ?? []).map((intent) => [intent.taskId, intent]),
-  );
-  const life = new AbortController();
-  if (originals.size)
-    await mailbox.restore(
-      [...originals.values()].map((o) => ({ operationId: o.command.operationId, reply: o.reply })),
-      life.signal,
-    );
   const allowed =
     catalog?.forActor({
       tenantId: scope.tenantId,
@@ -115,11 +106,11 @@ export async function segmentWorkerTools({
         return opened.originalControlIntent(lane, task);
       },
       conversationDepth: async () => (job.parent_session_id ? 1 : 0),
-      recoveredControlToolNames: () => [...originals.values()].map((o) => o.reply.toolName),
+      recoveredControlToolNames: () => opened.interruptedMcpNames ?? [],
     },
-    wait: (id, call, name, signal, imageScope, recovery) => {
+    wait: (id, call, name, signal, imageScope) => {
       const waiting = restoreToolReply(
-        recovery ? mailbox.resumeWait(id, recovery, signal) : mailbox.wait(id, call, name, signal),
+        mailbox.wait(id, call, name, signal),
         codec,
         imageScope,
         signal,
@@ -209,7 +200,6 @@ export async function segmentWorkerTools({
     workspacePublication: (commit, effects) => workspace.publication(commit, effects),
     close: () => {
       workspace.close();
-      life.abort();
     },
     async prepare(v) {
       if (CLOUD_TOOL_NAMES.includes(v.toolName)) return workspace.prepare(v);
@@ -226,7 +216,7 @@ export async function segmentWorkerTools({
         { id: "task:" + v.taskId, nativeToolCallId: v.callId },
         () =>
           v.recovery
-            ? tool.prepareRecovery(v.callId, v.args, v.context.abortSignal, originals.get(v.taskId))
+            ? tool.prepareRecovery(v.callId, v.args, v.context.abortSignal)
             : tool.prepareExecution(v.callId, v.args, v.context.abortSignal),
       );
       return point

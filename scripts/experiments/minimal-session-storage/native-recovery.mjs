@@ -4,7 +4,6 @@ import { CLOUD_TOOL_NAMES } from "@pi-cloud/protocol";
 import assert from "node:assert/strict";
 import { sql } from "kysely";
 import { UsageDoc } from "@earendil-works/pi-durable";
-import { pendingReferences } from "@pi-cloud/pi-session-postgres/durable";
 import { agentBaseWrite } from "./agent-configuration.mjs";
 import { foldLive } from "./moving-checkpoint.mjs";
 import { foldWorld, worldKind, worldBaseWrite, worldToken } from "./conversation-world.mjs";
@@ -126,47 +125,43 @@ function liveState(tasks, submissions, entries, frozen, model, when) {
   return live;
 }
 
-async function readRecoveryCut(tx, scope, topic, projection) {
+// A fault closes a writer, not the whole execution. Include all preceding fault
+// generations back to (but excluding) the previous terminal on this physical Flow.
+async function readRecoveryCut(tx, scope, topic) {
   const {
     rows: [cut],
   } =
     await sql`select b.content::jsonb as seal,b.source_offset,b.source_partition,b.sealed_writer_id,
-      t.projection_tools,t.model_snapshot,prev.native_seq as prior_seq,world.native_world_change as world_id,world.commit_seq as world_seq,w.state as world_state,
-      (select m.content::jsonb from messages m where m.tenant_id=b.tenant_id and m.pi_session_id=b.pi_session_id and m.run_id=b.run_id and m.role='pma.tool-catalog'
-        and m.source_topic=b.source_topic and m.source_partition=b.source_partition and m.source_offset<b.source_offset order by m.source_offset desc limit 1) as selection,
-      segment_next_native_id(t.tenant_id,t.session_id,(b.content::jsonb->>'nativeSequence')::bigint) as next_id
-      from turns t join messages b on b.tenant_id=t.tenant_id and b.pi_session_id=t.session_id and b.run_id=t.id and b.sealed_writer_id is not null
-      ${
-        projection
-          ? sql``
-          : sql`      join session_leases old on old.tenant_id=t.tenant_id and old.pi_session_id=${scope.leaseSessionId} and old.lease_id=b.sealed_writer_id
-        and old.fencing_token=${scope.fencingToken - 1} and old.writer_seal_offset=b.source_offset and old.released_at is not null
-      join session_leases owner on owner.tenant_id=t.tenant_id and owner.pi_session_id=old.pi_session_id and owner.lease_id=t.lease_id and owner.fencing_token=t.fencing_token`
-      }
-      left join lateral segment_previous_cut(t.tenant_id,t.session_id,t.mailbox_position) prev on true
-      left join lateral (select m.native_world_change,m.commit_seq from messages m where m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id
-        and m.native_world_change is not null and m.commit_seq<=(b.content::jsonb->>'nativeSequence')::bigint order by m.commit_seq desc limit 1) world on true
-      left join conversation_worlds w on world.native_world_change>0 and w.tenant_id=t.tenant_id and w.pi_session_id=t.session_id and w.conversation_id=1
-        and (w.seen_offset is null or w.seen_offset<b.source_offset)
-      where t.tenant_id=${scope.tenantId}::uuid and t.session_id=${scope.piSessionId}::uuid and t.id=${scope.runId}::uuid and t.turn_id=${scope.turnId}::uuid
-        and b.source_topic=${topic} and b.content::jsonb->>'fencingToken'=${String(scope.fencingToken - 1)}
-        and b.content::jsonb->>'sessionId'=${scope.leaseSessionId} and b.content::jsonb->>'outcome'='worker_lost'
-        ${projection ? sql`` : sql`and t.lease_id=${scope.writerId}::uuid and t.fencing_token=${scope.fencingToken} and t.state in ('running','cancel_requested') and owner.released_at is null and owner.writer_failed_at is null and owner.writer_sealed_at is null`}`.execute(
+      prior.source_offset as after_offset,prior.native_seq as prior_seq,world.native_world_change as world_id,
+      world.commit_seq as world_seq,w.state as world_state,selection.content::jsonb as selection,
+      segment_next_native_id(b.tenant_id,b.pi_session_id,(b.content::jsonb->>'nativeSequence')::bigint) as next_id
+    from messages b
+    left join lateral (select z.source_offset,(z.content::jsonb->>'nativeSequence')::bigint as native_seq
+      from messages z where z.tenant_id=b.tenant_id and z.pi_session_id=b.pi_session_id and z.sealed_writer_id is not null
+      and z.source_topic=b.source_topic and z.source_partition=b.source_partition and z.source_offset<b.source_offset
+      and z.content::jsonb->>'outcome'<>'worker_lost' order by z.source_offset desc limit 1) prior on true
+    left join lateral (select m.content from messages m where m.tenant_id=b.tenant_id and m.pi_session_id=b.pi_session_id
+      and m.role='pma.tool-catalog' and m.source_topic=b.source_topic and m.source_partition=b.source_partition
+      and m.source_offset between coalesce(prior.source_offset,-1)+1 and b.source_offset-1 order by m.source_offset desc limit 1) selection on true
+    left join lateral (select m.native_world_change,m.commit_seq from messages m where m.tenant_id=b.tenant_id and m.pi_session_id=b.pi_session_id
+      and m.native_world_change is not null and m.commit_seq<=(b.content::jsonb->>'nativeSequence')::bigint order by m.commit_seq desc limit 1) world on true
+    left join conversation_worlds w on world.native_world_change>0 and w.tenant_id=b.tenant_id and w.pi_session_id=b.pi_session_id and w.conversation_id=1
+      and (w.seen_offset is null or w.seen_offset<b.source_offset)
+    where b.tenant_id=${scope.tenantId}::uuid and b.pi_session_id=${scope.piSessionId}::uuid and b.source_topic=${topic}
+      and b.sealed_writer_id is not null and b.content::jsonb->>'sessionId'=${scope.leaseSessionId}
+      and b.content::jsonb->>'fencingToken'=${String(scope.fencingToken - 1)} and b.content::jsonb->>'outcome'='worker_lost'`.execute(
       tx,
     );
-  assert(
-    cut && Number(cut.seal.fencingToken) === scope.fencingToken - 1,
-    "Missing effective predecessor seal",
-  );
+  assert(cut, "Missing effective predecessor seal");
   return cut;
 }
 
-async function readNativeObjects(tx, turn, seq, sealOffset) {
+async function readNativeObjects(tx, suffix, seq) {
   const { rows: native } =
     await sql`select distinct on (id) id,commit_seq,write::text as content from (
       select coalesce(o.write#>>'{value,id}',o.write#>>'{record,id}',o.write->>'id')::bigint id, m.commit_seq,o.ordinal,o.write
       from messages m cross join lateral json_to_recordset(m.content::json->'writes') o(ordinal int,write json)
-      where ${turn} and role='pi.native' and commit_seq<=${seq} and source_offset<${sealOffset}::bigint
+      where ${suffix} and role='pi.native' and commit_seq<=${seq}
       ) n order by id,commit_seq desc,ordinal desc`.execute(tx);
   const records = [],
     documents = [],
@@ -252,7 +247,7 @@ export async function readIndependentRecovery(
   db,
   scope,
   topic,
-  { projection = false, readInherited, modelApi } = {},
+  { projection = false, readInherited, modelApi, modelSnapshot } = {},
 ) {
   assert(scope.leaseSessionId && scope.fencingToken > 1);
   return db
@@ -260,19 +255,15 @@ export async function readIndependentRecovery(
     .setIsolationLevel("repeatable read")
     .setAccessMode("read only")
     .execute(async (tx) => {
-      const cut = await readRecoveryCut(tx, scope, topic, projection);
+      const cut = await readRecoveryCut(tx, scope, topic);
       const seq = Number(cut.seal.nativeSequence),
         nextId = Number(cut.next_id),
         prior = Number(cut.prior_seq ?? 0);
       assert(Number.isSafeInteger(seq) && seq > 0 && Number.isSafeInteger(nextId) && nextId >= 2);
       const source = sql`tenant_id=${scope.tenantId}::uuid and pi_session_id=${scope.piSessionId}::uuid`;
-      const turn = sql`${source} and run_id=${scope.runId}::uuid and source_topic=${topic} and source_partition=${cut.source_partition}`;
-      const { records, documents, tasks, submissions } = await readNativeObjects(
-        tx,
-        turn,
-        seq,
-        cut.source_offset,
-      );
+      const suffix = sql`${source} and source_topic=${topic} and source_partition=${cut.source_partition}
+        and source_offset > ${cut.after_offset ?? "-1"}::bigint and source_offset < ${cut.source_offset}::bigint`;
+      const { records, documents, tasks, submissions } = await readNativeObjects(tx, suffix, seq);
       const proposals = new Set(),
         bounds = [nextId - 1];
       for (const t of tasks.filter(active)) {
@@ -329,7 +320,7 @@ export async function readIndependentRecovery(
       );
       const compact = hasCompact
         ? (
-            await sql`select content from messages where ${turn} and compact_request_id is not null and commit_seq<=${seq}
+            await sql`select content from messages where ${suffix} and compact_request_id is not null and commit_seq<=${seq}
         order by commit_seq,ordinal`.execute(tx)
           ).rows
         : [];
@@ -346,7 +337,7 @@ export async function readIndependentRecovery(
       const ids = [...new Set([...awaiting.map((t) => t.id), ...addressed])];
       const originals = ids.length
         ? (
-            await sql`select tool_task_id,content from messages where ${turn} and tool_task_id=any(${ids}::bigint[])
+            await sql`select tool_task_id,content from messages where ${suffix} and tool_task_id=any(${ids}::bigint[])
         and role in ('pma.delegation','pma.tool-intent') and commit_seq<=${seq} and source_offset<${cut.source_offset}::bigint`.execute(
               tx,
             )
@@ -357,16 +348,12 @@ export async function readIndependentRecovery(
       );
       for (const task of awaiting) {
         const intent = admitted.get(task.id);
-        const ref = cut.projection_tools[task.id];
-        assert(intent || ref, "Missing original tool admission before writer seal");
-        if (intent)
-          assert(
-            intent.nativeCallId === task.input.callId &&
-              intent.assistantEntry === task.input.assistant,
-            "Conflicting original tool admission",
-          );
-        if (ref)
-          assert(ref.reply.toolCallId === task.input.callId, "Conflicting original tool reply");
+        assert(intent, "Missing original tool admission before writer seal");
+        assert(
+          intent.nativeCallId === task.input.callId &&
+            intent.assistantEntry === task.input.assistant,
+          "Conflicting original tool admission",
+        );
       }
       for (const receipt of receipts) {
         const task = tasks.find((t) => t.id === receipt.taskId && t.kind === "pi.compaction");
@@ -387,11 +374,11 @@ export async function readIndependentRecovery(
       if (generation && ["request", "poll"].includes(generation.state.checkpoint.phase)) {
         const result =
           await sql`select i.content,b.content::jsonb->>'occurredAt' as at from messages i join messages b
-        on b.tenant_id=i.tenant_id and b.run_id=i.run_id and b.source_topic=i.source_topic and b.source_partition=i.source_partition
+        on b.tenant_id=i.tenant_id and b.pi_session_id=i.pi_session_id and b.source_topic=i.source_topic and b.source_partition=i.source_partition
         and b.source_offset=i.source_offset and b.sealed_writer_id is not null
-        where i.tenant_id=${scope.tenantId}::uuid and i.pi_session_id=${scope.piSessionId}::uuid and i.run_id=${scope.runId}::uuid
+        where i.tenant_id=${scope.tenantId}::uuid and i.pi_session_id=${scope.piSessionId}::uuid and i.source_offset>${cut.after_offset ?? "-1"}::bigint
         and i.source_topic=${topic} and i.source_partition=${cut.source_partition} and i.role='pma.interrupted-text' and i.source_offset<=${cut.source_offset}::bigint
-        and not exists(select from messages e where e.tenant_id=i.tenant_id and e.run_id=i.run_id and e.role='assistant'
+        and not exists(select from messages e where e.tenant_id=i.tenant_id and e.pi_session_id=i.pi_session_id and e.source_partition=i.source_partition and e.source_topic=i.source_topic and e.role='assistant'
           and e.source_offset>i.source_offset and e.source_offset<${cut.source_offset}::bigint and e.content::json->>'byTaskId'=${String(generation.id)})
         order by i.source_offset desc limit 1`.execute(tx);
         text = result.rows[0];
@@ -399,7 +386,7 @@ export async function readIndependentRecovery(
       // A configured Turn freezes its API. Deterministic registrations can
       // supply the matching registry API on the Worker. Projector only folds
       // text and never sends a model request.
-      const model = { ...cut.model_snapshot, api: cut.model_snapshot.runtime?.api ?? modelApi };
+      const model = { ...modelSnapshot, api: modelSnapshot?.runtime?.api ?? modelApi };
       if (text && !projection) assert(model.api, "Missing API for the interrupted model");
       const live = liveState(
         tasks,
@@ -410,22 +397,31 @@ export async function readIndependentRecovery(
         text?.at,
       );
       restoreDocuments(records, documents, live, receipts, agent, admitted, cut);
-      const activeIds = new Set(awaiting.map((t) => t.id));
-      const refs = projection
-        ? Object.fromEntries(
-            Object.entries(cut.projection_tools).filter(
-              ([, op]) => activeIds.has(op.taskId) && op.seq <= seq,
-            ),
-          )
-        : cut.projection_tools;
-      const intents = projection ? [] : pendingReferences({ records }, refs);
+      // The in-memory projector only needs the assistant proposal to match a
+      // later result. A takeover never needs a remote mailbox or its deadline.
+      const refs = Object.fromEntries(
+        awaiting.map((task) => {
+          const intent = admitted.get(task.id);
+          return [
+            task.id,
+            {
+              taskId: task.id,
+              conversationId: task.conversationId,
+              assistantEntryId: intent.assistantEntry,
+              operationId: intent.operationId,
+              seq: intent.sequence,
+              reply: { toolName: intent.toolName, toolCallId: intent.nativeCallId },
+            },
+          ];
+        }),
+      );
       const interruptedTools = [];
       for (const t of tasks) {
         if (!active(t) || t.kind !== "pi.tool" || t.state.checkpoint?.phase !== "execute") continue;
         const call = values
           .find((e) => e.id === t.input.assistant)
           ?.model?.[0]?.content?.find((b) => b.type === "toolCall" && b.id === t.input.callId);
-        if (call && CLOUD_TOOL_NAMES.includes(call.name))
+        if (call && (CLOUD_TOOL_NAMES.includes(call.name) || call.name.startsWith("mcp_")))
           interruptedTools.push({
             taskId: t.id,
             conversationId: t.conversationId,
@@ -443,7 +439,7 @@ export async function readIndependentRecovery(
         entries,
         inherited: readInherited ? await readInherited(tx, floor) : [],
         queues,
-        intents,
+        admitted,
         interruptedTools,
         settledThrough: prior,
         floor,

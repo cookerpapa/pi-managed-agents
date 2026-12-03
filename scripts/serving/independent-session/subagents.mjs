@@ -1,3 +1,4 @@
+import { startControlSettlement } from "./control-settlement.mjs";
 import { startHistoryCollection } from "./history-collection.mjs";
 import { createDatabase } from "@pi-cloud/database";
 import { SessionScheduleController } from "../../../packages/control-plane/src/session-schedule-controller.ts";
@@ -20,10 +21,15 @@ export async function startIndependentDelegations() {
     notificationConnectionString: config.url,
   });
   const replies = new KafkaToolReplyPublisher(config.brokers, "pma-subagent-" + randomUUID());
-  let service, collection;
+  let service, collection, settlement;
   async function close() {
     try {
-      await Promise.all([timer.close(), service?.close(), collection?.close()]);
+      await Promise.all([
+        timer.close(),
+        service?.close(),
+        collection?.close(),
+        settlement?.close(),
+      ]);
     } finally {
       await Promise.all([replies.close(), store.db.destroy(), reads.destroy()]);
     }
@@ -41,9 +47,10 @@ export async function startIndependentDelegations() {
         port: integer("PORT", 4320),
       },
     );
+    settlement = await startControlSettlement(config, store, token);
     collection = startHistoryCollection(store.pool);
     timer.start();
-    return { close };
+    return { close, failed: settlement.failed };
   } catch (error) {
     await close();
     throw error;

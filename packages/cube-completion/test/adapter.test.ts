@@ -329,3 +329,34 @@ it("only actual native guest completion supplies physical execution evidence", a
   });
   expect(f.publish.mock.calls[1]![1]).not.toHaveProperty("execution");
 });
+
+it.each([false, true])(
+  "includes a confirmed sandbox change in the original tool result (isError=%s)",
+  async (isError) => {
+    const f = fixture();
+    const instance = "d".repeat(64);
+    Object.assign(f.packet.context, { workspaceObservation: { instance, changed: true } });
+    const output = f.packet.result!.output as {
+      response: { event: { isError: boolean; result: { details: unknown; content: unknown[] } } };
+    };
+    Object.assign(output.response.event, { isError });
+    Object.assign(output.response.event.result, {
+      details: { pmaWorkspaceInstance: "guest", other: "preserved" },
+      content: [{ type: "text", text: "original output" }],
+    });
+    await f.adapter.accept(f.packet);
+    expect(f.publish.mock.calls[0]?.[1]).toMatchObject({
+      kind: "tool_result",
+      result: {
+        isError,
+        result: {
+          details: { pmaWorkspaceInstance: instance, other: "preserved" },
+          content: [
+            { text: "original output" },
+            { text: expect.stringContaining("different sandbox instance") },
+          ],
+        },
+      },
+    });
+  },
+);

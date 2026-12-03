@@ -30,7 +30,6 @@ alter table public.source_control_issue_jobs drop constraint source_control_issu
  add foreign key(tenant_id,run_id) references turns(tenant_id,id) on delete cascade;
 alter table public.session_schedules drop constraint session_schedules_last_run_id_fkey,
  add foreign key(tenant_id,last_run_id) references turns(tenant_id,id) on delete set null (last_run_id);
-alter table pma_segments.session_terminal_events add foreign key(tenant_id,run_id) references turns(tenant_id,id) on delete cascade;
 
 -- Only upload_id was used by the platform's ticket expiry and deletion checks.
 -- The retired in-flight native mutation pin writer cannot address this shape.

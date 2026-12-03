@@ -1,6 +1,6 @@
+import { projectWriterSeal } from "./flow-seal.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { observeSessionSeals } from "./seal-observer.mjs";
-import { readSessionCompaction } from "../../../packages/control-plane/src/session-compaction-read.ts";
 import { isSessionCommandTool } from "@pi-cloud/protocol";
 import { reopenIndependentProjection } from "./native-recovery.mjs";
 import { WriterText, readWriterText } from "./writer-text.mjs";
@@ -32,20 +32,13 @@ import { ForkStorage } from "./fork-storage.mjs";
 import { installSegmentInputApi } from "./segment-input-api.mjs";
 import { SegmentInputs } from "./segment-inputs.mjs";
 import { serveSegmentScheduler } from "./segment-wake.mjs";
-import { SegmentLeaseProjection, SegmentWorker } from "./independent-session-leases.mjs";
+import { SessionLeaseExpiry, SegmentWorker } from "./independent-session-leases.mjs";
 import { recoveryConnectionError } from "./ready-projection.mjs";
 import { normalRootProjection } from "./normal-root-projection.mjs";
 
 import { historyScope } from "./open-segment-native.mjs";
 // Compare on the same primary/WAL history; keep microseconds out of JS Number.
 const postmasterStart = "(extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint::text";
-const matches = (s, r) =>
-  r.writer === s.writerId &&
-  r.epoch === s.fencingToken &&
-  r.run === s.runId &&
-  r.session === s.sessionId &&
-  r.tenant === s.tenantId;
-
 export function hasInputEvidence(fact) {
   return (
     fact.kind === "durable_commit" &&
@@ -61,7 +54,7 @@ export function hasInputEvidence(fact) {
   );
 }
 
-export class IndependentSessionRuntime {
+export class SessionHistoryProjector {
   #owners = new Map();
   #closedFences = new Map();
   #assignments = new Map();
@@ -79,20 +72,16 @@ export class IndependentSessionRuntime {
     p.catch(() => {});
     term.drafts = undefined;
   }
-  constructor({ pool, topic, partitions = 1, bashLog = false }) {
+  constructor({ pool, topic, partitions = 1 }) {
     this.store = new ForkStorage(pool);
-    this.inputs = this.store.inputs = new SegmentInputs(this.store.db);
     this.topic = topic;
     this.partitions = partitions;
-    this.bashLog = bashLog;
-    this.leases = new SegmentLeaseProjection(this.store.db, topic, partitions);
     this.projection = normalRootProjection(pool, topic, undefined, undefined, undefined, {
       offerWorkspace: (grant) => {
         if (!this.workspaceHost) throw Error("Workspace Tool host is not connected");
         return this.workspaceHost(grant);
       },
       partitions,
-      bashLog,
       namedExecutor: false,
       independentSessions: true,
     });
@@ -118,7 +107,7 @@ export class IndependentSessionRuntime {
          (select min(m.source_first_offset) from messages m
           where m.source_topic=$1 and m.source_partition=p and m.source_writer_id is not null
             and m.source_first_offset < bounds.lo
-            and not exists(select from messages b where b.run_id=m.run_id and b.sealed_writer_id=m.source_writer_id)) as opening
+            and not exists(select from messages b where b.tenant_id=m.tenant_id and b.pi_session_id=m.pi_session_id and b.sealed_writer_id=m.source_writer_id)) as opening
        from unnest($2::int[], $3::bigint[]) bounds(p,lo)`,
       [this.topic, bounds.map((b) => b.partition), bounds.map((b) => String(b.low))],
     );
@@ -161,32 +150,32 @@ export class IndependentSessionRuntime {
             first > 0n &&
             (drafts.restoredThrough === null || drafts.restoredThrough < first - 1n)
           ) {
-            const { rowCount } = await this.store.pool.query(
-              `select from public.session_leases
-              where released_at is null and public.pi_cloud_session_hash(pi_session_id)%$1=$2 limit 1`,
+            // A missing broker prefix can contain the first (draft-only) output.
+            // Its absence cannot be certified from a control lease or a later seal.
+            const windows = await this.store.pool.query(
+              "select from sessions where public.pi_cloud_session_hash(id::text)%$1=$2 limit 1",
               [this.partitions, bound.partition],
             );
-            if (rowCount)
-              throw Error("Cannot certify initial shared drafts for an active rotated partition");
+            if (windows.rowCount)
+              throw Error("Shared draft coverage ends before the retained Session log");
           }
           if (first > 0n) {
             const missing = drafts
               .seedWriters()
               .filter((w) => w.first < first)
-              .map(({ identity: [tenant, session, flow, turn, writer] }) => ({
+              .map(({ identity: [tenant, session, flow, , writer, epoch] }) => ({
                 tenant,
                 session,
                 flow,
-                turn,
+                epoch,
                 writer,
               }));
             if (missing.length) {
               const { rowCount } = await this.store.pool.query(
-                `select from jsonb_to_recordset($1::jsonb) x(tenant uuid,session uuid,flow uuid,turn uuid,writer uuid)
-                join turns t on t.tenant_id=x.tenant and t.id=x.turn and t.session_id=x.flow and t.lease_id=x.writer
+                `select from jsonb_to_recordset($1::jsonb) x(tenant uuid,session uuid,flow uuid,epoch bigint,writer uuid)
                 join sessions s on s.tenant_id=x.tenant and s.id=x.session and s.flow_id=x.flow
-                where t.state in ('running','cancel_requested')
-                  and not exists(select from messages b where b.run_id=t.id and b.sealed_writer_id=x.writer) limit 1`,
+                where s.retired_flow_fence<x.epoch
+                  and not exists(select from messages b where b.tenant_id=x.tenant and b.pi_session_id=x.flow and b.sealed_writer_id=x.writer) limit 1`,
                 [JSON.stringify(missing)],
               );
               if (rowCount) throw Error("Required native writer prefix before Kafka floor");
@@ -398,7 +387,7 @@ export class IndependentSessionRuntime {
         s.sessionId !== s.piSessionId ||
         s.turnId !== s.runId ||
         !owner?.nativeSequence ||
-        !matches(s, owner) ||
+        s.fencingToken !== owner.epoch ||
         view.sessions.get(s.runId)?.writer !== s.writerId ||
         fact.tools.length ||
         fact.cancellations?.length ||
@@ -437,51 +426,20 @@ export class IndependentSessionRuntime {
     const local = historyScope(s, owner.flow_id);
     return { ...fact, scope: local, display: fact.display.map((d) => ({ ...d, scope: local })) };
   }
-  installInputApi(app, authorize) {
-    installSegmentInputApi(app, this.inputs, authorize);
+  ownsAssignment(partition, id) {
+    return this.#assignments.get(partition)?.assignment === id;
   }
-  startSealObserver(options = {}) {
-    if (this.sealObserver) throw Error("Session seals already have a local observer");
-    this.sealObserver = observeSessionSeals({
-      db: this.store.db,
-      pull: () => this.sealBounds(),
-      current: (b) =>
-        this.#assignments.get(b.partition)?.assignment === b.assignment &&
-        this.consumer?.initialReplayComplete(
-          b.partition,
-          BigInt(b.throughControlOffset ?? b.throughSealOffset),
-        ),
-      onError: (error, partition) =>
-        console.warn("session.seal_observer.retry", {
-          partition,
-          reason: error.code === "PZS01" ? "unproven_retained_prefix" : (error.code ?? error.name),
-        }),
-      ...options,
-    });
-    return this.sealObserver;
-  }
-  async serveScheduler({ sealControl, ...options }) {
-    const scheduler = await serveSegmentScheduler(this.store.pool, {
-      ...options,
-      onDatabaseLost: () => this.consumer?.reloadRecoveryState(),
-    });
-    const observer = this.sealObserver ? undefined : this.startSealObserver(sealControl);
-    return {
-      ...scheduler,
-      close: async () => {
-        await observer?.close();
-        if (observer) this.sealObserver = undefined;
-        await scheduler.close();
-      },
-    };
-  }
-  worker(registration) {
-    return new SegmentWorker({ database: this.store.db, ...registration });
-  }
-  async connectToolHost({ url, token, brokers, replicas = 3, versioned = false }) {
+  async connectToolHost({
+    url,
+    token,
+    brokers,
+    replicas = 3,
+    versioned = false,
+    database = this.store.db,
+  }) {
     if (this.hostTools) throw Error("MCP dispatcher already connected");
     const instanceId = randomUUID(),
-      authority = new ToolCatalogAuthority(this.store.db);
+      authority = new ToolCatalogAuthority(database);
     const catalog = new KafkaToolCatalogConsumer({
       brokers,
       replicas,
@@ -522,7 +480,7 @@ export class IndependentSessionRuntime {
     });
     const replies = new KafkaToolReplyPublisher(brokers, "segment-mcp-" + instanceId);
     const dispatcher = new ControlToolDispatcher({
-      database: this.store.db,
+      database,
       partitions: this.partitions,
       admittedHostTools: true,
       ownsPartition: (p) => this.consumer?.ownsPartition(p) === true,
@@ -555,14 +513,11 @@ export class IndependentSessionRuntime {
       throw error;
     }
   }
-  connectDelegations(url, token) {
+  connectDelegations(url, token, database = this.store.db) {
     if (this.subagents) throw Error("Subagent admission endpoint already configured");
-    const releases = new ToolCatalogAuthority(this.store.db);
+    const releases = new ToolCatalogAuthority(database);
     this.subagents = new NamedSubagentClient(url, token, (g, r) => releases.commandEndpoint(g, r));
     return this.subagents;
-  }
-  serveDelegations(options) {
-    return serveSegmentDelegations(this, options);
   }
   reset(partitions) {
     const moved = new Set(partitions ?? this.#assignments.keys());
@@ -610,7 +565,7 @@ export class IndependentSessionRuntime {
   async #admitted(s, partition, offset, current) {
     const key = s.tenantId + "/" + s.sessionId,
       old = this.#owners.get(key);
-    if (old) return matches(s, old) ? old : undefined;
+    if (old) return old.epoch === s.fencingToken ? old : undefined;
     const closed = this.#closedFences.get(key);
     if (closed && s.fencingToken <= closed.epoch) {
       this.#closedFence(key, closed.epoch, partition);
@@ -621,13 +576,13 @@ export class IndependentSessionRuntime {
     const {
       rows: [boundary],
     } = await sql`select * from (
-      (select run_id,pi_session_id as flow_id,source_generation as epoch,source_writer_id as writer,
+      (select pi_session_id as flow_id,source_generation as epoch,source_writer_id as writer,
           source_first_offset as first_offset,source_offset,false as closed
         from messages where tenant_id=${s.tenantId}::uuid and source_session_id=${s.sessionId}::uuid
           and source_topic=${this.topic} and source_partition=${partition} and source_writer_id is not null
         order by source_generation desc,source_offset desc limit 1)
       union all
-      (select run_id,pi_session_id,(content::jsonb->>'fencingToken')::bigint,sealed_writer_id,null::bigint,source_offset,true
+      (select pi_session_id,(content::jsonb->>'fencingToken')::bigint,sealed_writer_id,null::bigint,source_offset,true
         from messages where tenant_id=${s.tenantId}::uuid and content::jsonb->>'sessionId'=${s.sessionId}
           and source_topic=${this.topic} and source_partition=${partition} and sealed_writer_id is not null
         order by source_offset desc limit 1)
@@ -643,8 +598,11 @@ export class IndependentSessionRuntime {
     const {
       rows: [meta],
     } =
-      await sql`select flow_id,retired_flow_fence,segment_fault_cutoff(tenant_id,${s.runId}::uuid) as predecessor_cutoff,
-       coalesce((select max(b.display_through) from messages b where b.run_id=${s.runId}::uuid and b.tenant_id=s.tenant_id and b.sealed_writer_id is not null),0) as sealed_display
+      await sql`select flow_id,retired_flow_fence,(select (z.content::jsonb->>'nativeSequence')::bigint from messages z
+        where z.tenant_id=s.tenant_id and z.pi_session_id=s.flow_id and z.sealed_writer_id is not null and z.source_topic=${this.topic}
+          and z.source_partition=${partition} and z.content::jsonb->>'fencingToken'=${String(s.fencingToken - 1)}
+          and z.content::jsonb->>'outcome'='worker_lost' limit 1) as predecessor_cutoff,
+       coalesce((select max(b.display_through) from messages b where b.pi_session_id=s.flow_id and b.tenant_id=s.tenant_id and b.sealed_writer_id is not null and b.source_offset<${String(offset)}::bigint),0) as sealed_display
        from sessions s where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid`.execute(
         this.store.db,
       );
@@ -655,13 +613,7 @@ export class IndependentSessionRuntime {
       return;
     }
     const open = boundary && !boundary.closed && Number(boundary.epoch) > floor;
-    if (
-      open &&
-      (boundary.flow_id !== meta.flow_id ||
-        s.fencingToken !== Number(boundary.epoch) ||
-        s.runId !== boundary.run_id ||
-        s.writerId !== boundary.writer)
-    )
+    if (open && (boundary.flow_id !== meta.flow_id || s.fencingToken !== Number(boundary.epoch)))
       return;
     const owner = {
       ...meta,
@@ -696,7 +648,7 @@ export class IndependentSessionRuntime {
   #noteControlEvidence(term, offset) {
     if (term && (term.throughControlOffset == null || offset > term.throughControlOffset)) {
       term.throughControlOffset = offset;
-      this.sealObserver?.hint();
+      this.onControlEvidence?.();
     }
   }
   async #observeClosedWriter({ fact, topic, partition, offset }) {
@@ -714,12 +666,11 @@ export class IndependentSessionRuntime {
     const { rows } = await this.store.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=off`.execute(tx);
       return sql`with effective as materialized (
-      select tenant_id,pi_session_id,run_id,source_offset,content::jsonb->>'sealId' as seal_id
-      from messages where run_id=${s.runId}::uuid and sealed_writer_id=${s.writerId}::uuid and tenant_id=${s.tenantId}::uuid
+      select tenant_id,pi_session_id,source_offset,content::jsonb->>'sealId' as seal_id
+      from messages where sealed_writer_id is not null and tenant_id=${s.tenantId}::uuid and content::jsonb->>'sessionId'=${s.sessionId} and content::jsonb->>'fencingToken'=${String(s.fencingToken)}
         and source_topic=${topic} and source_partition=${partition}
-        and content::jsonb->>'sessionId'=${s.sessionId} and content::jsonb->>'fencingToken'=${String(s.fencingToken)}
-    ), late as (insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset)
-      select b.tenant_id,b.pi_session_id,b.run_id,'pma.late-seal',
+    ), late as (insert into messages(tenant_id,pi_session_id,role,content,source_topic,source_partition,source_offset)
+      select b.tenant_id,b.pi_session_id,'pma.late-seal',
         (cast(${JSON.stringify(observed)} as jsonb) || jsonb_build_object('effectiveSealId', b.seal_id))::text,
         ${topic},${partition},${String(offset)}::bigint
       from effective b where b.source_offset<${String(offset)}::bigint and b.seal_id<>${fact.factId}
@@ -800,7 +751,8 @@ export class IndependentSessionRuntime {
       );
       if (!current()) return false;
       let terminalEvent;
-      const changed = await this.leases.projectBoundary(
+      const changed = await projectWriterSeal(
+        { db: this.store.db, topic: this.topic, partitions: this.partitions },
         record,
         async (tx, r, terminal, state, through) => {
           let head;
@@ -811,34 +763,14 @@ export class IndependentSessionRuntime {
               current,
               fact.nativeSequence,
             );
-            const maintenance = r.operation_kind === "compact";
-            if (maintenance && state === "completed") {
-              const receipt = await readSessionCompaction(
-                tx,
-                s.tenantId,
-                s.sessionId,
-                r.idempotency_key,
-              );
-              if (
-                receipt?.turnId !== s.turnId ||
-                !["applied", "no_op", "stale"].includes(receipt.state) ||
-                fact.terminal.payload.stopReason !== "compact_" + receipt.state
-              )
-                throw Error("Maintenance Turn lacks its settled compact command");
-            }
+            const maintenance =
+              terminal.type === "turn.completed" &&
+              terminal.payload.stopReason?.startsWith("compact_");
             head = await this.projection.nativeStore.terminalHistory(
               tx,
               { ...fact, scope: local },
               maintenance,
             );
-            if (this.bashLog) {
-              const pending =
-                await sql`select from pending_bash_intents where run_id=${s.runId}::uuid limit 1`.execute(
-                  tx,
-                );
-              if (pending.rows.length)
-                throw Error("Terminal still has an outstanding Bash operation");
-            }
           }
           if (
             fragments.length &&
@@ -850,8 +782,8 @@ export class IndependentSessionRuntime {
               reason: fact.kind === "execution_seal" ? "worker_lost" : state,
               blocks: fragments,
             };
-            await sql`insert into messages(tenant_id,pi_session_id,run_id,role,content,source_topic,source_partition,source_offset,display_through)
-              values(${s.tenantId}::uuid,${r.flow_id}::uuid,${s.runId}::uuid,'pma.interrupted-text',
+            await sql`insert into messages(tenant_id,pi_session_id,role,content,source_topic,source_partition,source_offset,display_through)
+              values(${s.tenantId}::uuid,${r.flow_id}::uuid,'pma.interrupted-text',
                 ${JSON.stringify(interrupted)},${topic},${partition},${String(offset)}::bigint,${owner.displayThrough}::bigint)`.execute(
               tx,
             );
@@ -986,4 +918,58 @@ export class IndependentSessionRuntime {
   }
 }
 
+// Composition for single-process integration fixtures; the serving Projector
+// has only the history role. Production scheduling runs in the command service.
+export class IndependentSessionRuntime extends SessionHistoryProjector {
+  constructor(options) {
+    super(options);
+    this.inputs = this.store.inputs = new SegmentInputs(this.store.db);
+    this.leases = new SessionLeaseExpiry(this.store.db, this.topic, this.partitions);
+    this.onControlEvidence = () => this.sealObserver?.hint();
+  }
+  installInputApi(app, authorize) {
+    installSegmentInputApi(app, this.inputs, authorize);
+  }
+  startSealObserver(options = {}) {
+    if (this.sealObserver) throw Error("Session seals already have a local observer");
+    this.sealObserver = observeSessionSeals({
+      db: this.store.db,
+      pull: () => this.sealBounds(),
+      current: (b) =>
+        this.ownsAssignment(b.partition, b.assignment) &&
+        this.consumer?.initialReplayComplete(
+          b.partition,
+          BigInt(b.throughControlOffset ?? b.throughSealOffset),
+        ),
+      onError: (error, partition) =>
+        console.warn("session.seal_observer.retry", {
+          partition,
+          reason: error.code === "PZS01" ? "unproven_retained_prefix" : (error.code ?? error.name),
+        }),
+      ...options,
+    });
+    return this.sealObserver;
+  }
+  async serveScheduler({ sealControl, ...options }) {
+    const scheduler = await serveSegmentScheduler(this.store.pool, {
+      ...options,
+      onDatabaseLost: () => this.consumer?.reloadRecoveryState(),
+    });
+    const observer = this.sealObserver ? undefined : this.startSealObserver(sealControl);
+    return {
+      ...scheduler,
+      close: async () => {
+        await observer?.close();
+        if (observer) this.sealObserver = undefined;
+        await scheduler.close();
+      },
+    };
+  }
+  worker(registration) {
+    return new SegmentWorker({ database: this.store.db, ...registration });
+  }
+  serveDelegations(options) {
+    return serveSegmentDelegations(this, options);
+  }
+}
 export { openSegmentNative } from "./open-segment-native.mjs";

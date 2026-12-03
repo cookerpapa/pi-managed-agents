@@ -141,6 +141,75 @@ class Draft {
   }
 }
 
+// The SQL port receives only Flow coordinates, native contents and source stamps.
+function flowFrames(frames) {
+  return frames.map((frame) => ({
+    offset: frame.offset,
+    ops: frame.ops.map((op) => {
+      const a = op.args,
+        [tenant, flow] = a;
+      switch (op.kind) {
+        case "message":
+          return { kind: "message", args: [tenant, flow, a[3], a[4]] };
+        case "inbox":
+          return { kind: "inbox", args: a.slice(0, 7) };
+        case "world":
+          return { kind: "world", args: [tenant, flow, a[4]], state: op.state };
+        case "catalog-selection":
+          return { kind: op.kind, args: [tenant, flow, a[3]], source: op.source };
+      }
+      let seq, row, manualTask;
+      if (op.kind === "tool-admission" || op.kind === "delegation-intent") {
+        const intent = a[4];
+        seq = intent.sequence;
+        row = {
+          conversation: intent.conversationId,
+          ordinal: a[3],
+          role: op.kind === "tool-admission" ? "pma.tool-intent" : "pma.delegation",
+          content: JSON.stringify(intent),
+          task: intent.taskId,
+          assistant: intent.assistantEntry,
+          display_through: a[5],
+        };
+      } else {
+        seq = a[4];
+        row = { conversation: a[3], ordinal: a[5] };
+        switch (op.kind) {
+          case "model-retry":
+            Object.assign(row, {
+              role: "pma.model-retry",
+              retry_task_id: a[6],
+              retry_attempt: a[7],
+              content: String(a[8]),
+            });
+            break;
+          case "compact-command":
+            Object.assign(row, {
+              role: "pma.compact-request",
+              compact_request_id: a[6],
+              content: a[7],
+            });
+            break;
+          case "compact-transition":
+            Object.assign(row, { role: a[7], compact_task_id: a[6], content: a[8] });
+            if (a[7] === "pma.compact-submission") manualTask = a[6];
+            break;
+          default:
+            throw Error("Unrecognized independent history operation: " + op.kind);
+        }
+      }
+      if (op.source)
+        [
+          row.source_session_id,
+          row.source_generation,
+          row.source_writer_id,
+          row.source_first_offset,
+        ] = op.source;
+      return { kind: "message", args: [tenant, flow, seq, JSON.stringify([row])], manualTask };
+    }),
+  }));
+}
+
 export class ReadyProjection {
   constructor(db, topic, sessions, templates) {
     Object.assign(this, { db, topic, sessions, templates });
@@ -634,7 +703,7 @@ export class ReadyProjection {
       ) {
         const first = draft.frame.ops.find((op) =>
           [
-            "compact-request",
+            "compact-command",
             "compact-transition",
             "catalog-selection",
             "delegation-intent",
@@ -691,17 +760,27 @@ export class ReadyProjection {
         const moving = this.policy !== "fixed";
         const usageCount = draft.frames.reduce((n, f) => n + (f.usage?.length ?? 0), 0);
         const grouped = this.bulkUsage && moving && canGroupUsage(draft.frames, usageCount);
-        const statement = grouped ? applyBulkUsageSql : moving ? applyMovingSql : applyPrefixSql;
-        const params = [
-          this.topic,
-          partition,
-          String(expected),
-          String(next),
-          JSON.stringify(this.bashLog ? bashLogFrames(draft.frames, this.bashLog) : draft.frames),
-          ...(moving
-            ? [relaxed, this.policy === "replay-finish" || this.policy === "recorded-history"]
-            : []),
-        ];
+        const statement = this.independentSessions
+          ? "select * from project_flow_frames($1,$2,$3::jsonb)"
+          : grouped
+            ? applyBulkUsageSql
+            : moving
+              ? applyMovingSql
+              : applyPrefixSql;
+        const params = this.independentSessions
+          ? [this.topic, partition, JSON.stringify(flowFrames(draft.frames))]
+          : [
+              this.topic,
+              partition,
+              String(expected),
+              String(next),
+              JSON.stringify(
+                this.bashLog ? bashLogFrames(draft.frames, this.bashLog) : draft.frames,
+              ),
+              ...(moving
+                ? [relaxed, this.policy === "replay-finish" || this.policy === "recorded-history"]
+                : []),
+            ];
         const {
           rows: [row],
         } = await c.query(statement, params);

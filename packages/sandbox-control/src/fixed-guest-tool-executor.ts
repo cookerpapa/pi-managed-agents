@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ToolRetentionCache } from "./tool-retention-cache.ts";
 import {
   GuestExecutionRejected,
@@ -24,7 +25,7 @@ import type { ToolCompletionIssuer } from "./tool-completion-issuer.ts";
  * The fixed Guest service owns admission/execution independently of this client. */
 export class FixedGuestToolExecutor implements SandboxToolExecutor {
   constructor(
-    readonly client: Pick<GuestRuntimeClient, "submitTool" | "cancelTool">,
+    readonly client: Pick<GuestRuntimeClient, "submitTool" | "cancelTool" | "ownsOperation">,
     readonly completion: Pick<ToolCompletionIssuer, "issue">,
     readonly retention?: Pick<ToolRetentionCache, "admit">,
     readonly replyScope: "physical" | "logical" = "physical",
@@ -35,7 +36,18 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
     command: AcceptedToolCommand,
     source: ExecutionLogPosition,
     current: () => boolean = () => true,
+    previousWorkspaceInstance?: string,
   ): Promise<void> {
+    const instance = createHash("sha256")
+      .update(
+        JSON.stringify([
+          command.scope.tenantId,
+          binding.snapshot.assignment.workspaceId,
+          binding.snapshot.physicalActivationId,
+          binding.descriptor.target.bootId,
+        ]),
+      )
+      .digest("hex");
     const context = {
       ...(this.replyScope === "physical"
         ? {
@@ -47,7 +59,12 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
               ...(binding.snapshot.continuity ? { continuity: binding.snapshot.continuity } : {}),
             },
           }
-        : {}),
+        : {
+            workspaceObservation: {
+              instance,
+              changed: !!previousWorkspaceInstance && previousWorkspaceInstance !== instance,
+            },
+          }),
       scope: command.scope,
       replyTopic: command.replyTopic!,
       toolCallId: command.toolCallId,
@@ -98,6 +115,14 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
     });
   }
 
+  async ownsOperation(
+    target: SandboxExecutionTarget,
+    scopeId: string,
+    writerId: string,
+    operationId: string,
+  ) {
+    return (await this.client.ownsOperation?.(target, scopeId, writerId, operationId)) === true;
+  }
   cancel(target: SandboxExecutionTarget, request: ToolExecutionCancellation): Promise<void> {
     return this.client.cancelTool(target, request);
   }

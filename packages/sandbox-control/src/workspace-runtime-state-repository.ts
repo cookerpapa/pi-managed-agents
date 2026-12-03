@@ -878,7 +878,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
             where g.tenant_id=active_execution_scopes.tenant_id and g.run_id=active_execution_scopes.run_id
               and g.session_id=${input.assignment.sessionId}::uuid and g.turn_id=${input.assignment.turnId}::uuid
               and g.compute_session_id is not distinct from ${input.computeSessionId ?? null}::uuid
-              and (g.allocation_id is null or g.allocation_id=${input.activationId}::uuid)
               and (g.environment_version_id is null or g.environment_version_id=${input.environmentVersionId ?? null}::uuid))`,
         )
         .executeTakeFirst();

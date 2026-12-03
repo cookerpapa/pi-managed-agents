@@ -118,7 +118,12 @@ it("retains the original boot for hot cancellation and rechecks new grants after
     descriptor: { target },
   } as unknown as SandboxBinding;
   let closed = false;
-  const original = vi.fn(async () => ({ ...binding, dispatchClosed: closed }));
+  let activeTarget = target;
+  const original = vi.fn(async () => ({
+    ...binding,
+    descriptor: { ...binding.descriptor, target: activeTarget },
+    dispatchClosed: closed,
+  }));
   const submit = vi.fn(async () => {}),
     cancel = vi.fn(async () => {}),
     failed = vi.fn();
@@ -150,33 +155,81 @@ it("retains the original boot for hot cancellation and rechecks new grants after
     maximumOutputBytes: 4096,
   } as const;
   try {
+    submit.mockRejectedValueOnce(
+      new Error("Guest accepted the command but the transport lost its ACK"),
+    );
     expect(receiver.offer({ source, operation: execute }, 100)).toBe(true);
     await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    expect(failed.mock.calls[0]?.[2].descriptor.target).toEqual(target);
+    failed.mockClear();
+    activeTarget = { ...target, bootId: randomUUID(), sandboxId: randomUUID() };
+    const onReplacement = { ...execute, operationId: randomUUID() };
+    expect(
+      receiver.offer({ source: { ...source, offset: "21" }, operation: onReplacement }, 100),
+    ).toBe(true);
+    await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+    // An ambiguous repeated delivery of the first operation cannot start it on the replacement.
+    expect(receiver.offer({ source, operation: execute }, 100)).toBe(true);
     closed = true;
     expect(
       receiver.offer(
-        { source: { ...source, offset: "21" }, operation: { ...identity, action: "cancel" } },
+        { source: { ...source, offset: "22" }, operation: { ...identity, action: "cancel" } },
         100,
       ),
     ).toBe(true);
     await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
-    expect(original).toHaveBeenCalledTimes(1);
+    expect(original).toHaveBeenCalledTimes(2);
     expect(cancel.mock.calls[0]).toEqual([
       target,
-      { source: { ...source, offset: "21" }, executionScopeId: id, writerId: writer, operationId },
+      { source: { ...source, offset: "22" }, executionScopeId: id, writerId: writer, operationId },
     ]);
     expect(
       receiver.offer(
         {
-          source: { ...source, offset: "22" },
+          source: { ...source, offset: "23" },
           operation: { ...execute, operationId: randomUUID() },
         },
         100,
       ),
     ).toBe(true);
     await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
-    expect(original).toHaveBeenCalledTimes(2);
-    expect(submit).toHaveBeenCalledOnce();
+    expect(original).toHaveBeenCalledTimes(3);
+    expect(submit).toHaveBeenCalledTimes(2);
+    // After a restart the current logical binding alone does not identify
+    // the original Guest. Ask that boot for the exact operation first.
+    const ownsOperation = vi.fn(
+      async (_target: typeof target, _id: string, _writer: string, op: string) =>
+        op === onReplacement.operationId,
+    );
+    const coldCancel = vi.fn(async () => {});
+    const cold = new GrantedWorkspaceExecution({
+      ...receiver.ports,
+      executor: { submit, cancel: coldCancel, ownsOperation },
+    });
+    try {
+      for (const opId of [operationId, onReplacement.operationId])
+        cold.offer(
+          {
+            source: { ...source, offset: "24" },
+            operation: { ...identity, operationId: opId, action: "cancel" },
+          },
+          100,
+        );
+      await vi.waitFor(() => expect(ownsOperation).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(coldCancel).toHaveBeenCalledOnce());
+      expect(coldCancel.mock.calls[0]).toEqual([
+        activeTarget,
+        {
+          source: { ...source, offset: "24" },
+          executionScopeId: id,
+          writerId: writer,
+          operationId: onReplacement.operationId,
+        },
+      ]);
+    } finally {
+      await cold.close();
+    }
   } finally {
     await receiver.close();
   }

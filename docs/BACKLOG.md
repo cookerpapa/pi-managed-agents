@@ -15,7 +15,10 @@
 - [x] Protect prepared objects while their physical Turn is unfinished and give matched Session timers and attachment collection one owner each.
 - [x] Retain the closed epoch on the logical Session across a Flow change and GC. Reject a late old publication under a cold reader denied Turn, lease and edit-audit access.
 - [ ] Order prune in the Session partition and gate physical collection on the actual broker floor. Exercise the equality boundary, cold takeover, late old writers and a surviving Fork. [Accepted design](adr/0380-session-history-retirement.md#accepted-52-amendment-for-pruning).
-- [ ] Remove Worker, Turn and lease authority checks from the #52 Projector. Verify the matched serving roles together with control-table reads denied to the projection path.
+- [x] Verify physical removal of the v37 Turn tool-wait column on a fresh database and a drained v36 upgrade. Both installed schemas expose the resource authorization view with message-based display coverage.
+- [ ] Keep model startup scoped to the selected working directory and sandbox type. At dispatch, resolve the current authorized instance for a fresh operation. Carry a confirmed replacement notice in its canonical tool result, including command errors. Exercise a same-Turn replacement, lost admission ACK, delayed cancellation and concurrent tool results before cutover.
+- [x] Remove Turn and lease mutations from the #52 Kafka projection path. The history role is denied scheduling-table privileges. A separate control process observes seals and releases leases. Real PG acceptance covers Bash, normal completion, fault and takeover.
+- [ ] Finish the public history contract on v37. The previous page and navigation readers still address a message by the scheduling ticket, including across a Fork. Exercise a fresh page, backward scroll, SSE catch-up, an interrupted-text Fork and post-GC navigation together before production cutover.
 
 - [x] Ship and cold-restore the shared draft changelog in the independent Projector. Verify an asynchronous suffix, source execution replay, interrupted text, fresh Web subscription and the previously expired duplicate-seal range. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 

@@ -2,7 +2,7 @@ import { IndependentWorkspaceProjection } from "./independent-workspace-projecti
 // Matched source for root Runs and explicitly validated child displays. No legacy
 // native projection. One SessionProjector owns admission, live events and grant.
 import { worldRoutes } from "./conversation-world.mjs";
-import { rootOpeningHead, segmentRootOpeningHead } from "./session-prefix.mjs";
+import { rootOpeningHead, flowOpeningHistory } from "./session-prefix.mjs";
 import { reopenRootProjection } from "./root-projection-handoff.mjs";
 import assert from "node:assert/strict";
 import { changedInputConfirmations } from "@pi-cloud/pi-session-postgres/durable";
@@ -122,7 +122,7 @@ export function normalRootProjection(
         "Completion lacks a native answer receipt",
       );
       const answer = await sql`select from messages where tenant_id=${f.scope.tenantId}::uuid
-          and pi_session_id=${f.scope.piSessionId}::uuid and run_id=${f.scope.runId}::uuid and conversation_id=1
+          and pi_session_id=${f.scope.piSessionId}::uuid and conversation_id=1
           and role='assistant' and entry_id=any(${s.settledAnswers}::bigint[]) and commit_seq<=${s.seq} limit 1`.execute(
         tx,
       );
@@ -209,12 +209,15 @@ export function normalRootProjection(
           openingRow;
         if (!previous && fact.commit.seq > 1) {
           openingRow =
-            (
-              await pool.query(independentSessions ? segmentRootOpeningHead : rootOpeningHead, [
-                scope.runId,
-                scope.tenantId,
-                scope.piSessionId,
-              ])
+            (independentSessions
+              ? await pool.query(flowOpeningHistory, [
+                  scope.tenantId,
+                  scope.piSessionId,
+                  position.topic,
+                  position.partition,
+                  String(position.offset),
+                ])
+              : await pool.query(rootOpeningHead, [scope.runId, scope.tenantId, scope.piSessionId])
             ).rows[0] ?? null;
           if (!independentSessions && openingRow?.has_handoff)
             previous = await reopenRootProjection(

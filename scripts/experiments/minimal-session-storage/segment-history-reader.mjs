@@ -45,7 +45,7 @@ export class SegmentHistoryReader {
       if (!range) break;
       const before = cursor?.segment === range.segment_no ? cursor.entry : null;
       const page =
-        await sql`select entry_id,commit_seq,ordinal,run_id${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from messages
+        await sql`select entry_id,commit_seq,ordinal${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from messages
         where tenant_id=${t}::uuid and pi_session_id=${range.source_flow}::uuid and conversation_id=${range.conversation_id}
         and entry_id is not null ${marker ? sql`and context_head is not null` : sql``}
         and entry_id between ${Math.max(floor, Number(range.first_entry))} and ${range.last_entry}

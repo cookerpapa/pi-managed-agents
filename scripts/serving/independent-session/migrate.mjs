@@ -1,29 +1,53 @@
 import {
   installSealSettlement,
   installRetiredFlowFence,
+  installFlowMessages,
   installSessionMailBoundaries,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
-import { installForkSql } from "../../experiments/minimal-session-storage/fork-sql.mjs";
+import {
+  installFlowDisplayCoverage,
+  installForkSql,
+} from "../../experiments/minimal-session-storage/fork-sql.mjs";
 import { configureReceiptWriter } from "../../../packages/control-plane/src/model-receipt-writer.ts";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { legacyInventory, retireLegacyAndInstall } from "./legacy-retirement.mjs";
 import { readFile, writeFile } from "node:fs/promises";
+// The supervised connection that runs the append path cannot read or mutate
+// scheduling tables, even through a newly introduced invoker-rights SQL function.
+async function installProjectionPrivileges(db) {
+  await db.query(`do $$ begin
+      if not exists(select from pg_roles where rolname='pma_history_projector') then
+        begin create role pma_history_projector nologin; exception when duplicate_object then null; end;
+      end if;
+      if not pg_has_role(current_user,'pma_history_projector','MEMBER') then
+        grant pma_history_projector to current_user;
+      end if;
+    end $$;
+    -- The existing attachment validator only locks matching ready objects.
+    -- Keep UPDATE privileges on the object registry out of the projection role.
+    alter function pma_segments.validate_message_attachments() security definer;
+    alter function pma_segments.validate_message_attachments() set search_path=pg_catalog;
+    grant usage on schema pma_segments to pma_history_projector;
+    grant select on pma_segments.installation,pma_segments.sessions,pma_segments.flows,pma_segments.flow_segments,
+      pma_segments.messages,pma_segments.message_entries,pma_segments.inboxes,pma_segments.conversation_worlds,
+      pma_segments.user_or_agent_messages to pma_history_projector;
+    grant insert,update on pma_segments.messages,pma_segments.conversation_worlds to pma_history_projector;
+    grant update(native_inbox_id,native_inbox_created,native_inbox_seq,native_inbox_ordinal) on pma_segments.flows to pma_history_projector`);
+}
 const physicalTurnBinding = () =>
   readFile(new URL("./physical-turn-binding.sql", import.meta.url), "utf8");
 const workspaceComputeGrants = () =>
   readFile(new URL("./workspace-compute-grants.sql", import.meta.url), "utf8");
-const executionScopes = () => readFile(new URL("./execution-scopes.sql", import.meta.url), "utf8");
+async function installExecutionScopes(db) {
+  await installFlowDisplayCoverage(db);
+  await db.query(await readFile(new URL("./execution-scopes.sql", import.meta.url), "utf8"));
+}
 const turnReferences = () => readFile(new URL("./turn-references.sql", import.meta.url), "utf8");
 import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { installation, installationVersion, schema, readSchema } from "./config.mjs";
 import { installSessionTables } from "../../experiments/minimal-session-storage/segment-schema.mjs";
-import {
-  activePartitionIndex,
-  installPhysicalTurnProjection,
-  installSourceMessageAppend,
-  installPrefixSql,
-} from "../../experiments/minimal-session-storage/ready-projection-sql.mjs";
+import { installPrefixSql } from "../../experiments/minimal-session-storage/ready-projection-sql.mjs";
 import { projectionTemplates } from "../../experiments/minimal-session-storage/projection-statements.mjs";
 import {
   installForkTables,
@@ -273,7 +297,7 @@ export async function migrate(config) {
           );
         if (!legacyOpenings) await installCatalogHistory(c);
         await installDisplayHistory(c);
-        await c.query(await executionScopes());
+        await installExecutionScopes(c);
         await c.query("update installation set version=8");
         await c.query("commit");
       }
@@ -294,7 +318,7 @@ export async function migrate(config) {
           );
         await installDisplayHistory(c);
         if (!legacyOpenings) await installCatalogHistory(c);
-        await c.query(await executionScopes());
+        await installExecutionScopes(c);
         await installForkMaintenance(c);
         if (row.version < 10) await c.query("drop view pma_segments.runs");
         if (row.version < 9)
@@ -432,7 +456,6 @@ export async function migrate(config) {
         await c.query(`create index if not exists visible_context_markers
           on messages(tenant_id,pi_session_id,conversation_id,entry_id desc) include(context_head,commit_seq)
           where context_head is not null`);
-        await installPhysicalTurnProjection(c);
         await c.query("update installation set version=21");
         await c.query("commit");
       }
@@ -531,7 +554,6 @@ export async function migrate(config) {
       if (row.version < 30) {
         await c.query("begin");
         await lockDrainedWriters(c);
-        await installPhysicalTurnProjection(c);
         await c.query("alter table turns drop column native_work_handoff");
         await c.query("update installation set version=30");
         await c.query("commit");
@@ -539,7 +561,6 @@ export async function migrate(config) {
       if (row.version < 31) {
         await c.query("begin");
         await lockDrainedWriters(c);
-        await installPhysicalTurnProjection(c);
         await installSealSettlement(c);
         // All previous boundaries settled in their own projection transaction.
         await c.query(`insert into control_seal_positions(topic,partition,through_offset)
@@ -553,7 +574,6 @@ export async function migrate(config) {
         await c.query("begin");
         await lockDrainedWriters(c);
         await c.query(await workspaceComputeGrants());
-        await installPhysicalTurnProjection(c);
         await c.query("drop table if exists pma_segments.workspace_route_spans");
         await c.query("update installation set version=32");
         await c.query("commit");
@@ -570,7 +590,6 @@ export async function migrate(config) {
       if (row.version < 34) {
         await c.query("begin");
         await lockDrainedWriters(c);
-        await installPhysicalTurnProjection(c);
         await installSealSettlement(c);
         // v33 confirmed ordinary adoption in the projection transaction. Reconcile
         // any still-reserved legacy input below a previously settled seal before
@@ -602,25 +621,25 @@ export async function migrate(config) {
         await c.query("update installation set version=36");
         await c.query("commit");
       }
-      const {
-        rows: [append],
-      } = await c.query(`select l.lanname from pg_proc p join pg_language l on l.oid=p.prolang
-        where p.oid='pma_segments.append_source_messages(uuid,uuid,uuid,bigint,text,text,int,bigint)'::regprocedure`);
-      if (append.lanname === "sql") await installSourceMessageAppend(c);
-      // Both role revisions can read with either index. Install the replacement
-      // first so a cancelled concurrent build never removes the working path.
-      const replacement = (
-        await c.query(`select i.indisvalid,i.indrelid='turns'::regclass as on_turns
-        from pg_class c left join pg_index i on i.indexrelid=c.oid
-        where c.oid=to_regclass('pma_segments.active_projection_partition')`)
-      ).rows[0];
-      if (replacement && !replacement.on_turns) throw Error("Unexpected projection index target");
-      if (!replacement?.indisvalid) {
-        if (replacement)
-          await c.query("drop index concurrently pma_segments.active_projection_partition");
-        await c.query(activePartitionIndex("turns", true));
+      if (row.version < 37) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installExecutionScopes(c);
+        // Preserve the public terminal payload exactly once on its original
+        // accepted seal before retiring the duplicate presentation table.
+        await c.query(`update messages b set content=(b.content::jsonb || jsonb_build_object(
+          'terminal',jsonb_build_object('type',e.type,'payload',e.payload),'agentId',e.agent_id,'occurredAt',e.occurred_at))::text
+          from pma_segments.session_terminal_events e where b.tenant_id=e.tenant_id and b.sealed_writer_id is not null
+          and b.content::jsonb->>'sealId'=e.event_id::text and not b.content::jsonb?'terminal'`);
+        await c.query("drop table pma_segments.session_terminal_events restrict");
+        await installFlowMessages(c);
+        await c.query(await workspaceComputeGrants());
+        await c.query(await physicalTurnBinding());
+        await c.query("alter table turns drop column if exists workspace_allocation_id restrict");
+        await installProjectionPrivileges(c);
+        await c.query("update installation set version=37");
+        await c.query("commit");
       }
-      await c.query("drop index concurrently if exists pma_segments.active_projection_start");
       await migratePublicStore(config);
       return;
     }
@@ -650,15 +669,13 @@ export async function migrate(config) {
       await installIndependentSessionLeases(c);
       await c.query("create view " + readSchema + ".sessions as select * from public.sessions");
       await c.query(
-        "create table session_terminal_events (like public.session_terminal_events including defaults including constraints including indexes)",
-      );
-      await c.query(
         "create table installation(singleton boolean primary key default true check(singleton),version int not null,topic text not null,partitions int not null)",
       );
       await c.query(await turnReferences());
       await c.query(await physicalTurnBinding());
-      await c.query(await executionScopes());
+      await installExecutionScopes(c);
       await c.query(await workspaceComputeGrants());
+      await installProjectionPrivileges(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

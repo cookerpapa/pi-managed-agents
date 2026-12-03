@@ -230,12 +230,12 @@ export function foldToolReferences(
     };
     assert(!pending[task.id], "Duplicate pending native Tool");
     pending[task.id] = value;
-    frame.ops.push({ kind: "tool", args: [...scope, task.id, value], count: 1 });
+    if (!independent) frame.ops.push({ kind: "tool", args: [...scope, task.id, value], count: 1 });
     registered++;
   }
   // A native abort can precede the terminal task write. Keep a durable
   // boundary for the idempotent cancellation even when there is no new Entry.
-  if (workspaceBatch)
+  if (workspaceBatch && !independent)
     for (const cancel of fact.cancellations) {
       assert(writes.some((t) => t.id === cancel.taskId && t.abortRequested));
       frame.ops.push({
@@ -250,6 +250,7 @@ export function foldToolReferences(
     const original = pending[task.id];
     if (original && ["completing", "terminal"].includes(task.state.status)) {
       const confirmUse =
+        !independent &&
         original.allocationSpanStart !== undefined &&
         task.state.outcome?.status === "completed" &&
         BigInt(view.confirmedUseSpans?.[original.conversationId] ?? -1) <
@@ -269,38 +270,21 @@ export function foldToolReferences(
                 m.details?.reason === "worker_replaced",
             ),
         );
-      const confirmedTurnUse =
-        independent &&
-        !view.observedTurnAllocation &&
-        !original.mcp &&
-        fact.commit.writes.some(
-          (w) =>
-            w.type === "entry" &&
-            w.value.byTaskId === task.id &&
-            w.value.kind === "pi.tool-result" &&
-            w.value.model?.some(
-              (m) =>
-                m.role === "toolResult" &&
-                m.toolCallId === original.reply.toolCallId &&
-                m.toolName === original.reply.toolName &&
-                m.isError === false,
-            ),
-        );
-      if (confirmedTurnUse) view.observedTurnAllocation = true;
-      frame.ops.push({
-        kind: "tool-settled",
-        ...(confirmUse || confirmedTurnUse ? { confirmUse: true } : {}),
-        args: [
-          ...scope,
-          task.id,
-          original,
-          ...(workspaceBatch &&
-          fact.cancellations.some((c) => c.operationId === original.operationId)
-            ? [true]
-            : []),
-        ],
-        count: 1,
-      });
+      if (!independent)
+        frame.ops.push({
+          kind: "tool-settled",
+          ...(confirmUse ? { confirmUse: true } : {}),
+          args: [
+            ...scope,
+            task.id,
+            original,
+            ...(workspaceBatch &&
+            fact.cancellations.some((c) => c.operationId === original.operationId)
+              ? [true]
+              : []),
+          ],
+          count: 1,
+        });
       frame.strict = true;
       if (confirmUse)
         view.confirmedUseSpans = {

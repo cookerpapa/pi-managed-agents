@@ -165,7 +165,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       async () =>
         (
           await pool.query(
-            "select 1 from messages where run_id=$1 and source_writer_id is not null",
+            "select 1 from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.session_id=m.pi_session_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.session_id=target.session_id and p.mailbox_position<target.mailbox_position),-1) and source_writer_id is not null",
             [t17],
           )
         ).rowCount,
@@ -185,7 +185,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     const entry = Number(
       (
         await pool.query(
-          "select entry_id from messages where run_id=$1 and role='assistant' order by entry_id desc limit 1",
+          "select entry_id from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.session_id=m.pi_session_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.session_id=target.session_id and p.mailbox_position<target.mailbox_position),-1) and role='assistant' order by entry_id desc limit 1",
           [t17],
         )
       ).rows[0].entry_id,
@@ -254,7 +254,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       [t18, pickB],
     ]) {
       const { rows } = await pool.query(
-        "select content::jsonb#>>'{model,0,model}' model,content::jsonb#>>'{model,0,provider}' provider from messages where run_id=$1 and role='assistant'",
+        "select content::jsonb#>>'{model,0,model}' model,content::jsonb#>>'{model,0,provider}' provider from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.session_id=m.pi_session_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.session_id=target.session_id and p.mailbox_position<target.mailbox_position),-1) and role='assistant'",
         [id],
       );
       assert(
@@ -385,7 +385,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(
       (
         await pool.query(
-          "select count(*)::int n from messages where run_id=$1 and input_display is not null",
+          "select count(*)::int n from messages m join turns target on target.id=$1 and target.tenant_id=m.tenant_id and target.session_id=m.pi_session_id where m.source_offset<=coalesce(target.output_seal_offset,9223372036854775807) and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=target.tenant_id and p.session_id=target.session_id and p.mailbox_position<target.mailbox_position),-1) and input_display is not null",
           [t17],
         )
       ).rows[0].n,

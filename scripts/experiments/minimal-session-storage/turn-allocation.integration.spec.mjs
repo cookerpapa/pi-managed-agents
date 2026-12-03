@@ -19,11 +19,14 @@ import { it, expect, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { createDatabase, environmentForImage } from "@pi-cloud/database";
-import { projectFixtureBoundary, observeFixtureSeal } from "./seal-observation-fixture.mjs";
+import { observeFixtureSeal } from "./seal-observation-fixture.mjs";
 import { createExecutionReference } from "@pi-cloud/protocol";
 import { migrate } from "../../serving/independent-session/migrate.mjs";
-import { paths } from "../../serving/independent-session/config.mjs";
-import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { openStore, paths } from "../../serving/independent-session/config.mjs";
+import {
+  SessionHistoryProjector,
+  IndependentSessionRuntime,
+} from "./independent-session-runtime.mjs";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
@@ -33,7 +36,7 @@ import { confirmElasticToolUse } from "../../../packages/sandbox-control/src/res
 
 const endpoint = process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL;
 it.skipIf(!endpoint)(
-  "pins the real registration on its Turn and retains the historical identity after physical cleanup",
+  "keeps the logical Turn grant through physical replacement and admits history with restricted PG rights",
   async () => {
     const name = "turn_binding_" + randomUUID().replaceAll("-", "");
     const admin = new pg.Client({ connectionString: endpoint });
@@ -41,7 +44,7 @@ it.skipIf(!endpoint)(
     url.pathname = "/" + name;
     const topic = "pma.segment.turn-binding-test",
       domain = "sandbox-domain-0001";
-    let db, rt, worker, repo, job, server, host, hostClient, receiver;
+    let db, rt, projector, worker, repo, job, server, host, hostClient, receiver;
     const allowCreate = Promise.withResolvers();
     await admin.connect();
     try {
@@ -53,6 +56,33 @@ it.skipIf(!endpoint)(
         pool: new pg.Pool({ connectionString: paths(url.href).write }),
         topic,
       });
+      const projectionPool = await openStore(
+        { ...paths(url.href), topic, partitions: 1 },
+        { historyProjection: true },
+      );
+      projector = new SessionHistoryProjector({ pool: projectionPool, topic });
+      for (const table of ["turns", "public.session_leases"])
+        for (const statement of [
+          "select * from " + table + " limit 0",
+          "delete from " + table + " where false",
+          table === "turns"
+            ? "update turns set state=state where false"
+            : "update public.session_leases set valid_until=valid_until where false",
+        ])
+          await expect(projector.store.pool.query(statement)).rejects.toMatchObject({
+            code: "42501",
+          });
+      const missingAsset = randomUUID();
+      await expect(
+        projectionPool.query(
+          "insert into messages(tenant_id,pi_session_id,role,content,attachment_refs) values($1,$2,'user','{}',$3)",
+          [
+            randomUUID(),
+            randomUUID(),
+            { [missingAsset]: { sha256: "0".repeat(64), byteLength: 10, mimeType: "image/png" } },
+          ],
+        ),
+      ).rejects.toThrow("Unretained or mismatched attachment");
       const account = await createPrivateTenant(db, {
         slug: "binding-test",
         ownerDisplayName: "Test",
@@ -109,13 +139,10 @@ it.skipIf(!endpoint)(
       expect(published.row.environmentVersionNumber).toBe(2);
       const v2 = published.row.environmentVersionId;
       expect(v2).not.toBe(v1);
-      const physical = async () =>
-        (
-          await rt.store.pool.query("select workspace_allocation_id as id from turns where id=$1", [
-            s.runId,
-          ])
-        ).rows[0].id;
-      expect(await physical()).toBeNull();
+      const { rowCount: obsolete } = await rt.store.pool.query(
+        "select from information_schema.columns where table_schema='pma_segments' and ((table_name='turns' and column_name in ('workspace_allocation_id','projection_tools')) or (table_name='messages' and column_name='run_id'))",
+      );
+      expect(obsolete).toBe(0);
       repo = new PostgresWorkspaceRuntimeStateRepository({
         database: db,
         instanceId: owner,
@@ -284,8 +311,8 @@ it.skipIf(!endpoint)(
       );
       const hostUrl = await host.listen({ port: 0, host: "127.0.0.1" });
       hostClient = new ToolHostClient({ baseUrl: hostUrl, token, catalog: () => undefined });
-      rt.workspaceHost = (grant) => hostClient.offerWorkspace(grant);
-      await rt.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);
+      projector.workspaceHost = (grant) => hostClient.offerWorkspace(grant);
+      await projector.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);
       expect(
         (
           await rt.store.pool.query(
@@ -304,7 +331,7 @@ it.skipIf(!endpoint)(
         const raw = nativeBashFact(s, commit, [], opId, originalTopic);
         const fact = decodeWorkspaceFact(Buffer.from(encodeWorkspaceFact(raw))).fact;
         const record = { topic, partition: 0, offset: offset++, fact };
-        await rt.consume(
+        await projector.consume(
           record,
           () => true,
           async () => {
@@ -326,7 +353,7 @@ it.skipIf(!endpoint)(
         },
         { timeout: 5000 },
       );
-      expect(await physical()).toBeNull();
+
       expect(submitTool).toHaveBeenCalledTimes(0);
       // A different Session's native record in this same partition can project
       // while the physical environment for the first operation is still held.
@@ -357,7 +384,7 @@ it.skipIf(!endpoint)(
         ),
       ).fact;
       expect(
-        await rt.consume(
+        await projector.consume(
           { topic, partition: 0, offset: offset++, fact: otherFact },
           () => true,
           () => {
@@ -367,13 +394,14 @@ it.skipIf(!endpoint)(
       ).toBe(true);
       expect(
         (
-          await rt.store.pool.query("select count(*)::int as n from messages where run_id=$1", [
-            next.id,
-          ])
+          await rt.store.pool.query(
+            "select count(*)::int as n from messages where pi_session_id=$1",
+            [next.flow_id],
+          )
         ).rows[0].n,
       ).toBeGreaterThan(0);
       await next.release();
-      await rt.consume(
+      await projector.consume(
         original,
         () => true,
         () => {
@@ -391,7 +419,7 @@ it.skipIf(!endpoint)(
       expect(resolved.bindingId).toBe(binding);
       expect(concurrent.bindingId).toBe(binding);
       expect(managerCreate).toHaveBeenCalledTimes(1);
-      expect(await physical()).toBe(allocation);
+
       const row = await bindings.get(s, binding);
       expect(row.piSessionId).toBe(sessionId);
       expect(row.snapshot.toolDrivenRetention).toBe(true);
@@ -427,12 +455,8 @@ it.skipIf(!endpoint)(
       await executor.submit(resolved, call(), position);
       expect(renew).toHaveBeenCalledTimes(1);
       expect(submitTool).toHaveBeenCalledTimes(3);
-      await expect(
-        rt.store.pool.query("update turns set workspace_allocation_id=null where id=$1", [s.runId]),
-      ).rejects.toThrow("immutable");
-      // Two bindings can refer to the same allocation. Neither can switch this Turn to a different one.
       await bindings.register(randomUUID(), {}, snapshot);
-      expect(await physical()).toBe(allocation);
+
       await expect(
         db
           .insertInto("sandbox_tool_bindings")
@@ -447,7 +471,7 @@ it.skipIf(!endpoint)(
             snapshot: { ...snapshot, physicalActivationId: randomUUID() },
           })
           .execute(),
-      ).rejects.toThrow("Turn cannot admit");
+      ).rejects.toThrow("Physical allocation does not belong");
       await bindings.closeBinding(binding, snapshot.assignment);
       expect((await bindings.adopt(allocation)).some((r) => r.bindingId === binding)).toBe(false);
       expect((await bindings.get(s, binding))?.dispatchClosed).toBe(true);
@@ -457,11 +481,41 @@ it.skipIf(!endpoint)(
       });
       expect(submitTool).toHaveBeenCalledTimes(3);
       await bindings.releaseAfterPhysicalAbsence(allocation);
-      await expect(
-        repo.reserve({ ...reservation, activationId: randomUUID() }),
-      ).rejects.toMatchObject({ code: "ownership_lost" });
       expect(await bindings.get(s, binding)).toBeUndefined();
-      expect(await physical()).toBe(allocation);
+      const replacement = randomUUID();
+      // Physical absence has been confirmed by the fixture provider.
+      await repo.setWorkspaceRuntimeState(allocation, "released");
+      const fresh = await repo.reserve({ ...reservation, activationId: replacement });
+      expect(fresh.status).toBe("reserved");
+      await bindings.register(binding, descriptor, {
+        ...snapshot,
+        physicalActivationId: replacement,
+      });
+      expect((await bindings.get(s, binding)).snapshot.physicalActivationId).toBe(replacement);
+      const grants = [];
+      const observed = new FixedGuestToolExecutor(
+        { submitTool },
+        {
+          issue: async (grant) => {
+            grants.push(grant);
+            return {};
+          },
+        },
+        { admit: async () => true },
+        "logical",
+      );
+      await observed.submit(resolved, call(), position);
+      const priorInstance = grants[0].context.workspaceObservation.instance;
+      await observed.submit(resolved, call(), position, () => true, priorInstance);
+      const replacementBinding = await bindings.get(s, binding);
+      await observed.submit(replacementBinding, call(), position, () => true, priorInstance);
+      expect(grants.map((g) => g.context.workspaceObservation.changed)).toEqual([
+        false,
+        false,
+        true,
+      ]);
+      expect(grants[2].context.workspaceObservation.instance).not.toBe(priorInstance);
+      expect(JSON.stringify(grants[2].context)).not.toContain(replacement);
       // Finish on accepted history; the next claim in the original Session must
       // select the active version, even though the previous Turn retained V1.
       for (const commit of commits.filter((c) => c.seq > original.fact.commit.seq)) {
@@ -472,7 +526,7 @@ it.skipIf(!endpoint)(
           offset: offset++,
           fact: decodeWorkspaceFact(Buffer.from(encodeWorkspaceFact(raw))).fact,
         };
-        await rt.consume(
+        await projector.consume(
           record,
           () => true,
           () => {
@@ -495,7 +549,7 @@ it.skipIf(!endpoint)(
           terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
         },
       };
-      await rt.consume(
+      await projector.consume(
         end,
         () => true,
         () => {
@@ -522,14 +576,6 @@ it.skipIf(!endpoint)(
         workspaceToolBindingId(job.scope),
       );
       expect(replacementEnv.environment.versionNumber).toBe(2);
-      expect(
-        (
-          await rt.store.pool.query(
-            "select state->'sandbox'->>'continuityId' as physical from conversation_worlds where tenant_id=$1 and pi_session_id=$2 and conversation_id=1",
-            [s.tenantId, sessionId],
-          )
-        ).rows[0]?.physical,
-      ).toBe(allocation);
       // A fault changes the writer, not the frozen version of this second Turn.
       const interrupted = job.scope,
         anotherVersion = await db.transaction().execute((tx) =>
@@ -549,11 +595,21 @@ it.skipIf(!endpoint)(
         (f) => f.scope.writerId === interrupted.writerId,
       );
       expect(fault).toBeDefined();
-      await projectFixtureBoundary(
-        rt.leases,
-        { fact: fault, topic, partition: 0, offset: offset++ },
-        async () => {},
-      );
+      const faultRecord = { fact: fault, topic, partition: 0, offset: offset++ };
+      expect(
+        await projector.consume(
+          faultRecord,
+          () => true,
+          () => {
+            throw Error("Seal dispatched a tool");
+          },
+        ),
+      ).toBe(true);
+      expect(
+        (await rt.store.pool.query("select state from turns where id=$1", [interrupted.turnId]))
+          .rows[0].state,
+      ).toBe("running");
+      await observeFixtureSeal(rt.store.db, faultRecord);
       await job.release();
       job = await worker.claimNext();
       expect(job.scope.turnId).toBe(interrupted.turnId);
@@ -577,6 +633,7 @@ it.skipIf(!endpoint)(
       await job?.release();
       await worker?.close();
       await repo?.close();
+      await projector?.store.db.destroy();
       await rt?.store.db.destroy();
       await db?.destroy();
       await admin.query("drop database if exists " + name + " with (force)");

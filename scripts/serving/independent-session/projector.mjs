@@ -1,5 +1,5 @@
 import { KafkaDraftLog } from "../../experiments/minimal-session-storage/kafka-draft-log.mjs";
-import { recoveryConnectionError } from "../../experiments/minimal-session-storage/ready-projection.mjs";
+import { serveSegmentScheduler } from "../../experiments/minimal-session-storage/segment-wake.mjs";
 import { WatchedSessionView } from "../../../packages/control-plane/src/input-queue-view.ts";
 import { readSessionCompactionView } from "../../../packages/control-plane/src/session-compaction-read.ts";
 import { newerCompactObservation } from "@pi-cloud/protocol";
@@ -11,7 +11,6 @@ import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-
 import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import { sql } from "kysely";
 import { createDatabase } from "@pi-cloud/database";
-import { KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { parsePiCloudEvent } from "@pi-cloud/protocol";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { SessionEventStream } from "@pi-cloud/runtime-core/session-event-stream";
@@ -28,15 +27,16 @@ import {
   RoutedHttpSupervisorOwnerBoundary,
   RoutedHttpSandboxAssignmentInventory,
 } from "../../../packages/control-plane/src/http-supervisor-management.ts";
-import { IndependentSessionRuntime } from "../../experiments/minimal-session-storage/independent-session-runtime.mjs";
-import { encodeWorkspaceFact } from "../../experiments/minimal-session-storage/workspace-operations.mjs";
-import { installation, openStore, integer, secret, required, schema } from "./config.mjs";
+import { SessionHistoryProjector } from "../../experiments/minimal-session-storage/independent-session-runtime.mjs";
+import { installation, openStore, integer, secret, required } from "./config.mjs";
 
 export async function startIndependentProjector() {
   const config = await installation(),
-    pool = await openStore(config);
+    pool = await openStore(config, { historyProjection: true });
+  const wakePool = await openStore(config);
   const db = createDatabase({ connectionString: config.url });
-  const rt = new IndependentSessionRuntime({
+  const browserReads = createDatabase({ connectionString: config.read, maxConnections: 3 });
+  const rt = new SessionHistoryProjector({
     pool,
     topic: config.topic,
     partitions: config.partitions,
@@ -138,7 +138,7 @@ export async function startIndependentProjector() {
   const compacts = new WatchedSessionView({
     read: async (tenant, session) => {
       const { historyFlow, command } = await readSessionCompactionView(
-        rt.store.db,
+        browserReads,
         tenant,
         session,
       );
@@ -179,9 +179,9 @@ export async function startIndependentProjector() {
       if (!live.eventHub.hasSubscribers(tenant, session)) return;
       try {
         const { rows } =
-          await sql`select m.run_id,m.pi_session_id,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
+          await sql`select u.turn_id,m.pi_session_id,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
           from user_or_agent_messages u join sessions s on s.id=u.session_id and s.tenant_id=u.tenant_id
-          join messages m on m.tenant_id=u.tenant_id and m.pi_session_id=s.flow_id and m.run_id=u.turn_id and m.source_input_id=u.id::text
+          join messages m on m.tenant_id=u.tenant_id and m.pi_session_id=s.flow_id and m.source_input_id=u.id::text
           where u.tenant_id=${tenant}::uuid and u.session_id=${session}::uuid and u.id=${id}::uuid and u.state='placed'
             and m.conversation_id=1 and m.input_display->>'source' in ('user','schedule')`.execute(
             rt.store.db,
@@ -192,7 +192,7 @@ export async function startIndependentProjector() {
             {
               type: "input.placed",
               sessionId: session,
-              turnId: r.run_id,
+              turnId: r.turn_id,
               inputId: r.id,
               entryId: Number(r.entry_id),
               sequence: Number(r.commit_seq),
@@ -207,7 +207,7 @@ export async function startIndependentProjector() {
         live.eventHub.resyncSession(tenant, session);
       }
     },
-    async terminal(tx, fact, flow, through) {
+    terminal(_tx, fact, _flow, through) {
       const s = fact.scope;
       const event = parsePiCloudEvent({
         schemaVersion: 1,
@@ -219,10 +219,6 @@ export async function startIndependentProjector() {
         occurredAt: fact.occurredAt,
         ...fact.terminal,
       });
-      await sql`insert into session_terminal_events(event_id,tenant_id,session_id,turn_id,agent_id,run_id,seq,schema_version,type,payload,occurred_at)
-      values(${event.eventId}::uuid,${s.tenantId}::uuid,${flow}::uuid,${s.turnId}::uuid,${event.agentId},${s.runId}::uuid,${event.seq},1,${event.type},${JSON.stringify(event.payload)}::jsonb,${fact.occurredAt}::timestamptz)`.execute(
-        tx,
-      );
       return event;
     },
   };
@@ -230,47 +226,41 @@ export async function startIndependentProjector() {
     stream: new SessionEventStream(live, live.eventHub),
     token,
   }).install(control.server);
-  const writer = new KafkaWorkerProducer({
-    independentSessionLog: true,
-    brokers: config.brokers,
-    topic: config.topic,
-    clientId: "pma-seal-" + instanceId,
-  });
-  let reconcile, scheduler, hosted;
-  const delegations = rt.connectDelegations(required("PI_CLOUD_SUBAGENT_EXECUTOR_URL"), token);
+  let scheduler, hosted;
+  const delegations = rt.connectDelegations(required("PI_CLOUD_SUBAGENT_EXECUTOR_URL"), token, db);
   const close = async () => {
     stop.abort();
-    try {
-      await reconcile;
-    } finally {
-      await scheduler?.close();
-      await reader.close();
-      await rt.closeDrafts();
-      await delegations.close();
-      await hosted?.close();
-      const { commits, recordsInTransactions, maxRecords, syncTransactions, asyncTransactions } =
-        rt.projection.view.stats;
-      console.info(
-        JSON.stringify({
-          event: "session.projection.summary",
-          commits,
-          recordsInTransactions,
-          maxRecords,
-          syncTransactions,
-          asyncTransactions,
-          pinOnlyWrites: rt.projection.view.stats.pinOnlyWrites,
-          zeroWritePrefixes: rt.projection.view.stats.zeroWritePrefixes,
-          sharedDrafts: rt.draftLog?.stats,
-        }),
-      );
-      await control.close();
-      await writer.close();
-      await logTopic.close();
-      await compacts.close();
-      live.close();
-      await Promise.all([...clients.values()].map((c) => c.close?.()));
-      await Promise.all([db.destroy(), rt.store.db.destroy()]);
-    }
+    await scheduler?.close();
+    await reader.close();
+    await rt.closeDrafts();
+    await delegations.close();
+    await hosted?.close();
+    const { commits, recordsInTransactions, maxRecords, syncTransactions, asyncTransactions } =
+      rt.projection.view.stats;
+    console.info(
+      JSON.stringify({
+        event: "session.projection.summary",
+        commits,
+        recordsInTransactions,
+        maxRecords,
+        syncTransactions,
+        asyncTransactions,
+        pinOnlyWrites: rt.projection.view.stats.pinOnlyWrites,
+        zeroWritePrefixes: rt.projection.view.stats.zeroWritePrefixes,
+        sharedDrafts: rt.draftLog?.stats,
+      }),
+    );
+    await control.close();
+    await logTopic.close();
+    await compacts.close();
+    live.close();
+    await Promise.all([...clients.values()].map((c) => c.close?.()));
+    await Promise.all([
+      db.destroy(),
+      browserReads.destroy(),
+      rt.store.db.destroy(),
+      wakePool.end(),
+    ]);
   };
   try {
     await logTopic.start();
@@ -278,17 +268,17 @@ export async function startIndependentProjector() {
       ...config,
       replicas: integer("PI_CLOUD_KAFKA_REPLICAS", 3),
     });
-    await writer.start();
     hosted = await rt.connectToolHost({
       url: required("PI_CLOUD_TOOL_HOST_URL"),
       token,
       brokers: config.brokers,
       versioned: true,
+      database: db,
     });
     await reader.start();
     await reader.waitForAssignedReplay();
-    scheduler = await rt.serveScheduler({
-      sealControl: { db, schema },
+    scheduler = await serveSegmentScheduler(wakePool, {
+      onDatabaseLost: () => reader.reloadRecoveryState(),
       onCompactView: compactChanged,
       onPlaced: (t, s, id) => rt.browser.observedPlacement(t, s, id),
       connectionString: config.write,
@@ -296,20 +286,6 @@ export async function startIndependentProjector() {
       port: integer("PI_CLOUD_SEGMENT_WAKE_PORT", 4301),
       token,
     });
-    reconcile = rt.leases.reconcile({
-      onError(error) {
-        if (!recoveryConnectionError(error)) throw error;
-        reader.reloadRecoveryState();
-      },
-      signal: stop.signal,
-      publish: (partition, f) =>
-        writer.append(partition, {
-          sessionId: f.scope.sessionId,
-          factId: f.factId,
-          value: encodeWorkspaceFact(f),
-        }),
-    });
-    reconcile.catch(() => stop.abort());
     const managementHash = (value) => createHash("sha256").update(value).digest();
     const expected = managementHash("Bearer " + token);
     control.server.get("/internal/session/seal-bounds", async (req, res) => {
@@ -332,7 +308,7 @@ export async function startIndependentProjector() {
       }
     });
     await control.listen(integer("PORT", 4300), process.env.HOST ?? "127.0.0.1");
-    return { close, failed: reconcile };
+    return { close };
   } catch (e) {
     await close();
     throw e;

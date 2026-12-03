@@ -10,11 +10,11 @@ create or replace function stamp_placed_input() returns trigger language plpgsql
 declare mail user_or_agent_messages%rowtype;
 begin
   if new.role='pma.compact-request' then
-    select * into mail from user_or_agent_messages where tenant_id=new.tenant_id and turn_id=new.run_id and id=new.compact_request_id;
+    select * into mail from user_or_agent_messages where tenant_id=new.tenant_id and id=new.compact_request_id and exists(select from sessions s where s.tenant_id=new.tenant_id and s.flow_id=new.pi_session_id and s.id=user_or_agent_messages.session_id);
     if not found or not mail.starts_turn then return new; end if;
   else
     if new.source_input_id !~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then return new; end if;
-    select * into mail from user_or_agent_messages where tenant_id=new.tenant_id and turn_id=new.run_id and id=new.source_input_id::uuid and state in ('sending','placed');
+    select * into mail from user_or_agent_messages where tenant_id=new.tenant_id and id=new.source_input_id::uuid and exists(select from sessions s where s.tenant_id=new.tenant_id and s.flow_id=new.pi_session_id and s.id=user_or_agent_messages.session_id) and state in ('sending','placed');
     if not found then return new; end if;
   end if;
   new.input_display:=coalesce(mail.opening_display,'{}'::jsonb)||jsonb_strip_nulls(jsonb_build_object(

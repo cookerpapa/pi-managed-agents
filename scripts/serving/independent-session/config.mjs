@@ -3,7 +3,7 @@
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { observePgPoolErrors } from "@pi-cloud/database";
-export const installationVersion = 36;
+export const installationVersion = 37;
 export const schema = "pma_segments",
   readSchema = "pma_session_reads";
 export function required(name) {
@@ -38,8 +38,14 @@ export async function installation() {
     throw Error("Use a dedicated segmented Session topic");
   return { url, ...paths(url), topic, partitions, brokers };
 }
-export async function openStore(config) {
-  const pool = new pg.Pool({ connectionString: config.write, max: 12 });
+export async function openStore(config, { historyProjection = false } = {}) {
+  const url = new URL(config.write);
+  if (historyProjection)
+    url.searchParams.set(
+      "options",
+      url.searchParams.get("options") + " -c role=pma_history_projector",
+    );
+  const pool = new pg.Pool({ connectionString: url.href, max: 12 });
   observePgPoolErrors(pool);
   try {
     const {
@@ -51,6 +57,16 @@ export async function openStore(config) {
       v.partitions !== config.partitions
     )
       throw Error("Segmented installation does not match the transport");
+    if (historyProjection) {
+      const {
+        rows: [access],
+      } = await pool.query(`select current_user='pma_history_projector' as configured,
+        exists(select from unnest(array['pma_segments.turns','public.session_leases']) rel
+          cross join unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE']) p
+          where has_table_privilege(current_user,rel,p)) as scheduling`);
+      if (!access.configured || access.scheduling)
+        throw Error("History projection role can access scheduling tables");
+    }
     return pool;
   } catch (e) {
     await pool.end();

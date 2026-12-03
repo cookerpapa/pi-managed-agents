@@ -312,7 +312,6 @@ export async function startIndependentWorker() {
                   job.id,
                   job.model_snapshot,
                   job.workspace_grant,
-                  job.environment_snapshot,
                   native.taskId,
                   stepSequence,
                   purpose,

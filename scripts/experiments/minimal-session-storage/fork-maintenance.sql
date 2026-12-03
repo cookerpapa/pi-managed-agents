@@ -131,20 +131,19 @@ begin
   -- Boundary rows have Kafka positions and no native coordinate. Collect
   -- them after the native scan, retaining seals of Turns still shared by a Fork.
   delete from messages where ctid in (
-    select m.ctid from messages m join TURN_RELATION r on r.id=m.run_id and r.tenant_id=t
+    select m.ctid from messages m
     where m.tenant_id=t and m.pi_session_id=work.flow_id and m.role in ('pma.writer-seal','pma.late-seal','pma.interrupted-text','pma.model-retry','pma.compact-task','pma.compact-submission','pma.tool-catalog','pma.compact-request','pma.compact-range')
-      and not exists(select from flow_segments g where g.tenant_id=t and g.source_flow=work.flow_id
-        and g.through_position>=r.mailbox_position)
+      and not GC_BOUNDARY_SHARED
     limit 512);
   get diagnostics chunk=row_count;
   if chunk=512 then return true; end if;
   delete from flow_input_assets a where a.tenant_id=t and a.source_flow=work.flow_id and a.request_key<>a.run_id::text
     and not exists(select from messages m where m.tenant_id=t and m.pi_session_id=a.source_flow
-      and m.run_id=a.run_id and m.source_input_id=a.request_key);
+      GC_EXTRA_ASSET_BOUND and m.source_input_id=a.request_key);
   delete from TURN_RELATION where id in (select r.id from TURN_RELATION r where r.tenant_id=t and r.session_id=work.flow_id
     and r.mailbox_position>coalesce((select max(g.through_position) from flow_segments g
       where g.tenant_id=t and g.source_flow=work.flow_id),0)
-    and not exists(select from messages m where m.tenant_id=t and m.run_id=r.id)
+    GC_EXTRA_TURN_BOUND
     order by r.mailbox_position limit 512);
   get diagnostics chunk=row_count;
   if chunk=512 then return true; end if;

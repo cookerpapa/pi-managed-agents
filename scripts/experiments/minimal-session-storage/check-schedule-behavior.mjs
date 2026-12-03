@@ -394,7 +394,7 @@ async function checkScheduledForkHistory({
     async () =>
       (
         await pool.query(
-          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.role='assistant'
+          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id and m.source_offset<=t.output_seal_offset and m.role='assistant'
       where t.idempotency_key=$1 and t.state='completed' order by m.commit_seq desc limit 1`,
           [accepted.inputId],
         )
@@ -440,7 +440,7 @@ async function checkScheduledForkHistory({
     async () =>
       (
         await pool.query(
-          `select t.id,m.entry_id,t.scheduled_origin from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id
+          `select t.id,m.entry_id,t.scheduled_origin from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id and m.source_offset<=t.output_seal_offset
         where t.session_id=$1 and t.scheduled_origin is not null and t.state='completed' and m.role='assistant' and m.entry_id is not null order by m.commit_seq desc,m.ordinal desc limit 1`,
           [sessionId],
         )
@@ -528,7 +528,7 @@ async function checkScheduledForkHistory({
     async () =>
       (
         await pool.query(
-          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.role='assistant'
+          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id and m.source_offset<=t.output_seal_offset and m.role='assistant'
     where t.idempotency_key=$1 and t.state='completed' order by m.commit_seq desc limit 1`,
           [added.inputId],
         )
@@ -592,7 +592,7 @@ async function verifyRestrictedHistoryReader(pool, tenant, session, pages, turn,
   try {
     await pool.query("grant usage on schema pma_session_reads,pma_segments to " + name);
     await pool.query(
-      "grant select on pma_session_reads.sessions,public.sessions,public.projects,public.workspaces,public.environment_versions,public.environment_validations,pma_segments.messages,pma_segments.sessions,pma_segments.flow_segments,pma_segments.chat_history_windows,pma_segments.chat_history_records,pma_segments.chat_frozen_history,pma_segments.session_terminal_events,pma_segments.user_or_agent_messages,pma_segments.flow_input_assets to " +
+      "grant select on pma_session_reads.sessions,public.sessions,public.projects,public.workspaces,public.environment_versions,public.environment_validations,pma_segments.messages,pma_segments.sessions,pma_segments.flow_segments,pma_segments.chat_history_windows,pma_segments.chat_history_records,pma_segments.chat_frozen_history,pma_segments.user_or_agent_messages,pma_segments.flow_input_assets to " +
         name,
     );
     const url = new URL(pool.options.connectionString);

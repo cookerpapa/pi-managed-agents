@@ -160,6 +160,9 @@ try {
               skill: JSON.stringify(body).includes("SCOPED_SKILL_CHECK"),
               sawInterrupted: JSON.stringify(body.input).includes("PMA_DONE handoff_text"),
               incremental: !!body.previous_response_id,
+              sawUnknownMcp: JSON.stringify(body.input).includes(
+                "result was recorded. The operation may have run",
+              ),
               sawOriginalMcp: JSON.stringify(body.input).includes("RECOVER_ORIGINAL_MCP"),
             });
           }
@@ -616,6 +619,15 @@ try {
       await c.query("reset search_path");
       c.release();
     }
+  }
+  if (
+    Number((await pool.query("select version from pma_segments.installation")).rows[0].version) >=
+    37
+  ) {
+    const obsolete = await pool.query(`select table_name,column_name from information_schema.columns
+      where table_schema='pma_segments' and (table_name,column_name) in (('turns','projection_tools'),('messages','run_id'))`);
+    assert.deepEqual(obsolete.rows, [], "Session history still depends on retired columns");
+    await pool.query("select last_event_seq from public.active_execution_scopes limit 1");
   }
   if (process.argv.includes("--audit-handoff")) {
     assert.equal(
@@ -1297,58 +1309,54 @@ try {
       fake.prompt("mcp_loss", { kind: "mcp", rounds: 1, toolName: external.name }),
       "turn:" + randomUUID(),
     );
-    const original = await until("original remote MCP invocation and reply reference", async () => {
+    const op = await until("admitted MCP and remote call", async () => {
       const {
-        rows: [t],
-      } = await pool.query("select lease_id,projection_tools from pma_segments.turns where id=$1", [
-        turnId,
-      ]);
-      const op = Object.values(t.projection_tools)[0];
-      return external.remote.state.calls.length === 1 && op?.reply && { writer: t.lease_id, ...op };
+        rows: [intent],
+      } = await pool.query(
+        `select t.lease_id as writer,m.content::jsonb as intent,m.source_partition,m.source_offset
+        from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id
+        where t.id=$1 and m.role='pma.tool-intent' and m.content::jsonb->>'toolName'=$2`,
+        [turnId, external.name],
+      );
+      return external.remote.state.calls.length === 1 && intent;
     });
     docker(["kill", first]);
     await pool.query(
       "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
-      [original.writer],
+      [op.writer],
     );
     await until(
       "ordered fault before replacement",
       async () =>
         (
-          await pool.query(
-            "select from pma_segments.messages where run_id=$1 and sealed_writer_id=$2",
-            [turnId, original.writer],
-          )
+          await pool.query("select from pma_segments.messages where sealed_writer_id=$1", [
+            op.writer,
+          ])
         ).rowCount,
     );
     const early = process.argv.includes("--early-reply");
     if (early) {
+      const { readRetained } =
+        await import("./experiments/minimal-session-storage/check-derived-projection-position.mjs");
+      const at = Number(op.source_offset);
+      const [wire] = await readRetained(kafka.brokers, topic, op.source_partition, at, at + 1);
+      const { decodeWorkspaceFact } =
+        await import("./experiments/minimal-session-storage/workspace-operations.mjs");
+      const reply = decodeWorkspaceFact(wire.value).fact.tools.find(
+        (t) => t.operationId === op.intent.operationId,
+      ).replyRecovery;
       external.remote.release("RECOVER_ORIGINAL_MCP");
       await until(
-        "original reply already in Kafka",
+        "late reply reached A's mailbox before B started",
         async () =>
-          BigInt((await admin.fetchTopicOffsets(original.reply.topic))[0].high) >
-          BigInt(original.reply.offset),
+          BigInt((await admin.fetchTopicOffsets(reply.topic))[0].high) > BigInt(reply.offset),
       );
     }
     const second = await startWorker(1);
-    const observed = await until("replacement waiting for original operation", () => {
-      const s = docker([
-        "exec",
-        second,
-        "sh",
-        "-c",
-        "if test -s /tmp/original-wait.json; then cat /tmp/original-wait.json; fi",
-      ]);
-      return s && JSON.parse(s);
-    });
-    assert.equal(observed.operation, original.operationId);
-    assert.deepEqual(observed.reference, original.reply);
-    if (!early) external.remote.release("RECOVER_ORIGINAL_MCP");
     await until(
-      "replacement saw the tool result and settled",
+      "B reported unknown without waiting for the physical reply",
       async () =>
-        offeredDirectories.some((o) => o.sawOriginalMcp) &&
+        offeredDirectories.some((o) => o.sawUnknownMcp) &&
         (
           await pool.query("select from pma_segments.turns where id=$1 and state='completed'", [
             turnId,
@@ -1356,12 +1364,23 @@ try {
         ).rowCount,
       60000,
     );
+    if (!early) external.remote.release("RECOVER_ORIGINAL_MCP");
+    assert(
+      !docker([
+        "exec",
+        second,
+        "sh",
+        "-c",
+        "test ! -e /tmp/original-wait.json || echo unexpected-wait",
+      ]).trim(),
+    );
     const { rows: results } = await pool.query(
-      "select content from pma_segments.message_entries where run_id=$1 and role='toolResult'",
-      [turnId],
+      "select content from pma_segments.messages where role='toolResult' and content::jsonb#>>'{model,0,toolCallId}'=$1",
+      [op.intent.nativeCallId],
     );
     assert.equal(results.length, 1);
-    assert(results[0].content.includes("RECOVER_ORIGINAL_MCP"));
+    assert(results[0].content.includes("tool_operation_outcome_unknown"));
+    assert(!offeredDirectories.some((o) => o.sawOriginalMcp));
     assert.deepEqual(external.remote.state.calls, ["echo"]);
     console.log(
       JSON.stringify({
@@ -1369,8 +1388,8 @@ try {
         early,
         physicalCalls: 1,
         toolResults: 1,
-        originalWaitAndDeadline: true,
-        nextModelSawResult: true,
+        originalWait: false,
+        outcome: "unknown",
       }),
     );
   } else if (load && process.argv.includes("--mcp-selection")) {
@@ -2033,12 +2052,12 @@ try {
     } = await pool.query(
       `select count(*) filter(where t.state='completed')::int completed,
      percentile_cont(0.95) within group(order by extract(epoch from t.started_at-coalesce(opener.accepted_at,t.created_at))*1000) queue_to_grant_p95_ms,
-     percentile_cont(0.95) within group(order by extract(epoch from e.occurred_at-t.started_at)*1000) grant_to_terminal_p95_ms,
-     percentile_cont(0.99) within group(order by extract(epoch from b.created_at-e.occurred_at)*1000) terminal_history_insert_p99_ms,
+     percentile_cont(0.95) within group(order by extract(epoch from (b.content::jsonb->>'occurredAt')::timestamptz-t.started_at)*1000) grant_to_terminal_p95_ms,
+     percentile_cont(0.99) within group(order by extract(epoch from b.created_at-(b.content::jsonb->>'occurredAt')::timestamptz)*1000) terminal_history_insert_p99_ms,
      percentile_cont(0.95) within group(order by extract(epoch from t.settled_at-b.created_at)*1000) observer_settlement_p95_ms,
      percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-b.created_at)*1000) observer_settlement_p99_ms,
-     percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-e.occurred_at)*1000) terminal_settlement_p99_ms
-     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key join pma_segments.session_terminal_events e on e.run_id=t.id join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])`,
+     percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-(b.content::jsonb->>'occurredAt')::timestamptz)*1000) terminal_settlement_p99_ms
+     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key join pma_segments.messages b on b.tenant_id=t.tenant_id and b.pi_session_id=t.session_id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])`,
       [ids],
     );
     // Reconstruct the stages from recorded clocks after the load. No extra
@@ -2047,8 +2066,8 @@ try {
       ? (
           await pool.query(
             `with times as materialized (
-      select coalesce(opener.accepted_at,t.created_at) as created_at,t.started_at,e.occurred_at,t.settled_at from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key
-      join pma_segments.session_terminal_events e on e.run_id=t.id where t.id=any($1::uuid[])
+      select coalesce(opener.accepted_at,t.created_at) as created_at,t.started_at,(b.content::jsonb->>'occurredAt')::timestamptz as occurred_at,t.settled_at from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key
+      join pma_segments.messages b on b.tenant_id=t.tenant_id and b.pi_session_id=t.session_id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])
     ), boundaries as (select q,(select min(created_at) from times)+q*($2::float8/$3)*interval '1 second' as at
       from unnest(array[0.25,0.50,0.75,1.0]::float8[]) q)
     select q,count(*) filter(where created_at<=at and started_at>at)::int waiting_claim,

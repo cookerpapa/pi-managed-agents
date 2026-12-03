@@ -1,3 +1,4 @@
+import { projectWriterSeal } from "./flow-seal.mjs";
 import { observeFixtureSeal } from "./seal-observation-fixture.mjs";
 // An optional baseline checkout shares the same disposable PG. Compare the
 // complete claim, including the confirmed lease and inbox bootstrap.
@@ -118,7 +119,7 @@ try {
             terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
           };
           const record = { fact, topic: "cost", partition: 0, offset: offset++ };
-          assert(await runtime.leases.projectBoundary(record, async () => {}));
+          assert(await projectWriterSeal(runtime.leases, record, async () => {}));
           if (arm.label === "candidate") await observeFixtureSeal(runtime.store.db, record);
           await job.release();
         }

@@ -161,9 +161,11 @@ export async function createExecutionBackendDirectory(options: {
   };
   const client: Pick<
     GuestRuntimeClient,
-    "submitTool" | "cancelTool" | "submitProbe" | "probeExecution"
+    "submitTool" | "cancelTool" | "ownsOperation" | "submitProbe" | "probeExecution"
   > = {
     submitTool: async (t, request) => (await target(t)).client.submitTool(t, request),
+    ownsOperation: async (t, scope, writer, op) =>
+      (await (await target(t)).client.ownsOperation?.(t, scope, writer, op)) === true,
     cancelTool: async (t, request) => (await target(t)).client.cancelTool(t, request),
     submitProbe: async (t, request) => (await target(t)).client.submitProbe(t, request),
     probeExecution: async (t, id) => (await target(t)).client.probeExecution(t, id),

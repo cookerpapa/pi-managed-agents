@@ -15,21 +15,23 @@ export async function readDelegationIntent(pool, s, topic, lane, task) {
   const {
     rows: [r],
   } = await pool.query(
-    `select i.content from messages i where i.tenant_id=$1 and i.pi_session_id=$2 and i.run_id=$3
-    and i.role='pma.delegation' and i.tool_task_id=$4 and i.conversation_id=$5 and i.source_topic=$6 and exists(
-      select from messages b join session_leases old on old.tenant_id=b.tenant_id and old.lease_id=b.sealed_writer_id
-      where b.tenant_id=i.tenant_id and b.pi_session_id=i.pi_session_id and b.run_id=i.run_id and b.role='pma.writer-seal'
-        and b.source_topic=i.source_topic and b.source_partition=i.source_partition and b.source_offset>i.source_offset
-        and old.pi_session_id=$7 and old.fencing_token=$8 and old.writer_seal_offset=b.source_offset and old.released_at is not null)`,
+    `select i.content from messages i
+    join messages b on b.tenant_id=i.tenant_id and b.pi_session_id=i.pi_session_id and b.source_topic=i.source_topic
+      and b.source_partition=i.source_partition and b.sealed_writer_id is not null and b.source_offset>i.source_offset
+    where i.tenant_id=$1 and i.pi_session_id=$2 and i.role='pma.delegation' and i.tool_task_id=$3
+      and i.conversation_id=$4 and i.source_topic=$5 and b.content::jsonb->>'sessionId'=$6
+      and b.content::jsonb->>'fencingToken'=$7 and b.content::jsonb->>'outcome'='worker_lost'
+      and not exists(select from messages stop where stop.tenant_id=i.tenant_id and stop.pi_session_id=i.pi_session_id
+        and stop.sealed_writer_id is not null and stop.source_topic=i.source_topic and stop.source_partition=i.source_partition
+        and stop.source_offset between i.source_offset and b.source_offset and stop.content::jsonb->>'outcome'<>'worker_lost')`,
     [
       s.tenantId,
       s.piSessionId,
-      s.runId,
       task,
       lane,
       topic,
       s.leaseSessionId ?? s.sessionId,
-      s.fencingToken - 1,
+      String(s.fencingToken - 1),
     ],
   );
   if (!r) throw Error("Missing sealed delegation intent");
@@ -53,6 +55,56 @@ export async function openSegmentNative(
     pgEntryBytes: job.recovering ? null : 0,
   };
   class Published extends MemoryStorage {
+    lastWorkspaceInstance;
+    #previousWorkspace;
+    async previousWorkspaceInstance() {
+      if (this.lastWorkspaceInstance) return this.lastWorkspaceInstance;
+      // Compaction can omit the last tool receipt from the model context.
+      // Resolve only on the first workspace call, across the same visible Fork ranges.
+      this.#previousWorkspace ??= store.pool
+        .query(
+          `select receipt.instance from chat_history_ranges($1,$2) f cross join lateral (
+          select m.content::jsonb#>>'{model,0,details,pmaWorkspaceInstance}' as instance from messages m
+          where m.tenant_id=$1 and m.pi_session_id=f.physical and m.conversation_id=f.source_lane
+            and m.entry_id between f.entry_lo and f.entry_hi and m.commit_seq<=f.cut_seq and m.role='toolResult'
+            and m.content::jsonb#>>'{model,0,toolName}' in ('read','write','edit','bash')
+            and m.content::jsonb#>>'{model,0,details,pmaWorkspaceInstance}' ~ '^[0-9a-f]{64}$'
+          order by m.entry_id desc limit 1) receipt order by f.segment_no desc limit 1`,
+          [job.scope.tenantId, job.scope.sessionId],
+        )
+        .then(({ rows }) => rows[0]?.instance)
+        .catch((error) => {
+          this.#previousWorkspace = undefined;
+          throw error;
+        });
+      const prior = await this.#previousWorkspace;
+      return this.lastWorkspaceInstance ?? prior;
+    }
+    prepareCommit(writes, seq) {
+      const batch = super.prepareCommit(writes, seq);
+      let instance;
+      for (const w of writes) {
+        if (w.type !== "entry") continue;
+        for (const m of w.value.model ?? []) {
+          if (
+            m.role === "toolResult" &&
+            ["bash", "read", "write", "edit"].includes(m.toolName) &&
+            typeof m.details?.pmaWorkspaceInstance === "string" &&
+            /^[0-9a-f]{64}$/.test(m.details.pmaWorkspaceInstance)
+          )
+            instance = m.details.pmaWorkspaceInstance;
+        }
+      }
+      if (!instance) return batch;
+      return {
+        ...batch,
+        apply: () => {
+          const applied = batch.apply();
+          this.lastWorkspaceInstance = instance;
+          return applied;
+        },
+      };
+    }
     async commit(writes) {
       job.authority.assertActive();
       const batch = this.prepareCommit(writes);
@@ -104,6 +156,7 @@ export async function openSegmentNative(
     if (job.recovering) {
       const family = await readIndependentRecovery(store.db, s, topic, {
         modelApi,
+        modelSnapshot: job.model_snapshot,
         readInherited: (tx, floor) =>
           store.coldRecords(tx, s.tenantId, { flow_id: job.flow_id }, true, undefined, floor),
       });
@@ -121,9 +174,9 @@ export async function openSegmentNative(
             original?.conversationId === lane && original.callId === call && original.name === name
           );
         },
-        originalToolIntents: family.intents.flatMap((item) =>
-          item.original ? [item.original] : [],
-        ),
+        interruptedMcpNames: family.interruptedTools
+          .filter((t) => t.name.startsWith("mcp_"))
+          .map((t) => t.name),
         load,
         // Pi serializes mailbox adoption and manual compaction at tool/answer boundaries.
         // A pending tool task names its own assistant proposal, even for sequential
@@ -154,25 +207,21 @@ export async function openSegmentNative(
           } = await store.pool.query(
             `select (o.write#>>'{value,state,checkpoint,cutoff}')::bigint as entry_id,m.commit_seq as through
                from messages m cross join lateral json_to_recordset(m.content::json->'writes') o(ordinal int,write json)
-              where m.tenant_id=$1 and m.pi_session_id=$2 and m.run_id=$3 and m.role='pi.native'
-                and m.commit_seq<$4 and o.write->>'type'='task' and o.write#>>'{value,kind}'='pi.generation'
-                and o.write#>>'{value,id}'=$5 and o.write#>>'{value,conversationId}'=$6
+              where m.tenant_id=$1 and m.pi_session_id=$2 and m.role='pi.native'
+                and m.commit_seq<$3 and o.write->>'type'='task' and o.write#>>'{value,kind}'='pi.generation'
+                and o.write#>>'{value,id}'=$4 and o.write#>>'{value,conversationId}'=$5
                 and o.write#>>'{value,state,checkpoint,phase}'='request'
               order by m.commit_seq desc,o.ordinal desc limit 1`,
-            [
-              s.tenantId,
-              s.piSessionId,
-              s.runId,
-              proposal.commitSeq,
-              String(task.owner),
-              String(lane),
-            ],
+            [s.tenantId, s.piSessionId, proposal.commitSeq, String(task.owner), String(lane)],
           );
           if (!point) throw Error("Original subagent request history is missing");
           return { requestEntry: Number(point.entry_id), through: Number(point.through) };
         },
-        originalControlIntent: (lane, task) =>
-          readDelegationIntent(store.pool, s, topic, lane, task),
+        originalControlIntent(lane, task) {
+          const original = family.admitted.get(task);
+          assert(original?.conversationId === lane, "Missing sealed control tool admission");
+          return original;
+        },
       };
     }
     await loadPriorRoot(store.pool, s, restored, {

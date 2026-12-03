@@ -27,7 +27,14 @@ export interface SandboxToolExecutor {
     command: AcceptedToolCommand,
     source: ExecutionLogPosition,
     current?: () => boolean,
+    previousWorkspaceInstance?: string,
   ): Promise<void>;
+  ownsOperation?(
+    target: SandboxExecutionTarget,
+    scopeId: string,
+    writerId: string,
+    operationId: string,
+  ): Promise<boolean>;
   cancel(target: SandboxExecutionTarget, request: ToolExecutionCancellation): Promise<void>;
   handoffFailure(error: unknown): ToolHandoffFailure;
   cancellationRefused(error: unknown): boolean;

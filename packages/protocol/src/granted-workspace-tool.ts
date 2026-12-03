@@ -56,6 +56,7 @@ const grantSchema = Type.Object(
         {
           ...identity,
           action: Type.Literal("execute"),
+          previousWorkspaceInstance: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
           args: Type.Record(Type.String(), Type.Unknown()),
           reply,
           timeoutMs: Type.Integer({

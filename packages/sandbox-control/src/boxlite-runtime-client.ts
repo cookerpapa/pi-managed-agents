@@ -304,6 +304,20 @@ export class BoxLiteRuntimeClient implements GuestRuntimeClient<BoxLiteInstance>
     if (reply.operationId !== value.operationId)
       throw new SandboxRuntimeClientError("Guest operation identity changed");
   }
+  async ownsOperation(
+    target: SandboxExecutionTarget,
+    scopeId: string,
+    writerId: string,
+    operationId: string,
+  ) {
+    const result = await this.#callGuest(target, {
+      action: "owns_operation",
+      scopeId,
+      writerId,
+      operationId,
+    });
+    return result.ownsOperation === true;
+  }
   async cancelTool(
     target: SandboxExecutionTarget,
     value: Parameters<GuestRuntimeClient["cancelTool"]>[1],

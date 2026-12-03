@@ -80,6 +80,10 @@ COPY packages/workspace-runtime/src packages/workspace-runtime/src
 # Serving sources and disk-loaded assets for the matched independent Session cutover.
 COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/bash-intent-log.mjs \
+  scripts/experiments/minimal-session-storage/flow-display-coverage.sql \
+  scripts/experiments/minimal-session-storage/flow-message-layout.sql \
+  scripts/experiments/minimal-session-storage/flow-projection.sql \
+  scripts/experiments/minimal-session-storage/flow-message-reads.sql \
   scripts/experiments/minimal-session-storage/catalog-history.sql \
   scripts/experiments/minimal-session-storage/child-outcomes.mjs \
   scripts/experiments/minimal-session-storage/conversation-world.mjs \
@@ -98,6 +102,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/writer-text.mjs \
   scripts/experiments/minimal-session-storage/kafka-draft-log.mjs \
   scripts/experiments/minimal-session-storage/draft-changelog.mjs \
+  scripts/experiments/minimal-session-storage/flow-seal.mjs \
   scripts/experiments/minimal-session-storage/independent-session-runtime.mjs \
   scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \
   scripts/experiments/minimal-session-storage/mailbox-claims.mjs \
@@ -162,6 +167,7 @@ COPY scripts/serving/independent-session/execution-scopes.sql \
   scripts/serving/independent-session/compact-admission.mjs \
   scripts/serving/independent-session/api.mjs \
   scripts/serving/independent-session/config.mjs \
+  scripts/serving/independent-session/control-settlement.mjs \
   scripts/serving/independent-session/history-collection.mjs \
   scripts/serving/independent-session/migrate.mjs \
   scripts/serving/independent-session/process.mjs \

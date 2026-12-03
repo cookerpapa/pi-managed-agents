@@ -5,7 +5,6 @@ import {
   mergeProviderServiceTier,
   mergeProviderHostedTools,
 } from "../../../packages/sandbox-supervisor/src/provider-hosted-tools.ts";
-import { continuationPrompt } from "./continuation-environment.mjs";
 
 export function turnBinding(job, models) {
   const { provider, modelId, thinkingLevel, serviceTier, runtime } = job.model_snapshot;
@@ -24,23 +23,16 @@ export function turnBinding(job, models) {
     : registered;
   const current = job.workspace_grant,
     prior = job.previous_workspace;
-  const world = (g) => g && { workspace: g.workspaceId, cwd: g.cwd };
   const instructions = [];
   if (current) {
     instructions.push(
-      continuationPrompt(world(prior), {
-        ...job.environment_snapshot,
-        workspace: current.workspaceId,
-        cwd: current.cwd,
-      }),
+      "Current working directory: " + current.cwd,
+      "Sandbox type: " + current.executionMode + ".",
     );
-    if (
-      prior?.workspaceId === current.workspaceId &&
-      prior.computeSessionId !== current.computeSessionId
-    )
-      instructions.push(
-        "The selected execution environment changed. Check any processes you need.",
-      );
+    if (prior && prior.workspaceId !== current.workspaceId)
+      instructions.push("Workspace changed. Check paths before reusing them.");
+    else if (prior && prior.cwd !== current.cwd)
+      instructions.push("Working directory changed from " + prior.cwd + " to " + current.cwd + ".");
   } else if (prior) instructions.push("This Turn has no workspace access.");
   if (job.parent_session_id)
     instructions.push(

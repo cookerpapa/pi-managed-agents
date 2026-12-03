@@ -77,6 +77,12 @@ export interface GuestRuntimeClient<I extends GuestRuntimeInstance = GuestRuntim
     },
   ): Promise<void>;
   submitTool(target: SandboxExecutionTarget, request: GuestToolHandoff): Promise<void>;
+  ownsOperation?(
+    target: SandboxExecutionTarget,
+    scopeId: string,
+    writerId: string,
+    operationId: string,
+  ): Promise<boolean>;
   cancelTool(
     target: SandboxExecutionTarget,
     request: {

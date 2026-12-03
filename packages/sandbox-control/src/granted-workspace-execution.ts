@@ -40,7 +40,7 @@ export type GrantedWorkspacePorts = {
     current: () => boolean,
     signal: AbortSignal,
   ) => Promise<SandboxBinding>;
-  executor: Pick<SandboxToolExecutor, "submit" | "cancel">;
+  executor: Pick<SandboxToolExecutor, "submit" | "cancel" | "ownsOperation">;
   failed: (op: Execute, error: unknown, submittedTo?: SandboxBinding) => Promise<void>;
 };
 const maxPending = 4096,
@@ -69,20 +69,28 @@ export class GrantedWorkspaceExecution {
       op.operationId,
     ]);
     const id = workspaceToolBindingId(op.scope);
-    const routeKey = id + "/" + op.scope.runId + "/" + op.scope.fencingToken;
     if (this.#closed) return false;
     if (op.action === "cancel") {
       this.#work.get(key)?.abort.abort();
       if (this.#cancels.has(key)) return true;
       if (this.#cancels.size >= maxPending) return false;
       const done = (async () => {
-        let target = this.#cancelTargets.get(routeKey);
+        let target = this.#cancelTargets.get(key);
         if (!target) {
           const original = await this.ports.original(op.scope, id);
           if (!original || !belongs(original, op.scope, id)) return;
           target = original.descriptor.target;
+          if (
+            !(await this.ports.executor.ownsOperation?.(
+              target,
+              id,
+              op.scope.writerId,
+              op.operationId,
+            ))
+          )
+            return;
         }
-        this.#rememberCancelTarget(routeKey, target);
+        this.#rememberCancelTarget(key, target);
         await this.ports.executor.cancel(target, {
           source,
           executionScopeId: id,
@@ -95,7 +103,7 @@ export class GrantedWorkspaceExecution {
       this.#cancels.set(key, done);
       return true;
     }
-    if (this.#work.has(key)) return true;
+    if (this.#work.has(key) || this.#cancelTargets.has(key)) return true;
     if (
       this.#work.size >= maxPending ||
       this.#bytes + bytes > maxBytes ||
@@ -141,7 +149,7 @@ export class GrantedWorkspaceExecution {
           timeoutMs: op.timeoutMs,
           maximumOutputBytes: op.maximumOutputBytes,
         });
-        this.#rememberCancelTarget(routeKey, binding.descriptor.target);
+        this.#rememberCancelTarget(key, binding.descriptor.target);
         submittedTo = binding;
         await this.ports.executor.submit(
           binding,
@@ -156,6 +164,7 @@ export class GrantedWorkspaceExecution {
           },
           source,
           current,
+          op.previousWorkspaceInstance,
         );
       } catch (error) {
         if (current()) await this.ports.failed(op, error, submittedTo);

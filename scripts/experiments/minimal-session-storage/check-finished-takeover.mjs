@@ -166,8 +166,8 @@ export async function checkFinishedTakeover({
     rows: [result],
   } = await pool.query(
     `select t.state,
-    (select count(*)::int from pma_segments.messages where run_id=t.id and role='assistant') as answers,
-    (select count(*)::int from pma_segments.session_terminal_events where run_id=t.id) as terminals
+    (select count(*)::int from pma_segments.messages where tenant_id=t.tenant_id and pi_session_id=t.session_id and role='assistant') as answers,
+    (select count(*)::int from pma_segments.messages where tenant_id=t.tenant_id and pi_session_id=t.session_id and sealed_writer_id is not null and content::jsonb->>'sealId'=t.output_seal_id::text) as terminals
     from pma_segments.turns t where id=$1`,
     [turnId],
   );

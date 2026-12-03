@@ -10,6 +10,7 @@ export type ToolCompletionContext = {
   nativeToolCallId: string;
   toolName: string;
   partition: number;
+  workspaceObservation?: { instance: string; changed: boolean };
   execution?: Omit<ExecutionEvidence, "observedAt">;
 };
 export type ProbeCompletionContext = {

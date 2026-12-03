@@ -11,7 +11,7 @@ import { restoreToolReply } from "../../../packages/supervisor-host/src/tool-rep
 
 // A native prepared call uses a logical identity even before its Pi execute
 // intent exists. Only a confirmed durable commit authorizes external handoff.
-export function segmentWorkspaceTools(job, mailbox, codec) {
+export function segmentWorkspaceTools(job, mailbox, codec, storage) {
   const tasks = new Map();
   const definitions = fixedRemoteToolDefinitions().filter((t) =>
     job.workspace_grant?.tools?.includes(t.name),
@@ -21,6 +21,7 @@ export function segmentWorkspaceTools(job, mailbox, codec) {
     async prepare(v) {
       if (v.recovery || !definitions.some((t) => t.name === v.toolName))
         throw Error("Workspace tool is unavailable for new dispatch");
+      const previous = await storage?.previousWorkspaceInstance();
       const operationId = randomUUID(),
         timeoutMs =
           v.toolName === "bash" && v.args.timeout !== undefined
@@ -65,6 +66,7 @@ export function segmentWorkspaceTools(job, mailbox, codec) {
       tasks.set(v.taskId, {
         operationId,
         cmd: command,
+        previous,
         reply,
         timeoutMs,
         abort,
@@ -119,6 +121,7 @@ export function segmentWorkspaceTools(job, mailbox, codec) {
           reply: task.reply,
           timeoutMs: task.timeoutMs,
           maximumOutputBytes: 65_536,
+          ...(task.previous ? { previousWorkspaceInstance: task.previous } : {}),
         });
         admitted.push(task);
       }

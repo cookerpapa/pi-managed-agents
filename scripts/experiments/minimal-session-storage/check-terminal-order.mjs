@@ -79,13 +79,12 @@ export async function checkTerminalOrder({
         (
           await pool.query(
             `select t.state,t.output_seal_offset,l.writer_seal_offset,m.content::jsonb->>'outcome' as seal_outcome,m.source_offset as history_offset,
-        (select count(*)::int from pma_segments.messages b where b.run_id=t.id and b.sealed_writer_id=l.lease_id) as seals,
-        l.tool_bindings_closed_at is not null as revoked,l.writer_failed_at is not null as expired,e.type
+        (select count(*)::int from pma_segments.messages b where b.pi_session_id=t.session_id and b.sealed_writer_id=l.lease_id) as seals,
+        l.tool_bindings_closed_at is not null as revoked,l.writer_failed_at is not null as expired,m.content::jsonb#>>'{terminal,type}' as type
         from pma_segments.turns t join public.session_leases l on l.lease_id=$2
-        join pma_segments.messages m on m.run_id=t.id and m.sealed_writer_id=l.lease_id and m.role='pma.writer-seal'
+        join pma_segments.messages m on m.pi_session_id=t.session_id and m.sealed_writer_id=l.lease_id and m.role='pma.writer-seal'
           and m.source_topic=$3 and m.source_partition=$4 and m.commit_seq is null and m.entry_id is null
-        join pma_segments.session_terminal_events e on e.event_id=t.output_seal_id
-        join pma_segments.messages late on late.run_id=t.id and late.source_topic=$3 and late.source_partition=$4 and late.source_offset=$5
+        join pma_segments.messages late on late.pi_session_id=t.session_id and late.tenant_id=t.tenant_id and late.source_topic=$3 and late.source_partition=$4 and late.source_offset=$5
           and late.role='pma.late-seal' and late.content::jsonb->>'reason'='writer_already_sealed'
           and late.content::jsonb->>'effectiveSealId'=t.output_seal_id::text
         where t.id=$1 and l.released_at is not null`,

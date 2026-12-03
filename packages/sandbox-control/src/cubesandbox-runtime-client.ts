@@ -946,6 +946,20 @@ export class OfficialCubeSandboxRuntimeClient implements CubeSandboxRuntimeClien
     if (value.operationId !== request.operationId)
       throw new SandboxRuntimeClientError("Guest operation identity changed");
   }
+  async ownsOperation(
+    target: CubeExecutionTarget,
+    scopeId: string,
+    writerId: string,
+    operationId: string,
+  ) {
+    const result = await this.#callGuest(target, {
+      action: "owns_operation",
+      scopeId,
+      writerId,
+      operationId,
+    });
+    return result.ownsOperation === true;
+  }
   async cancelTool(
     target: CubeExecutionTarget,
     request: {

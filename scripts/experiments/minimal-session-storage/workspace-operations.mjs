@@ -25,7 +25,21 @@ function fields(object, keys) {
 }
 function checkShape(op) {
   if (op.action === "execute") {
-    fields(op, ["action", "operationId", "taskId", "reply", "timeoutMs", "maximumOutputBytes"]);
+    const extra = op.previousWorkspaceInstance === undefined ? [] : ["previousWorkspaceInstance"];
+    if (extra.length)
+      assert(
+        typeof op.previousWorkspaceInstance === "string" &&
+          /^[0-9a-f]{64}$/.test(op.previousWorkspaceInstance),
+      );
+    fields(op, [
+      "action",
+      "operationId",
+      "taskId",
+      "reply",
+      "timeoutMs",
+      "maximumOutputBytes",
+      ...extra,
+    ]);
     fields(op.reply, ["topic", "partition", "offset", "deadlineAt", "toolName", "toolCallId"]);
   } else if (op.action === "cancel") fields(op, ["action", "operationId", "taskId"]);
   else {

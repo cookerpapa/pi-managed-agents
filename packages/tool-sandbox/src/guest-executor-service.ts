@@ -125,7 +125,17 @@ async function main() {
           guestBootId: kernel,
           runtimeBlocked: store.blocked,
         };
-      store.assertBoot(r.bootId, r.action !== "cancel");
+      store.assertBoot(r.bootId, r.action !== "cancel" && r.action !== "owns_operation");
+      if (r.action === "owns_operation") {
+        if (![r.operationId, r.scopeId, r.writerId].every(guestUuid))
+          return refused("invalid_identity");
+        const op = store.get(r.operationId);
+        return {
+          accepted: true,
+          bootId: store.bootId,
+          ownsOperation: !!op && !op.finished && op.scope === r.scopeId && op.writer === r.writerId,
+        };
+      }
       if (r.action === "probe") {
         if (!guestUuid(r.probeId)) return refused("invalid_identity");
         const output = { type: "worker.probe_result", probeId: r.probeId, guestBootId: kernel };

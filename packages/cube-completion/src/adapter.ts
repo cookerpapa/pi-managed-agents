@@ -153,6 +153,33 @@ export class CubeCompletionAdapter {
     }
     if (event.toolCallId !== context.nativeToolCallId || event.toolName !== context.toolName)
       return fail("tool_reply_protocol_error", "Native completion identity changed");
+    if (context.workspaceObservation) {
+      const { instance, changed } = context.workspaceObservation;
+      const details = event.result.details;
+      event = {
+        ...event,
+        result: {
+          ...event.result,
+          details: {
+            ...(details && typeof details === "object" && !Array.isArray(details)
+              ? details
+              : details === undefined
+                ? {}
+                : { toolDetails: details }),
+            pmaWorkspaceInstance: instance,
+          },
+          content: changed
+            ? [
+                ...event.result.content,
+                {
+                  type: "text",
+                  text: "This tool ran in a different sandbox instance. The workspace is mounted here. Processes and memory from the previous instance are unavailable here.",
+                },
+              ]
+            : event.result.content,
+        },
+      };
+    }
     const images = event.result.content.filter((p) => p.type === "image");
     const imageTool =
       context.kind === "executor_tool"

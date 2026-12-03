@@ -109,7 +109,7 @@ export async function visibleMessagePage(
           and ${
             keepSettledIntent
               ? sql`true`
-              : sql`(select true from messages z where z.tenant_id=m.tenant_id and z.run_id=m.run_id
+              : sql`(select true from messages z where z.tenant_id=m.tenant_id and z.pi_session_id=m.pi_session_id and z.conversation_id=m.conversation_id
             and z.tool_task_id=m.tool_task_id and z.role='toolResult' limit 1) is null`
           }))`;
     const frozen = sql`(m.role='pma.interrupted-text' and (m.commit_seq<${r.cut_seq}::bigint or ${r.tail_coverage}::bigint is null or m.display_through<=${r.tail_coverage}::bigint))`;
@@ -149,6 +149,17 @@ export async function visibleMessagePage(
             : sql`and m.entry_id=${id}::bigint`;
       } else if (cursor)
         target = sql`and (m.commit_seq,m.ordinal)=(${cursor.sequence}::bigint,${cursor.ordinal}::int)`;
+    }
+    if (cursor && mode === "anchor") {
+      const {
+        rows: [point],
+      } = await sql<{
+        seq: string;
+        ordinal: number;
+      }>`select m.commit_seq as seq,m.ordinal from chat_history_records m
+        where ${bounds(range, true)} ${target} limit 1`.execute(db);
+      if (!point) throw gone();
+      return { ...point, turn_id: turn, range };
     }
     const order = mode === "last" || query.toolCallId ? sql`desc` : sql`asc`;
     const {
@@ -213,9 +224,9 @@ export async function visibleMessagePage(
     >`select p.*,a.entry_id::text as visible_assistant,coalesce(octet_length(a.content),0) as proposal_bytes from (
       select * from ((${candidates(false)}) union all (${candidates(true)})) bounded
       order by bounded.seq ${order},bounded.ordinal ${order} limit ${limit}
-      ) p left join lateral(select a.run_id,a.entry_id,a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.pi_session_id=${range.physical}::uuid
+      ) p left join lateral(select a.entry_id,a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.pi_session_id=${range.physical}::uuid
         and a.conversation_id=${range.source_lane}::bigint and a.entry_id=p.assistant::bigint
-        and a.entry_id between ${range.entry_lo}::bigint and ${range.entry_hi}::bigint and a.commit_seq<=${range.cut_seq}::bigint limit 1) a on a.run_id=p.turn_id
+        and a.entry_id between ${range.entry_lo}::bigint and ${range.entry_hi}::bigint and a.commit_seq<=${range.cut_seq}::bigint limit 1) a on true
       order by p.seq ${order},p.ordinal ${order}`.execute(db);
     for (const row of rows) {
       const cost = row.bytes + row.proposal_bytes + 1024;
@@ -273,13 +284,14 @@ async function renderVisibleMessages(
         >`select h.run_id,jsonb_build_object('source',h.input_display->'source','position',h.input_display->'position',
       'acceptedAt',h.input_display->'acceptedAt') as opening,
     b.content::jsonb->>'outcome' as outcome,covered.display_through as coverage,
-    e.type as event_type,e.payload as event_payload,e.seq as event_seq,e.occurred_at as event_time
-    from messages h left join lateral(select content from messages b where b.tenant_id=h.tenant_id and b.run_id=h.run_id
-      and b.sealed_writer_id is not null order by b.source_offset desc limit 1) b on true
+    b.content::jsonb#>>'{terminal,type}' as event_type,b.content::jsonb#>'{terminal,payload}' as event_payload,
+    b.display_through as event_seq,(b.content::jsonb->>'occurredAt')::timestamptz as event_time
+    from messages h left join lateral(select b.content,b.display_through from messages b
+      where b.tenant_id=h.tenant_id and b.pi_session_id=h.pi_session_id and b.source_topic=h.source_topic
+      and b.source_partition=h.source_partition and b.source_offset>=h.source_offset and b.sealed_writer_id is not null
+      and b.content::jsonb ? 'terminal' order by b.source_offset limit 1) b on true
     left join lateral(select display_through from messages m where m.tenant_id=h.tenant_id and m.run_id=h.run_id
       and m.display_through is not null order by m.display_through desc limit 1) covered on true
-    left join lateral(select type,payload,seq,occurred_at from session_terminal_events e where e.tenant_id=h.tenant_id
-      and e.run_id=h.run_id and e.turn_id=h.run_id order by e.seq desc limit 1) e on true
     where h.tenant_id=${tenant}::uuid and h.run_id=any(${turnIds}::uuid[]) and h.input_display ? 'initial'`.execute(
           db,
         )
@@ -297,13 +309,13 @@ async function renderVisibleMessages(
           task: string | null;
         }>`
     select case when m.role='user' and m.input_display ? 'text' then null
-      when m.role='pma.interrupted-text' then chat_frozen_text(m.tenant_id,m.pi_session_id,m.run_id,m.commit_seq,p.lo,p.hi,p.ceiling,m.content)
+      when m.role='pma.interrupted-text' then chat_frozen_text(m.tenant_id,m.pi_session_id,m.commit_seq,p.lo,p.hi,p.ceiling,m.content)
       else m.content end as body,a.content as proposal,m.input_display as display,m.source_input_id as input,m.created_at as created,m.tool_task_id as task
-    from unnest(${points.map((p) => p.range.physical)}::uuid[],${points.map((p) => p.seq)}::bigint[],${points.map((p) => p.ordinal)}::int[],${points.map((p) => p.assistant)}::bigint[],${points.map((p) => p.turn_id)}::uuid[],${points.map((p) => p.range.entry_lo)}::bigint[],${points.map((p) => p.range.entry_hi)}::bigint[],${points.map((p) => p.range.cut_seq)}::bigint[]) with ordinality p(flow,seq,ord,assistant,turn_key,lo,hi,ceiling,n)
+    from unnest(${points.map((p) => p.range.physical)}::uuid[],${points.map((p) => p.seq)}::bigint[],${points.map((p) => p.ordinal)}::int[],${points.map((p) => p.assistant)}::bigint[],${points.map((p) => p.range.entry_lo)}::bigint[],${points.map((p) => p.range.entry_hi)}::bigint[],${points.map((p) => p.range.cut_seq)}::bigint[]) with ordinality p(flow,seq,ord,assistant,lo,hi,ceiling,n)
     cross join lateral (select row.* from chat_history_records row where row.tenant_id=${tenant}::uuid and row.pi_session_id=p.flow
-      and row.run_id=p.turn_key and (row.commit_seq,row.ordinal)=(p.seq,p.ord) limit 1) m
-    left join lateral(select a.run_id,a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.pi_session_id=p.flow
-      and a.conversation_id=m.conversation_id and a.entry_id=p.assistant limit 1) a on a.run_id=p.turn_key order by n`.execute(
+      and (row.commit_seq,row.ordinal)=(p.seq,p.ord) limit 1) m
+    left join lateral(select a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.pi_session_id=p.flow
+      and a.conversation_id=m.conversation_id and a.entry_id=p.assistant limit 1) a on true order by n`.execute(
           db,
         )
       ).rows

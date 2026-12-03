@@ -210,13 +210,18 @@ export async function projectRecord(
             ? (await pool.query(openingHead, [runId, tenantId, piSessionId])).rows[0]
             : openingRow;
         metrics.queries++;
-        if (!["running", "cancel_requested"].includes(row?.state) || row.lease_id !== writerId) {
+        if (
+          !stage.independentSessions &&
+          (!["running", "cancel_requested"].includes(row?.state) || row.lease_id !== writerId)
+        ) {
           metrics.stale++;
           measure("obsolete");
           return;
         }
         // The predecessor settled with an empty Inbox. During rewind the PG
         // row can already contain this Run's later, still-pending additions.
+        if (stage.independentSessions)
+          assert(row?.prior_head, "Missing preceding terminal for this Flow");
         prior = priorState(draft?.restoring ? { ...row, inbox_items: [] } : row);
         if (prior.worldRoutes) worlds = reopenWorld(prior.worldRoutes);
         inboxes = reopenEmptyInboxes(row.inbox_routes);
