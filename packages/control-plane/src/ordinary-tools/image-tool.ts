@@ -25,6 +25,7 @@ type Args = {
 type ImageIoRequest = Extract<SandboxControlRequest, { type: "tool_sandbox.image_io" }>;
 type ImageIoResult = Extract<SandboxControlResponse, { type: "tool_sandbox.image_io_result" }>;
 type ImageToolsRuntime = {
+  independentTurns?: boolean;
   images: { codec: ImageAttachmentCodec; store: ImageAttachmentStore };
   imageIo(
     command: AcceptedControlToolCommand,
@@ -85,7 +86,12 @@ export function createShowImageTool(options: ImageToolsRuntime): RegisteredContr
           data: string;
           mimeType: string;
         }>(
-          { tenantId: command.scope.tenantId, runId: command.scope.runId },
+          {
+            tenantId: command.scope.tenantId,
+            ...(options.independentTurns
+              ? { turnId: command.scope.turnId }
+              : { runId: command.scope.runId }),
+          },
           { type: "pi_cloud_image_v1", attachment: prepared.image },
           signal,
         );
@@ -262,7 +268,9 @@ export function createImageTool(
             {
               tenantId: command.scope.tenantId,
               sessionId: command.scope.sessionId,
-              runId: command.scope.runId,
+              ...(options.independentTurns
+                ? { turnId: command.scope.turnId }
+                : { runId: command.scope.runId }),
               piSessionId: command.scope.piSessionId,
               conversationId: command.conversationId,
               operationId: command.operationId,
@@ -276,7 +284,12 @@ export function createImageTool(
         }
         signal.throwIfAborted();
         if (!current()) throw new Error("Tool ownership changed after provider response");
-        const scope = { tenantId: command.scope.tenantId, runId: command.scope.runId };
+        const scope = {
+          tenantId: command.scope.tenantId,
+          ...(options.independentTurns
+            ? { turnId: command.scope.turnId }
+            : { runId: command.scope.runId }),
+        };
         // Persist received pixels before attempting mutable Workspace placement.
         const source = await options.images.codec.pack(
           scope,

@@ -31,7 +31,8 @@ type attribution struct {
 	InvocationID   string             `json:"invocationId"`
 	TenantID       string             `json:"tenantId"`
 	SessionID      string             `json:"sessionId"`
-	RunID          string             `json:"runId"`
+	RunID          string             `json:"runId,omitempty"`
+	TurnID         string             `json:"turnId,omitempty"`
 	RequestedAt    string             `json:"requestedAt"`
 	PiSessionID    string             `json:"piSessionId,omitempty"`
 	ConversationID *int64             `json:"conversationId,omitempty"`
@@ -89,12 +90,21 @@ func parseAttribution(raw string) (attribution, error) {
 	if err = json.Unmarshal(b, &a); err != nil {
 		return a, err
 	}
-	for _, id := range []string{a.InvocationID, a.TenantID, a.SessionID, a.RunID} {
+	workID := a.RunID
+	if a.Version == 2 {
+		if a.RunID != "" {
+			return a, errors.New("duplicate metering identity")
+		}
+		workID = a.TurnID
+	} else if a.Version != 1 || a.TurnID != "" {
+		return a, errors.New("invalid metering version")
+	}
+	for _, id := range []string{a.InvocationID, a.TenantID, a.SessionID, workID} {
 		if _, err = uuid.Parse(id); err != nil {
 			return a, err
 		}
 	}
-	if a.Version != 1 || len(a.Provider) == 0 || len(a.Provider) > 256 || len(a.Model) == 0 || len(a.Model) > 256 || len(a.PiSessionID) > 256 || len(a.OperationID) > 256 {
+	if len(a.Provider) == 0 || len(a.Provider) > 256 || len(a.Model) == 0 || len(a.Model) > 256 || len(a.PiSessionID) > 256 || len(a.OperationID) > 256 {
 		return a, errors.New("invalid metering identity")
 	}
 	if a.Purpose != "agent" && a.Purpose != "context_maintenance" && a.Purpose != "image" {

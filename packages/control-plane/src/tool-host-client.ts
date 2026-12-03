@@ -2,6 +2,7 @@ import { Agent, fetch as internalFetch } from "undici";
 import {
   MAX_TOOL_RESPONSE_BYTES,
   GRANTED_WORKSPACE_TOOL_PATH,
+  sessionTurnScope,
   type GrantedWorkspaceTool,
   parsePackedToolResultPayload,
   type ImagePacked,
@@ -115,7 +116,12 @@ export class ToolHostClient {
           authorization: `Bearer ${this.options.token}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ releaseId: selected.releaseId, command }),
+        body: JSON.stringify({
+          releaseId: selected.releaseId,
+          command: this.options.scopedMcpAtHost
+            ? { ...command, scope: sessionTurnScope(command.scope) }
+            : command,
+        }),
         ...(signal ? { signal } : {}),
       });
       if (!response.ok) {

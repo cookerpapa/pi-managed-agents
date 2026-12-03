@@ -103,14 +103,15 @@ export function encodeWorkspaceFact(fact) {
       !(base.kind === "path_probe" && base.execution),
     "Worker cannot publish a routed operation",
   );
-  if (!workspaceOperations?.length && !catalogSelection) return encodeSessionLogFact(base);
   if (catalogSelection) {
     assert.equal(base.kind, "durable_commit");
     checkSelection(catalogSelection);
   }
   for (const op of workspaceOperations ?? []) checkShape(op);
-  const wire = JSON.parse(encodeSessionLogFact(base));
-  return JSON.stringify({ ...wire, workspaceOperations, catalogSelection });
+  return encodeSessionLogFact(base, true, {
+    ...(workspaceOperations?.length ? { workspaceOperations } : {}),
+    ...(catalogSelection ? { catalogSelection } : {}),
+  });
 }
 export function decodeWorkspaceFact(bytes) {
   const value = JSON.parse(bytes.toString());
@@ -121,7 +122,7 @@ export function decodeWorkspaceFact(bytes) {
       !(wire.kind === "path_probe" && wire.execution),
     "Worker sent a routed command",
   );
-  const prepared = decodeSessionLogEnvelope(wire);
+  const prepared = decodeSessionLogEnvelope(wire, true);
   if (catalogSelection !== undefined) {
     assert.equal(prepared.fact.kind, "durable_commit");
     checkSelection(catalogSelection);

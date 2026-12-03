@@ -1,3 +1,4 @@
+import { queuedOpeningTurnId } from "@pi-cloud/protocol";
 import { McpConnections } from "./McpConnections.tsx";
 import { UsageBilling } from "./UsageBilling.tsx";
 import { SkillMarket } from "./SkillMarket.tsx";
@@ -835,7 +836,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           (turn.status !== "queued" && queue.activeTurnId === turn.turnId) ||
           (turn.status === "queued" &&
             (queue.hasMore ||
-              queue.items.some((item) => (item.initialTurnId ?? item.inputId) === turn.turnId))) ||
+              queue.items.some(
+                (item) => (queuedOpeningTurnId(item) ?? item.inputId) === turn.turnId,
+              ))) ||
           reconcilingRuns.has(turn.runId)
         )
           continue;
@@ -938,7 +941,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           commandEvents.current(event.type);
           if (
             event.type === "turn.started" &&
-            !renderedState.current.turns.some((turn) => turn.turnId === event.turnId && turn.runId)
+            !renderedState.current.turns.some(
+              (turn) => turn.turnId === event.turnId && turn.mailboxPosition !== null,
+            )
           ) {
             void api
               .getConversation(sessionId)
@@ -2734,11 +2739,11 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
               update({
                 type: "turn.admission.observed",
                 sessionId: state.session.sessionId,
-                turnId: item.initialTurnId ?? item.inputId,
+                turnId: queuedOpeningTurnId(item) ?? item.inputId,
                 runId: item.runId,
                 state: "withdrawn",
               });
-              if (!item.initialTurnId) restoreInputDraft(item.text, item.uploads ?? []);
+              if (!queuedOpeningTurnId(item)) restoreInputDraft(item.text, item.uploads ?? []);
             }}
           >
             <div className={`product-content ${inspectorOpen ? "with-inspector" : ""}`}>

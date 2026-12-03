@@ -137,7 +137,7 @@ try {
   let picture, imageFixture, imageKey;
   const sightings = [];
   const skillCheck = process.argv.includes("--skill-read");
-  if (pictureCheck || skillCheck) {
+  if (pictureCheck || skillCheck || process.argv.includes("--scoped-directories")) {
     const { testImageStore } = await import("./lib/test-image-store.mjs");
     const { fixturePng } = await import("./lib/fixture-png.mjs");
     if (pictureCheck) picture = fixturePng(1200);
@@ -589,14 +589,10 @@ try {
           (await c.query("select version from installation")).rows[0].version,
           installationVersion,
         );
-        assert.deepEqual(
-          (
-            await c.query(
-              "select versions from public.run_skill_catalogs where run_id=any($1::uuid[])",
-              [[first, second]],
-            )
-          ).rows,
-          [{ versions: [] }, { versions: [] }],
+        assert.equal(
+          (await c.query("select to_regclass('public.run_skill_catalogs') is null as retired"))
+            .rows[0].retired,
+          true,
         );
         const { rows } = await c.query(
           "select id,ready_at is not null as ready from turns where session_id=$1 order by mailbox_position",

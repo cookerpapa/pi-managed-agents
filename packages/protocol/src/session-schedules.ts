@@ -108,7 +108,7 @@ export const SessionScheduleSchema = Type.Object(
     lastRun: Type.Union([
       Type.Object(
         {
-          runId: UuidSchema,
+          runId: Type.Optional(UuidSchema),
           turnId: UuidSchema,
           state: Type.String(),
           scheduledAt: UtcTimestampSchema,
@@ -222,10 +222,11 @@ export const ScheduleDeletionSchema = Type.Object(
   {
     id: UuidSchema,
     deleted: Type.Literal(true),
-    lastRunId: Type.Union([UuidSchema, Type.Null()]),
+    lastRunId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+    lastTurnId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
     activeRun: Type.Union([
       Type.Object(
-        { runId: UuidSchema, turnId: UuidSchema, state: Type.String() },
+        { runId: Type.Optional(UuidSchema), turnId: UuidSchema, state: Type.String() },
         { additionalProperties: false },
       ),
       Type.Null(),

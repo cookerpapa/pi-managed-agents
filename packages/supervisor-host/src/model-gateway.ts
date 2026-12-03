@@ -80,6 +80,7 @@ type ActiveCapability =
   | (Extract<SupportedModel, { provider: "openai-codex" }> & ActiveCapabilityFields);
 
 export type TenantModelGatewayOptions = {
+  independentTurns?: boolean;
   host: string;
   port: number;
   advertisedBaseUrl: string;
@@ -409,7 +410,9 @@ export class TenantModelGateway {
   #requestBytes = 0;
   #closing: Promise<void> | undefined;
 
+  readonly #independentTurns: boolean;
   constructor(options: TenantModelGatewayOptions) {
+    this.#independentTurns = options.independentTurns === true;
     this.#assertExecutionCurrent = options.assertExecutionCurrent;
     this.#host = options.host;
     this.#maximumRequestBytes = positiveInteger(
@@ -491,7 +494,9 @@ export class TenantModelGateway {
           ...(active === undefined
             ? {}
             : {
-                "pi_cloud.run.id": active.runId,
+                ...(this.#independentTurns
+                  ? { "pi_cloud.turn.id": active.turnId }
+                  : { "pi_cloud.run.id": active.runId }),
                 ...(sampling === undefined
                   ? {}
                   : {
@@ -834,12 +839,13 @@ export class TenantModelGateway {
         throw new SafeGatewayHttpError(400, "invalid_model_purpose", "Model purpose is invalid");
       const execution = parseExecutionReference(active.executionReference);
       let metering: ModelMeteringContext = {
-        version: 1,
+        ...(this.#independentTurns
+          ? { version: 2 as const, turnId: active.turnId }
+          : { version: 1 as const, runId: active.runId }),
         invocationId: randomUUID(),
         requestedAt: new Date().toISOString(),
         tenantId: active.tenantId,
         sessionId: active.sessionId,
-        runId: active.runId,
         piSessionId: active.piSessionId,
         conversationId: active.conversationId,
         provider: active.provider,
@@ -859,6 +865,8 @@ export class TenantModelGateway {
             "tenantId",
             "sessionId",
             "runId",
+            "version",
+            "turnId",
             "piSessionId",
             "conversationId",
             "provider",
@@ -898,7 +906,8 @@ export class TenantModelGateway {
             purpose,
           }),
         );
-        headers.set("x-picloud-run-id", active.runId);
+        if (this.#independentTurns) headers.set("x-picloud-turn-id", active.turnId);
+        else headers.set("x-picloud-run-id", active.runId);
         for (const name of [
           MODEL_STEP_SEQUENCE_HEADER,
           MODEL_STEP_SHA256_HEADER,
@@ -992,7 +1001,7 @@ export class TenantModelGateway {
         level: "info",
         event: "model.transport.timing",
         attributes: {
-          runId: active.runId,
+          ...(this.#independentTurns ? { turnId: active.turnId } : { runId: active.runId }),
           stepSequence: requestSamplingIdentity.stepSequence,
           stepSha256: requestSamplingIdentity.stepSha256,
           samplingAttempt: requestSamplingIdentity.samplingAttempt,

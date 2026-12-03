@@ -126,7 +126,6 @@ export async function purgeOwnedAcceptanceTenant(
       "model_execution_writers",
       "model_rate_versions",
       "mcp_connections",
-      "run_skill_catalogs",
       "skill_installations",
       "skill_versions",
       "skill_packages",

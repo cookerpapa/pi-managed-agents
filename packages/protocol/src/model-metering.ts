@@ -9,37 +9,52 @@ import {
 export const MODEL_METERING_HEADER = "x-picloud-metering";
 const closed = { additionalProperties: false };
 const Name = Type.String({ minLength: 1, maxLength: 256 });
-export const ModelMeteringContextSchema = Type.Object(
-  {
-    version: Type.Literal(1),
-    invocationId: UuidSchema,
-    tenantId: UuidSchema,
-    sessionId: UuidSchema,
-    runId: UuidSchema,
-    requestedAt: UtcTimestampSchema,
-    piSessionId: Type.Optional(Name),
-    conversationId: Type.Optional(Count),
-    provider: Name,
-    model: Name,
-    purpose: Type.Union([
-      Type.Literal("agent"),
-      Type.Literal("context_maintenance"),
-      Type.Literal("image"),
-    ]),
-    operationId: Type.Optional(Name),
-    execution: Type.Optional(
-      Type.Object(
-        {
-          writerId: UuidSchema,
-          fencingToken: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
-          taskId: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-        },
-        closed,
-      ),
+const meteringFields = {
+  invocationId: UuidSchema,
+  tenantId: UuidSchema,
+  sessionId: UuidSchema,
+  requestedAt: UtcTimestampSchema,
+  piSessionId: Type.Optional(Name),
+  conversationId: Type.Optional(Count),
+  provider: Name,
+  model: Name,
+  purpose: Type.Union([
+    Type.Literal("agent"),
+    Type.Literal("context_maintenance"),
+    Type.Literal("image"),
+  ]),
+  operationId: Type.Optional(Name),
+  execution: Type.Optional(
+    Type.Object(
+      {
+        writerId: UuidSchema,
+        fencingToken: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+        taskId: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+      },
+      closed,
     ),
-  },
-  closed,
-);
+  ),
+};
+export const ModelMeteringContextSchema = Type.Union([
+  Type.Object(
+    {
+      ...meteringFields,
+      version: Type.Literal(2),
+      turnId: UuidSchema,
+      runId: Type.Optional(Type.Never()),
+    },
+    closed,
+  ),
+  Type.Object(
+    {
+      ...meteringFields,
+      version: Type.Literal(1),
+      runId: UuidSchema,
+      turnId: Type.Optional(Type.Never()),
+    },
+    closed,
+  ),
+]);
 export type ModelMeteringContext = Static<typeof ModelMeteringContextSchema>;
 export function parseModelMeteringContext(value: unknown): ModelMeteringContext {
   if (

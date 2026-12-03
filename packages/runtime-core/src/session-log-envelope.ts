@@ -1,3 +1,4 @@
+import { sessionTurnScope, expandSessionTurnScope } from "@pi-cloud/protocol";
 import type {
   SessionLogFact,
   AcceptedFactScope,
@@ -20,12 +21,25 @@ function keys(value: ObjectValue, allowed: readonly string[]): void {
   if (Object.keys(value).some((key) => !allowed.includes(key)))
     throw new Error("Unexpected Session log envelope field");
 }
-function view(scope: AcceptedFactScope, root: AcceptedFactScope): View {
+function view(
+  scope: AcceptedFactScope,
+  root: AcceptedFactScope,
+  independent = false,
+): View | undefined {
   for (const field of ownerFields)
     if (scope[field] !== root[field]) throw new Error("Nested publication owner changed");
+  if (independent) {
+    if (scope.sessionId !== root.sessionId || scope.turnId !== root.turnId)
+      throw Error("Cross-Session publication");
+    return undefined;
+  }
   return { sessionId: scope.sessionId, turnId: scope.turnId };
 }
-function scope(root: AcceptedFactScope, value: unknown): AcceptedFactScope {
+function scope(root: AcceptedFactScope, value: unknown, independent: boolean): AcceptedFactScope {
+  if (independent) {
+    if (value !== undefined) throw Error("Duplicate independent Session view");
+    return root;
+  }
   const address = object(value);
   keys(address, ["sessionId", "turnId"]);
   if (
@@ -70,7 +84,11 @@ function expandEvent(description: unknown, address: View): ObjectValue {
 
 /** Only this compact format goes to Kafka. Native Storage writes stay intact;
  * expanded adapter objects and cold control metadata are not wire formats. */
-export function encodeSessionLogFact(fact: SessionLogFact): string {
+export function encodeSessionLogFact(
+  fact: SessionLogFact,
+  independent = false,
+  extras?: { workspaceOperations?: readonly unknown[]; catalogSelection?: unknown },
+): string {
   if (fact.kind === "durable_commit") {
     const replyTopic = fact.tools[0]?.replyTopic;
     if (
@@ -82,16 +100,27 @@ export function encodeSessionLogFact(fact: SessionLogFact): string {
       kind: fact.kind,
       factId: fact.factId,
       occurredAt: fact.occurredAt,
-      scope: fact.scope,
+      scope: independent ? sessionTurnScope(fact.scope) : fact.scope,
+      ...extras,
       commit: fact.commit,
-      origins: fact.origins,
+      origins: independent
+        ? fact.origins.map((o) => {
+            if (
+              o.sessionId !== fact.scope.sessionId ||
+              o.turnId !== fact.scope.turnId ||
+              o.runId !== fact.scope.turnId
+            )
+              throw Error("Cross-Session native origin");
+            return o.recordId;
+          })
+        : fact.origins,
       ...(fact.inputQueueSessions === undefined
         ? {}
         : { inputQueueSessions: fact.inputQueueSessions }),
       ...(replyTopic ? { replyTopic } : {}),
       tools: fact.tools.map((tool) => {
         const { scope: identity, replyTopic: _reply, ...descriptor } = tool;
-        const address = view(identity, fact.scope);
+        const address = view(identity, fact.scope, independent);
         if (descriptor.target === "control" || descriptor.target === "executor")
           return { ...descriptor, view: address };
         if (descriptor.target !== "cube") throw new Error("Unknown Tool dispatch target");
@@ -103,15 +132,15 @@ export function encodeSessionLogFact(fact: SessionLogFact): string {
         return { ...descriptor, request, view: address };
       }),
       cancellations: fact.cancellations.map((cancel) => ({
-        view: view(cancel.scope, fact.scope),
+        view: view(cancel.scope, fact.scope, independent),
         ...cancel.request,
       })),
       display: fact.display.map((display) => {
-        const address = view(display.scope, fact.scope);
+        const address = view(display.scope, fact.scope, independent);
         return {
           view: address,
           events: display.events.map((text) =>
-            compactEvent(text as unknown as ObjectValue, address),
+            compactEvent(text as unknown as ObjectValue, address ?? fact.scope),
           ),
           ...(display.coveredThrough === undefined
             ? {}
@@ -120,12 +149,20 @@ export function encodeSessionLogFact(fact: SessionLogFact): string {
       }),
     });
   }
+  if (independent) {
+    if (!("scope" in fact)) throw Error("Missing independent Session scope");
+    return JSON.stringify({
+      ...fact,
+      scope: sessionTurnScope(fact.scope as AcceptedFactScope),
+      ...extras,
+    });
+  }
   return JSON.stringify(fact);
 }
 
 /** Expand shared transport metadata once, before the normal domain validation.
  * No old scope-per-tool or standalone Tool/cancellation format is accepted. */
-export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
+export function expandSessionLogEnvelope(input: unknown, independent = false): SessionLogFact {
   const value = object(input);
   if (
     "closesWriter" in value ||
@@ -149,7 +186,7 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
       "occurredAt",
       "replyTopic",
     ]);
-    const root = rootScope(value.scope);
+    const root = independent ? expandSessionTurnScope(value.scope) : rootScope(value.scope);
     // The native fingerprint of a pre-cutover record includes its original cloud metadata.
     const { replyTopic, ...fact } = value;
     const tools = list(value.tools);
@@ -161,6 +198,14 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
       throw new Error("Invalid original Worker reply Topic");
     return {
       ...fact,
+      scope: root,
+      origins: independent
+        ? list(fact.origins).map((recordId) => {
+            if (typeof recordId !== "number" || !Number.isSafeInteger(recordId) || recordId < 1)
+              throw Error("Invalid independent native origin");
+            return { recordId, sessionId: root.sessionId, turnId: root.turnId, runId: root.turnId };
+          })
+        : fact.origins,
       tools: tools.map((item) => {
         const tool = object(item);
         if (tool.target === "executor") {
@@ -176,7 +221,7 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
             "replyRecovery",
           ]);
           const { view: address, ...reference } = tool;
-          return { ...reference, scope: scope(root, address), replyTopic };
+          return { ...reference, scope: scope(root, address, independent), replyTopic };
         }
         if (tool.target === "control") {
           keys(tool, [
@@ -198,7 +243,7 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
             "view",
           ]);
           const { view: address, ...reference } = tool;
-          return { ...reference, scope: scope(root, address), replyTopic };
+          return { ...reference, scope: scope(root, address, independent), replyTopic };
         }
         if (tool.target !== "cube") throw new Error("Unknown Tool dispatch target");
         keys(tool, [
@@ -217,7 +262,7 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
           throw new Error("Cube dispatch duplicates protocol constants");
         return {
           ...reference,
-          scope: scope(root, address),
+          scope: scope(root, address, independent),
           replyTopic,
           request: { ...request, type: "tool_sandbox.operation", toolBrokerProtocolVersion: 1 },
         };
@@ -227,7 +272,7 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
         keys(cancel, ["view", "activationId", "operationId", "target", "originalWriterId"]);
         return {
           kind: "tool_cancel",
-          scope: scope(root, cancel.view),
+          scope: scope(root, cancel.view, independent),
           request: {
             activationId: cancel.activationId,
             operationId: cancel.operationId,
@@ -239,7 +284,7 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
       display: list(value.display).map((item) => {
         const display = object(item);
         keys(display, ["view", "events", "coveredThrough"]);
-        const target = scope(root, display.view);
+        const target = scope(root, display.view, independent);
         return {
           scope: target,
           events: list(display.events).map((text) => expandEvent(text, target)),
@@ -250,5 +295,7 @@ export function expandSessionLogEnvelope(input: unknown): SessionLogFact {
       }),
     } as unknown as AcceptedDurableCommitFact;
   }
-  return value as unknown as SessionLogFact;
+  return (independent
+    ? { ...value, scope: expandSessionTurnScope(value.scope) }
+    : value) as unknown as SessionLogFact;
 }

@@ -84,7 +84,6 @@ export async function readSessionCompactionView(
         sessionId: session,
         commandId: mail.id,
         initialOperation: mail.opened,
-        runId: mail.turn,
         turnId: mail.turn,
         acceptedAt: new Date(mail.at).toISOString(),
         state: mail.state === "withdrawn" ? "cancelled" : "queued",
@@ -103,7 +102,6 @@ export async function readSessionCompactionView(
     historyFlow: row.flow_id,
     command: {
       sessionId: session,
-      runId: row.run,
       turnId: row.run,
       commandId: row.receipt.requestId,
       initialOperation: mail?.id === row.receipt.requestId && mail.opened,

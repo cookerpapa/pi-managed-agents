@@ -43,14 +43,14 @@ export function segmentWorkspaceTools(job, mailbox, codec, storage) {
       const waiting = restoreToolReply(
         mailbox.wait(operationId, v.callId, v.toolName, signal),
         codec,
-        { tenantId: job.scope.tenantId, runId: job.id },
+        { tenantId: job.scope.tenantId, turnId: job.id },
         signal,
       );
       const command = {
         target: "control",
         executionReference: createExecutionReference(
           job.scope.writerId,
-          job.scope.runId,
+          job.scope.turnId,
           job.scope.fencingToken,
         ),
         operationId,

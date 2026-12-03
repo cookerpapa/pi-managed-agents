@@ -100,6 +100,7 @@ export async function startIndependentWorker() {
   });
   const port = integer("PI_CLOUD_MODEL_GATEWAY_PORT", 4102);
   const modelGateway = new TenantModelGateway({
+    independentTurns: true,
     host: "127.0.0.1",
     port,
     advertisedBaseUrl: "http://127.0.0.1:" + port,
@@ -130,7 +131,7 @@ export async function startIndependentWorker() {
     const scope = job.scope,
       executionReference = createExecutionReference(
         scope.writerId,
-        scope.runId,
+        scope.turnId,
         scope.fencingToken,
       );
     const command = {
@@ -197,7 +198,7 @@ export async function startIndependentWorker() {
             occurredAt: new Date().toISOString(),
             commit: await encodeSessionImages(
               images?.codec,
-              { tenantId: scope.tenantId, runId: scope.runId },
+              { tenantId: scope.tenantId, turnId: scope.turnId },
               commit,
               job.authority.signal,
             ),
@@ -225,7 +226,7 @@ export async function startIndependentWorker() {
           decodeImages: (value) =>
             decodeSessionImages(
               images?.codec,
-              { tenantId: scope.tenantId, runId: scope.runId },
+              { tenantId: scope.tenantId, turnId: scope.turnId },
               value,
               job.authority.signal,
             ),
@@ -349,6 +350,7 @@ export async function startIndependentWorker() {
                   ...(request.options.signal ? [request.options.signal] : []),
                 ]),
                 fetch: attributedModelFetch(command, {
+                  independentTurn: true,
                   taskId: native.taskId,
                   provider: model.provider,
                   model: model.id,

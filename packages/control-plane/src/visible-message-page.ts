@@ -375,7 +375,6 @@ async function renderVisibleMessages(
     let group = turns.get(p.turn_id);
     if (!group) {
       group = {
-        runId: p.turn_id,
         turnId: p.turn_id,
         prompt: "",
         originSessionId: session,

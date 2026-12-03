@@ -50,7 +50,7 @@ export class CubeCompletionAdapter {
     if (
       !packet.operationId ||
       !context?.scope?.tenantId ||
-      !context.scope.runId ||
+      !context.scope.turnId ||
       !context.replyTopic ||
       !context.toolCallId ||
       !context.nativeToolCallId ||
@@ -190,7 +190,9 @@ export class CubeCompletionAdapter {
         ? Promise.reject(new Error("The declared observation Tool returns at most one image"))
         : encodeSessionImages(
             this.options.images,
-            { tenantId: context.scope.tenantId, runId: context.scope.runId },
+            "runId" in context.scope
+              ? { tenantId: context.scope.tenantId, runId: context.scope.runId }
+              : { tenantId: context.scope.tenantId, turnId: context.scope.turnId },
             event,
           )
     ).catch(() =>

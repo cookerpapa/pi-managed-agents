@@ -13,8 +13,7 @@ export async function projectWriterSeal(
     topic !== sourceTopic ||
     partition !== kafkaProducerLane(s.piSessionId, partitions) ||
     offset < 0n ||
-    s.sessionId !== s.piSessionId ||
-    s.turnId !== s.runId
+    s.sessionId !== s.piSessionId
   )
     throw Error("Invalid Session boundary position");
   const fault = fact.kind === "execution_seal" && fact.recover === true;

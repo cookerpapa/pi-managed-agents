@@ -1,5 +1,6 @@
 // The independent writer publishes the native task and its logical operation
 // together. Record the original waiter before granting the external effect.
+import { sessionTurnScope } from "@pi-cloud/protocol";
 import { isHistoryOnlyCommit } from "../../../packages/runtime-core/src/accepted-fact.ts";
 import { projectRecord } from "./project-record.mjs";
 import { isMcpReference, operationsFor } from "./workspace-operations.mjs";
@@ -69,7 +70,7 @@ export class IndependentWorkspaceProjection {
     };
     for (const op of operations) {
       if (!current()) return;
-      await this.offer({ source, operation: op });
+      await this.offer({ source, operation: { ...op, scope: sessionTurnScope(op.scope) } });
     }
   }
 }

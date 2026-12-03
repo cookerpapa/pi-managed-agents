@@ -14,7 +14,7 @@ it("selects images at the issuing context boundary, excludes other lanes/new inp
         byteLength: 1,
         mimeType: "image/png" as const,
       };
-      await sql`insert into session_attachment_objects(tenant_id,id,source_run_id,state,sha256,byte_length,mime_type,write_completed_at)
+      await sql`insert into session_attachment_objects(tenant_id,id,source_work_id,state,sha256,byte_length,mime_type,write_completed_at)
         values(${f.scope.tenantId}::uuid,${ref.id}::uuid,${f.scope.runId}::uuid,'ready',${ref.sha256},1,'image/png',clock_timestamp())`.execute(
         f.database,
       );

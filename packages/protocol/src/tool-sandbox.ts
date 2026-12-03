@@ -583,6 +583,29 @@ function parse<T>(schema: TSchema, value: unknown, label: string): T {
   return value as T;
 }
 
+/** The management wire sends a separate family ID only for genuinely distinct work. */
+export function sandboxControlEnvelope(request: SandboxControlRequest): unknown {
+  if (!("assignment" in request) || request.assignment.runId !== request.assignment.turnId)
+    return request;
+  const { runId: _, ...assignment } = request.assignment;
+  return { ...request, assignment };
+}
+export function parseSandboxControlEnvelope(value: unknown): SandboxControlRequest {
+  if (
+    value &&
+    typeof value === "object" &&
+    "assignment" in value &&
+    value.assignment &&
+    typeof value.assignment === "object" &&
+    "turnId" in value.assignment
+  ) {
+    const a = value.assignment;
+    if (!("runId" in a))
+      return parseSandboxControlRequest({ ...value, assignment: { ...a, runId: a.turnId } });
+    if (a.runId === a.turnId) throw Error("Duplicate sandbox Turn identity");
+  }
+  return parseSandboxControlRequest(value);
+}
 export function parseSandboxControlRequest(value: unknown): SandboxControlRequest {
   return parse(SandboxControlRequestSchema, value, "Sandbox control request");
 }

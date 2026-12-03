@@ -1098,7 +1098,7 @@ export interface Database {
     id: string;
     tenant_id: string;
     session_id: string;
-    run_id: string;
+    work_id: string;
     requested_at: Timestamp;
     provider: string;
     model: string;

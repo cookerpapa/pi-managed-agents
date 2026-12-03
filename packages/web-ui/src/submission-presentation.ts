@@ -1,3 +1,4 @@
+import { queuedOpeningTurnId } from "@pi-cloud/protocol";
 import type { InputQueueResource } from "@pi-cloud/protocol";
 import type { ComposerPlacement, ComposerSubmissionView } from "@pi-cloud/session-client";
 import type { SessionViewState, TurnView } from "@pi-cloud/session-client";
@@ -52,10 +53,12 @@ export function withLocalSubmission(
   view: ComposerSubmissionView | null,
   queue?: InputQueueResource | null,
 ): readonly TurnView[] {
-  const head = queue?.items.find((i) => i.pendingOpener || i.initialTurnId);
+  const head = queue?.items.find((i) => i.pendingOpener || queuedOpeningTurnId(i));
   if (
     head &&
-    !turns.some((t) => t.mailboxInputId === head.inputId || t.turnId === head.initialTurnId) &&
+    !turns.some(
+      (t) => t.mailboxInputId === head.inputId || t.turnId === queuedOpeningTurnId(head),
+    ) &&
     queue?.latestRead?.inputId !== head.inputId
   ) {
     // A display-only bubble is derived from the current queue and vanishes on
@@ -63,8 +66,8 @@ export function withLocalSubmission(
     return [
       ...turns,
       {
-        turnId: head.initialTurnId ?? "mail:" + head.inputId,
-        runId: head.runId,
+        turnId: queuedOpeningTurnId(head) ?? "mail:" + head.inputId,
+        runId: head.runId ?? null,
         mailboxInputId: head.inputId,
         mailboxPosition: head.runMailboxPosition ?? null,
         prompt: head.text,

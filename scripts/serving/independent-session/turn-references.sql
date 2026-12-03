@@ -22,8 +22,6 @@ alter table public.session_terminal_events add check(false),drop constraint sess
 alter table turns add unique(tenant_id,id);
 alter table public.execution_target_bindings drop constraint execution_target_bindings_run_id_fkey,
  add foreign key(tenant_id,run_id) references turns(tenant_id,id);
-alter table public.run_skill_catalogs drop constraint run_skill_catalogs_tenant_id_run_id_fkey,
- add foreign key(tenant_id,run_id) references turns(tenant_id,id) on delete cascade;
 alter table public.environment_validations drop constraint environment_validations_run_fk,
  add foreign key(tenant_id,run_id) references turns(tenant_id,id) on delete cascade;
 alter table public.source_control_issue_jobs drop constraint source_control_issue_jobs_run_id_fkey,
@@ -87,23 +85,6 @@ do $$ begin
   raise exception 'Resolve pre-cutover input attachments before installing mailbox references';
  end if;
 end $$;
-
-insert into public.run_skill_catalogs(tenant_id,run_id,versions)
- select tenant_id,id,'[]'::jsonb from turns on conflict(run_id) do nothing;
-create function capture_turn_skills() returns trigger language plpgsql set search_path from current as $$
-declare owner public.sessions%rowtype;
-begin
- select p.* into owner from sessions w join public.sessions p on p.tenant_id=w.tenant_id and p.id=w.id
- where w.tenant_id=new.tenant_id and w.flow_id=new.session_id;
- insert into public.run_skill_catalogs(tenant_id,run_id,versions)
- select new.tenant_id,new.id,coalesce(jsonb_agg(chosen.version_id order by chosen.package_id) filter(where chosen.enabled),'[]'::jsonb)
- from (select distinct on(i.package_id) i.package_id,i.version_id,i.enabled from public.skill_installations i
-   where owner.id is not null and i.tenant_id=new.tenant_id and ((i.scope_kind='personal' and i.scope_id=owner.created_by_user_id)
-    or (i.scope_kind='tenant' and i.scope_id=new.tenant_id) or (i.scope_kind='project' and i.scope_id=owner.project_id))
-   order by i.package_id,case i.scope_kind when 'project' then 0 when 'personal' then 1 else 2 end) chosen;
- return null;
-end $$;
-create trigger capture_turn_skills after insert on turns for each row execute function capture_turn_skills();
 
 alter table turns add column execution_target_snapshot jsonb not null default '[]'::jsonb;
 create function freeze_turn_targets() returns trigger language plpgsql set search_path from current as $$

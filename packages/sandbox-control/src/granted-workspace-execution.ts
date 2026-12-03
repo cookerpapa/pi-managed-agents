@@ -4,7 +4,11 @@ import type {
   GrantedWorkspaceTool,
   ToolEnvironmentRequest,
 } from "@pi-cloud/protocol";
-import { parseExecutionReference, parseToolSandboxOperationRequest } from "@pi-cloud/protocol";
+import {
+  expandSessionTurnScope,
+  parseExecutionReference,
+  parseToolSandboxOperationRequest,
+} from "@pi-cloud/protocol";
 import type { SandboxExecutionTarget } from "./sandbox-execution.ts";
 import type { SandboxBinding } from "./sandbox-bindings.ts";
 import type { SandboxToolExecutor } from "./tool-executor.ts";
@@ -61,7 +65,8 @@ export class GrantedWorkspaceExecution {
   #bytes = 0;
   #closed = false;
   constructor(readonly ports: GrantedWorkspacePorts) {}
-  offer({ source, operation: op }: GrantedWorkspaceTool, bytes: number): boolean {
+  offer({ source, operation }: GrantedWorkspaceTool, bytes: number): boolean {
+    const op = { ...operation, scope: expandSessionTurnScope(operation.scope) };
     const key = JSON.stringify([
       op.scope.tenantId,
       op.scope.turnId,

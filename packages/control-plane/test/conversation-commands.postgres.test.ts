@@ -114,7 +114,7 @@ it("compact history stays scoped while including queued and pre-start-cancelled 
     await db
       .selectFrom("runs")
       .select(["lease_id", "worker_id"])
-      .where("id", "=", command.runId)
+      .where("id", "=", command.runId!)
       .executeTakeFirst(),
   ).toEqual({ lease_id: null, worker_id: null });
   const history = await own.store.getConversation(own.session.sessionId);
@@ -235,7 +235,7 @@ it("cold compact is typed root work, is idempotent, and does not require Workspa
   const row = await db
     .selectFrom("runs")
     .selectAll()
-    .where("id", "=", accepted.runId)
+    .where("id", "=", accepted.runId!)
     .executeTakeFirstOrThrow();
   expect(row.operation_kind).toBe("compact");
   expect(row.input_text).toBe("");

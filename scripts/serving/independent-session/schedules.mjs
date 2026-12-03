@@ -60,7 +60,10 @@ export async function acceptSchedule(db, inputs, o, releaseId) {
     }
     const evidence =
       await sql`select 1 from messages m join sessions s on s.tenant_id=m.tenant_id and s.flow_id=m.pi_session_id
-      where m.tenant_id=${o.tenant}::uuid and m.run_id=${o.root}::uuid and s.id=${o.session}::uuid and s.parent_session_id is null
+      join turns t on t.tenant_id=s.tenant_id and t.session_id=s.flow_id and t.id=${o.root}::uuid
+      where m.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and s.parent_session_id is null
+      and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807)
+      and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1)
       and m.role='pma.tool-intent' and m.conversation_id=${o.lane} and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
       and m.content::jsonb @> ${JSON.stringify({ toolName: o.tool, operationId: o.operation, nativeCallId: o.input.call })}::jsonb`.execute(
         tx,

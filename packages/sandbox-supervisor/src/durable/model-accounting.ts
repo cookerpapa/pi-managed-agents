@@ -10,6 +10,7 @@ import {
 export function attributedModelFetch(
   command: ExecuteTurnCommandMessage,
   options: {
+    independentTurn?: boolean;
     taskId: number;
     provider: string;
     model: string;
@@ -21,12 +22,13 @@ export function attributedModelFetch(
     identity = parseExecutionReference(p.executionReference);
   return (url, init) => {
     const context: ModelMeteringContext = {
-      version: 1,
+      ...(options.independentTurn
+        ? { version: 2 as const, turnId: p.turnId }
+        : { version: 1 as const, runId: p.runId }),
       invocationId: randomUUID(),
       requestedAt: new Date().toISOString(),
       tenantId: p.tenantId,
       sessionId: p.sessionId,
-      runId: p.runId,
       piSessionId: p.piSession.id,
       conversationId: p.piSession.conversationId,
       provider: options.provider,

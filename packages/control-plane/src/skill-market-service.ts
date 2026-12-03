@@ -416,6 +416,16 @@ export class SkillMarketService {
     );
     return Number(r?.revision ?? 0);
   }
+  async sessionCatalog(tenantId: string, sessionId: string): Promise<SkillVersion[]> {
+    const { rows } = await sql<VersionRow>`select v.*,p.name from public.sessions s
+      cross join lateral public.session_selected_skills(s.tenant_id,s.created_by_user_id,s.project_id) i
+      join public.skill_versions v on v.tenant_id=s.tenant_id and v.id=i.version_id and v.published
+      join public.skill_packages p on p.tenant_id=s.tenant_id and p.id=i.package_id
+      where s.tenant_id=${tenantId}::uuid and s.id=${sessionId}::uuid order by v.id`.execute(
+      this.options.database,
+    );
+    return rows.map(version);
+  }
   async runCatalog(tenantId: string, runId: string): Promise<SkillVersion[]> {
     return readRunSkillCatalog(this.options.database, tenantId, runId);
   }

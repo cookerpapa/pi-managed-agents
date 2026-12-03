@@ -1,4 +1,8 @@
-import { EXECUTE_GRANTED_WORKSPACE_TOOL_PATH, type GrantedWorkspaceTool } from "@pi-cloud/protocol";
+import {
+  sandboxControlEnvelope,
+  EXECUTE_GRANTED_WORKSPACE_TOOL_PATH,
+  type GrantedWorkspaceTool,
+} from "@pi-cloud/protocol";
 import { uploadHttp, readUploadReceipt } from "./upload-http.ts";
 import { fileTransferHttp } from "./workspace-file-transfer-http.ts";
 import {
@@ -742,7 +746,12 @@ export class SandboxControlClient {
     signal?: AbortSignal,
   ): Promise<SandboxControlResponse> {
     return parseSandboxControlResponse(
-      await this.#request(SANDBOX_CONTROL_SERVICE_PATH, this.#serviceToken, request, signal),
+      await this.#request(
+        SANDBOX_CONTROL_SERVICE_PATH,
+        this.#serviceToken,
+        sandboxControlEnvelope(request),
+        signal,
+      ),
     );
   }
 

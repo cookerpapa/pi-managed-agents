@@ -265,6 +265,8 @@ export {
   ToolExecutionAttachmentSchema,
   ToolWorkerOutputSchema,
   parseSandboxControlRequest,
+  sandboxControlEnvelope,
+  parseSandboxControlEnvelope,
   parseSandboxControlResponse,
   parseSandboxControlListWorkspaceDirectoryRequest,
   parseSandboxControlListWorkspaceDirectoryResponse,

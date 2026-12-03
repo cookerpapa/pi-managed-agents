@@ -129,7 +129,7 @@ export async function segmentWorkerTools({
         ...scope,
         executionReference: createExecutionReference(
           scope.writerId,
-          scope.runId,
+          scope.turnId,
           scope.fencingToken,
         ),
         piSession: { conversationId: 1 },

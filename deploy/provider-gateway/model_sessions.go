@@ -433,7 +433,13 @@ func (h *OpenAIResponsesAPIHandler) PiCloudResponses(c *gin.Context) {
 	upstreamBytes := len(payload)
 	c.Header("X-PiCloud-Model-Full-Bytes", strconv.Itoa(len(raw)))
 	defer func() {
-		log.WithFields(log.Fields{"session": key, "runId": c.GetHeader("x-picloud-run-id"), "cacheReason": cacheReason, "incremental": incremental, "requestBytes": len(raw), "upstreamBytes": upstreamBytes, "completed": keep, "elapsedMs": time.Since(started).Milliseconds(), "stepSequence": c.GetHeader("x-pi-cloud-step-sequence")}).Info("picloud.model.transport")
+		fields := log.Fields{"session": key, "cacheReason": cacheReason, "incremental": incremental, "requestBytes": len(raw), "upstreamBytes": upstreamBytes, "completed": keep, "elapsedMs": time.Since(started).Milliseconds(), "stepSequence": c.GetHeader("x-pi-cloud-step-sequence")}
+		if id := c.GetHeader("x-picloud-turn-id"); id != "" {
+			fields["turnId"] = id
+		} else if id := c.GetHeader("x-picloud-run-id"); id != "" {
+			fields["runId"] = id
+		}
+		log.WithFields(fields).Info("picloud.model.transport")
 	}()
 	httpMode := time.Now().Before(s.httpUntil)
 	for attempt := 0; attempt < 3; attempt++ {

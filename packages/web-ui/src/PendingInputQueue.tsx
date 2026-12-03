@@ -1,3 +1,4 @@
+import { queuedOpeningTurnId } from "@pi-cloud/protocol";
 import { restoreReturnedInputs, type InputReturnRecovery } from "./returned-inputs.ts";
 import { UploadCards, ComposerUploadCards } from "./UploadCards.tsx";
 import { useComposerUploads, type ComposerUpload } from "./useComposerUploads.ts";
@@ -286,7 +287,8 @@ export function InputQueueProvider({
         const item = snapshot.items.find((item) => item.inputId === inputId);
         if (
           item?.runMailboxPosition !== undefined &&
-          (result.queue.latestRead === undefined || result.withdrawnTurnId === item.initialTurnId)
+          (result.queue.latestRead === undefined ||
+            result.withdrawnTurnId === queuedOpeningTurnId(item))
         )
           callbacks.current.onInitialWithdrawn?.(item);
       }
@@ -588,7 +590,8 @@ export function PendingInputQueue() {
   } = model;
   const nativeItems =
     queue?.items.filter(
-      (item) => item.runMailboxPosition === undefined && !item.initialTurnId && !item.pendingOpener,
+      (item) =>
+        item.runMailboxPosition === undefined && !queuedOpeningTurnId(item) && !item.pendingOpener,
     ) ?? [];
   const nativeEditing = editing && !editing.initial ? editing : null;
   const editingItem =

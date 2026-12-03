@@ -1,3 +1,4 @@
+import * as sessionTurnAttribution from "./237_session_turn_attribution.ts";
 import * as workspaceExecutionComputeGrants from "./236_workspace_execution_compute_grants.ts";
 import * as retireGitlabNotesAndSshTickets from "./235_retire_gitlab_notes_and_ssh_tickets.ts";
 import * as gatewayReceipts from "./234_gateway_receipts.ts";
@@ -439,6 +440,7 @@ export const migrationProvider: MigrationProvider = {
       "234_gateway_receipts": gatewayReceipts,
       "235_retire_gitlab_notes_and_ssh_tickets": retireGitlabNotesAndSshTickets,
       "236_workspace_execution_compute_grants": workspaceExecutionComputeGrants,
+      "237_session_turn_attribution": sessionTurnAttribution,
     };
   },
 };

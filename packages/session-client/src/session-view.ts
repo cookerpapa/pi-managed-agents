@@ -1,3 +1,4 @@
+import { queuedOpeningTurnId } from "@pi-cloud/protocol";
 import {
   emptyConversationHistory,
   HISTORY_LIVE_ITEMS,
@@ -822,7 +823,7 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
         ...(action.turn.scheduledOrigin ? { scheduledOrigin: action.turn.scheduledOrigin } : {}),
         ...(action.turn.operation ? { operation: action.turn.operation } : {}),
         ...(action.turn.uploads ? { uploads: action.turn.uploads } : {}),
-        runId: action.turn.runId,
+        runId: action.turn.runId ?? null,
         mailboxPosition: action.turn.mailboxPosition,
         acceptedAt: action.turn.acceptedAt,
       })),
@@ -876,7 +877,7 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
               failure: turn.transcript.failure,
               cancellation: turn.transcript.cancellation,
             }),
-        runId: turn.runId,
+        runId: turn.runId ?? null,
         turnId: turn.turnId,
         mailboxPosition: turn.mailboxPosition,
         prompt: turn.prompt,
@@ -966,20 +967,20 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
     let turns = state.turns;
     for (const item of action.queue.items) {
       if (item.runMailboxPosition === undefined) continue;
-      const initialId = item.initialTurnId ?? item.inputId;
+      const initialId = queuedOpeningTurnId(item) ?? item.inputId;
       const previous = turns.find((turn) => turn.turnId === initialId);
       if (previous && (previous.status !== "queued" || previous.operation)) continue;
       const position = item.runMailboxPosition ?? previous?.mailboxPosition ?? null;
       if (
         previous?.prompt === item.text &&
-        previous.runId === item.runId &&
+        previous.runId === (item.runId ?? null) &&
         previous.mailboxPosition === position &&
         JSON.stringify(previous.uploads ?? []) === JSON.stringify(item.uploads ?? [])
       )
         continue;
       turns = updateTurn(turns, initialId, (turn) => ({
         ...turn,
-        runId: item.runId,
+        runId: item.runId ?? null,
         mailboxPosition: position,
         prompt: item.text,
         uploads: item.uploads ?? [],
@@ -994,18 +995,13 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
   if (action.type === "compact.accepted") {
     const value = action.compact;
     const { runId, turnId } = value;
-    if (
-      !value.initialOperation ||
-      !runId ||
-      !turnId ||
-      state.session?.sessionId !== value.sessionId
-    )
+    if (!value.initialOperation || !turnId || state.session?.sessionId !== value.sessionId)
       return state;
     return {
       ...state,
       turns: updateTurn(state.turns, turnId, (turn) => ({
         ...turn,
-        runId,
+        runId: runId ?? null,
         prompt: "",
         acceptedAt: value.acceptedAt,
         operation: { kind: "compact", state: value.state },

@@ -40,7 +40,7 @@ try {
   const plan = await legacyInventory(c);
   const attachment = randomUUID();
   await c.query(
-    `insert into public.session_attachment_objects(tenant_id,id,source_run_id,state,sha256,byte_length,mime_type,write_completed_at)
+    `insert into public.session_attachment_objects(tenant_id,id,source_work_id,state,sha256,byte_length,mime_type,write_completed_at)
    values($1,$2,$3,'ready',repeat('a',64),20,'text/plain',now())`,
     [identity.tenantId, attachment, run.runId],
   );

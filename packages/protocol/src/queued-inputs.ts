@@ -45,27 +45,42 @@ export const QueuedInputActionSchema = Type.Union([
     options,
   ),
 ]);
-export const QueuedInputResourceSchema = Type.Object(
-  {
-    inputId: NativeInputIdSchema,
-    runId: Type.Union([UuidSchema, Type.Null()]),
-    text: Text,
-    uploads: Type.Optional(UserUploadsSchema),
-    mailboxPosition: PositiveSafeIntegerSchema,
-    /** Absolute Run ordering; only present for unclaimed initial messages. */
-    initialTurnId: Type.Optional(UuidSchema),
-    pendingOpener: Type.Optional(Type.Literal(true)),
-    runMailboxPosition: Type.Optional(PositiveSafeIntegerSchema),
-    acceptedAt: UtcTimestampSchema,
-    status: Type.Union([
-      Type.Literal("queued"),
-      Type.Literal("steering"),
-      Type.Literal("sending"),
-      Type.Literal("withdrawing"),
-    ]),
-  },
-  options,
-);
+const queueItemFields = {
+  inputId: NativeInputIdSchema,
+  text: Text,
+  uploads: Type.Optional(UserUploadsSchema),
+  mailboxPosition: PositiveSafeIntegerSchema,
+  /** Absolute Run ordering; only present for unclaimed initial messages. */
+  initialTurnId: Type.Optional(UuidSchema),
+  startsTurn: Type.Optional(Type.Literal(true)),
+  pendingOpener: Type.Optional(Type.Literal(true)),
+  runMailboxPosition: Type.Optional(PositiveSafeIntegerSchema),
+  acceptedAt: UtcTimestampSchema,
+  status: Type.Union([
+    Type.Literal("queued"),
+    Type.Literal("steering"),
+    Type.Literal("sending"),
+    Type.Literal("withdrawing"),
+  ]),
+};
+export const QueuedInputResourceSchema = Type.Union([
+  Type.Object(
+    {
+      ...queueItemFields,
+      turnId: Type.Union([UuidSchema, Type.Null()]),
+      runId: Type.Optional(Type.Never()),
+    },
+    options,
+  ),
+  Type.Object(
+    {
+      ...queueItemFields,
+      runId: Type.Union([UuidSchema, Type.Null()]),
+      turnId: Type.Optional(Type.Never()),
+    },
+    options,
+  ),
+]);
 export const InputQueueResourceSchema = Type.Object(
   {
     sessionId: UuidSchema,
@@ -96,6 +111,9 @@ export const QueuedInputActionResultSchema = Type.Object(
 );
 export type QueuedInputAction = Static<typeof QueuedInputActionSchema>;
 export type QueuedInputResource = Static<typeof QueuedInputResourceSchema>;
+export function queuedOpeningTurnId(item: QueuedInputResource) {
+  return item.startsTurn ? (item.turnId ?? undefined) : item.initialTurnId;
+}
 export type InputQueueResource = Static<typeof InputQueueResourceSchema>;
 export const InputPlacedSchema = Type.Object(
   {

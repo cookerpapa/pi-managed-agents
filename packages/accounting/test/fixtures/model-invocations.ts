@@ -14,7 +14,7 @@ export async function ensureModelInvocation(
       id: context.invocationId,
       tenant_id: context.tenantId,
       session_id: context.sessionId,
-      run_id: context.runId,
+      work_id: context.turnId ?? context.runId,
       requested_at: context.requestedAt,
       provider: context.provider,
       model: context.model,

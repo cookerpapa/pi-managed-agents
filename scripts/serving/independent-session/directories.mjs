@@ -81,15 +81,10 @@ export class SessionDirectories {
     const {
       rows: [data],
     } = await this.pool.query(
-      `with installed as (
-      select distinct on(i.package_id) i.package_id,i.version_id,i.enabled from public.skill_installations i where i.tenant_id=$1 and
-        ((i.scope_kind='personal' and i.scope_id=$2) or (i.scope_kind='tenant' and i.scope_id=$1) or (i.scope_kind='project' and i.scope_id=$3))
-      order by i.package_id,case i.scope_kind when 'project' then 0 when 'personal' then 1 else 2 end
-    )
-    select coalesce((select jsonb_agg(jsonb_build_object('versionId',v.id,'packageId',p.id,'name',p.name,'description',v.description,
+      `select coalesce((select jsonb_agg(jsonb_build_object('versionId',v.id,'packageId',p.id,'name',p.name,'description',v.description,
       'digest',v.digest,'requirements',v.requirements,'runtimeMetadata',v.runtime_metadata) order by p.name,v.id)
-      from installed i join public.skill_versions v on v.tenant_id=$1 and v.id=i.version_id and v.published
-      join public.skill_packages p on p.tenant_id=$1 and p.id=i.package_id where i.enabled),'[]') as skills,
+      from public.session_selected_skills($1,$2,$3) i join public.skill_versions v on v.tenant_id=$1 and v.id=i.version_id and v.published
+      join public.skill_packages p on p.tenant_id=$1 and p.id=i.package_id),'[]') as skills,
       coalesce((select jsonb_agg(jsonb_build_object('version',2,'scope',s.scope,'generation',s.generation,'releaseId',s.release_id,
       'catalog',s.catalog::jsonb,'mcp',s.mcp,'replayable',s.replayable) order by s.scope)
       from public.mcp_connections c join public.tool_catalog_publication s on s.scope='mcp:'||c.id

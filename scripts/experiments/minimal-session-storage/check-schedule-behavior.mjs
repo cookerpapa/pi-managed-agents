@@ -260,7 +260,7 @@ export async function checkScheduleBehavior({
     const offer = {
       tenant: identity.tenantId,
       session: sessionId,
-      root: saved.root,
+      turnId: saved.root,
       writer: saved.writer,
       epoch: saved.epoch,
       implementation: version,

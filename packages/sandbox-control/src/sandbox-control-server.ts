@@ -24,7 +24,7 @@ import {
   parseWorkspaceTerminalOpenRequest,
   parseDevelopmentEnvironmentBrokerRequest,
   parseDevelopmentEnvironmentTerminalOpenRequest,
-  parseSandboxControlRequest,
+  parseSandboxControlEnvelope,
   parseSandboxControlListWorkspaceDirectoryRequest,
   parseSandboxControlReadWorkspaceFileRequest,
   parseSupervisorManagementRequest,
@@ -755,7 +755,7 @@ export class SandboxControlServer {
           return;
         }
         try {
-          const message = parseSandboxControlRequest(request.body);
+          const message = parseSandboxControlEnvelope(request.body);
           if (message.type === "tool_sandbox.create") {
             const cancellation = new AbortController();
             const disconnected = () => {

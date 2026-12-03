@@ -102,7 +102,7 @@ describe.sequential("native human inputs and cloud execution records", () => {
       expect(view.activeTurnId).toBe(agent.root.turnId);
       expect(view.items.some((item) => item.runId === queued.runId)).toBe(false);
       await f.store.acceptTurnCancellation(scope.sessionId, queued.turnId, randomUUID(), {});
-      expect((await f.store.getRun(queued.runId)).state).toBe("cancelled");
+      expect((await f.store.getRun(queued.runId!)).state).toBe("cancelled");
       expect((await f.store.getRun(agent.root.runId)).state).toBe("running");
     } finally {
       await schedules.list(scope).then(async (value) => {

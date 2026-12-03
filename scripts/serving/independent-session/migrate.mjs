@@ -1,3 +1,7 @@
+import { Admin } from "@platformatic/kafka";
+import { setTimeout as delay } from "node:timers/promises";
+import { KafkaDraftLog } from "../../experiments/minimal-session-storage/kafka-draft-log.mjs";
+import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
 import {
   installSealSettlement,
   installRetiredFlowFence,
@@ -86,6 +90,165 @@ async function migratePublicStore(config) {
   } finally {
     await database.destroy();
   }
+}
+
+// Called only inside the drained installation transaction. DeleteRecords preserves
+// the topic UUID and offsets already stored by PG. The operation is retryable
+// after Kafka cut the prefix but before the PG migration committed.
+async function retirePreviousWire(c, config) {
+  if (!config.brokers?.length)
+    throw Error("Session wire retirement requires the installation's Kafka brokers");
+  const { topic, partitions, brokers } = config,
+    replicas = Number(process.env.PI_CLOUD_KAFKA_REPLICAS ?? 3);
+  const admin = new Admin({
+    bootstrapBrokers: brokers,
+    clientId: "pma-session-wire-retirement",
+    autocreateTopics: false,
+  });
+  let source, journal;
+  try {
+    const { rows: heads } = await c.query(
+      `select source_partition as part,max(source_offset) as pos from messages where source_topic=$1 group by source_partition
+      union all select partition,through_offset from control_seal_positions where topic=$1 and through_offset>=0`,
+      [topic],
+    );
+    if (!(await admin.listTopics()).includes(topic)) {
+      if (heads.length) throw Error("Retained Session positions refer to a missing source topic");
+      return;
+    }
+    source = new ExecutionLogTopic(
+      {
+        brokers,
+        topic,
+        partitions,
+        replicas,
+        manageTopic: false,
+        independentSessionLog: true,
+        clientId: "pma-wire-retirement",
+      },
+      7 * 24 * 60 * 60 * 1000,
+    );
+    await source.start();
+    const sourceIdentity = await source.identity();
+    const group = topic + "-projector";
+    const assertOffline = async () => {
+      const info = (await admin.describeGroups({ groups: [group] })).get(group);
+      if (info?.members.size)
+        throw Error("Stop the old Session Projectors before retiring their wire");
+    };
+    await assertOffline();
+    const positions = async (timestamp) => {
+      const [data] = await admin.listOffsets({
+        topics: [
+          {
+            name: topic,
+            partitions: Array.from({ length: partitions }, (_, partitionIndex) => ({
+              partitionIndex,
+              timestamp,
+            })),
+          },
+        ],
+      });
+      if (data?.name !== topic || data.partitions.length !== partitions)
+        throw Error("Incomplete Session partition inventory");
+      return data.partitions
+        .toSorted((a, b) => a.partitionIndex - b.partitionIndex)
+        .map((p, i) => {
+          if (p.partitionIndex !== i || p.offset < 0n) throw Error("Invalid Session log bounds");
+          return p.offset;
+        });
+    };
+    const high = await positions(-1n);
+    if (heads.some((h) => high[h.part] === undefined || BigInt(h.pos) >= high[h.part]))
+      throw Error("Session broker ends before retained history");
+    // Prior asynchronous commits must survive even if the primary loses power
+    // between the broker's trim and the installer's synchronous commit.
+    const {
+      rows: [wal],
+    } = await c.query("select pg_current_wal_insert_lsn()::text as barrier");
+    while (
+      !(await c.query("select pg_current_wal_flush_lsn()>=$1::pg_lsn as ready", [wal.barrier]))
+        .rows[0].ready
+    )
+      await delay(20);
+    if (high.some((h) => h > 0n)) {
+      journal = await KafkaDraftLog.start(source, { brokers, topic, partitions, replicas });
+      for (const [partition, end] of high.entries()) {
+        if (!end) continue;
+        const log = await journal.open({
+          partition,
+          sourceLow: 0n,
+          current: () => true,
+          canWrite: () => true,
+          confirmRetirement: async () => {},
+          commit: async (_p, producer, write) => {
+            await assertOffline();
+            await write();
+            await new Promise((ok, fail) =>
+              producer.commitTransaction(15000, (e) => (e ? fail(e) : ok())),
+            );
+          },
+          onError: () => {},
+        });
+        try {
+          if (log.restoredThrough !== null && log.restoredThrough >= end)
+            throw Error("Draft coverage exceeds Session source");
+          await log.reconcile([], () => {
+            throw Error("Drained installation still needs live text");
+          });
+          await log.record(end - 1n, []);
+          await log.flush();
+          if (
+            (log.restoredThrough !== end - 1n && log.durableThrough !== end - 1n) ||
+            log.durableChunks !== 0
+          )
+            throw Error("Missing drained draft certificate");
+        } finally {
+          await log.close();
+        }
+      }
+    }
+    if ((await source.identity()) !== sourceIdentity)
+      throw Error("Session topic changed during retirement");
+    await assertOffline();
+    if (!(await positions(-1n)).every((end, i) => end === high[i]))
+      throw Error("Old Session publisher is still active");
+    await admin.deleteRecords({
+      topics: [
+        { name: topic, partitions: high.map((offset, partition) => ({ partition, offset })) },
+      ],
+    });
+    if (!(await positions(-2n)).every((floor, i) => floor === high[i]))
+      throw Error("Incomplete old-format Session prefix retirement");
+    if (
+      !(await positions(-1n)).every((end, i) => end === high[i]) ||
+      (await source.identity()) !== sourceIdentity
+    )
+      throw Error("Session source changed during retirement");
+    for (const [part, end] of high.entries())
+      if (end > 0n)
+        await c.query(
+          "insert into control_seal_positions(topic,partition,through_offset) values($1,$2,$3) on conflict(topic,partition) do update set through_offset=greatest(control_seal_positions.through_offset,excluded.through_offset)",
+          [topic, part, String(end - 1n)],
+        );
+  } finally {
+    await Promise.all([admin.close(), source?.close(), journal?.close()]);
+  }
+}
+
+async function installScopedSkills(c) {
+  await c.query(`drop trigger if exists capture_turn_skills on pma_segments.turns;
+    drop function if exists pma_segments.capture_turn_skills();
+    drop table if exists public.run_skill_catalogs restrict;
+    create or replace function public.session_selected_skills(t uuid,actor uuid,project uuid)
+    returns table(package_id uuid,version_id uuid) language sql stable as $$
+      select chosen.package_id,chosen.version_id from (
+        select distinct on(i.package_id) i.package_id,i.version_id,i.enabled
+        from public.skill_installations i where i.tenant_id=t and ((i.scope_kind='personal' and i.scope_id=actor)
+          or (i.scope_kind='project' and i.scope_id=project) or (i.scope_kind='tenant' and i.scope_id=t))
+        order by i.package_id,case i.scope_kind when 'project' then 0 when 'personal' then 1 else 2 end
+      ) chosen where chosen.enabled
+    $$`);
 }
 
 async function lockDrainedWriters(c) {
@@ -204,6 +367,7 @@ export async function migrate(config) {
       if (row.version < 3) {
         await c.query("begin");
         await c.query(await turnReferences());
+        await installScopedSkills(c);
         await c.query(await physicalTurnBinding());
         await c.query("update pma_segments.installation set version=3");
         await c.query("commit");
@@ -640,6 +804,16 @@ export async function migrate(config) {
         await c.query("update installation set version=37");
         await c.query("commit");
       }
+      if (row.version < 38) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installScopedSkills(c);
+        await c.query(await workspaceComputeGrants());
+        await c.query("alter table turns drop column turn_id restrict");
+        await retirePreviousWire(c, config);
+        await c.query("update installation set version=38");
+        await c.query("commit");
+      }
       await migratePublicStore(config);
       return;
     }
@@ -672,10 +846,12 @@ export async function migrate(config) {
         "create table installation(singleton boolean primary key default true check(singleton),version int not null,topic text not null,partitions int not null)",
       );
       await c.query(await turnReferences());
+      await installScopedSkills(c);
       await c.query(await physicalTurnBinding());
       await installExecutionScopes(c);
       await c.query(await workspaceComputeGrants());
       await installProjectionPrivileges(c);
+      await c.query("alter table turns drop column turn_id restrict");
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

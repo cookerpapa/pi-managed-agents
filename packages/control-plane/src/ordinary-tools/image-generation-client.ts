@@ -138,6 +138,7 @@ export class ImageGenerationClient {
           dispatcher: this.#agent,
           redirect: "error",
         })) as unknown as Response);
+    const { turnId, runId, ...commonAttribution } = attribution ?? {};
     let response: Response;
     try {
       response = await send(url, {
@@ -149,8 +150,12 @@ export class ImageGenerationClient {
             ? {
                 [MODEL_METERING_HEADER]: Buffer.from(
                   JSON.stringify({
-                    ...attribution,
-                    version: 1,
+                    ...commonAttribution,
+                    sessionId: attribution.sessionId,
+                    tenantId: attribution.tenantId,
+                    ...(turnId
+                      ? { version: 2 as const, turnId }
+                      : { version: 1 as const, runId: runId! }),
                     invocationId: randomUUID(),
                     requestedAt: new Date().toISOString(),
                     provider: "openai-codex",

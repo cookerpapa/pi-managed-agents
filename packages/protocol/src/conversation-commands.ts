@@ -87,7 +87,7 @@ export const ConversationCompactResourceSchema = Type.Object(
     commandId: UuidSchema,
     initialOperation: Type.Boolean(),
     sessionId: UuidSchema,
-    runId: Type.Union([UuidSchema, Type.Null()]),
+    runId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
     turnId: Type.Union([UuidSchema, Type.Null()]),
     state: CompactStateSchema,
     mailboxPosition: Type.Optional(Type.String({ pattern: "^[1-9][0-9]*$" })),
@@ -102,7 +102,7 @@ export type ConversationCompactResource = Static<typeof ConversationCompactResou
 export const parseConversationCompactResource = (value: unknown): ConversationCompactResource => {
   if (
     !Value.Check(ConversationCompactResourceSchema, value) ||
-    (value.runId === null) !== (value.turnId === null) ||
+    (value.runId !== undefined && (value.runId === null) !== (value.turnId === null)) ||
     (value.turnId === null &&
       (!["queued", "cancelled"].includes(value.state) || value.nativeSequence !== 0))
   )

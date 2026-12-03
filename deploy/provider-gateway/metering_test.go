@@ -24,6 +24,23 @@ func testAttribution() attribution {
 	return attribution{Version: 1, InvocationID: uuid.NewString(), TenantID: uuid.NewString(), SessionID: uuid.NewString(), RunID: uuid.NewString(), RequestedAt: "2026-11-06T08:00:00.000Z", PiSessionID: "native-session", ConversationID: &n, Provider: "openai-codex", Model: "gpt-6-luna", Purpose: "agent"}
 }
 
+func TestTurnAttribution(t *testing.T) {
+	a := attribution{Version: 2, InvocationID: uuid.NewString(), TenantID: uuid.NewString(), SessionID: uuid.NewString(), TurnID: uuid.NewString(), Provider: "pi", Model: "test", Purpose: "agent", RequestedAt: "2026-12-01T00:00:00Z"}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseAttribution(base64.RawURLEncoding.EncodeToString(raw))
+	if err != nil || parsed.TurnID != a.TurnID || parsed.RunID != "" {
+		t.Fatalf("invalid Turn attribution: %v", err)
+	}
+	a.RunID = a.TurnID
+	raw, _ = json.Marshal(a)
+	if _, err = parseAttribution(base64.RawURLEncoding.EncodeToString(raw)); err == nil {
+		t.Fatal("accepted two work IDs")
+	}
+}
+
 func TestExecutionAttributionSurvivesReceiptCapture(t *testing.T) {
 	a := testAttribution()
 	task := int64(42)

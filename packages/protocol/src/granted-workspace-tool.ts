@@ -15,14 +15,26 @@ const scope = Type.Object(
   {
     tenantId: UuidSchema,
     sessionId: UuidSchema,
-    piSessionId: UuidSchema,
     turnId: UuidSchema,
-    runId: UuidSchema,
     writerId: UuidSchema,
     fencingToken: PositiveSafeIntegerSchema,
   },
   strict,
 );
+export type SessionTurnScope = Static<typeof scope>;
+type FamilyScope = import("./tool-command.ts").AcceptedToolCommand["scope"];
+
+/** Only independent Sessions have one public/physical owner and one work ID. */
+export function sessionTurnScope(identity: FamilyScope): SessionTurnScope {
+  if (identity.runId !== identity.turnId || identity.piSessionId !== identity.sessionId)
+    throw Error("Distinct Session or Turn identities on an independent publication");
+  const { tenantId, sessionId, turnId, writerId, fencingToken } = identity;
+  return { tenantId, sessionId, turnId, writerId, fencingToken };
+}
+export function expandSessionTurnScope(value: unknown): FamilyScope {
+  if (!Value.Check(scope, value)) throw Error("Invalid independent Turn scope");
+  return { ...value, piSessionId: value.sessionId, runId: value.turnId };
+}
 const identity = {
   scope,
   taskId: PositiveSafeIntegerSchema,
@@ -77,12 +89,7 @@ export function parseGrantedWorkspaceTool(value: unknown): GrantedWorkspaceTool 
   if (!Value.Check(grantSchema, value)) throw Error("Invalid granted workspace tool");
   parseExecutionLogPosition(value.source);
   const op = value.operation;
-  if (
-    op.scope.piSessionId !== op.scope.sessionId ||
-    op.scope.runId !== op.scope.turnId ||
-    op.conversationId !== 1
-  )
-    throw Error("Invalid independent Session identity");
+  if (op.conversationId !== 1) throw Error("Invalid independent Session identity");
   if (op.action === "execute") parseToolReplyRecovery(op.reply);
   return value;
 }

@@ -134,7 +134,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
         const {
           rows: [latest],
         } =
-          await sql`select m.source_input_id as "inputId",m.run_id as "turnId",m.input_display ? 'initial' as initial
+          await sql`select m.source_input_id as "inputId",u.turn_id as "turnId",m.input_display ? 'initial' as initial
           from sessions s join messages m on m.tenant_id=s.tenant_id and m.pi_session_id=s.flow_id and m.conversation_id=1
           join user_or_agent_messages u on u.tenant_id=s.tenant_id and u.session_id=s.id and u.turn_id=m.run_id and u.id::text=m.source_input_id
           where s.tenant_id=${a.tenant}::uuid and s.id=${a.session}::uuid and u.sender_id=${a.sender}::uuid and u.source='user'
@@ -154,8 +154,8 @@ export function installSegmentInputApi(app, inputs, authorize) {
           hasMore: page.length > INPUT_QUEUE_PAGE_SIZE,
           items: page.slice(0, INPUT_QUEUE_PAGE_SIZE).map((r) => ({
             inputId: r.id,
-            runId: r.turn_id,
-            ...(r.starts_turn ? { initialTurnId: r.turn_id } : {}),
+            turnId: r.turn_id,
+            ...(r.starts_turn ? { startsTurn: true } : {}),
             ...(r.pending_opener ? { pendingOpener: true } : {}),
             ...(r.initial_position ? { runMailboxPosition: Number(r.initial_position) } : {}),
             text: r.body,
@@ -235,7 +235,6 @@ export function installSegmentInputApi(app, inputs, authorize) {
       kind: "input",
       sessionId: a.session,
       inputId: id,
-      runId: input.mode === "input" ? null : m.turn_id,
       turnId: input.mode === "input" ? null : m.turn_id,
       delivery: input.mode,
       state: "accepted",

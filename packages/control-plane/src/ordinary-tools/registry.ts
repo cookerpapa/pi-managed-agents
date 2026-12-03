@@ -13,6 +13,7 @@ import type { ImageGenerationClient } from "./image-generation-client.ts";
 
 /** Execution-owned definitions and handlers; adding an ordinary Tool needs no Worker edit. */
 export function createOrdinaryToolRegistry(options: {
+  independentTurns?: boolean;
   database: Kysely<Database>;
   schedules?: SessionScheduleService | false;
   skills?: SkillMarketService;
@@ -47,7 +48,11 @@ export function createOrdinaryToolRegistry(options: {
       ...createSkillTools(options.skills, options.prepareSkill, options.exportSkill),
     );
   if (options.images) {
-    const common = { images: options.images, imageIo: options.imageIo };
+    const common = {
+      independentTurns: options.independentTurns === true,
+      images: options.images,
+      imageIo: options.imageIo,
+    };
     definitions.push(createShowImageTool(common));
     if (options.imageGeneration)
       definitions.push(

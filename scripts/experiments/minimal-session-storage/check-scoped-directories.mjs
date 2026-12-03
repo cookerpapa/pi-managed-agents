@@ -122,12 +122,68 @@ export async function checkScopedDirectories({
     ).rowCount,
     1,
   );
+  const edited = (
+    await api.createSession(
+      project.projectId,
+      project.workspaceId,
+      "Skill changes from the Agent",
+      "elastic",
+    )
+  ).sessionId;
+  async function changeAndList(change) {
+    const mail = await api.acceptTurn(
+      edited,
+      fake.prompt("skill_" + change.action, {
+        kind: "skill",
+        skillName: "scoped-test",
+        skillAction: change.action,
+        skillPackageId: change.packageId,
+        skillVersionId: change.versionId,
+        skillRevision: change.revision,
+        rounds: 2,
+      }),
+      randomUUID(),
+    );
+    assert(!Object.hasOwn(mail, "runId"));
+    return until("same-Turn " + change.action + " followed by a current Skill list", async () => {
+      const { rows } = await pool.query(
+        `select m.content::jsonb#>'{model,0}' as result from pma_segments.turns t
+        join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id
+        where t.idempotency_key=$1 and t.state='completed' and m.role='toolResult' and m.source_offset<=t.output_seal_offset
+        and m.source_offset>coalesce((select max(prev.output_seal_offset) from pma_segments.turns prev where prev.tenant_id=t.tenant_id and prev.session_id=t.session_id and prev.mailbox_position<t.mailbox_position),-1)
+        order by m.commit_seq,m.ordinal`,
+        [mail.inputId],
+      );
+      if (rows.length !== 2) return;
+      for (const row of rows) assert(!row.result.isError, JSON.stringify(row.result.content));
+      return rows.map((r) => JSON.parse(r.result.content[0].text));
+    });
+  }
+  const previous = offeredDirectories.length;
+  const [installedByTool, listed] = await changeAndList({
+    action: "install",
+    packageId: skill,
+    versionId: version,
+  });
+  assert.equal(installedByTool.effectiveFrom, "next_model_request");
+  assert.equal(listed.skills.find((s) => s.packageId === skill)?.versionId, version);
+  assert.equal(offeredDirectories[previous].skill, false);
+  assert.equal(offeredDirectories[previous + 1].skill, true);
+  const [removedByTool, afterRemoval] = await changeAndList({
+    action: "uninstall",
+    packageId: skill,
+    revision: installedByTool.installation.revision,
+  });
+  assert.equal(removedByTool.effectiveFrom, "next_model_request");
+  assert(!afterRemoval.skills.some((s) => s.packageId === skill));
   console.log(
     JSON.stringify({
       event: "session.directories.shared",
       workers: counts.workers,
       compatibleOldCalls: remote.state.calls.length,
       emptySkillRevisionRetained: true,
+      nextRequestAfterToolInstall: true,
+      sameTurnListAfterUninstall: true,
     }),
   );
 }
@@ -179,14 +235,14 @@ export async function checkPlainSkill({
     45000,
   );
   const { rows } = await pool.query(
-    "select m.content::jsonb#>'{model,0}' as result,t.workspace_allocation_id from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.id=m.run_id where m.tenant_id=$1 and m.run_id=$2 and m.role='toolResult'",
+    "select m.content::jsonb#>'{model,0}' as result,(select count(*)::int from public.sandbox_tool_bindings sb where sb.tenant_id=t.tenant_id and sb.run_id=t.id) as bindings from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) where m.tenant_id=$1 and t.id=$2 and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult'",
     [identity.tenantId, turnId],
   );
   assert.equal(rows.length, 1);
   assert.equal(rows[0].result.toolName, "skill");
   assert(!rows[0].result.isError, JSON.stringify(rows[0].result.content).slice(0, 320));
   assert(JSON.stringify(rows[0].result.content).includes(marker));
-  assert.equal(rows[0].workspace_allocation_id, null);
+  assert.equal(rows[0].bindings, 0);
   await api.uninstallSkill(published.packageId, {
     scope: { kind: "personal" },
     versionId: published.versionId,
@@ -203,7 +259,7 @@ export async function checkPlainSkill({
     async () =>
       (
         await pool.query(
-          "select m.content::jsonb#>'{model,0}' as result from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.id=m.run_id where m.tenant_id=$1 and m.run_id=$2 and m.role='toolResult' and t.state='completed'",
+          "select m.content::jsonb#>'{model,0}' as result from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807) where m.tenant_id=$1 and t.id=$2 and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult' and t.state='completed'",
           [identity.tenantId, next.turnId],
         )
       ).rows[0]?.result,

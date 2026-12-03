@@ -6,6 +6,7 @@ import {
   SandboxRuntimeTransportError,
 } from "./guest-runtime-client.ts";
 import {
+  sessionTurnScope,
   TOOL_REPLY_DELIVERY_MARGIN_MS,
   type AcceptedToolCommand,
   type ExecutionLogPosition,
@@ -65,7 +66,7 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
               changed: !!previousWorkspaceInstance && previousWorkspaceInstance !== instance,
             },
           }),
-      scope: command.scope,
+      scope: this.replyScope === "logical" ? sessionTurnScope(command.scope) : command.scope,
       replyTopic: command.replyTopic!,
       toolCallId: command.toolCallId,
       nativeToolCallId: command.request.toolCallId,

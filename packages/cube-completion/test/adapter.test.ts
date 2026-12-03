@@ -93,7 +93,10 @@ it("externalizes the guest image before the boot reply and preserves the origina
   const f = fixture();
   await f.adapter.accept(f.packet);
   expect(f.put).toHaveBeenCalledWith(
-    { tenantId: f.context.scope.tenantId, runId: f.context.scope.runId },
+    {
+      tenantId: f.context.scope.tenantId,
+      runId: "runId" in f.context.scope ? f.context.scope.runId : f.context.scope.turnId,
+    },
     Buffer.from("picture"),
     "image/png",
     undefined,

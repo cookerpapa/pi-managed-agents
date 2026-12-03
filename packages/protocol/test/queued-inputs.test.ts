@@ -37,7 +37,6 @@ describe("pending input protocol", () => {
       kind: "input",
       inputId: id,
       sessionId: id,
-      runId: null,
       turnId: null,
       delivery: "input",
       state: "accepted",

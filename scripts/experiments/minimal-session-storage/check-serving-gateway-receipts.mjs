@@ -122,9 +122,9 @@ export async function checkServingGatewayReceipts({
       max((e.payload#>>'{usage,tokens,total}')::bigint) as tokens,
       bool_and(e.valuation is null) as unvalued,
       b.sealed_writer_id as writer,b.content::jsonb->>'fencingToken' as generation
-      from pma_segments.turns t join model_invocations i on i.tenant_id=t.tenant_id and i.run_id=t.id
+      from pma_segments.turns t join model_invocations i on i.tenant_id=t.tenant_id and i.work_id=t.id
       join model_metering_events e on e.invocation_id=i.id
-      join pma_segments.messages b on b.tenant_id=t.tenant_id and b.run_id=t.id and b.role='pma.writer-seal' and b.content::jsonb->>'outcome'='completed'
+      join pma_segments.messages b on b.tenant_id=t.tenant_id and b.pi_session_id=t.session_id and b.source_offset=t.output_seal_offset and b.role='pma.writer-seal' and b.content::jsonb->>'outcome'='completed'
       where t.tenant_id=$1 and i.session_id=$2 and t.id=$3 group by t.id,i.id,b.sealed_writer_id,(b.content::jsonb->>'fencingToken')`,
         [identity.tenantId, session, turnId],
       );
@@ -140,6 +140,9 @@ export async function checkServingGatewayReceipts({
   );
   assert.deepEqual(result.kinds, ["attempt", "finished", "started", "usage"]);
   assert(Number(result.tokens) > 0 && result.unvalued);
+  assert.equal(result.context.version, 2);
+  assert.equal(result.context.turnId, turnId);
+  assert(!Object.hasOwn(result.context, "runId"));
   assert.equal(result.context.execution.writerId, result.writer);
   assert.equal(result.context.execution.fencingToken, Number(result.generation));
   assert.equal(fake.metrics().completed, 1);

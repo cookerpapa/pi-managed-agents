@@ -11,7 +11,8 @@ const leaf = (key, value) => createHash("sha256").update(key).update("\0").updat
 const xor = (root, digest) => {
   for (let n = 0; n < root.length; n++) root[n] ^= digest[n];
 };
-const writerKey = (o) => JSON.stringify([o.tenant, o.session, o.flow_id, o.run, o.writer, o.epoch]);
+const writerKey = (o) =>
+  JSON.stringify([o.tenant, o.session, o.flow_id, o.turn, o.writer, o.epoch]);
 const chunkKey = (writer, id, i) => JSON.stringify([writer, id, i]);
 const natural = (s) => typeof s === "string" && /^(0|[1-9][0-9]{0,18})$/.test(s);
 const hashOf = (map) => {

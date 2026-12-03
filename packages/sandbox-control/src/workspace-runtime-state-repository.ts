@@ -875,7 +875,8 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         .where("valid_until", ">", sql<Date>`clock_timestamp()`)
         .where(
           sql<boolean>`exists(select from public.workspace_execution_compute_grants g
-            where g.tenant_id=active_execution_scopes.tenant_id and g.run_id=active_execution_scopes.run_id
+            where g.tenant_id=active_execution_scopes.tenant_id
+              ${input.assignment.runId !== input.assignment.turnId ? sql`and g.run_id=active_execution_scopes.run_id` : sql``}
               and g.session_id=${input.assignment.sessionId}::uuid and g.turn_id=${input.assignment.turnId}::uuid
               and g.compute_session_id is not distinct from ${input.computeSessionId ?? null}::uuid
               and (g.environment_version_id is null or g.environment_version_id=${input.environmentVersionId ?? null}::uuid))`,

@@ -64,7 +64,7 @@ it("keeps provider usage stable across projection, writer closure, stale output 
         recordId: c.execution!.taskId!,
         sessionId: c.sessionId,
         turnId: f.scope.turnId,
-        runId: c.runId,
+        runId: c.runId ?? c.turnId,
       },
     ],
     tools: [],

@@ -49,7 +49,7 @@ export async function grantedWorkspaceEnvironment(
       and e.id=(t.workspace_grant->>'environmentVersionId')::uuid
       and ((d.id is not null and e.id=d.environment_version_id) or
         (t.workspace_grant->>'executionMode'='elastic' and t.workspace_grant->>'developmentEnvironmentId' is null))
-    where t.tenant_id=${s.tenantId}::uuid and t.id=${s.runId}::uuid and t.turn_id=${s.turnId}::uuid and win.id=${s.sessionId}::uuid
+    where t.tenant_id=${s.tenantId}::uuid and t.id=${s.turnId}::uuid and win.id=${s.sessionId}::uuid
       and t.lease_id=${s.writerId}::uuid and t.fencing_token=${s.fencingToken}
       and t.workspace_grant->'tools' ? ${op.reply.toolName}`.execute(database);
   if (!r) throw Error("Workspace environment version is unavailable for this Turn");
@@ -60,16 +60,16 @@ export async function grantedWorkspaceEnvironment(
     supervisorId: r.supervisor,
     bootId: r.boot,
     sandboxId: r.worker,
-    runId: s.runId,
+    runId: s.turnId,
     sessionId: s.sessionId,
     turnId: s.turnId,
-    executionReference: createExecutionReference(s.writerId, s.runId, s.fencingToken),
+    executionReference: createExecutionReference(s.writerId, s.turnId, s.fencingToken),
   };
   const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
   return parseToolEnvironmentRequest({
     toolBrokerProtocolVersion: 1,
     type: "tool_environment",
-    piSessionId: s.piSessionId,
+    piSessionId: s.sessionId,
     conversationId: op.conversationId,
     requestId: id,
     assignment,

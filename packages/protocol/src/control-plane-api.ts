@@ -890,7 +890,7 @@ export const ConversationTurnResourceSchema = Type.Object(
     continuesBefore: Type.Optional(Type.Literal(true)),
     continuesAfter: Type.Optional(Type.Literal(true)),
     historyCursor: Type.Optional(HistoryCursorSchema),
-    runId: UuidSchema,
+    runId: Type.Optional(UuidSchema),
     scheduledOrigin: Type.Optional(ScheduledOriginSchema),
     turnId: UuidSchema,
     mailboxPosition: PositiveSafeIntegerSchema,
@@ -1103,8 +1103,8 @@ export const AcceptedConversationInputResourceSchema = Type.Union([
     {
       ...NativeInputAcceptedSchema.properties,
       inputId: UuidSchema,
-      runId: Type.Null(),
-      turnId: Type.Null(),
+      runId: Type.Optional(Type.Never()),
+      turnId: Type.Union([UuidSchema, Type.Null()]),
       delivery: Type.Union([
         Type.Literal("input"),
         Type.Literal("steer"),

@@ -4,7 +4,7 @@ import type { ExecutionEvidence } from "./execution-probe.ts";
 
 export type ToolCompletionContext = {
   kind?: "executor_tool";
-  scope: AcceptedToolCommand["scope"];
+  scope: AcceptedToolCommand["scope"] | import("./granted-workspace-tool.ts").SessionTurnScope;
   replyTopic: string;
   toolCallId: string;
   nativeToolCallId: string;

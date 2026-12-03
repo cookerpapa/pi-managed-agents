@@ -168,7 +168,7 @@ export class SessionScheduleService {
       ])
       .select([
         "r.id as lastId",
-        "r.turn_id as lastTurnId",
+        this.options.mailbox ? "r.id as lastTurnId" : "r.turn_id as lastTurnId",
         "r.state as lastState",
         "r.output_seal_id as lastSeal",
         "r.output_sealed_at as lastSealedAt",
@@ -205,7 +205,7 @@ export class SessionScheduleService {
         row.admittedAt &&
         origin?.scheduleId === row.id
           ? {
-              runId: row.lastId,
+              ...(this.options.mailbox ? {} : { runId: row.lastId }),
               turnId: row.lastTurnId,
               state: row.lastSeal && !row.lastSealedAt ? "settling" : row.lastState,
               scheduledAt: origin.scheduledAt,
@@ -382,7 +382,7 @@ export class SessionScheduleService {
             .selectFrom(this.#turns())
             .select([
               "id",
-              "turn_id",
+              this.options.mailbox ? "id as turn_id" : "turn_id",
               "state",
               "recovery_requested_at",
               "output_seal_id",
@@ -397,10 +397,16 @@ export class SessionScheduleService {
       return {
         id,
         deleted: true,
-        lastRunId: last?.id ?? null,
+        ...(this.options.mailbox
+          ? { lastTurnId: last?.turn_id ?? null }
+          : { lastRunId: last?.id ?? null }),
         activeRun:
           last && busyRun(last)
-            ? { runId: last.id, turnId: last.turn_id, state: last.state }
+            ? {
+                ...(this.options.mailbox ? {} : { runId: last.id }),
+                turnId: last.turn_id,
+                state: last.state,
+              }
             : null,
       };
     });

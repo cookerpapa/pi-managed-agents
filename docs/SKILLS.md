@@ -1,5 +1,12 @@
 # Skill market
 
+## #52 independent Sessions
+
+The v38 Tool host and Worker read the same installed version selection. PostgreSQL resolves project, personal and tenant installations in that order per package. The Worker subscribes while it has a relevant Session loaded and checks its cached directory at the next model boundary. A marketplace edit takes effect when its notification reaches the Worker. The root Agent can also call `skill(action="install", packageId, versionId)` or `skill(action="uninstall", packageId, revision)`; changing an existing installation requires its observed revision. These actions commit the personal edit before returning a revision hint. The Worker refreshes even if the management notification is delayed. `list` reads the current selection. `read` carries the version selected from the directory shown to that request. The v38 matched installation removes the per-Turn Skill catalog and its capture trigger.
+
+## Earlier shared-Run deployment
+
+
 The sidebar's **Skills** page is an organization-only catalog of reusable
 workflows. Browse shared packages or switch to Installed; search reads catalog
 metadata one bounded page at a time until it finds a match. It does not fetch

@@ -17,3 +17,9 @@ During cold assignment, a retained source suffix and the shared draft log must c
 The control-side Turn freezes the logical Workspace, directory, allowed tools and environment version. Execution selects the currently authorized physical instance for each fresh command. Completion carries an opaque identity of the instance that actually handled the command. A confirmed change is included in the canonical tool result on both success and command error. The initial model context describes the selected directory and sandbox type.
 
 Cancellation uses an operation-specific target, including its original Guest boot. A cold cancellation requires evidence of that exact operation before sending a cancel. A transport failure after submission leaves the outcome unknown and never starts the operation on another Guest.
+
+## Independent Session transport
+
+Each independent claim issues a single Turn ID. A Session publication identifies its tenant, logical Session, Turn, writer incarnation and fencing generation. Native object IDs, command IDs, operation IDs and original Guest cancellation targets keep their own identities. Only typed addressing metadata is compacted. Model content, tool arguments and Pi Storage writes are opaque to this change. The maintained family SDK can use its own internal attribution structures at the adapter boundary. The independent wire rejects the preceding duplicate-address format.
+
+The matched cutover drains all writers and settles history before removing the old source prefix. Kafka source offsets already present in retained history continue to identify the same partition and position. Personal directory authority belongs to the installation and MCP connection records. History can reconstruct the declarations and prompt sections shown at a model request. The live account directory can also change while every Session is idle.

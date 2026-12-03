@@ -1,3 +1,4 @@
+import { Value } from "typebox/value";
 import {
   skillAvailability,
   skillActivationNeedsWorkspace,
@@ -44,7 +45,7 @@ export function createSkillTools(
       result = {
         packageId: call.arguments.packageId,
         personalInstallation: installations[0] ?? null,
-        currentRunSelectionUnchanged: true,
+        currentRunSelectionUnchanged: !service.scopedDirectory,
         note: "This reports your personal installation only. Organization/project installations are unchanged.",
       };
     } else if (typeof call.arguments.versionId === "string") {
@@ -105,12 +106,15 @@ export function createSkillTools(
       fileOffset?: number;
       softwareOffset?: number;
     };
-    const catalog =
-      service.scopedDirectory && input.action === "read" && input.versionId
-        ? [await service.pinnedVersion(call.scope.tenantId, input.versionId)]
-        : (await service.runCatalog(call.scope.tenantId, call.scope.runId)).sort((a, b) =>
-            a.versionId.localeCompare(b.versionId),
-          );
+    if (service.scopedDirectory && input.action === "read" && !input.versionId)
+      return error("The Skill read needs the version offered to this model request.");
+    const catalog = service.scopedDirectory
+      ? input.action === "read"
+        ? [await service.pinnedVersion(call.scope.tenantId, input.versionId!)]
+        : await service.sessionCatalog(call.scope.tenantId, call.scope.sessionId)
+      : (await service.runCatalog(call.scope.tenantId, call.scope.runId)).sort((a, b) =>
+          a.versionId.localeCompare(b.versionId),
+        );
     if (!current()) throw new Error("Skill Tool owner changed");
     if (input.action === "list") {
       const candidates = catalog.filter((v) => !input.cursor || v.versionId > input.cursor);
@@ -261,7 +265,7 @@ export function createSkillTools(
         environment: { kind: "workspace" },
         availability: "root",
         description:
-          "Publish a Skill directory from this Workspace to the organization's Skill market. First create SKILL.md with YAML name and description plus Markdown instructions using ordinary write/edit tools, add only necessary scripts/references/assets, and verify the workflow. path points to that directory. packageId updates a package you own; otherwise the same owner/name is reused. version is an optional display label; omitted labels derive from the content. requirements declares runtime/tools/software when needed. Complete file bytes are collected by the platform, not from truncated Tool output. Identical content reuses its published version. Publishing does not install the Skill for anyone or change this Run's frozen selection. If a reply is lost, skill(action=inspect) can check the published catalog before another intentional publish.",
+          "Publish a Skill directory from this Workspace to the organization's Skill market. First create SKILL.md with YAML name and description plus Markdown instructions using ordinary write/edit tools, add only necessary scripts/references/assets, and verify the workflow. path points to that directory. packageId updates a package you own; otherwise the same owner/name is reused. version is an optional display label; omitted labels derive from the content. requirements declares runtime/tools/software when needed. Complete file bytes are collected by the platform, not from truncated Tool output. Identical content reuses its published version. Publishing adds a version to the market. Installation is a separate action. If a reply is lost, skill(action=inspect) can check the published catalog before another intentional publish.",
         parameters: {
           type: "object",
           properties: {
@@ -333,12 +337,21 @@ export function createSkillTools(
       definition: {
         name: "skill",
         environment: { kind: "skill" },
-        description:
-          "Use Skills. action=list shows this Run's frozen installed selection and exact personal installation revisions. action=read loads SKILL.md or a package-relative reference by the advertised name (versionId only disambiguates); execution resources are prepared automatically and their Workspace directory is returned, without executing scripts. Follow continuation offsets. action=inspect previews published organization versions without activation; packageId queries the current personal installation, including after an uncertain uninstall. action=uninstall removes only the root Session owner's personal installation using packageId and its observed revision. It never deletes published packages, other scopes, Workspace files, or this Run's frozen selection; wider installations may still apply next Run. Use publish_skill to publish a package.",
+        description: service.scopedDirectory
+          ? "Use installed Skills. list shows effective versions and personal installation revisions. read loads instructions or package resources at the version offered to this request. inspect previews a published version or reports your personal installation. install selects a published packageId and versionId for your personal directory; supply its revision to change an existing installation. uninstall removes your personal installation at its observed revision. Project and organization selections can still apply. Use publish_skill to publish a package."
+          : "Use Skills. action=list shows this Run's frozen installed selection and exact personal installation revisions. action=read loads SKILL.md or a package-relative reference by the advertised name (versionId only disambiguates); execution resources are prepared automatically and their Workspace directory is returned, without executing scripts. Follow continuation offsets. action=inspect previews published organization versions without activation; packageId queries the current personal installation, including after an uncertain uninstall. action=uninstall removes only the root Session owner's personal installation using packageId and its observed revision. It never deletes published packages, other scopes, Workspace files, or this Run's frozen selection; wider installations may still apply next Run. Use publish_skill to publish a package.",
         parameters: {
           type: "object",
           properties: {
-            action: { enum: ["list", "read", "inspect", "uninstall"] },
+            action: {
+              enum: [
+                "list",
+                "read",
+                "inspect",
+                "uninstall",
+                ...(service.scopedDirectory ? ["install"] : []),
+              ],
+            },
             name: string,
             versionId: string,
             path: string,
@@ -356,6 +369,46 @@ export function createSkillTools(
       replay: "never",
       async execute(call, current, signal) {
         if (call.arguments.action === "inspect") return inspectSkill(call, current, signal);
+        if (service.scopedDirectory && call.arguments.action === "install") {
+          const { packageId, versionId, revision } = call.arguments;
+          if (
+            typeof packageId !== "string" ||
+            !Value.Check(UuidSchema, packageId) ||
+            typeof versionId !== "string" ||
+            !Value.Check(UuidSchema, versionId) ||
+            (revision !== undefined &&
+              (typeof revision !== "string" || !/^[1-9][0-9]{0,17}$/.test(revision)))
+          )
+            return error(
+              "Provide the package ID, version ID, and the observed revision when changing an installation.",
+            );
+          if (!current()) throw Error("Skill install caller changed");
+          const actor = await service.runActor(call.scope.tenantId, call.scope.turnId, {
+            sessionId: call.scope.sessionId,
+            conversationId: call.conversationId,
+          });
+          if (!current()) throw Error("Skill install caller changed");
+          const installation = await service.install(actor, packageId, {
+            scope: { kind: "personal" },
+            versionId,
+            enabled: true,
+            revision: revision ?? null,
+          });
+          return {
+            directoryHint: {
+              scope: "skill:" + actor.userId,
+              minGeneration: await service.directoryRevision(actor.tenantId, actor.userId),
+            },
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ installation, effectiveFrom: "next_model_request" }),
+                },
+              ],
+            },
+          };
+        }
         if (call.arguments.action === "uninstall") {
           const { packageId, revision } = call.arguments;
           if (

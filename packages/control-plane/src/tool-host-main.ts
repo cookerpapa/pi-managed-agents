@@ -10,6 +10,7 @@ import { KafkaToolCatalogPublisher } from "@pi-cloud/event-log";
 import { operationalLog, startServiceObservability } from "@pi-cloud/observability";
 import {
   MAX_TOOL_RESPONSE_BYTES,
+  expandSessionTurnScope,
   parseControlToolDispatch,
   parseToolResultPayload,
   type ToolCatalogPublication,
@@ -118,6 +119,7 @@ export async function startToolHost(
     const tools =
       options.ordinaryTools ??
       createOrdinaryToolRegistry({
+        independentTurns: options.independentWorkspaceGrants === true,
         database,
         skills,
         schedules: options.sessionCommandCatalog
@@ -320,7 +322,14 @@ export async function startToolHost(
     app.post<{ Body: { releaseId: string; command: AcceptedControlToolCommand } }>(
       TOOL_HOST_EXECUTE_PATH,
       async (request, reply) => {
-        const call = request.body?.command;
+        let call = request.body?.command;
+        if (options.independentWorkspaceGrants) {
+          try {
+            call = { ...call, scope: expandSessionTurnScope(call?.scope) };
+          } catch {
+            return reply.code(400).send({ error: "invalid_turn_scope" });
+          }
+        }
         const retained = versioned && !!call?.implementation && !call.implementation.catalogScope;
         if (!accepting || (!retained && !selected) || quiescence.status().phase !== "open")
           return reply.code(503).send({ error: "tool_host_draining" });
@@ -407,7 +416,9 @@ export async function startToolHost(
           });
           const packed = await encodeSessionImages(
             images?.codec,
-            { tenantId: call.scope.tenantId, runId: call.scope.runId },
+            options.independentWorkspaceGrants
+              ? { tenantId: call.scope.tenantId, turnId: call.scope.turnId }
+              : { tenantId: call.scope.tenantId, runId: call.scope.runId },
             result,
           );
           return { operationId: call.operationId, releaseId, result: packed };

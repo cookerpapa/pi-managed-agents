@@ -152,6 +152,7 @@ export async function serveSegmentDelegations(
       }
       dispatcher.wake();
     },
+    true,
   );
   api.get("/health/ready", async () => ({ ready: true }));
   const url = await api.listen({ host, port });

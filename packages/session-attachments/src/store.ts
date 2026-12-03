@@ -100,8 +100,8 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
     return this.#bounded(
       bytes.length,
       async () => {
-        await sql`insert into session_attachment_objects(tenant_id,id,source_run_id,state,sha256,byte_length,mime_type)
-        values(${scope.tenantId}::uuid,${ref.id}::uuid,${scope.runId ?? null}::uuid,'uploading',${ref.sha256},${ref.byteLength},${mimeType})`.execute(
+        await sql`insert into session_attachment_objects(tenant_id,id,source_work_id,state,sha256,byte_length,mime_type)
+        values(${scope.tenantId}::uuid,${ref.id}::uuid,${scope.turnId ?? scope.runId ?? null}::uuid,'uploading',${ref.sha256},${ref.byteLength},${mimeType})`.execute(
           this.database,
         );
         if (abort.aborted) {
@@ -134,7 +134,7 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
     // Draft reachability begins before network I/O, so a long progressing upload
     // cannot be mistaken for a day-old orphan by the image reaper.
     await this.database.transaction().execute(async (tx) => {
-      await sql`insert into session_attachment_objects(tenant_id,id,source_run_id,state,sha256,byte_length,mime_type)
+      await sql`insert into session_attachment_objects(tenant_id,id,source_work_id,state,sha256,byte_length,mime_type)
       values(${scope.tenantId}::uuid,${ref.id}::uuid,null,'uploading',${ref.sha256},${ref.byteLength},${mimeType})`.execute(
         tx,
       );
@@ -296,8 +296,8 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
     // Turn stays live through its queued handoff until control settles it.
     const sourceWork = this.messageHistorySchema
       ? sql`and not exists(select from ${sql.id(this.messageHistorySchema, "turns")} t
-          where t.tenant_id=o.tenant_id and t.id=o.source_run_id and t.state not in ('completed','failed','cancelled','timed_out'))`
-      : sql`and not exists(select from runs where id=o.source_run_id and output_sealed_at is null)`;
+          where t.tenant_id=o.tenant_id and t.id=o.source_work_id and t.state not in ('completed','failed','cancelled','timed_out'))`
+      : sql`and not exists(select from runs where id=o.source_work_id and output_sealed_at is null)`;
     // Draft claims expire independently of Runs; accepted user input is retained
     // with its native Session even before Worker consumption/projection.
     await sql`delete from session_uploads where id in (
@@ -319,7 +319,7 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
           ${sourceWork}
           and not exists(select 1 from pi_durable_owned_records t where t.tenant_id=o.tenant_id
             and t.kind='task' and t.fields ? 'replyTopic' and t.fields->>'status'<>'terminal'
-            and t.fields->>'run'=o.source_run_id::text)
+            and t.fields->>'run'=o.source_work_id::text)
         order by cleanup_available_at,created_at limit 32 for update skip locked`.execute(tx);
       if (!candidates.length) return [];
       // A fresh statement after locking observes reference commits which we waited for.
@@ -337,7 +337,7 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
           ${sourceWork}
           and not exists(select 1 from pi_durable_owned_records t where t.tenant_id=o.tenant_id
             and t.kind='task' and t.fields ? 'replyTopic' and t.fields->>'status'<>'terminal'
-            and t.fields->>'run'=o.source_run_id::text)
+            and t.fields->>'run'=o.source_work_id::text)
         returning tenant_id,id,write_completed_at`.execute(tx);
       return rows;
     });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { it, expect, vi } from "vitest";
 import type { GrantedWorkspaceTool, ToolEnvironmentRequest } from "@pi-cloud/protocol";
-import { createExecutionReference } from "@pi-cloud/protocol";
+import { sessionTurnScope, createExecutionReference } from "@pi-cloud/protocol";
 import {
   GrantedWorkspaceExecution,
   workspaceToolBindingId,
@@ -21,7 +21,7 @@ it("accepts an exact cancellation during cold preparation without starting or re
     writerId: randomUUID(),
     fencingToken: 1,
   };
-  const identity = { scope, operationId, taskId: 9, conversationId: 1 };
+  const identity = { scope: sessionTurnScope(scope), operationId, taskId: 9, conversationId: 1 };
   const source = { topic: "grants", partition: 0, offset: "23" };
   const execute: GrantedWorkspaceTool = {
     source,
@@ -138,7 +138,7 @@ it("retains the original boot for hot cancellation and rechecks new grants after
       throw Error("unexpected allocation");
     },
   });
-  const identity = { scope, operationId, conversationId: 1, taskId: 6 };
+  const identity = { scope: sessionTurnScope(scope), operationId, conversationId: 1, taskId: 6 };
   const execute = {
     ...identity,
     action: "execute",

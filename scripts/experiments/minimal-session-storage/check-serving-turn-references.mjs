@@ -73,7 +73,6 @@ export async function checkServingTurnReferences({
     [
       ["environment_validations", "c"],
       ["execution_target_bindings", "a"],
-      ["run_skill_catalogs", "c"],
       ["session_schedules", "n"],
       ["source_control_issue_jobs", "c"],
     ],
@@ -186,14 +185,16 @@ export async function checkServingTurnReferences({
     "update public.skill_installations set enabled=false where tenant_id=$1 and package_id=$2",
     [t, skill],
   );
+  assert.equal(
+    (await query("select to_regclass('public.run_skill_catalogs') is null as retired"))[0].retired,
+    true,
+  );
   assert.deepEqual(
-    (
-      await query(
-        "select versions from public.run_skill_catalogs where tenant_id=$1 and run_id=$2",
-        [t, turn],
-      )
-    )[0].versions,
-    [version],
+    await query(
+      "select version_id from public.session_selected_skills($1,$2,$3) where package_id=$4",
+      [t, identity.ownerUserId, project.projectId, skill],
+    ),
+    [],
   );
   const [mail] = await query(
     "select id,starts_turn from pma_segments.user_or_agent_messages where turn_id=$1",
@@ -205,15 +206,6 @@ export async function checkServingTurnReferences({
   });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).lastRun.turnId, turn);
-  assert.equal(
-    (
-      await query(
-        "select count(*)::int as n from public.run_skill_catalogs where tenant_id=$1 and run_id=$2",
-        [t, turn],
-      )
-    )[0].n,
-    1,
-  );
   const { upload, object } = await readyTextUpload(pool, t, s);
   const key = "turn:" + randomUUID(),
     prompt = fake.prompt("attached_refs");

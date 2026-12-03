@@ -7,7 +7,9 @@ import {
   type AttachmentReference,
 } from "@pi-cloud/protocol";
 
-export type ImageScope = { tenantId: string; runId?: string };
+export type ImageScope = { tenantId: string } & (
+  { turnId?: string; runId?: never } | { turnId?: never; runId: string }
+);
 export type ImageReadObserver = () =>
   | ((sample: {
       durationMs: number;
@@ -74,16 +76,16 @@ export class ImageAttachmentCodec {
         if (!bytes.length || bytes.toString("base64") !== part.data)
           throw new Error("Invalid or oversized image content");
         const sha = createHash("sha256").update(bytes).digest("hex");
-        const key = `${scope.tenantId}:${scope.runId ?? "cold"}:${part.mimeType}:${sha}`;
+        const key = `${scope.tenantId}:${scope.turnId ?? scope.runId ?? "cold"}:${part.mimeType}:${sha}`;
         const ref =
-          (scope.runId ? this.#known.get(key) : undefined) ??
+          ((scope.turnId ?? scope.runId) ? this.#known.get(key) : undefined) ??
           (await this.store.put(
             scope,
             bytes,
             part.mimeType as ImageAttachmentReference["mimeType"],
             signal,
           ));
-        if (scope.runId) this.#remember(key, ref);
+        if (scope.turnId ?? scope.runId) this.#remember(key, ref);
         const { type: _type, data: _data, mimeType: _mime, ...rest } = part;
         return { ...rest, type: "pi_cloud_image_v1", attachment: ref };
       }
@@ -158,8 +160,11 @@ export class ImageAttachmentCodec {
         }
         const data = await pending;
         signal?.throwIfAborted();
-        if (scope.runId)
-          this.#remember(`${scope.tenantId}:${scope.runId}:${ref.mimeType}:${ref.sha256}`, ref);
+        if (scope.turnId ?? scope.runId)
+          this.#remember(
+            `${scope.tenantId}:${scope.turnId ?? scope.runId}:${ref.mimeType}:${ref.sha256}`,
+            ref,
+          );
         const { type: _type, attachment: _attachment, ...rest } = part;
         return { ...rest, type: "image", data, mimeType: ref.mimeType };
       }

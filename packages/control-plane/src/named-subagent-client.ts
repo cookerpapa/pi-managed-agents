@@ -51,7 +51,13 @@ const offerSchema = Type.Object(
   { additionalProperties: false },
 );
 export type SubagentOffer = Static<typeof offerSchema>;
-export function parseSubagentOffer(value: unknown): SubagentOffer {
+export function parseSubagentOffer(value: unknown, independentTurn = false): SubagentOffer {
+  if (independentTurn) {
+    if (!value || typeof value !== "object" || !("turnId" in value) || "root" in value)
+      throw Error("Missing caller Turn");
+    const { turnId, ...offer } = value;
+    value = { ...offer, root: turnId };
+  }
   if (
     !Value.Check(offerSchema, value) ||
     !TOOL_REPLY_TOPIC_PATTERN.test(value.destination) ||
@@ -73,6 +79,7 @@ export class NamedSubagentClient {
     readonly url: string,
     readonly token: string,
     readonly resolveVersion?: (generation: number, release: string) => Promise<string | undefined>,
+    readonly independentTurn = false,
   ) {}
   get activeCount() {
     return this.#active.size;
@@ -118,7 +125,8 @@ export class NamedSubagentClient {
     };
     // The Kafka grant precedes this best-effort offer. Losing it leaves the
     // Worker with its bounded wait and the same name for an intentional retry.
-    const body = JSON.stringify(offer),
+    const { root, ...request } = offer;
+    const body = JSON.stringify(this.independentTurn ? { ...request, turnId: root } : offer),
       bytes = Buffer.byteLength(body);
     if (this.#bytes + bytes > 16 * 1024 * 1024) return;
     this.#bytes += bytes;

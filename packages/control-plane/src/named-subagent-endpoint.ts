@@ -14,6 +14,7 @@ export function installNamedSubagentEndpoint(
   token: string,
   ready: () => boolean,
   accept: (offer: SubagentOffer) => Promise<void>,
+  independentTurn = false,
 ) {
   if (token.length < 32) throw Error("Invalid management credential");
   const digest = (s: string) => createHash("sha256").update(s).digest();
@@ -24,7 +25,7 @@ export function installNamedSubagentEndpoint(
       return res.code(401).send();
     let offer: SubagentOffer;
     try {
-      offer = parseSubagentOffer(req.body);
+      offer = parseSubagentOffer(req.body, independentTurn);
     } catch {
       return res.code(400).send();
     }

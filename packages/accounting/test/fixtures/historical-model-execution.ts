@@ -31,7 +31,7 @@ export class ModelExecutionAccounting {
       const c = item.context;
       if (
         c.tenantId !== scope.tenantId ||
-        c.runId !== scope.runId ||
+        (c.turnId ?? c.runId) !== scope.runId ||
         c.piSessionId !== scope.piSessionId ||
         c.execution?.writerId !== scope.writerId ||
         c.execution.fencingToken !== scope.fencingToken

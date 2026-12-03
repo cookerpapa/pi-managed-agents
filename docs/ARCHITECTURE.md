@@ -1,5 +1,8 @@
 # Architecture
 
+In the #52 v38 candidate, the independent Session wire uses one Turn ID. A tool operation has its own operation ID across dispatch and completion. Effective Skill selections are read from the scoped installation directory. Market changes wake interested Workers; an Agent's personal install or uninstall returns a directory revision with the result. [Session transport and directory ownership](adr/0392-session-owned-execution-history.md#independent-session-transport).
+
+
 In the #52 v37 candidate, the database role used for Kafka history projection can append Flow history and has no scheduling-table privileges. The Session command service observes projected ranges, settles mail and leases, and makes work claimable. The sandbox execution service resolves the physical instance at dispatch. A confirmed instance change travels with the tool result. [History and scheduling ownership](adr/0392-session-owned-execution-history.md).
 
 

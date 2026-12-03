@@ -19,6 +19,10 @@ export type BenchmarkPlan = {
   rounds?: number;
   toolName?: string;
   skillName?: string;
+  skillAction?: "install" | "uninstall";
+  skillPackageId?: string;
+  skillVersionId?: string;
+  skillRevision?: string;
   toolDelayMs?: number;
   toolResultBytes?: number;
   children?: number;
@@ -101,6 +105,17 @@ export function parseBenchmarkPlan(value: unknown): BenchmarkPlan {
       !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(p.skillName))
   )
     throw new Error("Invalid benchmark Skill name");
+  if (p.skillAction !== undefined) {
+    const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+    if (
+      p.kind !== "skill" ||
+      !uuid.test(p.skillPackageId ?? "") ||
+      !(p.skillAction === "install"
+        ? uuid.test(p.skillVersionId ?? "")
+        : p.skillAction === "uninstall" && /^[1-9][0-9]{0,17}$/.test(p.skillRevision ?? ""))
+    )
+      throw Error("Invalid synthetic Skill change");
+  }
   if (p.toolName !== undefined && !/^[a-z][a-z0-9_]{0,63}$/.test(p.toolName))
     throw new Error("Invalid benchmark tool");
   if (p.fault !== undefined && !["rate_limit_once", "disconnect_once", "hold"].includes(p.fault))
@@ -660,9 +675,26 @@ export class FakeResponsesServer {
                   },
               n,
             );
-          else if (plan.kind === "skill")
-            await tool("skill", { action: "read", name: plan.skillName }, n);
-          else if (plan.kind === "probe") await tool("catalog_probe", {}, n);
+          else if (plan.kind === "skill") {
+            let args: Record<string, unknown> = { action: "read", name: plan.skillName };
+            if (plan.skillAction) {
+              args = { action: "list" };
+              if (n === 0)
+                args =
+                  plan.skillAction === "install"
+                    ? {
+                        action: "install",
+                        packageId: plan.skillPackageId,
+                        versionId: plan.skillVersionId,
+                      }
+                    : {
+                        action: "uninstall",
+                        packageId: plan.skillPackageId,
+                        revision: plan.skillRevision,
+                      };
+            }
+            await tool("skill", args, n);
+          } else if (plan.kind === "probe") await tool("catalog_probe", {}, n);
           else if (plan.kind === "mcp")
             await tool(
               plan.toolName!,

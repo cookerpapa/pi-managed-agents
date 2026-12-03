@@ -42,8 +42,11 @@ export function decodeSessionLogFact(value: string | Buffer): PreparedSessionLog
   return decodeSessionLogEnvelope(JSON.parse(value.toString()));
 }
 
-export function decodeSessionLogEnvelope(value: unknown): PreparedSessionLogFact {
-  const parsed = expandSessionLogEnvelope(value);
+export function decodeSessionLogEnvelope(
+  value: unknown,
+  independent = false,
+): PreparedSessionLogFact {
+  const parsed = expandSessionLogEnvelope(value, independent);
   return parsed?.kind === "control_change"
     ? { fact: parseSessionControlChange(parsed), tools: [] }
     : prepareAcceptedFact(parsed);

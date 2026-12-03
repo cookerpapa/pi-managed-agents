@@ -347,7 +347,7 @@ export class SessionHistoryProjector {
                       tenantId: o.tenant,
                       sessionId: o.session,
                       writerId: o.writer,
-                      runId: o.run,
+                      runId: o.turn,
                       fencingToken: o.epoch,
                     },
                     first,
@@ -385,10 +385,9 @@ export class SessionHistoryProjector {
         partition !== kafkaProducerLane(s.sessionId, this.partitions) ||
         offset < view.next.get(partition) ||
         s.sessionId !== s.piSessionId ||
-        s.turnId !== s.runId ||
         !owner?.nativeSequence ||
         s.fencingToken !== owner.epoch ||
-        view.sessions.get(s.runId)?.writer !== s.writerId ||
+        view.sessions.get(s.turnId)?.writer !== s.writerId ||
         fact.tools.length ||
         fact.cancellations?.length ||
         operationsFor(fact).length ||
@@ -516,7 +515,12 @@ export class SessionHistoryProjector {
   connectDelegations(url, token, database = this.store.db) {
     if (this.subagents) throw Error("Subagent admission endpoint already configured");
     const releases = new ToolCatalogAuthority(database);
-    this.subagents = new NamedSubagentClient(url, token, (g, r) => releases.commandEndpoint(g, r));
+    this.subagents = new NamedSubagentClient(
+      url,
+      token,
+      (g, r) => releases.commandEndpoint(g, r),
+      true,
+    );
     return this.subagents;
   }
   reset(partitions) {
@@ -532,7 +536,7 @@ export class SessionHistoryProjector {
       for (const [key, owner] of this.#owners) {
         if (!matches(owner.session)) continue;
         this.projection.nativeStore.projection.releaseSettled({
-          runId: owner.run,
+          runId: owner.turn,
           writerId: owner.writer,
         });
         this.#owners.delete(key);
@@ -619,7 +623,7 @@ export class SessionHistoryProjector {
       ...meta,
       tenant: s.tenantId,
       session: s.sessionId,
-      run: s.runId,
+      turn: s.turnId,
       writer: s.writerId,
       epoch: s.fencingToken,
       stampedAt: open ? BigInt(boundary.source_offset) : undefined,
@@ -690,8 +694,7 @@ export class SessionHistoryProjector {
       !current() ||
       topic !== this.topic ||
       partition !== kafkaProducerLane(s.sessionId, this.partitions) ||
-      s.sessionId !== s.piSessionId ||
-      s.turnId !== s.runId
+      s.sessionId !== s.piSessionId
     )
       throw Error("Invalid independent Session record");
     const boundary = fact.kind === "execution_seal" || fact.kind === "work_finished";
@@ -709,7 +712,7 @@ export class SessionHistoryProjector {
               tenant: s.tenantId,
               session: s.sessionId,
               flow_id: prior.flow_id,
-              run: s.runId,
+              turn: s.turnId,
               writer: s.writerId,
               epoch: s.fencingToken,
             },
@@ -731,7 +734,7 @@ export class SessionHistoryProjector {
         Number(owner.predecessor_cutoff),
       );
       if (!current()) return false;
-      this.projection.view.sessions.set(s.runId, restored);
+      this.projection.view.sessions.set(s.turnId, restored);
       owner.restored = true;
     }
     const local = historyScope(s, owner.flow_id);
