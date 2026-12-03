@@ -67,6 +67,7 @@ export class PostgresSandboxBindings implements SandboxBindings {
     readonly baseUrl: string,
     readonly publishChanges: (ids: readonly string[]) => Promise<void>,
     readonly confirmChanges: (ids: readonly string[]) => Promise<void>,
+    readonly independentGrants = false,
   ) {}
 
   async register(
@@ -112,24 +113,29 @@ export class PostgresSandboxBindings implements SandboxBindings {
         )
       )
         throw new Error("Physical allocation closed before binding registration");
-      const lease = await tx
-        .selectFrom("session_leases")
-        .select(["tool_bindings_closed_at", "released_at"])
-        .where("lease_id", "=", identity.leaseId)
-        .where("tenant_id", "=", snapshot.assignment.tenantId)
-        .forUpdate()
-        .executeTakeFirst();
-      const authority = await tx
-        .selectFrom("active_execution_scopes")
-        .select("lease_id")
-        .where("lease_id", "=", identity.leaseId)
-        .where("run_id", "=", identity.runId)
-        .where("fencing_token", "=", String(identity.fencingToken))
-        .where("accepting_effects", "=", true)
-        .where("valid_until", ">", sql<Date>`clock_timestamp()`)
-        .executeTakeFirst();
-      if (!lease || lease.released_at || lease.tool_bindings_closed_at || !authority)
-        throw new Error("Writer retired before binding registration");
+      // The matched management listener accepts create only from the execution
+      // service. The DB trigger checks the frozen workspace and physical resource
+      // under this transaction; the original Worker may already have retired.
+      if (!this.independentGrants) {
+        const lease = await tx
+          .selectFrom("session_leases")
+          .select(["tool_bindings_closed_at", "released_at"])
+          .where("lease_id", "=", identity.leaseId)
+          .where("tenant_id", "=", snapshot.assignment.tenantId)
+          .forUpdate()
+          .executeTakeFirst();
+        const authority = await tx
+          .selectFrom("active_execution_scopes")
+          .select("lease_id")
+          .where("lease_id", "=", identity.leaseId)
+          .where("run_id", "=", identity.runId)
+          .where("fencing_token", "=", String(identity.fencingToken))
+          .where("accepting_effects", "=", true)
+          .where("valid_until", ">", sql<Date>`clock_timestamp()`)
+          .executeTakeFirst();
+        if (!lease || lease.released_at || lease.tool_bindings_closed_at || !authority)
+          throw new Error("Writer retired before binding registration");
+      }
       await tx
         .insertInto("sandbox_tool_bindings")
         .values({
@@ -237,8 +243,14 @@ export class PostgresSandboxBindings implements SandboxBindings {
   async get(
     scope: ToolLogFact["scope"],
     bindingId: string,
+    executing = false,
   ): Promise<SandboxBindingRecord | undefined> {
     return (await this.#query()
+      .$if(executing, (q) =>
+        q.where(
+          sql<boolean>`exists(select from public.workspaces w where w.tenant_id=binding.tenant_id and w.id=(binding.snapshot#>>'{assignment,workspaceId}')::uuid and w.deleted_at is null)`,
+        ),
+      )
       .where("binding.binding_id", "=", bindingId)
       .where("binding.tenant_id", "=", scope.tenantId!)
       .where("binding.writer_id", "=", scope.writerId)
@@ -246,6 +258,7 @@ export class PostgresSandboxBindings implements SandboxBindings {
       .executeTakeFirst()) as unknown as SandboxBindingRecord | undefined;
   }
   async closeWriter(scope: ToolLogFact["scope"], cancelOutstanding = false): Promise<void> {
+    if (this.independentGrants) return;
     const closed = await this.database.transaction().execute(async (tx) => {
       await tx
         .updateTable("session_leases")
@@ -297,32 +310,18 @@ export class PostgresSandboxBindings implements SandboxBindings {
       .where("sandbox_domain_id", "=", this.sandboxDomainId)
       .where(sql<string>`snapshot->>'physicalActivationId'`, "=", physicalActivationId)
       .execute();
-    const {
-      rows: [layout],
-    } = await sql<{
-      independent: boolean;
-    }>`select to_regclass('pma_segments.installation') is not null as independent`.execute(
-      this.database,
-    );
     const routes = this.#query()
       .where("binding.sandbox_domain_id", "=", this.sandboxDomainId)
       .where(sql<string>`binding.snapshot->>'physicalActivationId'`, "=", physicalActivationId);
-    if (layout?.independent) {
-      // Rebuild in-memory bindings only for current work. An old operation
-      // keeps its immutable route for cancellation. Restarting management is
-      // neither a cancellation request nor proof of physical removal.
+    if (this.independentGrants) {
       return (await routes
-        .innerJoin("active_execution_scopes as work", (join) =>
-          join
-            .onRef("work.tenant_id", "=", "binding.tenant_id")
-            .onRef("work.run_id", "=", "binding.run_id")
-            .onRef("work.writer_id", "=", "binding.writer_id")
-            .onRef("work.pi_session_id", "=", "binding.pi_session_id"),
-        )
-        .where("work.accepting_effects", "=", true)
         .where("binding.dispatch_closed", "=", false)
+        .where(
+          sql<boolean>`exists(select from public.workspaces w where w.tenant_id=binding.tenant_id
+          and w.id=(binding.snapshot#>>'{assignment,workspaceId}')::uuid and w.deleted_at is null)`,
+        )
         .select(sql<boolean>`false`.as("closed"))
-        .execute()) as unknown as (SandboxBinding & { closed: boolean })[];
+        .execute()) as unknown as (SandboxBinding & { closed: boolean; pendingReply?: boolean })[];
     }
     return (await routes
       .leftJoin("runs as run", "run.id", "binding.run_id")

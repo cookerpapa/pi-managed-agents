@@ -2950,13 +2950,6 @@
       "invariant": "After environment failure the native Run uses one fresh logical binding for recovery, retaining it across readiness retries without republishing any accepted Tool."
     },
     {
-      "id": "native-device-proxy-reattachment",
-      "workspace": "@pi-cloud/sandbox-supervisor",
-      "file": "test/remote-tool-continuation.test.ts",
-      "test": "Pi settles 'android_tap' with sealed workspace policy true without another effect",
-      "invariant": "Native device recovery reattaches to the original reply without sending a second device action."
-    },
-    {
       "id": "boxlite-close-admission-drain",
       "workspace": "@pi-cloud/boxlite-node",
       "file": "test/allocation-admission.test.ts",
@@ -2990,27 +2983,6 @@
       "file": "test/service-minutes.postgres.test.ts",
       "test": "closes an authoritative stop after clock rollback without rebilling earlier time",
       "invariant": "Clock rollback neither revives a closed period nor bills the same interval twice."
-    },
-    {
-      "id": "service-byo-exclusion",
-      "workspace": "@pi-cloud/control-plane",
-      "file": "test/managed-device-service.postgres.test.ts",
-      "test": "requires explicit managed Android enrollment and never bills an ordinary registered device",
-      "invariant": "Only an explicit managed service contract can create device compute charges."
-    },
-    {
-      "id": "local-link-no-replay",
-      "workspace": "@pi-cloud/device-link",
-      "file": "test/link.test.ts",
-      "test": "keeps execution and original completion independent of the outbound link, without replay",
-      "invariant": "Reconnecting transport does not repeat an accepted external effect or replace its completion destination."
-    },
-    {
-      "id": "local-operation-cancel",
-      "workspace": "@pi-cloud/device-link",
-      "file": "test/link.test.ts",
-      "test": "cancels only the selected local operation and retains its settled error output",
-      "invariant": "Cancellation leaves independent operations alive and preserves settled native output."
     },
     {
       "id": "session-reader-independence",

@@ -19,7 +19,6 @@ import {
   type OriginalControlToolIntent,
   type OriginalRemoteToolIntent,
   type AcceptedToolCommand,
-  type AcceptedExecutorToolCommand,
   type ControlToolDispatch,
   type PendingToolReplyRecovery,
   parseToolReplyRecovery,
@@ -94,9 +93,6 @@ type RemoteToolMetadata =
         "args" | "toolCallId"
       >;
     })
-  | (Omit<AcceptedExecutorToolCommand, "kind" | "arguments" | "nativeCallId" | "operationIndex"> & {
-      target: "executor";
-    })
   | (ControlToolDispatch & { scope: AcceptedToolCommand["scope"] });
 
 function remoteReplySources(metadata: {
@@ -125,7 +121,7 @@ type Owner = {
   readSignal: AbortSignal;
   recoveredOperations: Map<
     number,
-    { operationId: string; activationId: string; writerId: string; target: "cube" | "executor" }
+    { operationId: string; activationId: string; writerId: string; target: "cube" }
   >;
   recoveredControlTools: Map<number, { toolName: string; conversationId: number }>;
   interruptedBash: Map<number, { conversationId: number; callId: string }> | undefined;
@@ -364,8 +360,7 @@ export class PostgresDurableSessionHost {
           write.value?.conversationId !== conversationId ||
           (source.target === "cube"
             ? source.request?.operation !== "tool.execute"
-            : !["executor", "control"].includes(source.target) ||
-              source.conversationId !== conversationId)
+            : source.target !== "control" || source.conversationId !== conversationId)
         )
           throw new Error("Remote Tool recovery changed native work identity");
         const sequence = Number(row.seq);
@@ -394,36 +389,20 @@ export class PostgresDurableSessionHost {
                   nativeCallId: intent.callId,
                   arguments: intent.arguments,
                 }
-              : source.target === "executor"
-                ? {
-                    kind: "executor_tool",
-                    target: "executor",
-                    scope: source.scope,
-                    operationId: source.operationId,
-                    bindingId: source.bindingId,
-                    taskId,
-                    conversationId,
-                    toolName: source.toolName,
-                    nativeCallId: intent.callId,
-                    arguments: intent.arguments,
-                    replyTopic: source.replyTopic,
-                    replyRecovery: reply,
-                    occurredAt: source.occurredAt,
-                  }
-                : {
-                    kind: "tool_command",
-                    scope: source.scope,
-                    toolCallId: `task:${taskId}`,
-                    replyTopic: source.replyTopic,
-                    replyRecovery: reply,
-                    occurredAt: source.occurredAt,
-                    ...(source.environment ? { environment: source.environment } : {}),
-                    request: parseToolSandboxOperationRequest({
-                      ...source.request,
-                      args: intent.arguments,
-                      toolCallId: intent.callId,
-                    }),
-                  },
+              : {
+                  kind: "tool_command",
+                  scope: source.scope,
+                  toolCallId: `task:${taskId}`,
+                  replyTopic: source.replyTopic,
+                  replyRecovery: reply,
+                  occurredAt: source.occurredAt,
+                  ...(source.environment ? { environment: source.environment } : {}),
+                  request: parseToolSandboxOperationRequest({
+                    ...source.request,
+                    args: intent.arguments,
+                    toolCallId: intent.callId,
+                  }),
+                },
         };
       },
       owner.readSignal,
@@ -468,13 +447,11 @@ export class PostgresDurableSessionHost {
           reply: parseToolReplyRecovery(source.replyRecovery),
         };
       }
-      if (source.target !== "cube" && source.target !== "executor")
-        throw new Error("Pending Tool recovery target changed");
-      const operationId =
-        source.target === "cube" ? source.request.operationId : source.operationId;
+      if (source.target !== "cube") throw new Error("Pending Tool recovery target changed");
+      const operationId = source.request.operationId;
       operations.set(Number(row.id), {
         operationId,
-        activationId: source.target === "cube" ? source.request.activationId : source.bindingId,
+        activationId: source.request.activationId,
         writerId: source.scope.writerId,
         target: source.target,
       });
@@ -745,7 +722,6 @@ export class PostgresDurableSessionHost {
                   activationId: original.activationId,
                   operationId: original.operationId,
                   originalWriterId: original.writerId,
-                  ...(original.target === "executor" ? { target: "executor" as const } : {}),
                 });
               if (task.terminal) completedRecoveries.push(task.id);
             }

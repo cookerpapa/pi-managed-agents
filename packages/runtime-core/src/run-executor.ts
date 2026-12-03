@@ -1,6 +1,6 @@
 import { pinRunSkillCatalog } from "./run-skill-catalog.ts";
 import { parseScheduledOrigin } from "@pi-cloud/protocol";
-import { parseModelRuntimeSnapshot, parseExecutionTargetGrants } from "@pi-cloud/protocol";
+import { parseModelRuntimeSnapshot } from "@pi-cloud/protocol";
 import { recordEnvironmentFailure } from "./environment-failure.ts";
 import { readDurableRunUsage } from "@pi-cloud/pi-session-postgres/durable";
 import { resourceLimit } from "@pi-cloud/domain";
@@ -72,7 +72,6 @@ export type TurnExecutionRequest = {
   sandboxProfileKey: import("@pi-cloud/protocol").DevelopmentEnvironmentProfileKey;
   workingDirectory: string;
   toolCapabilities: CloudToolCapabilitySnapshot;
-  executionTargets?: import("@pi-cloud/protocol").ExecutionTargetGrant[];
   scheduledOrigin?: import("@pi-cloud/protocol").ScheduledOrigin;
   agentSystemPrompt?: string;
   skillCatalog?: import("@pi-cloud/protocol").SkillCatalogEntry[];
@@ -782,7 +781,6 @@ export class RunExecutor {
           ),
           "run.trace_id as traceId",
           "run.tool_capability_snapshot as toolCapabilitySnapshot",
-          "run.execution_target_snapshot as executionTargetSnapshot",
           "run.agent_system_prompt as agentSystemPrompt",
           "run.scheduled_origin as scheduledOrigin",
           "run.working_directory as workingDirectory",
@@ -934,15 +932,8 @@ export class RunExecutor {
         workspaceSeedKind: row.workspaceSeedKind,
         ...(row.computeSessionId === null ? {} : { computeSessionId: row.computeSessionId }),
         sandboxProfileKey: row.sandboxProfileKey,
-        workingDirectory: parseExecutionTargetGrants(row.executionTargetSnapshot).some(
-          (target) => target.kind === "linux",
-        )
-          ? "/workspace"
-          : row.workingDirectory,
+        workingDirectory: row.workingDirectory,
         toolCapabilities,
-        ...(row.executionTargetSnapshot.length
-          ? { executionTargets: parseExecutionTargetGrants(row.executionTargetSnapshot) }
-          : {}),
         ...(row.agentSystemPrompt === null ? {} : { agentSystemPrompt: row.agentSystemPrompt }),
         ...(row.scheduledOrigin === null
           ? {}

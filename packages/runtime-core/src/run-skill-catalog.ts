@@ -64,5 +64,8 @@ export async function readRunSkillCatalog(
     throw Error("Run Skill selection is unavailable");
   if (row.versions.some((v) => !v.runtimeMetadata))
     throw Error("Skill metadata migration is incomplete");
-  return row.versions;
+  // Saved versions remain part of history; only supported runtimes enter a new request.
+  return row.versions.filter(
+    (v) => v.requirements.runtime === "none" || v.requirements.runtime === "linux",
+  );
 }

@@ -302,6 +302,7 @@ function installSecrets() {
     "supervisor-enrollment-token",
     "supervisor-management-token",
     "sandbox-control-token",
+    "resource-dispatch-token",
     "workspace-service-token",
     "workspace-terminal-token",
     "metrics-token",

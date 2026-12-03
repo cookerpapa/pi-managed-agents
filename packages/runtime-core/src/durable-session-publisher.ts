@@ -9,13 +9,10 @@ import {
   durableControlRecovery,
   DurableCommitIndex,
   isControlToolCommand,
-  isExecutorToolCommand,
-  isNamedToolCommand,
   parseDurableDisplayDescription,
   parseToolEnvironmentRequest,
   TOOL_REPLY_DELIVERY_MARGIN_MS,
   MCP_TOOL_TIMEOUT_MS,
-  executorToolBudget,
   type DurableCommitPublication,
   type DurableCommitPublisher,
   type AcceptedToolCancellation,
@@ -90,9 +87,8 @@ export class DurableSessionPublisher {
           const index = new DurableCommitIndex(publication.commit);
           const hasRemote = publication.tools.some(
             ({ command }) =>
-              isExecutorToolCommand(command) ||
               (isControlToolCommand(command) && !!command.implementation?.catalogScope) ||
-              (!isNamedToolCommand(command) && command.request.operation === "tool.execute"),
+              (!isControlToolCommand(command) && command.request.operation === "tool.execute"),
           );
           const replyPosition = hasRemote ? await this.options.replyPosition?.() : undefined;
           if (hasRemote && (!replyPosition || replyPosition.topic !== this.options.replyTopic))
@@ -110,39 +106,10 @@ export class DurableSessionPublisher {
             const sourceTask = index.task(taskId);
             const identity = resolve(
               command.executionReference,
-              isNamedToolCommand(command)
+              isControlToolCommand(command)
                 ? command.conversationId
                 : (sourceTask?.conversationId as number | undefined),
             );
-            if (isExecutorToolCommand(command)) {
-              const intent = durableToolIntent(publication.commit, taskId, index);
-              if (
-                command.toolCallId !== `task:${taskId}` ||
-                command.nativeCallId !== intent.callId ||
-                !isDeepStrictEqual(command.arguments, intent.arguments) ||
-                sourceTask?.conversationId !== command.conversationId
-              )
-                throw new Error("Executor Tool intent changed");
-              return {
-                target: "executor",
-                operationId: command.operationId,
-                bindingId: command.bindingId,
-                taskId,
-                conversationId: command.conversationId,
-                toolName: command.toolName,
-                scope: identity,
-                replyTopic: this.options.replyTopic,
-                occurredAt: command.occurredAt,
-                replyRecovery: {
-                  ...replyPosition!,
-                  deadlineAt:
-                    Date.parse(command.occurredAt) +
-                    executorToolBudget(command.toolName, command.arguments).replyMs,
-                  toolCallId: intent.callId,
-                  toolName: command.toolName,
-                },
-              };
-            }
             if (isControlToolCommand(command)) {
               let recovery;
               if (command.recovery) {
@@ -243,7 +210,6 @@ export class DurableSessionPublisher {
               request: {
                 activationId: command.activationId,
                 operationId: command.operationId,
-                ...(command.target ? { target: command.target } : {}),
                 ...(command.originalWriterId ? { originalWriterId: command.originalWriterId } : {}),
               },
             }),

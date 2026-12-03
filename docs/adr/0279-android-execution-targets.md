@@ -1,5 +1,7 @@
 # ADR-0279: Android execution targets and internal Kafka replies
 
+Retired by [ADR-0393](0393-managed-execution-only.md). This record describes an earlier release.
+
 Status: accepted and deployed, 2026-10-26. Core `android-a37491f4` / schema 201 /
 catalog v2; device `android-7aa30c34`. See
 [delivery evidence](../reports/android-execution-delivery-20261026.md).

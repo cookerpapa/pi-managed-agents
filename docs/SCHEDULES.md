@@ -123,10 +123,8 @@ acceptance, plus workspace-scoped Subagent and existing Cube/device checks.
 
 ```sh
 PI_CLOUD_LIVE_SCHEDULES_CHECK=1 PI_CLOUD_SCHEDULES_RESTART_CHECK=1 node --import tsx scripts/run-live-schedules-check.mjs /private/schedules
-PI_CLOUD_LIVE_ANDROID_CHECK=1 PI_CLOUD_LIVE_SUBAGENT_WORKSPACE=1 node --import tsx scripts/run-live-android-check.mjs <unbound-target-uuid> /private/mixed-workspace.json
 ```
 
 The first script creates an owned tenant and cleans its plans, Runs and physical
 Workspace through normal APIs. Control Plane interruption requires no unrelated
-unfinished work. The second extends the existing owned Android Session fixture
-with null-workspace and separate Linux child checks; it refuses a bound device.
+unfinished work.

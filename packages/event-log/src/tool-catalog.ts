@@ -6,6 +6,7 @@ import {
   TOOL_CATALOG_KEY,
   TOOL_CATALOG_TOPIC,
   parseToolCatalogPublication,
+  readStoredToolCatalogPublication,
   parseControlToolCatalog,
   type ControlToolCatalog,
   type ControlToolCatalogSource,
@@ -194,7 +195,7 @@ export class KafkaToolCatalogConsumer {
       decode: (body) => {
         if (Buffer.byteLength(body) > MAX_TOOL_CATALOG_BYTES)
           throw new Error("Tool catalog exceeds its transport budget");
-        return parseToolCatalogPublication(JSON.parse(body.toString()));
+        return readStoredToolCatalogPublication(JSON.parse(body.toString()));
       },
       handler: async ({ fact }, current) => {
         if (current?.() === false) return;

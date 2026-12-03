@@ -19,10 +19,10 @@ it("keeps portable Skill files and compatibility prose without executing or infe
   expect(skillPackage([...parsed.content.files].reverse()).digest).toBe(parsed.digest);
   expect(
     skillAvailability(
-      { tools: ["camera"], runtime: "android", software: [] },
-      { runtimes: ["linux"], tools: ["bash"] },
+      { tools: ["camera"], runtime: "linux", software: [] },
+      { runtimes: [], tools: ["bash"] },
     ),
-  ).toEqual({ state: "unsupported", reasons: ["tool:camera", "runtime:android"] });
+  ).toEqual({ state: "unsupported", reasons: ["tool:camera", "runtime:linux"] });
   expect(
     skillAvailability(
       { tools: [], runtime: "none", software: ["python"] },

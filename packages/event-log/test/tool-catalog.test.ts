@@ -1,3 +1,4 @@
+import { parseToolCatalogPublication, readStoredToolCatalogPublication } from "@pi-cloud/protocol";
 import { createHash } from "node:crypto";
 import { expect, it } from "vitest";
 import { ToolCatalogView } from "../src/tool-catalog.ts";
@@ -152,4 +153,31 @@ it("waits for a new code release's scoped selection instead of routing through a
   expect(view.implementation("mcp_lookup_fixture")).toBeUndefined();
   view.accept(mcp(2, { releaseId: "code-4" }));
   expect(actor.read().tools).toHaveLength(1);
+});
+
+it("restores surviving tools from a retained device-era generation without accepting a new device publication", () => {
+  const ordinary = snapshot(8, ["status"]);
+  const retained = {
+    ...ordinary,
+    replayable: ["status", "local_read"],
+    catalog: {
+      ...ordinary.catalog,
+      tools: [
+        ...ordinary.catalog.tools,
+        {
+          name: "local_read",
+          description: "retired",
+          parameters: { type: "object" },
+          environment: { kind: "target", targetKind: "linux", capabilities: ["local.read"] },
+        },
+      ],
+    },
+  };
+  expect(() => parseToolCatalogPublication(retained)).toThrow();
+  const view = new ToolCatalogView();
+  view.accept(readStoredToolCatalogPublication(retained));
+  expect(view.snapshot?.generation).toBe(8);
+  expect(view.snapshot?.replayable).toEqual(["status"]);
+  expect(view.read().tools.map((tool) => tool.name)).toEqual(["status"]);
+  expect(retained.catalog.tools).toHaveLength(2);
 });

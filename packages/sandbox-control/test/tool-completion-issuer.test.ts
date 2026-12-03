@@ -12,11 +12,10 @@ it("uses the configured routable IP while preserving TLS identity and operation 
     operationId: randomUUID(),
     expiresAt: Date.now() + 90_000,
     context: {
-      kind: "executor_tool",
       replyTopic: "owned-topic",
       toolCallId: "task:1",
       nativeToolCallId: "call",
-      toolName: "local_bash",
+      toolName: "bash",
       partition: 0,
       scope: {
         tenantId: randomUUID(),

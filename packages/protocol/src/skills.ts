@@ -12,7 +12,7 @@ export const SkillRequirementsSchema = Type.Object(
       maxItems: 64,
       uniqueItems: true,
     }),
-    runtime: Type.Union([Type.Literal("none"), Type.Literal("linux"), Type.Literal("android")]),
+    runtime: Type.Union([Type.Literal("none"), Type.Literal("linux")]),
     software: Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 64 }),
   },
   closed,
@@ -144,7 +144,7 @@ export const parseSkillInstallationChange = (value: unknown) =>
 
 export function skillAvailability(
   requirements: SkillRequirements,
-  capabilities: { runtimes: readonly ("linux" | "android")[]; tools: readonly string[] },
+  capabilities: { runtimes: readonly "linux"[]; tools: readonly string[] },
 ): SkillAvailability {
   const reasons = requirements.tools
     .filter((name) => !capabilities.tools.includes(name))

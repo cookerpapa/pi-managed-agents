@@ -190,7 +190,6 @@ export function SkillPublisher({
             >
               <option value="none">{say("不限", "Any")}</option>
               <option value="linux">Linux</option>
-              {runtime === "android" ? <option value="android">Android</option> : null}
             </select>
           </label>
           <label>

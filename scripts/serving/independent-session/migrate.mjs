@@ -325,6 +325,25 @@ async function lockDrainedWriters(c) {
     throw Error("Drain old writers before changing the independent Session installation");
 }
 
+// The family-only views describe extinct Run/child-lane rows. The independent
+// API reads its own Flow history. RESTRICT makes a new dependent reader a
+// migration error instead of silently removing it.
+async function retireFamilyRelations(c) {
+  await c.query(await readFile(new URL("./granted-resource-binding.sql", import.meta.url), "utf8"));
+  await c.query(`drop function if exists pma_segments.prefix_finish(uuid,uuid,uuid,uuid,text) restrict;
+    drop view public.pi_history_turns restrict;
+    drop view public.pi_history_live_turns restrict;
+    drop view public.conversation_turns restrict;
+    drop view public.subagent_executions restrict;
+    alter table public.subagent_supervisor_requests add constraint retired_family_request check(false);
+    drop trigger subagent_supervisor_change on public.subagent_supervisor_requests;
+    drop function public.pi_cloud_subagent_supervisor_change() restrict;
+    drop function public.pi_cloud_subagent_change(uuid,uuid,text,uuid,bigint) restrict;
+    alter table public.subagent_supervisor_requests drop constraint subagent_supervisor_requests_tenant_id_execution_id_fkey;
+    drop table public.turn_control_requests, public.session_terminal_events, public.run_transitions,
+      public.subagent_conversations, public.runs restrict`);
+}
+
 export async function migrate(config) {
   const c = new pg.Client({ connectionString: config.url });
   await c.connect();
@@ -893,6 +912,14 @@ export async function migrate(config) {
         await c.query("commit");
       }
       await migratePublicStore(config);
+      if (row.version < 41) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retireFamilyRelations(c);
+        await c.query("update installation set version=41");
+        await c.query("commit");
+      }
+      if (row.version < 42) await c.query("update installation set version=42");
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -914,9 +941,9 @@ export async function migrate(config) {
           ",public",
       );
       await installSessionTables(c);
-      await installPrefixSql(c, projectionTemplates);
+      await installPrefixSql(c, projectionTemplates, { familyFinish: false });
       await installForkTables(c, { turnPaging: false });
-      await installForkLayout(c);
+      await installForkLayout(c, true, false, { familyFinish: false });
       await installForkAttachmentChecks(c);
       await installIndependentSessionLeases(c, { deferFlowNames: true });
       await c.query("create view " + readSchema + ".sessions as select * from public.sessions");
@@ -936,6 +963,7 @@ export async function migrate(config) {
         "create or replace view pma_session_reads.sessions as select * from public.sessions",
       );
       await retireTurnInputCopies(c);
+      await retireFamilyRelations(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

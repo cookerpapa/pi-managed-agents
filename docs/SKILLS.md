@@ -31,10 +31,9 @@ one. Updating a published package creates an immutable version; installations do
 not silently upgrade. Readers cannot publish or change installations.
 
 `compatibility` in SKILL.md is human-readable guidance. The form separately records
-required Tool names, runtime (`none`, `linux`, `android`) and software prerequisites.
+required Tool names, runtime (`none` or `linux`) and software prerequisites.
 Unsupported capabilities and unverified software are shown separately. Software
 is checked/installed by ordinary Sandbox work when needed, not executed on import.
-The Android label describes a requirement and does not enable a phone runtime.
 During a Run, availability follows its accepted file/shell grants, native child
 scope and current execution-side Tool catalog. A read-only child does not gain
 Bash/write through a Skill; a child without a Workspace can still read pure

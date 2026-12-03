@@ -123,8 +123,7 @@ export function encodeSessionLogFact(
       tools: fact.tools.map((tool) => {
         const { scope: identity, replyTopic: _reply, ...descriptor } = tool;
         const address = view(identity, fact.scope, independent);
-        if (descriptor.target === "control" || descriptor.target === "executor")
-          return { ...descriptor, view: address };
+        if (descriptor.target === "control") return { ...descriptor, view: address };
         if (descriptor.target !== "cube") throw new Error("Unknown Tool dispatch target");
         const {
           type: _type,
@@ -210,21 +209,6 @@ export function expandSessionLogEnvelope(input: unknown, independent = false): S
         : fact.origins,
       tools: tools.map((item) => {
         const tool = object(item);
-        if (tool.target === "executor") {
-          keys(tool, [
-            "target",
-            "operationId",
-            "bindingId",
-            "taskId",
-            "conversationId",
-            "toolName",
-            "view",
-            "occurredAt",
-            "replyRecovery",
-          ]);
-          const { view: address, ...reference } = tool;
-          return { ...reference, scope: scope(root, address, independent), replyTopic };
-        }
         if (tool.target === "control") {
           keys(tool, [
             "target",

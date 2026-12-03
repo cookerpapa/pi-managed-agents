@@ -1,4 +1,3 @@
-import { ResourceDevices } from "./ResourceDevices.tsx";
 import { ResourceBackendPicker } from "./ResourceBackendPicker.tsx";
 import { WorkspaceCapacity } from "./WorkspaceCapacity.tsx";
 import { useEffect, useState } from "react";
@@ -225,9 +224,6 @@ export function ResourceManagementPage({
         </nav>
         {error === null ? null : <div className="product-form-error">{error}</div>}
 
-        {tab === "environments" && (
-          <ResourceDevices api={api} conversations={conversations} onRefresh={onRefresh} />
-        )}
         {tab === "workspaces" ? (
           <section className="product-resource-section">
             <form

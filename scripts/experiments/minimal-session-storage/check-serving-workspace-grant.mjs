@@ -13,7 +13,8 @@ export async function heldWorkspaceExecution(token, brokers) {
   const server = new SandboxControlServer({
     host: "127.0.0.1",
     port: 0,
-    serviceToken: token,
+    serviceToken: randomUUID() + randomUUID(),
+    dispatchToken: token,
     broker: { checkHealth: async () => {}, close: async () => {} },
     workspaceGrant: (g) => {
       grants.push(g);
@@ -99,15 +100,19 @@ export async function checkServingWorkspaceGrant({
   const inspect = async () =>
     (
       await pool.query(
-        `select workspace_allocation_id,projection_tools->$2 as pending,to_regclass('pma_segments.workspace_route_spans') as legacy from pma_segments.turns where id=$1`,
-        [first.turnId, String(op.taskId)],
+        `select m.source_offset from pma_segments.messages m
+      where m.source_topic=$1 and m.source_partition=$2 and m.source_offset=$3::bigint and m.role='pi.native'
+        and exists(select from jsonb_array_elements(m.content::jsonb->'writes') w where
+          w#>>'{write,type}'='task' and w#>>'{write,value,id}'=$4 and w#>>'{write,value,kind}'='pi.tool')`,
+        [topic, grant.source.partition, grant.source.offset, String(op.taskId)],
       )
     ).rows[0];
-  const row = await inspect();
-  assert.equal(row.legacy, null);
-  assert.equal(row.workspace_allocation_id, null);
-  assert.equal(row.pending.operationId, op.operationId);
-  assert.equal(row.pending.offset, grant.source.offset);
+  assert.equal((await inspect()).source_offset, grant.source.offset);
+  assert.equal(
+    (await pool.query("select to_regclass('pma_segments.workspace_route_spans') as old")).rows[0]
+      .old,
+    null,
+  );
   let other;
   for (let i = 0; i < 128; i++) {
     other = (
@@ -131,14 +136,14 @@ export async function checkServingWorkspaceGrant({
         ])
       ).rowCount,
   );
-  assert.equal((await inspect()).pending.operationId, op.operationId);
+  assert.equal((await inspect()).source_offset, grant.source.offset);
   await peer.reply(grant);
   await until(
     "original Bash result in completed Turn",
     async () =>
       (
         await pool.query(
-          `select from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id where t.id=$1 and t.state='completed' and m.role='toolResult' and m.content like '%GRANTED_WORKSPACE_RESULT%'`,
+          `select from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.tenant_id=t.tenant_id and m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.flow_id=t.flow_id and p.tenant_id=t.tenant_id and p.mailbox_position<t.mailbox_position),-1) where t.id=$1 and t.state='completed' and m.role='toolResult' and m.content like '%GRANTED_WORKSPACE_RESULT%'`,
           [first.turnId],
         )
       ).rowCount,
@@ -187,7 +192,7 @@ export async function checkServingWorkspaceGrant({
     async () =>
       (
         await pool.query(
-          `select from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id where t.id=$1 and t.state='completed'
+          `select from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.tenant_id=t.tenant_id and m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.flow_id=t.flow_id and p.tenant_id=t.tenant_id and p.mailbox_position<t.mailbox_position),-1) where t.id=$1 and t.state='completed'
     and m.role='toolResult' and m.content like '%tool_operation_outcome_unknown%'`,
           [lost.turnId],
         )
@@ -263,7 +268,7 @@ export async function checkWorkspaceImageReply({
       async () =>
         (
           await pool.query(
-            "select m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.role='assistant' where t.id=$1 and t.state='completed' order by m.commit_seq desc limit 1",
+            "select m.entry_id from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.tenant_id=t.tenant_id and m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.flow_id=t.flow_id and p.tenant_id=t.tenant_id and p.mailbox_position<t.mailbox_position),-1) and m.role='assistant' where t.id=$1 and t.state='completed' order by m.commit_seq desc limit 1",
             [id],
           )
         ).rows[0]?.entry_id,
@@ -273,7 +278,7 @@ export async function checkWorkspaceImageReply({
   const anchor = await finished(turnId);
   const history = (
     await pool.query(
-      "select content,attachment_refs from pma_segments.messages where run_id=$1 and role='toolResult'",
+      "select content,attachment_refs from pma_segments.messages m join pma_segments.turns t on t.id=$1 and t.flow_id=m.flow_id and t.tenant_id=m.tenant_id where m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult'",
       [turnId],
     )
   ).rows;
@@ -406,7 +411,7 @@ export async function checkFileToolHandoff({
     90000,
   );
   const { rows } = await pool.query(
-    "select content::jsonb as entry from pma_segments.messages where run_id=$1 and role='toolResult' order by commit_seq,ordinal",
+    "select content::jsonb as entry from pma_segments.messages m join pma_segments.turns t on t.id=$1 and t.flow_id=m.flow_id and t.tenant_id=m.tenant_id where m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult' order by commit_seq,ordinal",
     [turnId],
   );
   assert.equal(rows.length, 4);

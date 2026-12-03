@@ -1,7 +1,6 @@
 import {
   parseGuestToolPreview,
   parseToolWorkerOutput,
-  parseExecutorCompletion,
   type NativeToolEnd,
   type ToolProgressDelivery,
   parseGuestProbeReply,
@@ -66,7 +65,6 @@ export class CubeCompletionAdapter {
       result: { content: [{ type: "text", text: `${code}: ${message}` }], details: undefined },
     });
     if (packet.kind === "progress") {
-      if (context.kind === "executor_tool") throw new Error("Device progress is not supported");
       const raw = parseGuestToolPreview(packet.output);
       if (
         raw.operationId !== packet.operationId ||
@@ -106,20 +104,7 @@ export class CubeCompletionAdapter {
       });
     };
     let event: NativeToolEnd;
-    if (context.kind === "executor_tool") {
-      let output: ReturnType<typeof parseExecutorCompletion>;
-      try {
-        output = parseExecutorCompletion(packet.result.output);
-      } catch {
-        return fail("executor_reply_protocol_error", "Device completion protocol changed");
-      }
-      if (output.type === "executor.unknown")
-        return fail(
-          "executor_result_unknown",
-          "The device did not return a confirmed result. The action may have happened; inspect its state before repeating it.",
-        );
-      event = { type: "tool_execution_end", ...output.result };
-    } else {
+    {
       let output: ReturnType<typeof parseToolWorkerOutput>;
       try {
         output = parseToolWorkerOutput(packet.result.output);
@@ -181,10 +166,7 @@ export class CubeCompletionAdapter {
       };
     }
     const images = event.result.content.filter((p) => p.type === "image");
-    const imageTool =
-      context.kind === "executor_tool"
-        ? ["android_observe", "local_read"].includes(event.toolName)
-        : event.toolName === "read";
+    const imageTool = event.toolName === "read";
     const encoded = await (
       images.length > 1 || (images.length && !imageTool)
         ? Promise.reject(new Error("The declared observation Tool returns at most one image"))

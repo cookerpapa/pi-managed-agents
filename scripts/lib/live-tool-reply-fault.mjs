@@ -146,20 +146,14 @@ export async function installOwnedReplyFault(receiptPath) {
     throw error;
   }
 }
-export function armOwnedReplyFault(receipt, tenantId, marker, dropProbe, dropAck = false, device) {
+export function armOwnedReplyFault(receipt, tenantId, marker, dropProbe, dropAck = false) {
   assert.match(tenantId, /^[0-9a-f-]{36}$/);
-  if (device) {
-    assert.match(device.sessionId, /^[0-9a-f-]{36}$/);
-    assert.equal(device.toolName, "android_observe");
-    assert.equal(device.defer, true);
-  }
   const settings = {
     fixtureId: receipt.fixtureId,
     tenantId,
     marker,
     dropProbe,
     dropAck,
-    ...(device ?? {}),
     nonce: randomUUID(),
     expiresAt: Date.now() + 10 * 60_000,
   };

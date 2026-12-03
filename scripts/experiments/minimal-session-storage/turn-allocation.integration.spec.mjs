@@ -35,9 +35,9 @@ import { PostgresWorkspaceRuntimeStateRepository } from "../../../packages/sandb
 import { confirmElasticToolUse } from "../../../packages/sandbox-control/src/resource-idle-expiry.ts";
 
 const endpoint = process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL;
-it.skipIf(!endpoint)(
-  "keeps the logical Turn grant through physical replacement and admits history with restricted PG rights",
-  async () => {
+it.skipIf(!endpoint).each([false, true])(
+  "dispatches with the frozen workspace (take over before first VM creation: %s)",
+  async (late) => {
     const name = "turn_binding_" + randomUUID().replaceAll("-", "");
     const admin = new pg.Client({ connectionString: endpoint });
     const url = new URL(endpoint);
@@ -75,7 +75,7 @@ it.skipIf(!endpoint)(
       const missingAsset = randomUUID();
       await expect(
         projectionPool.query(
-          "insert into messages(tenant_id,pi_session_id,role,content,attachment_refs) values($1,$2,'user','{}',$3)",
+          "insert into messages(tenant_id,flow_id,role,content,attachment_refs) values($1,$2,'user','{}',$3)",
           [
             randomUUID(),
             randomUUID(),
@@ -146,6 +146,7 @@ it.skipIf(!endpoint)(
       );
       expect(obsolete).toBe(0);
       repo = new PostgresWorkspaceRuntimeStateRepository({
+        independentGrants: true,
         database: db,
         instanceId: owner,
         sandboxDomainId: domain,
@@ -185,6 +186,7 @@ it.skipIf(!endpoint)(
         "http://binding.test",
         async () => {},
         async () => {},
+        true,
       );
       const snapshot = {
         assignment: {
@@ -267,12 +269,14 @@ it.skipIf(!endpoint)(
           )
           .digest("hex"),
       );
-      const token = randomUUID() + randomUUID();
+      const token = randomUUID() + randomUUID(),
+        dispatchToken = randomUUID() + randomUUID();
       const renew = vi.fn((targets) => confirmElasticToolUse(db, [domain], targets));
       server = new SandboxControlServer({
         host: "127.0.0.1",
         port: 0,
         serviceToken: token,
+        dispatchToken,
         broker: { checkHealth: async () => {}, close: async () => {} },
         confirmToolRetention: renew,
         workspaceGrant: (grant, bytes) => receiver.offer(grant, bytes),
@@ -311,10 +315,10 @@ it.skipIf(!endpoint)(
           failures.push(error);
         },
       });
-      const peer = new ToolHostResourceClient({ baseUrl, token });
+      const peer = new ToolHostResourceClient({ baseUrl, token, dispatchToken });
       host = Fastify();
       host.addHook("onRequest", async (req, res) => {
-        if (req.headers.authorization !== "Bearer " + token) return res.code(401).send();
+        if (req.headers.authorization !== "Bearer " + dispatchToken) return res.code(401).send();
       });
       installWorkspaceToolAdmission(
         host,
@@ -322,7 +326,12 @@ it.skipIf(!endpoint)(
         (grant) => peer.offerWorkspace(grant),
       );
       const hostUrl = await host.listen({ port: 0, host: "127.0.0.1" });
-      hostClient = new ToolHostClient({ baseUrl: hostUrl, token, catalog: () => undefined });
+      hostClient = new ToolHostClient({
+        baseUrl: hostUrl,
+        token,
+        dispatchToken,
+        catalog: () => undefined,
+      });
       projector.workspaceHost = (grant) => hostClient.offerWorkspace(grant);
       await projector.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);
       expect(
@@ -366,6 +375,20 @@ it.skipIf(!endpoint)(
         { timeout: 5000 },
       );
 
+      for (const [url, path] of [
+        [hostUrl, "/internal/v1/session/granted-workspace-tool"],
+        [baseUrl, "/internal/v1/execution/granted-workspace-tool"],
+      ]) {
+        expect(
+          (
+            await fetch(new URL(path, url), {
+              method: "POST",
+              headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+              body: "{}",
+            })
+          ).status,
+        ).toBe(401);
+      }
       expect(submitTool).toHaveBeenCalledTimes(0);
       // A different Session's native record in this same partition can project
       // while the physical environment for the first operation is still held.
@@ -406,10 +429,9 @@ it.skipIf(!endpoint)(
       ).toBe(true);
       expect(
         (
-          await rt.store.pool.query(
-            "select count(*)::int as n from messages where pi_session_id=$1",
-            [next.flow_id],
-          )
+          await rt.store.pool.query("select count(*)::int as n from messages where flow_id=$1", [
+            next.flow_id,
+          ])
         ).rows[0].n,
       ).toBeGreaterThan(0);
       await next.release();
@@ -420,6 +442,33 @@ it.skipIf(!endpoint)(
           throw Error("A replay obtained another dispatch");
         },
       );
+      if (late) {
+        await rt.store.pool.query(
+          "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
+          [s.writerId],
+        );
+        const seal = (await rt.leases.expired()).find((item) => item.scope.writerId === s.writerId);
+        expect(seal).toBeDefined();
+        const record = { topic, partition: 0, offset: offset++, fact: seal };
+        await projector.consume(
+          record,
+          () => true,
+          () => {
+            throw Error("Seal dispatched a tool");
+          },
+        );
+        await observeFixtureSeal(rt.store.db, record);
+        await job.release();
+        job = await worker.claimNext();
+        expect(job.scope.turnId).toBe(s.turnId);
+        expect(job.scope.fencingToken).toBeGreaterThan(s.fencingToken);
+        const old = await grantedWorkspaceEnvironment(
+          db,
+          { scope: s, conversationId: 1, reply: { toolName: "bash" } },
+          binding,
+        );
+        expect(old.environment.environmentVersionId).toBe(v1);
+      }
       allowCreate.resolve();
       await vi.waitFor(() => expect(submitTool).toHaveBeenCalledTimes(1), { timeout: 10000 });
       expect(failures).toEqual([]);
@@ -438,6 +487,14 @@ it.skipIf(!endpoint)(
       const [adopted] = await bindings.adopt(allocation);
       expect(adopted.bindingId).toBe(binding);
       expect(adopted.closed).toBe(false);
+      if (late) {
+        await bindings.closeWriter(s);
+        expect((await bindings.get(s, binding)).dispatchClosed).toBe(false);
+        await bindings.closeBinding(binding, snapshot.assignment);
+        expect((await bindings.get(s, binding)).dispatchClosed).toBe(true);
+        expect(submitTool).toHaveBeenCalledTimes(1);
+        return;
+      }
 
       expect(
         (
@@ -625,6 +682,20 @@ it.skipIf(!endpoint)(
       await job.release();
       job = await worker.claimNext();
       expect(job.scope.turnId).toBe(interrupted.turnId);
+      // The old Worker's prepare can arrive after the replacement claims.
+      const oldEnvironment = await grantedWorkspaceEnvironment(
+        db,
+        { scope: interrupted, reply: { toolName: "bash" }, conversationId: 1 },
+        workspaceToolBindingId(interrupted),
+      );
+      expect(oldEnvironment.environment.environmentVersionId).toBe(v2);
+      expect(oldEnvironment.assignment.executionReference).toBe(
+        createExecutionReference(
+          interrupted.writerId,
+          interrupted.turnId,
+          interrupted.fencingToken,
+        ),
+      );
       expect(Object.hasOwn(job.scope, "runId")).toBe(false);
       expect(job.scope.writerId).not.toBe(interrupted.writerId);
       expect(job.workspace_grant.environmentVersionId).toBe(v2);

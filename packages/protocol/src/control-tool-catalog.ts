@@ -1,7 +1,7 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { isControlToolName, isSessionCommandTool } from "./control-tools.ts";
-import { ToolEnvironmentRequirementSchema } from "./execution-target.ts";
+import { ToolEnvironmentRequirementSchema } from "./tool-environment-requirement.ts";
 
 export const ControlToolCatalogDefinitionSchema = Type.Object(
   {

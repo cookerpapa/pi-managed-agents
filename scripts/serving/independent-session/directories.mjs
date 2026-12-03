@@ -95,7 +95,7 @@ export class SessionDirectories {
     } = await this.pool.query(
       `select coalesce((select jsonb_agg(jsonb_build_object('versionId',v.id,'packageId',p.id,'name',p.name,'description',v.description,
       'digest',v.digest,'requirements',v.requirements,'runtimeMetadata',v.runtime_metadata) order by p.name,v.id)
-      from public.session_selected_skills($1,$2,$3) i join public.skill_versions v on v.tenant_id=$1 and v.id=i.version_id and v.published
+      from public.session_selected_skills($1,$2,$3) i join public.skill_versions v on v.tenant_id=$1 and v.id=i.version_id and v.published and v.requirements->>'runtime' in ('none','linux')
       join public.skill_packages p on p.tenant_id=$1 and p.id=i.package_id),'[]') as skills,
       coalesce((select jsonb_agg(jsonb_build_object('version',2,'scope',s.scope,'generation',s.generation,'releaseId',s.release_id,
       'catalog',s.catalog::jsonb,'mcp',s.mcp,'replayable',s.replayable) order by s.scope)

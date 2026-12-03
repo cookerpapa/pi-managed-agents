@@ -1,7 +1,5 @@
 import { parseDelegatedAgentDirectory, parseDelegatedAgentHistory } from "@pi-cloud/protocol";
 import {
-  parseExecutionTargetList,
-  parseSessionExecutionTarget,
   type ConversationHistoryQuery,
   parseConversationSearchResult,
   type ConversationSearchResult,
@@ -53,7 +51,7 @@ import {
   type TurnThinkingLevel,
   type ConversationWorkspaceBindingResource,
 } from "@pi-cloud/protocol";
-import { request, requestBytes, jsonRequest, type FetchImplementation } from "./http.ts";
+import { request, jsonRequest, type FetchImplementation } from "./http.ts";
 import { streamSessionEvents, type StreamSessionEventsOptions } from "./sse.ts";
 export class SessionApi {
   readonly #fetch: FetchImplementation;
@@ -272,44 +270,6 @@ export class SessionApi {
   }
   conversationExportUrl(sessionId: string): string {
     return `/v1/conversations/${encodeURIComponent(sessionId)}/export`;
-  }
-  async listExecutionTargets() {
-    return parseExecutionTargetList(
-      await request(
-        this.#fetch,
-        "/v1/execution-targets",
-        { method: "GET" },
-        this.#authorizationToken,
-      ),
-    );
-  }
-  async getSessionExecutionTarget(id: string) {
-    return parseSessionExecutionTarget(
-      await request(
-        this.#fetch,
-        `/v1/conversations/${encodeURIComponent(id)}/execution-target`,
-        { method: "GET" },
-        this.#authorizationToken,
-      ),
-    );
-  }
-  async bindExecutionTarget(id: string, targetId: string | null, revision: string) {
-    return parseSessionExecutionTarget(
-      await request(
-        this.#fetch,
-        `/v1/conversations/${encodeURIComponent(id)}/execution-target`,
-        jsonRequest({ targetId, revision }, undefined, "PUT"),
-        this.#authorizationToken,
-      ),
-    );
-  }
-  readExecutionTargetScreen(id: string, signal?: AbortSignal) {
-    return requestBytes(
-      this.#fetch,
-      `/v1/execution-targets/${encodeURIComponent(id)}/screen`,
-      this.#authorizationToken,
-      signal,
-    );
   }
   async getNavigationChildren(sessionId: string, entryId: string, after: string) {
     return parseNavigationChildren(

@@ -9,7 +9,7 @@ The ADR-0337 candidate changes the projection format under migration `228_native
 
 The current verified record is `projector-idle-eof-20261118-r1`, schema 226, catalog v2, Session
 topic v22, reply topic v4, resource capsule 4, provider contract 1, Guest executor
-1, fixed Tool payload 7, Android executor 2 and public terminal 2. Core, Tool-host
+1, fixed Tool payload 7, and public terminal 2. Core, Tool-host
 and Web artifacts retain their own source revisions. The
 [latest investigation and delivery](reports/projector-sql-diagnosis-20261118.md)
 records the idle-EOF correction, all-partition snapshot/recovery acceptance and
@@ -151,7 +151,7 @@ The final deployment manifest is recorded only after the maintained final steps.
 Reapplying a completed candidate verifies it without repeating resource retirement.
 
 Preserve accounts, model/provider configuration, credentials, conversation
-attachments, Workspace bytes and Android userdata. Running machine intent recovers
+attachments and Workspace bytes. Running machine intent recovers
 to a new allocation only after confirmed old absence; deliberate pause stays
 paused. This is compute maintenance, not user Workspace deletion.
 

@@ -26,7 +26,7 @@ it("keeps the role-free public tool schema and rejects retired invocation forms"
     { task: "inspect", tools: [] },
     { task: "inspect", workspace: { tools: [] } },
     { task: "inspect", workspace: { tools: ["read", "read"] } },
-    { task: "inspect", workspace: { tools: ["android_tap"] } },
+    { task: "inspect", workspace: { tools: ["unknown_tool"] } },
     { task: "inspect", workspace: { cwd: "relative" } },
     { task: "inspect", workspace: { compute: "phone" } },
   ])

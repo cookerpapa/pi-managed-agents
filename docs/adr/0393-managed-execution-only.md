@@ -1,0 +1,15 @@
+# ADR-0393. Managed execution only
+
+Pi Managed Agents runs tools on platform-managed compute. Cloud Workers run Pi. Desktop and CLI clients may connect to the Session API. Hosting a client on a laptop grants the platform no authority to execute on that laptop.
+
+Retire ADR-0322's outbound personal-device link, local executor, local tool catalog, public ingress and external completion listener. Remove external device registration and dispatch. Retain tenant isolation, exact operation cancellation and compute ownership through drain. Retirement removes platform registrations only. Never access or delete files on a user's device during migration.
+
+Cube and BoxLite are the only sandbox providers for elastic workspaces and managed development machines. Retire managed Android as well as external Android targets. Android userdata and the coding workspace have different lifecycles. An uploaded workspace file should be available when its execution environment starts. Account credentials, model configuration, retained workspace bytes, adopted chat history and historical accounting evidence retain their existing ownership. Migration must preserve active physical cleanup records until their original route is closed.
+
+## Database and matched cutover
+
+Public migration 238 drops `public.execution_target_bindings`, `public.execution_targets`, their keys and indexes, and the device grant snapshot on the old public Run. Independent installation v42 also removes `pma_segments.turns.execution_target_snapshot`, the corresponding column from `pma_session_reads.turn_tool_contexts`, and the freeze, guard, publish, accounting and lease-close routines specific to device bindings. `sandbox_tool_bindings`, workspace registrations and shared accounting tables still serve Cube and BoxLite. Existing receipts and stored Tool Results, including image references, remain readable.
+
+Quiesce old writers, settle device-bearing work and confirm original executor bindings are closed with the previous release. Inventory Android registrations against the operator deployment: verify its compute is stopped and retain its data directory before unregistering with that release. Remove the Android and device-link Helm releases and their public routes at the matched switch. Keep the private Guest completion Service. Decommissioning platform compute and revoking a connector must never erase user or Workspace files. Registered Linux directory rows with no outstanding binding can be retired by the migration. The migration refuses outstanding bindings and remaining Android registrations, and uses restrictive drops. Historical migration SQL and dated acceptance reports are records of the old system.
+
+The accepted dispatch still addresses a managed operation after its Worker retires. Only Projector, Tool host, execution and resource management receive the separate resource dispatch credential. Stop uses the original operation and Guest boot. A replay of accepted history cannot resubmit shell work. The platform's secret initializer adds the dispatch credential on a matched upgrade.

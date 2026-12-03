@@ -79,21 +79,6 @@ export function selfHostedValues({ environment: e, runtime, cluster, template, i
       sessionApi: { replicas: 1, autoscaling: { enabled: false } },
       toolCompletion: {
         replicas: 1,
-        ...(e.PI_CLOUD_DEVICE_COMPLETION_ADDRESS
-          ? {
-              public: {
-                enabled: true,
-                address: e.PI_CLOUD_DEVICE_COMPLETION_ADDRESS,
-                nodePort: n("PI_CLOUD_DEVICE_COMPLETION_PORT", 30432),
-                url:
-                  e.PI_CLOUD_DEVICE_COMPLETION_URL ??
-                  `https://tool-completion:${n("PI_CLOUD_DEVICE_COMPLETION_PORT", 30432)}/v1/completions`,
-                clientCidrs: e.PI_CLOUD_DEVICE_COMPLETION_CLIENT_CIDRS
-                  ? JSON.parse(e.PI_CLOUD_DEVICE_COMPLETION_CLIENT_CIDRS)
-                  : ["127.0.0.1/32", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
-              },
-            }
-          : {}),
       },
       controlPlane: {
         replicas: 1,

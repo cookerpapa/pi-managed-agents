@@ -12,10 +12,11 @@ import type {
  * admits every data-channel operation and closes it with its binding. */
 export class ToolHostResourceClient {
   offerWorkspace(grant: import("@pi-cloud/protocol").GrantedWorkspaceTool) {
-    return this.#client.offerWorkspace(grant);
+    if (!this.options.dispatchToken) throw Error("Missing resource dispatch credential");
+    return this.#client.offerWorkspace(grant, this.options.dispatchToken);
   }
   readonly #client: SandboxControlClient;
-  constructor(readonly options: { baseUrl: string; token: string }) {
+  constructor(readonly options: { baseUrl: string; token: string; dispatchToken?: string }) {
     this.#client = new SandboxControlClient({
       baseUrl: options.baseUrl,
       serviceToken: options.token,

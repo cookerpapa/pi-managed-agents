@@ -217,21 +217,10 @@ protocol, record the decision under `docs/adr/` before implementation.
   organization and never silently transfers ownership. Under ADR-0320 use the
   reviewed release plan, preserve original artifact/scan provenance, and coordinate
   actual shared contract changes. A Chart label is not a reason to restart Pods.
-- CubeSandbox KVM is the default Linux Tool runtime. Pinned BoxLite and Android
-  operator targets are explicit integrations under ADR-0313. Adding another
-  runtime requires a new current ADR and the same security/recovery acceptance
-  suite; it must not enter as a silent fallback.
-  ADR-0312 authorizes isolated operator validation of pinned BoxLite and Android
-  with unchanged upstream code; it does not enable a second production default.
-  The subsequent owner request and ADR-0313 authorize complete alternate-provider
-  integration and matched acceptance. Providers remain explicit, with no automatic
-  fallback; document and verify their actual capabilities and isolation.
+- The supported execution backends are CubeSandbox KVM and pinned BoxLite. Under ADR-0393, the Worker uses the fixed Guest and managed workspace on the selected backend. Both require the isolation, storage, cancellation and recovery acceptance suite.
 - Do not mount the Docker socket, host home directory, or long-lived provider
   credentials into an agent sandbox.
-- ADR-0321 keeps the reusable Session client independent of device execution.
-  ADR-0322 authorizes explicit local Linux execution through the validated
-  Bubblewrap boundary and outbound device link. Pi Agent loops remain in cloud
-  Workers; this is not a silent fallback or a claim of KVM-equivalent isolation.
+- ADR-0321 keeps Web, desktop and CLI Session clients independent of cloud execution.
 - Do not add a second event broker, cache, workflow scheduler or cluster layer
   merely to make the architecture look larger. Kafka, PostgreSQL and Kubernetes
   have bounded current roles; additions require a demonstrated gap and the

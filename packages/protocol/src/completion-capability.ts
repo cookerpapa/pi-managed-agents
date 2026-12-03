@@ -3,7 +3,7 @@ import type { AcceptedToolCommand } from "./tool-command.ts";
 import type { ExecutionEvidence } from "./execution-probe.ts";
 
 export type ToolCompletionContext = {
-  kind?: "executor_tool";
+  kind?: never;
   scope: AcceptedToolCommand["scope"] | import("./granted-workspace-tool.ts").SessionTurnScope;
   replyTopic: string;
   toolCallId: string;

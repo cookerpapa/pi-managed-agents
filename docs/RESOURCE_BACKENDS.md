@@ -9,7 +9,7 @@ has no development machines yet.
 Implemented under #31 / ADR-0319 and
 [live-verified](reports/decoupling-delivery-20261113.md): registration during an
 active Cube Run, automatic discovery in an open page, explicit resource creation,
-BoxLite execution without Cube API, and Android registration/binding.
+BoxLite execution without Cube API.
 
 ## Registration and admission
 
@@ -86,26 +86,6 @@ Registry removal is not an implicit cleanup operation. The administrator first
 stops new allocation, releases resources through their normal API and confirms
 physical cleanup. Missing health or registration activity is never that proof.
 
-## Devices and placement
-
-Android uses the existing device-target authority, not a Linux volume/VM facade.
-The administrator registers an already-running compatible device executor using
-its actual UUID and endpoint. `POST /v1/resource-backends/devices` relays this to
-management under the platform credential. Its body is
-`{ tenantId, device: { targetId, name, endpoint } }`: the administrator explicitly
-selects the device's organization instead of assigning it to the admin account.
-The existing operator CLI uses the same
-registration code. This creates no emulator, Workspace or device access scheduler.
-The Resources page lists registered devices and can connect/disconnect an idle
-conversation using the existing Session revision checks. A listed registration
-does not claim the device is online. Device state retains its own lifetime.
-
-An explicitly connected local Linux receiver uses the same registration and
-binding APIs with its verified Linux capabilities. Its endpoint is the private
-outbound device gateway, and its selected local project remains on the user's
-computer. Registering it creates no cloud VM or Workspace copy. See
-[local setup](LOCAL_EXECUTION.md); this does not imply Windows/macOS support.
-
 Local Workspace storage is still local. Identical path names on different nodes
 are not the same pool; attachment verifies the pool/generation from ADR-0318.
 Registration cannot create shared storage, route across a disconnected network,
@@ -118,8 +98,3 @@ form and protocol distinguish those limits from actual provisioned capabilities.
 default to external; administrators explicitly offer platform compute. The choice
 is frozen when a new allocation begins. Changing catalog metadata does not
 reprice existing allocations or replace provider clients.
-
-Existing device registration defaults to BYO. Only explicitly enrolled managed
-Android capacity can have a compute service; local Linux and user phones do not
-become billable through connectivity or Session binding. See
-[service accounting](RESOURCE_BILLING.md) and [local execution](LOCAL_EXECUTION.md).

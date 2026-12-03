@@ -1,6 +1,6 @@
 # #52 数据库与职责审查
 
-这是一份 v38 安装快照。后续 v39 在同一分支实施了 Session/Flow 字段改名及网页消息位置、导航、Fork 和裁剪；当前入口与验收命令见[切换计划](independent-session-cutover-plan-20261128.zh.md#v39-的消息位置与分支)。下表保留审查时的实际列名。
+v42 的变更见 [托管执行决策](../adr/0393-managed-execution-only.md)。原计划改名的 execution_target_bindings 随设备执行一同移除。以下是一份 v38 安装快照。后续 v39 在同一分支实施了 Session/Flow 字段改名及网页消息位置、导航、Fork 和裁剪；当前入口与验收命令见[切换计划](independent-session-cutover-plan-20261128.zh.md#v39-的消息位置与分支)。下表保留审查时的实际列名。
 
 审查基线为集成分支 `6470651f`。在两套独立的空 PostgreSQL 上运行正式 v38 安装器，读取安装后的系统目录、函数体、外键、触发器和角色权限，并调用候选版网页读取器与正文追加函数。以下结果针对新装候选库；生产实例与生产数据未参与。本次审查没有修改运行代码、DDL 或发布配置。[安装入口](../../scripts/serving/independent-session/migrate.mjs) · [集成计划](independent-session-cutover-plan-20261128.zh.md) · [Issue #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)
 
@@ -11,6 +11,12 @@
 | `public` | 92 | 1091 | 14 | 平台公共业务、资源、模型、凭据，以及旧运行时关系 |
 
 本次候选安装的三个 schema 同属一个数据库。历史写入连接先搜索 `pma_segments`，会话 API 的读取连接先搜索 `pma_session_reads`、再搜索 `pma_segments`，最后都能解析到 `public`。例如 `pma_session_reads.sessions` 展开的是 `public.sessions`，而写入连接下的 `sessions` 是另一张实表。排查 SQL 时要先核对它用哪条连接。[连接配置](../../scripts/serving/independent-session/config.mjs)
+
+## v42 复核结果
+
+正式安装迁移 238、独立会话安装版本 42。全新安装和从 v40 升级后的 PG 系统目录都确认，设备两表、Turn 的设备快照列、设备专属触发器函数、此前禁写的五张旧表以及 `prefix_finish` 已移除。隔离升级先保留一个 Android 登记，验证迁移退出时版本仍为 40，旧表及登记仍在。退役该测试登记后重试成功，已接收的 Session 输入得到保留。历史设备截图沿用会话附件，既有计量服务区间继续留作账务记录。
+
+浏览器导航、按位置 Fork、裁剪与共享分支读取在配套服务镜像通过。真实 Cube Guest 完成 write、edit、read、bash 的 HTTPS 回包，Stop 命中原 Guest；另一组验证中，执行侧延迟接单时同分区的另一会话正常封口，Worker 失联后的未知操作只派发一次。BoxLite 通过托管部署配置检查，本轮未重新启动 BoxLite VM。
 
 ## 优先评审的发现
 

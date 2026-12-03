@@ -471,6 +471,7 @@ if (await validateExisting(runtimeDirectory)) {
   await ensureMcpCredentialMasterKey(runtimeDirectory);
   const cubePersistentStateKeyCreated = await ensureCubePersistentStateKey(runtimeDirectory);
   const sandboxControlTokenCreated = await ensureSandboxControlToken(runtimeDirectory);
+  await ensureSandboxControlToken(runtimeDirectory, "resource-dispatch-token");
   const workspaceServiceTokenCreated = await ensureWorkspaceServiceToken(runtimeDirectory);
   const workspaceTerminalTokenCreated = await ensureWorkspaceTerminalToken(runtimeDirectory);
   await ensureWorkspaceStorage(runtimeDirectory);
@@ -587,6 +588,7 @@ await writePrivateFile(
   resolve(secretsDirectory, "supervisor-management-token"),
   `${randomSecret()}\n`,
 );
+await writePrivateFile(resolve(secretsDirectory, "resource-dispatch-token"), `${randomSecret()}\n`);
 await writePrivateFile(resolve(secretsDirectory, "sandbox-control-token"), `${randomSecret()}\n`);
 await writePrivateFile(resolve(secretsDirectory, "workspace-service-token"), `${randomSecret()}\n`);
 await writePrivateFile(

@@ -22,6 +22,7 @@ const defaultKeys = [
   "mcp-credential-master-key",
   "cli-proxy-api-key",
   "sandbox-control-token",
+  "resource-dispatch-token",
   "workspace-service-token",
   "workspace-terminal-token",
   "cube-persistent-state-key",
@@ -261,6 +262,7 @@ if(args[0]!=='upgrade'){
           "pi-cloud-platform-secrets": [
             "database-url",
             "sandbox-control-token",
+            "resource-dispatch-token",
             "cube-persistent-state-key",
             "workspace-volume-gateway-token",
             "cubesandbox-api-key",

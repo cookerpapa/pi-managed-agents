@@ -9,7 +9,7 @@ import {
   fauxAssistantMessage,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { androidToolDefinitions, type DurableSessionCommit } from "@pi-cloud/protocol";
+import { type DurableSessionCommit } from "@pi-cloud/protocol";
 import { DurableAgentSession } from "../src/durable/agent-session.ts";
 import { fixedRemoteToolDefinitions } from "../src/fixed-remote-tool-definitions.ts";
 
@@ -19,7 +19,6 @@ it.each([
   { toolName: "read", sealed: true },
   { toolName: "write", sealed: true },
   { toolName: "edit", sealed: true },
-  { toolName: "android_tap", sealed: true },
 ])(
   "Pi settles $toolName with sealed workspace policy $sealed without another effect",
   async ({ toolName, sealed }) => {
@@ -35,7 +34,6 @@ it.each([
             read: { path: "notes" },
             write: { path: "notes", content: "once" },
             edit: { path: "notes", edits: [{ oldText: "one", newText: "two" }] },
-            android_tap: { x: 2, y: 3 },
           }[toolName]!,
         ),
         { stopReason: "toolUse" },
@@ -65,13 +63,7 @@ it.each([
     const operationId = randomUUID(),
       bindingId = randomUUID(),
       runId = randomUUID();
-    const definition =
-      toolName !== "android_tap"
-        ? fixedRemoteToolDefinitions().find((tool) => tool.name === toolName)!
-        : {
-            ...androidToolDefinitions().find((tool) => tool.name === toolName)!,
-            replay: "safe" as const,
-          };
+    const definition = fixedRemoteToolDefinitions().find((t) => t.name === toolName)!;
     const options = {
       models,
       remoteTools: [definition],
@@ -99,58 +91,31 @@ it.each([
         invocation.context.abortSignal?.addEventListener("abort", abort, { once: true });
         if (invocation.recovery) reattached++;
         return {
-          command:
-            toolName === "android_tap"
+          command: {
+            executionReference: "fixture",
+            toolCallId: `task:${invocation.taskId}`,
+            occurredAt: new Date().toISOString(),
+            request: {
+              operation: "tool.execute",
+              operationId,
+              activationId: bindingId,
+              toolCallId: invocation.callId,
+              toolName,
+              args: invocation.args,
+            },
+            ...(invocation.recovery
               ? {
-                  target: "executor",
-                  executionReference: "fixture",
-                  operationId,
-                  bindingId,
-                  toolCallId: `task:${invocation.taskId}`,
-                  nativeCallId: invocation.callId,
-                  conversationId: 1,
-                  toolName,
-                  arguments: invocation.args,
-                  occurredAt: new Date().toISOString(),
-                  ...(invocation.recovery
-                    ? {
-                        originalWriterId: "old-writer",
-                        replyRecovery: {
-                          topic: `pi-cloud.tool-replies.v4.${randomUUID()}`,
-                          partition: 0,
-                          offset: "0",
-                          deadlineAt: Date.now() + 10000,
-                          toolCallId: invocation.callId,
-                          toolName,
-                        },
-                      }
-                    : {}),
-                }
-              : {
-                  executionReference: "fixture",
-                  toolCallId: `task:${invocation.taskId}`,
-                  occurredAt: new Date().toISOString(),
-                  request: {
-                    operation: "tool.execute",
-                    operationId,
-                    activationId: bindingId,
+                  replyRecovery: {
+                    topic: `pi-cloud.tool-replies.v4.${randomUUID()}`,
+                    partition: 0,
+                    offset: "0",
+                    deadlineAt: Date.now() + 10000,
                     toolCallId: invocation.callId,
                     toolName,
-                    args: invocation.args,
                   },
-                  ...(invocation.recovery
-                    ? {
-                        replyRecovery: {
-                          topic: `pi-cloud.tool-replies.v4.${randomUUID()}`,
-                          partition: 0,
-                          offset: "0",
-                          deadlineAt: Date.now() + 10000,
-                          toolCallId: invocation.callId,
-                          toolName,
-                        },
-                      }
-                    : {}),
-                },
+                }
+              : {}),
+          },
           completed: () => !!invocation.recovery,
           dispose() {
             cancelled.abort();
@@ -211,7 +176,7 @@ it.each([
       }
     })();
     for (const writes of prefix) await restored.commit(writes, context);
-    const unknown = sealed && toolName !== "android_tap";
+    const unknown = sealed;
     let matches = 0;
     runtime = await DurableAgentSession.open(restored, {
       ...options,
@@ -223,7 +188,6 @@ it.each([
               callId: string,
               name: string,
             ) => {
-              if (name === "android_tap") return false;
               expect(toolName).toBe(name);
               const task = prefix
                 .flat()

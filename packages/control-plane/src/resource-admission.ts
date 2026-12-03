@@ -20,3 +20,10 @@ export function runRetainsResource(alias?: string): RawBuilder<boolean> {
     or ${ref("recovery_requested_at")} is not null
     or (${ref("output_seal_id")} is not null and ${ref("output_sealed_at")} is null))`;
 }
+
+/** Includes independently scheduled children. Use the work's frozen workspace
+ * even if a logical Session has since switched its writable Flow. */
+export function independentWorkspaceBusy(tenant: string, workspace: string): RawBuilder<boolean> {
+  return sql<boolean>`exists(select from pma_segments.turns t where t.tenant_id=${tenant}::uuid
+    and (t.workspace_grant->>'workspaceId')::uuid=${workspace}::uuid and ${runRetainsResource("t")})`;
+}

@@ -6,8 +6,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./config": "./src/sandbox-control-config.ts",
     "./client": "./src/sandbox-control-client.ts",
-    "./executor-transport": "./src/executor-transport.ts",
     "./execution": "./src/sandbox-execution.ts",
     "./provider": "./src/sandbox-provider.ts",
     "./runtime": "./src/sandbox-control-runtime.ts",

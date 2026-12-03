@@ -2,7 +2,6 @@ import type { Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import {
   parsePutResourceBackend,
-  parseRegisterResourceDeviceRequest,
   RESOURCE_BACKENDS_INTERNAL_PATH,
   type ResourceBackendResource,
 } from "@pi-cloud/protocol";
@@ -31,13 +30,6 @@ export class ResourceBackendService {
       "PUT",
       RESOURCE_BACKENDS_INTERNAL_PATH,
       parsePutResourceBackend(input),
-    );
-  }
-  registerDevice(input: unknown) {
-    return this.#send(
-      "POST",
-      RESOURCE_BACKENDS_INTERNAL_PATH + "/devices",
-      parseRegisterResourceDeviceRequest(input),
     );
   }
   async #send<T>(method: "PUT" | "POST", path: string, request: unknown): Promise<T> {

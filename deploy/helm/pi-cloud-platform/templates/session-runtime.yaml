@@ -73,10 +73,6 @@ spec:
             - { name: NODE_ENV, value: production }
             - { name: PI_CLOUD_TOOL_COMPLETION_URL, value: {{ .Values.toolCompletion.baseUrl | quote }} }
             - { name: PI_CLOUD_COMPLETION_CA_FILE, value: /run/pi-cloud-completion/ca.crt }
-            {{- if .Values.toolCompletion.public.enabled }}
-            - { name: PI_CLOUD_DEVICE_COMPLETION_URL, value: {{ required "Supply the external completion URL" .Values.toolCompletion.public.url | quote }} }
-            - { name: PI_CLOUD_DEVICE_COMPLETION_ADDRESS, value: {{ required "Supply a reachable completion IP" .Values.toolCompletion.public.address | quote }} }
-            {{- end }}
             - { name: PI_CLOUD_DEFAULT_WORKSPACE_CAPACITY_GIB, value: {{ .Values.controlPlane.defaultWorkspaceCapacityGiB | quote }} }
             - { name: PI_CLOUD_MODEL_CATALOG_FILE, value: /run/pi-cloud-models/model-catalog.json }
             - { name: HOST, value: 0.0.0.0 }
@@ -87,6 +83,7 @@ spec:
               value: {{ printf "http://$(POD_IP):4300" | quote }}
             - { name: PI_CLOUD_SANDBOX_CONTROL_HOST, value: 0.0.0.0 }
             - { name: PI_CLOUD_SANDBOX_CONTROL_PORT, value: "4300" }
+            - { name: PI_CLOUD_RESOURCE_DISPATCH_TOKEN_FILE, value: /run/pi-cloud-secrets/resource-dispatch-token }
             - { name: PI_CLOUD_SANDBOX_CONTROL_TOKEN_FILE, value: /run/pi-cloud-secrets/sandbox-control-token }
             - { name: PI_CLOUD_CONTROL_PLANE_URL, value: {{ index .Values "pi-workers" "services" "controlPlaneUrl" | quote }} }
             - { name: PI_CLOUD_SESSION_EXECUTION_URL, value: {{ .Values.sessionRuntime.executionBaseUrl | quote }} }

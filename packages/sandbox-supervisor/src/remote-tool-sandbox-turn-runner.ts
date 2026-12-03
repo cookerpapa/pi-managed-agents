@@ -435,7 +435,6 @@ export class RemoteToolSandboxTurnRunner implements SupervisorTurnRunner {
           input: request.input,
           workingDirectory: view.workingDirectory,
           toolCapabilities: view.toolCapabilities,
-          executionTargets: [],
           agentSystemPrompt: view.agentSystemPrompt,
           ...(view.computeSessionId ? { computeSessionId: view.computeSessionId } : {}),
         },

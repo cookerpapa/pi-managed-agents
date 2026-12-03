@@ -4,8 +4,6 @@ import {
   durableControlRecovery,
   DurableCommitIndex,
   parseControlToolDispatch,
-  parseExecutorToolDispatch,
-  type AcceptedExecutorToolCommand,
   parseToolSandboxOperationRequest,
   parseToolEnvironmentRequest,
   type AcceptedToolCommand,
@@ -17,51 +15,29 @@ import type { AcceptedFact } from "./accepted-fact.ts";
 export function toolCommandsForFact(
   fact: AcceptedFact,
   index?: DurableCommitIndex,
-): readonly (AcceptedToolCommand | AcceptedExecutorToolCommand)[] {
+): readonly AcceptedToolCommand[] {
   if (fact.kind !== "durable_commit") return [];
   index ??= new DurableCommitIndex(fact.commit);
-  return fact.tools.flatMap(
-    (tool, operationIndex): (AcceptedToolCommand | AcceptedExecutorToolCommand)[] => {
-      if (tool.target === "control") return [];
-      if (tool.target === "executor") {
-        const reference = parseExecutorToolDispatch(tool);
-        const intent = durableToolIntent(fact.commit, tool.taskId, index);
-        if (index.task(tool.taskId)?.conversationId !== tool.conversationId)
-          throw new Error("Executor Tool conversation changed");
-        return [
-          {
-            ...reference,
-            kind: "executor_tool",
-            scope: tool.scope,
-            nativeCallId: intent.callId,
-            arguments: intent.arguments,
-            operationIndex,
-          },
-        ];
-      }
-      const { taskId, target: _target, ...command } = tool;
-      if (command.environment) {
-        parseToolEnvironmentRequest(command.environment);
-        if (command.environment.requestId !== command.request.activationId)
-          throw new Error("Tool logical binding identity changed");
-      }
-      const intent = durableToolIntent(fact.commit, taskId, index);
-      if (
-        "args" in command.request ||
-        "script" in command.request ||
-        "toolCallId" in command.request
-      )
-        throw new Error("Tool dispatch duplicates native intent");
-      const request = parseToolSandboxOperationRequest({
-        ...command.request,
-        ...(command.request.operation === "tool.execute"
-          ? { args: intent.arguments }
-          : { script: intent.arguments.script }),
-        toolCallId: intent.callId,
-      });
-      return [{ ...command, kind: "tool_command", toolCallId: `task:${taskId}`, request }];
-    },
-  );
+  return fact.tools.flatMap((tool): AcceptedToolCommand[] => {
+    if (tool.target === "control") return [];
+    const { taskId, target: _target, ...command } = tool;
+    if (command.environment) {
+      parseToolEnvironmentRequest(command.environment);
+      if (command.environment.requestId !== command.request.activationId)
+        throw new Error("Tool logical binding identity changed");
+    }
+    const intent = durableToolIntent(fact.commit, taskId, index);
+    if ("args" in command.request || "script" in command.request || "toolCallId" in command.request)
+      throw new Error("Tool dispatch duplicates native intent");
+    const request = parseToolSandboxOperationRequest({
+      ...command.request,
+      ...(command.request.operation === "tool.execute"
+        ? { args: intent.arguments }
+        : { script: intent.arguments.script }),
+      toolCallId: intent.callId,
+    });
+    return [{ ...command, kind: "tool_command", toolCallId: `task:${taskId}`, request }];
+  });
 }
 
 /** Control input is expanded once by the PG-backed handler. This boundary

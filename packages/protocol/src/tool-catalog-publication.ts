@@ -66,3 +66,38 @@ export function parseToolCatalogPublication(value: unknown): ToolCatalogPublicat
     throw new Error("MCP catalog has invalid access, execution or replay scope");
   return value;
 }
+
+// Retained Kafka snapshots and immutable release manifests can predate the
+// managed-only cutover. Keep their generation and release identity so that
+// other tools in the same publication can still be recovered.
+export function readStoredToolCatalogPublication(value: unknown): ToolCatalogPublication {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "scope" in value &&
+    value.scope === TOOL_CATALOG_KEY &&
+    "catalog" in value &&
+    typeof value.catalog === "object" &&
+    value.catalog !== null &&
+    "tools" in value.catalog &&
+    Array.isArray(value.catalog.tools) &&
+    "replayable" in value &&
+    Array.isArray(value.replayable)
+  ) {
+    const retired = new Set(
+      value.catalog.tools
+        .filter((tool) => tool?.environment?.kind === "target")
+        .map((tool) => tool.name),
+    );
+    if (retired.size)
+      return parseToolCatalogPublication({
+        ...value,
+        catalog: {
+          ...value.catalog,
+          tools: value.catalog.tools.filter((tool) => !retired.has(tool?.name)),
+        },
+        replayable: value.replayable.filter((name) => !retired.has(name)),
+      });
+  }
+  return parseToolCatalogPublication(value);
+}

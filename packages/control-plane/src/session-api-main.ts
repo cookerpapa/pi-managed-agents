@@ -10,10 +10,7 @@ import { createDatabase } from "@pi-cloud/database";
 import { startServiceObservability } from "@pi-cloud/observability";
 import { KafkaToolCatalogConsumer } from "@pi-cloud/event-log";
 import { SessionEventHub } from "@pi-cloud/runtime-core/session-event-hub";
-import { HttpPublicationClient } from "@pi-cloud/runtime-core/http-publication-client";
-import { SessionControlOutbox } from "@pi-cloud/runtime-core/session-control-outbox";
 import { ReplicatedSandboxControlClient } from "@pi-cloud/sandbox-control/client";
-import { HttpExecutorTransport } from "@pi-cloud/sandbox-control/executor-transport";
 import { AttachmentReaper, configuredImageAttachments } from "@pi-cloud/session-attachments";
 import {
   createControlPlaneApplication,
@@ -32,7 +29,6 @@ import { createSourceControlServices } from "./source-control-services.ts";
 import { SessionScheduleService } from "./session-schedule-service.ts";
 import { SkillMarketService } from "./skill-market-service.ts";
 import { ToolCatalogAuthority } from "./tool-catalog-authority.ts";
-import { ExecutionTargetService } from "./execution-target-service.ts";
 import { HttpSupervisorManagementClient } from "./http-supervisor-management.ts";
 import { runtimeModelCatalog } from "./runtime-model-catalog.ts";
 
@@ -111,20 +107,6 @@ export async function openSessionApi(
     cleanup.push(() => ownerLink.close());
     const executionUrl =
       process.env.PI_CLOUD_SESSION_EXECUTION_URL ?? "http://session-runtime:4300";
-    const publication = new HttpPublicationClient({
-      baseUrl: runtimeUrl,
-      token: config.supervisorManagementToken,
-    });
-    cleanup.push(() => publication.close());
-    const changes = new SessionControlOutbox(admissionDatabase, publication);
-    const transport = new HttpExecutorTransport(config.supervisorManagementToken);
-    cleanup.push(() => transport.close());
-    const executionTargets = new ExecutionTargetService({
-      database,
-      independentTurns: !!history,
-      transport,
-      publish: (ids) => changes.flushEntities("execution_binding", ids),
-    });
     const managementFiles = new ReplicatedSandboxControlClient({
       baseUrls: config.sandboxControlBaseUrls,
       serviceToken: config.workspaceServiceToken,
@@ -178,6 +160,7 @@ export async function openSessionApi(
     });
     const developmentEnvironmentService = new DevelopmentEnvironmentService({
       database,
+      independentTurns: !!history,
       terminalToken: config.workspaceTerminalToken,
       allowInsecureInternalHttp: config.allowInsecureInternalHttp,
       environmentImageRevision: config.environmentImageRevision,
@@ -193,7 +176,6 @@ export async function openSessionApi(
       ),
       conversationReadDatabase: readDatabase,
       skills,
-      executionTargets,
       schedules: new SessionScheduleService({
         database,
         admissionDatabase,

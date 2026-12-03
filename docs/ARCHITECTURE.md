@@ -1,6 +1,8 @@
 # Architecture
 
-The #52 v40 candidate keeps accepted input text and attachment references in Session mail. The opening input ID links the claimed Turn to that mail. An accepted ordinary opener is fixed even while waiting for a Worker. A user can still take back later queued messages, and Stop returns unread user inputs. [Input admission and recovery](adr/0391-session-mail-adoption-and-work-scoped-stop.md).
+The #52 v42 candidate supports Cube and BoxLite workspaces. The matched schema retires device registrations, executor bindings and Turn device snapshots. [Decision and upgrade conditions](adr/0393-managed-execution-only.md).
+
+The v40 candidate keeps accepted input text and attachment references in Session mail. The opening input ID links the claimed Turn to that mail. An accepted ordinary opener is fixed even while waiting for a Worker. A user can still take back later queued messages, and Stop returns unread user inputs. [Input admission and recovery](adr/0391-session-mail-adoption-and-work-scoped-stop.md).
 
 In the #52 v39 candidate, mailbox recipients use a logical Session ID, while Turns and messages identify their physical Flow. Web history positions bind a source record to the current visible branch. A manual Fork can inherit frozen interrupted text through a segment reference. [History position contract](adr/0392-session-owned-execution-history.md#web-history-positions).
 
@@ -77,14 +79,7 @@ The candidate selects unsettled Turns using a partial index and probes the per-T
 
 The segmented candidate now claims ready Turns directly, immediately routes continuations and imports verified cached Fork ranges. [Decision](adr/0376-direct-turn-claims-and-fork-locality.md) · [Acceptance](reports/turn-queue-fork-receipts-20261128.md).
 
-[ADR-0313](adr/0313-alternate-runtime-production-integration.md) implements
-explicit stock BoxLite and Android integration beyond the earlier ADR-0312
-operator experiments. The BoxLite native SDK lives in its own trusted node,
-while Cube and BoxLite share fixed Guest Tools and the existing Workspace
-attachment guard. Android's trusted receiver uses scoped HTTPS completion and
-restores pending waits to their original reply destinations. No vendor source
-patch or automatic fallback is used. [Current acceptance and limits](reports/decoupling-delivery-20261113.md)
-also cover independent storage, dynamic registration and scoped publication.
+Cube and BoxLite share fixed Guest tools and workspace attachment checks. The BoxLite native SDK runs in its trusted node. [Managed sandbox boundary](adr/0393-managed-execution-only.md).
 
 ## One message
 
@@ -398,16 +393,6 @@ clients (ADR-0321). DOM layout and platform-local drafts remain application-owne
 Disconnecting a reader does not stop a Run or create another Session consumer.
 See [Session clients](SESSION_CLIENT.md).
 
-An explicitly registered local Linux target uses the separate outbound device
-link from ADR-0322. Its fixed receiver executes file/shell Tools in the selected
-project through Bubblewrap, while the Pi Harness stays in the cloud Worker.
-The gateway forwards existing admission/cancellation messages; it has no durable
-command queue and does not replay commands after reconnect. Results use scoped
-HTTPS completion and the original Kafka reply destination. Device registration
-and chat subscriptions are independent. Local projects are neither synchronized
-to a cloud Workspace nor enrolled in managed VM expiry or compute billing.
-See [local execution](LOCAL_EXECUTION.md) for the actual isolation and network limits.
-
 The browser combines paged canonical history with snapshot-first SSE. Native
 commit coverage prevents a complete PG message and its earlier live fragments
 from being rendered twice. Text/Tool display descriptions reference the native
@@ -637,9 +622,7 @@ behind management's one listener; execution maintains separate data clients keye
 by the binding's original endpoint. Notifications plus revision reconciliation
 update both roles without a release. Registration and physical placement are
 different operations; it creates no VPN or shared storage. The
-[backend contract](RESOURCE_BACKENDS.md) describes mutation/quiescence and Android
-existing-device boundaries. Device registration names the destination organization
-explicitly; retries cannot transfer an existing device to another owner. Dynamic
+[backend contract](RESOURCE_BACKENDS.md) describes backend registration and quiescence. Dynamic
 registration, resource-page selection and local Cube/Box storage independence are
 [live-verified](reports/decoupling-delivery-20261113.md).
 
@@ -753,9 +736,7 @@ paths. `generate_image` and `show_image` use ordinary Tool dispatch and existing
 bound image I/O; the Worker still owns canonical settlement. See
 [CHAT_ATTACHMENTS](CHAT_ATTACHMENTS.md).
 
-The integrated Android execution target has an operator API but no Web
-picker or automatic device pool; it is not a fallback for Cube coding execution.
-See [OPTIONAL_MODULES](OPTIONAL_MODULES.md) and [ANDROID_EXECUTION](ANDROID_EXECUTION.md).
+
 
 The organization-only [Skill market](SKILLS.md) stores immutable packages in S3,
 installations and frozen Run selections in PG. At Run bootstrap, installed metadata
@@ -857,7 +838,7 @@ native creation completion; missing/unfinished creation does not authorize delet
 The #52 gateway journals provider receipts and commits batches directly to PostgreSQL with a restricted login. Metering values these facts asynchronously. Workspace capacity intervals retain their receiver. [ADR-0382](adr/0382-source-model-receipts-and-elastic-idle-window.md). Under ADR-0323 resource management records
 platform-provided service availability and cutoff facts in PG; independent
 metering settles complete service minutes with immutable receipts and prices.
-Cube, BoxLite and explicitly enrolled managed Android share that contract.
+Cube and BoxLite share that contract.
 User-provided devices/backends are exempt from compute charges. Physical
 observations are not relabelled as continuous uptime, and uncertain gaps remain
 unpriced. Reclamation request/adapter/confirmation times are bounded diagnostics,

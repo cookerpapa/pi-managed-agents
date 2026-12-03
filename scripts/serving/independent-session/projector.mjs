@@ -28,6 +28,7 @@ import {
   RoutedHttpSandboxAssignmentInventory,
 } from "../../../packages/control-plane/src/http-supervisor-management.ts";
 import { SessionHistoryProjector } from "../../experiments/minimal-session-storage/independent-session-runtime.mjs";
+import { resourceDispatchToken } from "@pi-cloud/sandbox-control/config";
 import { installation, openStore, integer, secret, required } from "./config.mjs";
 
 export async function startIndependentProjector() {
@@ -270,6 +271,7 @@ export async function startIndependentProjector() {
     });
     hosted = await rt.connectToolHost({
       url: required("PI_CLOUD_TOOL_HOST_URL"),
+      dispatchToken: await resourceDispatchToken(token),
       token,
       brokers: config.brokers,
       versioned: true,

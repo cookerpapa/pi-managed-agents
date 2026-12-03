@@ -118,14 +118,14 @@ without a restart/reload; users explicitly select its environment/profile. The
 initial `PI_CLOUD_SANDBOX_PROVIDER` settings seed the first domain only and no
 longer switch an established registry. There is no provider fallback. Keep the
 node available while retiring its resources; missing inventory is not proof of
-delete completion. Android keeps its separate existing-device semantics.
+delete completion.
 
 ## Acceptance
 
 Run source/PG/transport checks and image builds serially on the WSL host, then
 real model Tools/images, Worker handoff to original replies, API-child restart,
 Guest/VM loss, cancellation, terminal/preview, expiry and retained Workspace
-checks. Keep Android device acceptance separate and serial. ADR-0323 prices
+checks. ADR-0323 prices
 platform-provided service minutes from the resource owner's readiness, passive
 observations and cutoff facts. BoxLite uses the same collector as Cube; it does
 not need an embedded compute producer. External/BYO backends remain exempt.

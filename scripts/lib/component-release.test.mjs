@@ -94,7 +94,6 @@ it("keeps presentation acceptance helpers outside the deployed runtime boundary"
       "scripts/run-skill-market-browser-check.mjs",
       "scripts/run-live-skill-market-browser-check.mjs",
       "scripts/run-history-window-check.mjs",
-      "scripts/run-live-android-check.mjs",
       "scripts/run-live-schedules-check.mjs",
     ]),
   ).not.toThrow();

@@ -172,18 +172,17 @@ it("retains cloud dispatch references with the native commit and rejects changed
   }
 });
 
-it.each(["executor", "control"] as const)(
+it.each(["control"] as const)(
   "pins %s original reply across later task writes and cold rebuild",
   async (target) => {
-    const operationId = randomUUID(),
-      bindingId = randomUUID();
+    const operationId = randomUUID();
     const reply = {
       topic: `pi-cloud.tool-replies.v4.${randomUUID()}`,
       partition: 0,
       offset: "18",
       deadlineAt: Date.now() + 90000,
       toolCallId: "device-call",
-      toolName: "android_tap",
+      toolName: "mcp_echo",
     };
     let metadata: Record<string, unknown> | undefined = {
       [target === "control" ? "controlTools" : "remoteTools"]: [
@@ -191,7 +190,6 @@ it.each(["executor", "control"] as const)(
           target,
           taskId: 2,
           operationId,
-          ...(target === "executor" ? { bindingId } : {}),
           replyTopic: reply.topic,
           replyRecovery: reply,
         },
@@ -232,7 +230,6 @@ it.each(["executor", "control"] as const)(
         replyTopic: reply.topic,
         replyOffset: "18",
         replyOperation: operationId,
-        ...(target === "executor" ? { replyBinding: bindingId } : {}),
         replyIntentSeq: "1",
       };
       expect(await fields()).toMatchObject(expected);

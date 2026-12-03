@@ -1,3 +1,5 @@
+import type { Database } from "@pi-cloud/database";
+import { sql, type Kysely } from "kysely";
 import { resourceLimit } from "@pi-cloud/domain";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
@@ -178,6 +180,24 @@ async function readSecret(path: string): Promise<string> {
   } finally {
     await handle.close();
   }
+}
+
+/** This secret is mounted only into Projector, Tool host, execution and management. */
+export async function resourceDispatchToken(...otherCredentials: string[]): Promise<string> {
+  const token = await readSecret(required(process.env, "PI_CLOUD_RESOURCE_DISPATCH_TOKEN_FILE"));
+  if (token.length < 32 || otherCredentials.includes(token))
+    throw new Error("Resource dispatch requires a distinct service credential");
+  return token;
+}
+export async function installedDispatchToken(
+  database: Kysely<Database>,
+  ...otherCredentials: string[]
+): Promise<string | undefined> {
+  const layout = await sql<{
+    installed: boolean;
+  }>`select to_regclass('pma_segments.installation') is not null as installed`.execute(database);
+  if (!layout.rows[0]?.installed) return;
+  return resourceDispatchToken(...otherCredentials);
 }
 
 async function readCubeCredential(path: string, minimumLength = 32): Promise<string> {

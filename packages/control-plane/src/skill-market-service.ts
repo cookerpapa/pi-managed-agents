@@ -7,7 +7,6 @@ import {
   CLOUD_TOOL_NAMES,
   effectiveToolCapabilities,
   parseCloudToolCapabilitySnapshot,
-  parseExecutionTargetGrants,
   skillAvailability,
   type SkillImport,
   type SkillInstallationChange,
@@ -355,14 +354,13 @@ export class SkillMarketService {
     type Context = {
       sessionKind: "conversation" | "subagent";
       tools: unknown;
-      targets: unknown;
       depth: number;
     };
     const db = this.options.turnContexts;
     const row = db
       ? (
           await sql<Context>`select case when parent_session_id is null then 'conversation' else 'subagent' end as "sessionKind",
-      tools,execution_target_snapshot as targets,case when parent_session_id is null then 0 else 1 end as depth from turn_tool_contexts
+      tools,case when parent_session_id is null then 0 else 1 end as depth from turn_tool_contexts
       where tenant_id=${tenantId}::uuid and id=${runId}::uuid and ${conversationId ?? 1}::bigint=1`.execute(
             db,
           )
@@ -370,7 +368,6 @@ export class SkillMarketService {
       : (
           await sql<Context>`select s.session_kind as "sessionKind",
       case when s.id=r.session_id then r.tool_capability_snapshot else s.tool_capabilities end as tools,
-      case when s.id=r.session_id then r.execution_target_snapshot else '[]'::jsonb end as targets,
       coalesce(e.depth,0)::int as depth
       from runs r join sessions root on root.tenant_id=r.tenant_id and root.id=r.session_id
       join sessions s on s.tenant_id=root.tenant_id and s.pi_session_id=root.pi_session_id and s.pruned_at is null
@@ -385,7 +382,6 @@ export class SkillMarketService {
       {
         sessionKind: row.sessionKind,
         toolCapabilities: parseCloudToolCapabilitySnapshot(row.tools),
-        executionTargets: parseExecutionTargetGrants(row.targets),
         depth: row.depth,
         maximumDepth: this.options.maximumDepth ?? null,
       },
@@ -419,7 +415,7 @@ export class SkillMarketService {
   async sessionCatalog(tenantId: string, sessionId: string): Promise<SkillVersion[]> {
     const { rows } = await sql<VersionRow>`select v.*,p.name from public.sessions s
       cross join lateral public.session_selected_skills(s.tenant_id,s.created_by_user_id,s.project_id) i
-      join public.skill_versions v on v.tenant_id=s.tenant_id and v.id=i.version_id and v.published
+      join public.skill_versions v on v.tenant_id=s.tenant_id and v.id=i.version_id and v.published and v.requirements->>'runtime' in ('none','linux')
       join public.skill_packages p on p.tenant_id=s.tenant_id and p.id=i.package_id
       where s.tenant_id=${tenantId}::uuid and s.id=${sessionId}::uuid order by v.id`.execute(
       this.options.database,

@@ -10,7 +10,6 @@ import {
   effectiveToolCapabilities,
   hasConversationWorkspace,
   isConversationToolOffered,
-  toolExecutionTarget,
   isControlToolName,
   isSessionCommandTool,
   parseSubagentTaskId,
@@ -23,12 +22,10 @@ import {
   type ToolReplyWait,
   type ControlToolCatalogSource,
   type InfrastructureToolDefinition,
-  type ExecutionTargetGrant,
   type ToolEnvironmentRequirement,
   type CandidateToolEffect,
   ToolExecutionFailure,
   ToolResultAttachmentError,
-  executorToolBudget,
   MCP_TOOL_TIMEOUT_MS,
   TOOL_REPLY_DELIVERY_MARGIN_MS,
 } from "@pi-cloud/protocol";
@@ -71,11 +68,6 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
       publishedSessionCommands?: boolean;
       independentSessions?: boolean;
       subagentWaitMs?: number;
-      prepareTarget?(
-        command: C,
-        target: ExecutionTargetGrant,
-        signal?: AbortSignal,
-      ): Promise<string>;
       wait(
         operationId: string,
         callId: string,
@@ -95,21 +87,6 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
     const scope = context.command.payload;
     const catalog = this.options.scopedCatalog?.(scope) ?? this.options.catalog;
     const workspaceAvailable = hasConversationWorkspace(scope);
-    const targetBindings = new Map<string, Promise<string>>();
-    const prepareTarget = (target: ExecutionTargetGrant, signal?: AbortSignal) => {
-      let pending = targetBindings.get(target.targetId);
-      if (!pending) {
-        pending = this.options.prepareTarget
-          ? this.options.prepareTarget(context.command, target, signal)
-          : Promise.reject(new Error("Device transport is unavailable"));
-        targetBindings.set(target.targetId, pending);
-        void pending.catch(() => {
-          if (targetBindings.get(target.targetId) === pending)
-            targetBindings.delete(target.targetId);
-        });
-      }
-      return pending;
-    };
     const depth =
       scope.sessionKind === "subagent"
         ? await this.options.nativeConversations.conversationDepth(
@@ -131,7 +108,6 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
       const namedCommand =
         this.options.publishedSessionCommands && isSessionCommandTool(definition.name);
       const mcp = ordinary && definition.name.startsWith("mcp_");
-      const target = toolExecutionTarget(definition, capabilities);
       const recoverOriginalReply = async (
         nativeCallId: string,
         args: unknown,
@@ -142,10 +118,9 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
         const call = original?.command;
         if (
           !original ||
-          (call?.kind !== "executor_tool" && call?.kind !== "control_tool") ||
-          (mcp
-            ? call.kind !== "control_tool" || !call.implementation?.catalogScope
-            : call.kind !== "executor_tool") ||
+          call?.kind !== "control_tool" ||
+          !mcp ||
+          !call.implementation?.catalogScope ||
           original.taskId !== parseSubagentTaskId(toolInvocationId(nativeCallId)) ||
           original.conversationId !== scope.piSession.conversationId ||
           call.scope.tenantId !== scope.tenantId ||
@@ -172,38 +147,22 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
         );
         void pending.result.catch(() => {});
         return {
-          command:
-            call.kind === "control_tool"
-              ? {
-                  target: "control" as const,
-                  executionReference: scope.executionReference,
-                  operationId: call.operationId,
-                  toolCallId: toolInvocationId(nativeCallId),
-                  nativeCallId,
-                  conversationId: scope.piSession.conversationId,
-                  toolName: definition.name,
-                  arguments: call.arguments,
-                  contextAnchor: call.contextAnchor,
-                  implementation: call.implementation,
-                  replyRecovery: original.reply,
-                  occurredAt: new Date(
-                    original.reply.deadlineAt - MCP_TOOL_TIMEOUT_MS - TOOL_REPLY_DELIVERY_MARGIN_MS,
-                  ).toISOString(),
-                }
-              : {
-                  target: "executor" as const,
-                  executionReference: scope.executionReference,
-                  operationId: call.operationId,
-                  bindingId: call.bindingId,
-                  toolCallId: toolInvocationId(nativeCallId),
-                  nativeCallId,
-                  conversationId: scope.piSession.conversationId,
-                  toolName: definition.name,
-                  arguments: call.arguments,
-                  occurredAt: call.occurredAt,
-                  originalWriterId: call.scope.writerId,
-                  replyRecovery: original.reply,
-                },
+          command: {
+            target: "control" as const,
+            executionReference: scope.executionReference,
+            operationId: call.operationId,
+            toolCallId: toolInvocationId(nativeCallId),
+            nativeCallId,
+            conversationId: scope.piSession.conversationId,
+            toolName: definition.name,
+            arguments: call.arguments,
+            contextAnchor: call.contextAnchor,
+            implementation: call.implementation,
+            replyRecovery: original.reply,
+            occurredAt: new Date(
+              original.reply.deadlineAt - MCP_TOOL_TIMEOUT_MS - TOOL_REPLY_DELIVERY_MARGIN_MS,
+            ).toISOString(),
+          },
           completed: pending.executionSettled,
           dispose: () => lifetime.abort(new Error("Recovered Tool wait closed")),
           result: async () => {
@@ -312,15 +271,7 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
         if (ordinary && !implementation)
           throw new Error("tool_unavailable: implementation catalog is not ready");
         const logicalEnvironment = needsWorkspace ? context.environment() : undefined;
-        const bindingId = logicalEnvironment
-          ? logicalEnvironment.requestId
-          : environment.kind === "target"
-            ? target
-              ? await prepareTarget(target, signal)
-              : undefined
-            : undefined;
-        if (environment.kind === "target" && !bindingId)
-          throw new Error("tool_unavailable: This conversation has no matching execution target");
+        const bindingId = logicalEnvironment?.requestId;
         const anchor = original
           ? original.contextAnchor
           : ordinary && (!namedCommand || definition.name === "schedule")
@@ -336,17 +287,14 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
         const waiting = new AbortController();
         const namedWait =
           this.options.namedSubagents && (isControlToolName(definition.name) || namedCommand);
-        const deadline =
-          environment.kind === "target"
-            ? AbortSignal.timeout(executorToolBudget(definition.name, args).replyMs)
-            : mcp
-              ? AbortSignal.timeout(MCP_TOOL_TIMEOUT_MS + TOOL_REPLY_DELIVERY_MARGIN_MS)
-              : namedWait
-                ? AbortSignal.timeout(
-                    this.options.subagentWaitMs ??
-                      (definition.name === "contact_supervisor" ? 10 : 5) * 60_000,
-                  )
-                : undefined;
+        const deadline = mcp
+          ? AbortSignal.timeout(MCP_TOOL_TIMEOUT_MS + TOOL_REPLY_DELIVERY_MARGIN_MS)
+          : namedWait
+            ? AbortSignal.timeout(
+                this.options.subagentWaitMs ??
+                  (definition.name === "contact_supervisor" ? 10 : 5) * 60_000,
+              )
+            : undefined;
         const activeSignal = AbortSignal.any([
           waiting.signal,
           ...(signal ? [signal] : []),
@@ -362,38 +310,24 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
             : { tenantId: scope.tenantId, runId: executionWorkId(scope) },
         );
         void pending.result.catch(() => {});
-        const command: CandidateToolEffect =
-          environment.kind === "target"
-            ? {
-                target: "executor",
-                executionReference: scope.executionReference,
-                operationId,
-                bindingId: bindingId!,
-                toolCallId: invocationId,
-                nativeCallId,
-                conversationId: scope.piSession.conversationId,
-                toolName: definition.name,
-                arguments: args,
-                occurredAt: new Date().toISOString(),
-              }
-            : {
-                target: "control" as const,
-                executionReference: scope.executionReference,
-                operationId,
-                toolCallId: invocationId,
-                nativeCallId,
-                conversationId: scope.piSession.conversationId,
-                toolName: definition.name,
-                arguments: args,
-                contextAnchor: anchor === null ? null : Number(anchor),
-                ...(original
-                  ? { recovery: { sequence: original.sequence, operationId: original.operationId } }
-                  : {}),
-                ...(bindingId ? { bindingId } : {}),
-                ...(logicalEnvironment ? { environment: logicalEnvironment } : {}),
-                ...(implementation ? { implementation } : {}),
-                occurredAt: new Date().toISOString(),
-              };
+        const command: CandidateToolEffect = {
+          target: "control" as const,
+          executionReference: scope.executionReference,
+          operationId,
+          toolCallId: invocationId,
+          nativeCallId,
+          conversationId: scope.piSession.conversationId,
+          toolName: definition.name,
+          arguments: args,
+          contextAnchor: anchor === null ? null : Number(anchor),
+          ...(original
+            ? { recovery: { sequence: original.sequence, operationId: original.operationId } }
+            : {}),
+          ...(bindingId ? { bindingId } : {}),
+          ...(logicalEnvironment ? { environment: logicalEnvironment } : {}),
+          ...(implementation ? { implementation } : {}),
+          occurredAt: new Date().toISOString(),
+        };
         return {
           command,
           completed: pending.executionSettled,
@@ -448,12 +382,6 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
                 context.onExecutionUnavailable?.(failure);
                 throw failure;
               }
-              if (
-                environment.kind === "target" &&
-                error instanceof ToolExecutionFailure &&
-                error.effect === "unknown"
-              )
-                context.onExecutionUnavailable?.(error);
               throw error;
             }
           },
@@ -465,15 +393,13 @@ export class WorkerToolRuntime<C extends InProcessTurnCommand = ExecuteTurnComma
         tool: {
           ...definition,
           ...(recoveryOnly ? { recoveryOnly: true as const } : {}),
-          ...(environment.kind === "target" || mcp
-            ? { replay: "safe" as const, recoverySource: "reply" as const }
-            : {}),
+          ...(mcp ? { replay: "safe" as const, recoverySource: "reply" as const } : {}),
           async execute() {
             throw new Error("Tool requires its committed native invocation");
           },
           prepareExecution: (callId: string, args: unknown, signal?: AbortSignal) =>
             prepare(callId, args, signal),
-          ...(environment.kind === "target" || mcp
+          ...(mcp
             ? { prepareRecovery: recoverOriginalReply }
             : definition.replay === "safe"
               ? {

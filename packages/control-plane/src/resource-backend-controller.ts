@@ -2,7 +2,6 @@ import {
   Controller,
   Get,
   Put,
-  Post,
   Body,
   Req,
   Inject,
@@ -47,17 +46,6 @@ export class ResourceBackendController {
       if (error instanceof ResourceBackendChangeError) throw new ConflictException(error.message);
       if (error instanceof TypeError)
         throw new BadRequestException("Invalid resource backend configuration");
-      throw error;
-    }
-  }
-  @Post("devices")
-  async registerDevice(@Req() request: FastifyRequest, @Body() body: unknown) {
-    this.#authorize(request);
-    try {
-      return await this.service.registerDevice(body);
-    } catch (error) {
-      if (error instanceof ResourceBackendChangeError) throw new ConflictException(error.message);
-      if (error instanceof TypeError) throw new BadRequestException("Invalid device registration");
       throw error;
     }
   }

@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0393](0393-managed-execution-only.md) limits execution to managed Cube and BoxLite sandboxes and supersedes the device integrations.
+
 [ADR-0392](0392-session-owned-execution-history.md) separates Flow records and Session fencing from control-side Turn settlement.
 
 [ADR-0391](0391-session-mail-adoption-and-work-scoped-stop.md) sets the #52 target for follow-up reservations, observed read receipts and work-scoped Stop.

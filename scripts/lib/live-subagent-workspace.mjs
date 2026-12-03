@@ -60,9 +60,7 @@ export async function checkSubagentWorkspace({
     );
     const childTools = childMessages.filter((m) => m.role === "toolResult");
     assert(
-      !childTools.some((m) =>
-        /^(android_|schedule$|preview$|generate_image$|show_image$)/.test(m.toolName),
-      ),
+      !childTools.some((m) => /^(schedule$|preview$|generate_image$|show_image$)/.test(m.toolName)),
     );
     const rootMessages = nativeMessages(await nativeHistory(db, { tenantId, turnId: run.turnId }));
     if (kind === "none") {

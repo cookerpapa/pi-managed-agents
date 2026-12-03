@@ -29,6 +29,7 @@ export class ToolHostClient {
     readonly options: {
       baseUrl: string;
       token: string;
+      dispatchToken?: string;
       revokedVersion?(generation: number, releaseId: string, name: string): Promise<boolean>;
       scopedMcpAtHost?: boolean;
       currentEndpoint?(): Promise<string | undefined>;
@@ -38,6 +39,7 @@ export class ToolHostClient {
   ) {}
 
   async offerWorkspace(grant: GrantedWorkspaceTool): Promise<void> {
+    if (!this.options.dispatchToken) throw Error("Missing resource dispatch credential");
     const response = await internalFetch(
       new URL(GRANTED_WORKSPACE_TOOL_PATH, this.options.baseUrl),
       {
@@ -46,7 +48,7 @@ export class ToolHostClient {
         dispatcher: this.#dispatcher,
         signal: AbortSignal.timeout(3000),
         headers: {
-          authorization: "Bearer " + this.options.token,
+          authorization: "Bearer " + this.options.dispatchToken,
           "content-type": "application/json",
         },
         body: JSON.stringify(grant),

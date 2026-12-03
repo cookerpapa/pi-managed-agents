@@ -1,3 +1,4 @@
+import { readStoredToolCatalogPublication } from "@pi-cloud/protocol";
 import { sql, type Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import type { ToolCatalogWatermark, ToolCatalogPublication } from "@pi-cloud/protocol";
@@ -22,6 +23,6 @@ export class ToolCatalogReader {
       where generation=${generation} and release_id=${releaseId} and (expires_at is null or expires_at>clock_timestamp())`.execute(
       this.database,
     );
-    return row?.publication;
+    return row ? readStoredToolCatalogPublication(row.publication) : undefined;
   }
 }

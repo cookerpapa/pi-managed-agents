@@ -76,7 +76,12 @@ export async function setForkLayout(pool, enabled, cover = true) {
   }
 }
 
-export async function installForkLayout(c, enabled = true, cover = false) {
+export async function installForkLayout(
+  c,
+  enabled = true,
+  cover = false,
+  { familyFinish = true } = {},
+) {
   await c.query(
     "alter table messages drop constraint if exists messages_run_id_fkey, drop constraint if exists retained_message_stream",
   );
@@ -97,6 +102,7 @@ export async function installForkLayout(c, enabled = true, cover = false) {
     await c.query(
       "create index fork_message_coordinates on messages(tenant_id,pi_session_id,conversation_id,entry_id) include(commit_seq,ordinal,role,run_id)",
     );
+  if (!familyFinish) return;
   const body = projectionTemplates.finishAndRelease;
   await c.query(
     `create or replace function prefix_finish(uuid,uuid,uuid,uuid,text) returns setof uuid language sql volatile as $fn$ ${body} $fn$`,

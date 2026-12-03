@@ -416,9 +416,6 @@ export class AgentRunExecutionBackend implements TurnExecutionBackend, TurnCance
           ...(request.skillCatalog ? { skillCatalog: request.skillCatalog } : {}),
           toolCapabilities: request.toolCapabilities,
           ...(request.actorUserId ? { actorUserId: request.actorUserId } : {}),
-          ...(request.executionTargets?.length
-            ? { executionTargets: request.executionTargets }
-            : {}),
           ...(request.scheduledOrigin ? { scheduledOrigin: request.scheduledOrigin } : {}),
           ...(request.agentSystemPrompt === undefined
             ? {}

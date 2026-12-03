@@ -8,12 +8,12 @@ export const activePartitionIndex = (table, concurrently = false) =>
   `create index ${concurrently ? "concurrently " : ""}active_projection_partition on ${table}(projection_partition)
    where state in ('running','cancel_requested') and projection_partition is not null`;
 
-export async function installPrefixSql(db, templates) {
+export async function installPrefixSql(db, templates, { familyFinish = true } = {}) {
   await db.query(`create table accepted_fact_projection_offsets(topic text,partition int,next_offset bigint not null,primary key(topic,partition));
     alter table runs add column projection_first bigint,add column projection_partition int,add column projection_state jsonb,add column native_work_handoff jsonb,add column root_compacts jsonb,add column root_input_receipts jsonb,add column root_human_inputs text,add column root_input_seq bigint not null default 0,
       add column cancel_positions jsonb not null default '{}',add column projection_tools jsonb not null default '{}',add column projection_pin bigint;
     ${activePartitionIndex("runs")};`);
-  await installProjectionFunctions(db, templates, "runs");
+  await installProjectionFunctions(db, templates, "runs", familyFinish);
 }
 
 export function installPhysicalTurnProjection(db) {
@@ -32,6 +32,7 @@ async function installProjectionFunctions(
   db,
   { message, presentedMessage, inbox, finishAndRelease },
   relation,
+  familyFinish = true,
 ) {
   const replaceUsage = `on conflict(tenant_id,pi_session_id,conversation_id) do update
     set commit_seq=excluded.commit_seq,ordinal=excluded.ordinal,value=excluded.value
@@ -71,7 +72,7 @@ async function installProjectionFunctions(
       language sql volatile as $fn$ ${inbox} $fn$;`
     }
     ${
-      independent
+      independent || !familyFinish
         ? "drop function if exists prefix_finish(uuid,uuid,uuid,uuid,text);"
         : `create or replace function prefix_finish(uuid,uuid,uuid,uuid,text) returns setof uuid language sql volatile as $fn$ ${finishAndRelease} $fn$;`
     }

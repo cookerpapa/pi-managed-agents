@@ -1,8 +1,6 @@
 // Exercised after the timed load against the same running API, Worker and Projector.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { createExecutionReference } from "@pi-cloud/protocol";
-import { ExecutionTargetService } from "../../../packages/control-plane/src/execution-target-service.ts";
 import { segmentSchedules } from "../../serving/independent-session/schedules.mjs";
 import { SegmentInputs } from "./segment-inputs.mjs";
 
@@ -48,16 +46,7 @@ export async function checkServingTurnReferences({
     "elastic",
   );
   const query = (sql, args) => pool.query(sql, args).then((r) => r.rows);
-  const retiredTable = process.argv.includes("--audit-turns")
-    ? "public.fixture_retired_runs"
-    : "public.runs";
-  assert.deepEqual(
-    await query(
-      "select conrelid::regclass from pg_constraint where contype='f' and confrelid=$1::regclass",
-      [retiredTable],
-    ),
-    [],
-  );
+  assert.equal((await query("select to_regclass('public.runs') as retired"))[0].retired, null);
   assert.deepEqual(
     await query(
       "select 1 from pg_attribute where attrelid='pma_segments.turns'::regclass and not attisdropped and attname like 'projection_%'",
@@ -72,7 +61,6 @@ export async function checkServingTurnReferences({
     foreignKeys.map((k) => [k.relname, k.deletion]),
     [
       ["environment_validations", "c"],
-      ["execution_target_bindings", "a"],
       ["session_schedules", "n"],
       ["source_control_issue_jobs", "c"],
     ],
@@ -86,54 +74,30 @@ export async function checkServingTurnReferences({
       .definition.endsWith("SET NULL (last_run_id)"),
   );
   // A public Session survives a prune; the Turn and its binding live on the new Flow.
-  let keep, anchor;
+  let anchor;
   for (const text of ["ref_anchor", "ref_tail"]) {
     const answer = await api.acceptTurn(s, fake.prompt(text), "turn:" + randomUUID());
-    const result = await until(
+    await until(
       "sealed prune candidate",
       async () =>
         (
           await query(
-            `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id
-      where t.tenant_id=$2 and t.session_id=$3 and t.idempotency_key=$1 and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
-            [answer.inputId, t, s],
+            "select 1 from pma_segments.turns where tenant_id=$1 and idempotency_key=$2 and state='completed'",
+            [t, answer.inputId],
           )
-        )[0],
+        ).length,
     );
-    if (!keep) {
-      keep = result.id;
-      anchor = String(result.entry_id);
-    }
+    if (!anchor)
+      anchor = (await api.getConversation(s)).turns
+        .flatMap((turn) => turn.transcript?.items ?? [])
+        .findLast((item) => item.kind === "text").historyCursor;
   }
-  await api.pruneConversation(s, keep, anchor, "prune:" + randomUUID());
+  await api.pruneAtPosition(s, anchor, "prune:" + randomUUID());
   const [logical] = await query(
     "select flow_id from pma_segments.sessions where tenant_id=$1 and id=$2",
     [t, s],
   );
   assert.notEqual(logical.flow_id, s);
-  const device = randomUUID(),
-    bootId = randomUUID(),
-    published = [];
-  const targets = new ExecutionTargetService({
-    database: db,
-    independentTurns: true,
-    transport: {
-      inspect: async () => ({
-        targetId: device,
-        bootId,
-        kind: "android",
-        capabilities: ["screen"],
-      }),
-      revoke: async () => {},
-    },
-    publish: async (ids) => published.push(...ids),
-  });
-  await query(
-    "insert into public.execution_targets(id,tenant_id,kind,name,endpoint,capabilities) values($1,$2,'android','fixture','http://fixture.invalid',$3::jsonb)",
-    [device, t, JSON.stringify(["screen"])],
-  );
-  const revision = (await targets.selection(t, s)).revision;
-  const selected = await targets.bindSession(t, s, device, revision);
   const skill = randomUUID(),
     version = randomUUID();
   await query(
@@ -172,15 +136,6 @@ export async function checkServingTurnReferences({
         )
       )[0]?.id,
   );
-  const [lease] = await query("select lease_id,fencing_token from pma_segments.turns where id=$1", [
-    turn,
-  ]);
-  const execution = createExecutionReference(lease.lease_id, turn, Number(lease.fencing_token));
-  const binding = await targets.prepare(execution, selected.target);
-  assert.equal(await targets.prepare(execution, selected.target), binding);
-  assert(published.includes(binding));
-  assert.equal((await targets.read(binding)).session_id, s);
-  await assert.rejects(targets.bindSession(t, s, null, selected.revision));
   await query(
     "update public.skill_installations set enabled=false where tenant_id=$1 and package_id=$2",
     [t, skill],
@@ -269,7 +224,7 @@ export async function checkServingTurnReferences({
       (
         await query(
           `select from pma_segments.user_or_agent_messages m
-  join pma_segments.messages e on e.tenant_id=m.tenant_id and e.run_id=m.turn_id and e.source_input_id=m.id::text
+  join pma_segments.messages e on e.tenant_id=m.tenant_id and e.source_session_id=m.session_id and e.source_input_id=m.id::text
   join public.session_uploads u on u.id=$1 and u.accepted_at is not null
   join pma_segments.flow_input_assets a on a.run_id=m.turn_id and a.request_key=m.id::text and a.attachment_id=$3
   where m.id=$2 and m.state='placed' and not exists(select from public.session_upload_pins p where p.upload_id=u.id)`,
@@ -277,14 +232,6 @@ export async function checkServingTurnReferences({
         )
       ).length,
   );
-  await until(
-    "original execution binding closed",
-    async () => (await targets.read(binding))?.closed,
-  );
-  await assert.rejects(targets.prepare(execution, selected.target));
-  await targets.cleanup();
-  assert.equal(await targets.read(binding), undefined);
-  assert.deepEqual(await query("select id from " + retiredTable + " limit 1"), []);
   console.log(
     "Scheduled Turn, scoped Skill selection, mailbox attachment adoption and legacy writer exclusion verified.",
   );

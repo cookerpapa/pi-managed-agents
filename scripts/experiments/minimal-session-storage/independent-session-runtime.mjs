@@ -430,6 +430,7 @@ export class SessionHistoryProjector {
   }
   async connectToolHost({
     url,
+    dispatchToken,
     token,
     brokers,
     replicas = 3,
@@ -463,6 +464,7 @@ export class SessionHistoryProjector {
     const client = new ToolHostClient({
       baseUrl: url,
       scopedMcpAtHost: true,
+      dispatchToken,
       token,
       catalog: (name) => catalog.view.publicationFor(name),
       ...(versioned

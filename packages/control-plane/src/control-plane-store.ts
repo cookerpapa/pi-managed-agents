@@ -2,10 +2,9 @@ import { resolveWorkspaceBindingTarget } from "./workspace-binding-target.ts";
 import { resolveTurnModelSnapshot } from "./turn-model-snapshot.ts";
 import { selectedBackendTemplate } from "./resource-backend-selection.ts";
 import { defaultWorkspaceCapacityBytes } from "./workspace-capacity-service.ts";
-import { runRetainsResource } from "./resource-admission.ts";
+import { independentWorkspaceBusy, runRetainsResource } from "./resource-admission.ts";
 import { readConversationEnvironment } from "./conversation-environment.ts";
 import { parseScheduledOrigin, type ScheduledOrigin } from "@pi-cloud/protocol";
-import { readExecutionTargetGrants } from "@pi-cloud/runtime-core/execution-target-grants";
 import { searchConversationPage } from "./conversation-history-service.ts";
 import type { ConversationHistoryQuery } from "@pi-cloud/protocol";
 import { compactFingerprint } from "./conversation-command-identity.ts";
@@ -876,18 +875,26 @@ export class ControlPlaneStore {
               issue: boolean;
               detached: string;
             }>`select
-            exists(select 1 from runs r join sessions s on s.tenant_id=r.tenant_id and s.id=r.session_id
+            ${
+              this.#independentSessions
+                ? independentWorkspaceBusy(this.#tenantId, workspaceId)
+                : sql`exists(select 1 from runs r join sessions s on s.tenant_id=r.tenant_id and s.id=r.session_id
               where r.tenant_id=${this.#tenantId}::uuid and s.workspace_id=${workspaceId}::uuid
-                and ${runRetainsResource("r")}) as run,
+                and ${runRetainsResource("r")})`
+            } as run,
             exists(select 1 from workspace_terminal_sessions t
               where t.tenant_id=${this.#tenantId}::uuid and t.workspace_id=${workspaceId}::uuid
                 and t.state in ('reserved','materializing','active','cleaning','unknown')) as terminal,
             exists(select 1 from development_environments d
               where d.tenant_id=${this.#tenantId}::uuid and d.workspace_id=${workspaceId}::uuid
                 and d.state <> 'released') as development,
-            exists(select 1 from subagent_executions e join sessions s on s.tenant_id=e.tenant_id and s.id=e.root_session_id
+            ${
+              this.#independentSessions
+                ? sql`false`
+                : sql`exists(select 1 from subagent_executions e join sessions s on s.tenant_id=e.tenant_id and s.id=e.root_session_id
               where e.tenant_id=${this.#tenantId}::uuid and s.workspace_id=${workspaceId}::uuid
-                and e.state in ('preparing','running')) as child,
+                and e.state in ('preparing','running'))`
+            } as child,
             exists(select 1 from source_control_issue_jobs j
               where j.tenant_id=${this.#tenantId}::uuid and j.workspace_id=${workspaceId}::uuid
                 and j.state not in ('completed','failed','cancelled')) as issue,
@@ -1539,14 +1546,7 @@ export class ControlPlaneStore {
           "conflict",
           "Choose a working directory or Workspace before continuing",
         );
-      const executionTargets = compact
-        ? []
-        : await readExecutionTargetGrants(transaction, this.#tenantId, session.id);
-      if (
-        !compact &&
-        !executionTargets.some((target) => target.kind === "linux") &&
-        session.execution_mode === "development_environment"
-      ) {
+      if (!compact && session.execution_mode === "development_environment") {
         if (session.development_environment_id === null) {
           throw new ControlPlaneStoreError(
             "control_plane_misconfigured",
@@ -1651,7 +1651,6 @@ export class ControlPlaneStore {
           "Session Tool grant is invalid",
         );
       }
-      if (executionTargets.some((target) => target.kind === "linux")) toolCapabilities = [];
       const environment = await this.#activeEnvironmentForRun(transaction, session.project_id);
       const uploads = compact
         ? []
@@ -1711,7 +1710,6 @@ export class ControlPlaneStore {
           compute_session_id: session.compute_session_id,
           sandbox_profile_key: session.sandbox_profile_key,
           tool_capability_snapshot: sql<unknown[]>`${JSON.stringify(toolCapabilities)}::jsonb`,
-          execution_target_snapshot: sql<unknown[]>`${JSON.stringify(executionTargets)}::jsonb`,
           idempotency_key: idempotencyKey,
           state: "queued",
           ready_at: sql<Date | null>`case when ${laneDependenciesReady(this.#tenantId, session.id, sql`${mailboxPosition}::bigint`)} then clock_timestamp() else null end`,

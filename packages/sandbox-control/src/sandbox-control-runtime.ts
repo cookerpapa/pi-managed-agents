@@ -12,7 +12,11 @@ import { PostgresWorkspaceRuntimeStateRepository } from "./workspace-runtime-sta
 import { PostgresSandboxHttpServiceRegistry } from "./sandbox-http-service-registry.ts";
 import { WorkspaceVolumeDeletionReaper } from "./workspace-volume-deletion-reaper.ts";
 import { PostgresSandboxBindings } from "./sandbox-bindings.ts";
-import { loadSandboxControlConfig, type SandboxControlConfig } from "./sandbox-control-config.ts";
+import {
+  installedDispatchToken,
+  loadSandboxControlConfig,
+  type SandboxControlConfig,
+} from "./sandbox-control-config.ts";
 
 /** Management only: owns resource lifecycle; never consumes the Session log. */
 export async function createSandboxControl(options: {
@@ -52,9 +56,15 @@ export async function createSandboxControl(options: {
         throw new AggregateError(errors, "Sandbox control cleanup failed", { cause: errors[0] });
     })());
   try {
+    const dispatchToken = await installedDispatchToken(
+      database,
+      config.serviceToken,
+      options.managementToken,
+    );
     const ownership = new PostgresWorkspaceRuntimeStateRepository({
       database,
       sandboxDomainId: config.sandboxDomainId,
+      independentGrants: !!dispatchToken,
       ...(options.backendRevision ? { backendRevision: options.backendRevision } : {}),
       instanceId,
       ownerBaseUrl: config.advertisedBaseUrl,
@@ -91,6 +101,7 @@ export async function createSandboxControl(options: {
       config.advertisedBaseUrl,
       options.publishBindingChanges,
       options.confirmBindingClosure,
+      !!dispatchToken,
     );
     const controller = new SandboxController({
       elasticRetentionMs: config.elasticRetentionMs,
@@ -134,6 +145,7 @@ export async function createSandboxControl(options: {
         host: config.host,
         port: config.port,
         serviceToken: config.serviceToken,
+        ...(dispatchToken ? { dispatchToken } : {}),
         terminalToken: config.terminalToken,
         ...(config.workspaceServiceToken
           ? { workspaceServiceToken: config.workspaceServiceToken }

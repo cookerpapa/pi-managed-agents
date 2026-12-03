@@ -1,5 +1,4 @@
 import type { AcceptedToolCommand } from "./tool-command.ts";
-import type { AcceptedExecutorToolCommand } from "./execution-target.ts";
 import type { ControlToolDispatch } from "./control-tool-command.ts";
 
 export const TOOL_REPLY_DELIVERY_MARGIN_MS = 120_000;
@@ -51,7 +50,6 @@ export type OriginalRemoteToolIntent = Readonly<{
   conversationId: number;
   command:
     | AcceptedToolCommand
-    | Omit<AcceptedExecutorToolCommand, "operationIndex">
     | (ControlToolDispatch & {
         kind: "control_tool";
         scope: AcceptedToolCommand["scope"];

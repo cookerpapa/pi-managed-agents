@@ -60,6 +60,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
   readOnly: true
 {{- if ne $role "session-api" }}
 - name: platform-secrets
+  mountPath: /run/pi-cloud-secrets/resource-dispatch-token
+  subPath: resource-dispatch-token
+  readOnly: true
+- name: platform-secrets
   mountPath: /run/pi-cloud-secrets/sandbox-control-token
   subPath: sandbox-control-token
   readOnly: true

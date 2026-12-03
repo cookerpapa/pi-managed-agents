@@ -9,10 +9,7 @@ import { parseKafkaAcceptedFact } from "./kafka-accepted-fact.ts";
 
 export type KafkaAcceptedFactRecord = KafkaLogRecord<AcceptedFact>;
 export type KafkaToolDispatchRecord = KafkaLogRecord<
-  | AcceptedFact
-  | AcceptedToolCommand
-  | AcceptedToolCancellation
-  | import("@pi-cloud/protocol").AcceptedExecutorToolCommand
+  AcceptedFact | AcceptedToolCommand | AcceptedToolCancellation
 >;
 
 export class KafkaAcceptedFactConsumer extends KafkaLogConsumer<AcceptedFact> {

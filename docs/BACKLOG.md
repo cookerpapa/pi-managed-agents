@@ -2,13 +2,15 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Remove personal Linux and Android executors, their public and private ingress, device catalogs, bindings and frozen snapshots. [ADR-0393](adr/0393-managed-execution-only.md).
+
 [December 2 implementation order and combined acceptance](reports/independent-session-cutover-plan-20261128.zh.md#12-月-2-日统筹实施顺序).
 
 - [x] Isolate a demonstrably inactive Session at the first authority read of a batch; verify healthy claims execute and takeover still requires the ordered fault boundary.
 - [x] Move pending ordinary mail to Session ownership, enforce the seven sender/mode combinations and migrate all first-input paths including fresh child creation.
 - [x] Remove manual withdrawal of the accepted ordinary opener and the six Turn input copies. Keep subsequent queue actions and Stop returns. [v40 acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v40-普通首信与-turn-字段).
-- [ ] Carry the Projector's operation grant through cloud and device binding. Qualify first dispatch after writer loss, resource revocation, exact cancellation, and closure of the direct Worker binding path. [Agreed authority boundary](adr/0381-tool-driven-elastic-retention.md#52-decision-after-the-v40-schema-review).
-- [ ] Retire the five disabled public legacy tables and the independent installation's obsolete `prefix_finish`. Migrate live readers and check restrictive drops on fresh and upgraded installations. [v40 dependency inventory](reports/independent-session-schema-review-20261203.zh.md#v40-复核与退役顺序).
+- [ ] Qualify the Projector’s operation grant through Cube and BoxLite binding. Qualify first dispatch after writer loss, resource revocation, exact cancellation, and closure of direct Worker admission. [Agreed authority boundary](adr/0381-tool-driven-elastic-retention.md#52-decision-after-the-v40-schema-review).
+- [x] Retire the five disabled public legacy tables and the independent installation's obsolete `prefix_finish`. Migrate live readers and check restrictive drops on fresh and upgraded installations. [v40 dependency inventory](reports/independent-session-schema-review-20261203.zh.md#v40-复核与退役顺序).
 - [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
 - [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).
 - [ ] Extend that ordered observation to work-scoped Stop commands and their mailbox cutoff.
@@ -83,7 +85,7 @@
 
 - [x] Measure 200,000 elastic renewals, minute settlement and tenant statement reads on the integrated #52 schema. Compare [batch sizes, query plans and collector limits](reports/elastic-retention-and-usage-200k-20261129.md).
 
-- [ ] Deliver [Turn binding and tool-driven elastic retention](adr/0381-tool-driven-elastic-retention.md) through the #52 serving and resource roles. Verify renewal/expiry races, warm and cold cache behavior, physical target continuity and BYO.
+- [ ] Deliver [Turn binding and tool-driven elastic retention](adr/0381-tool-driven-elastic-retention.md) through the #52 serving and resource roles. Verify renewal/expiry races, warm and cold cache behavior, physical target continuity.
 - [ ] Integrate [#49 direct source receipts](https://github.com/cookerpapa/pi-managed-agents/issues/49) with ADR-0355 on this candidate. Verify source records, minute settlement, late writer attribution and Metering downtime on the matched deployment.
 
 - [x] Preserve selected native model retry deadlines across Worker takeover. Verify the remaining summary attempt uses the original selected history.

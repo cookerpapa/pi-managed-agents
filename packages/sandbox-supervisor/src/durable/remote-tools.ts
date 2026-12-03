@@ -11,8 +11,6 @@ import {
   durableToolState,
   DurableCommitIndex,
   isControlToolCommand,
-  isExecutorToolCommand,
-  isNamedToolCommand,
   PublicationNotSentError,
   type CandidateToolEffect,
   type CandidateToolCancellation,
@@ -84,7 +82,7 @@ export class DurableRemoteTools {
         });
         if (
           prepared.command.toolCallId !== `task:${api.taskId}` ||
-          (isNamedToolCommand(prepared.command)
+          (isControlToolCommand(prepared.command)
             ? prepared.command.toolName
             : (prepared.command.nativeToolName ?? prepared.command.request.toolName)) !== call.name
         ) {
@@ -195,16 +193,7 @@ export class DurableRemoteTools {
         !pending.prepared.completed()
       ) {
         const command = pending.prepared.command;
-        if (isExecutorToolCommand(command))
-          cancellations.push({
-            executionReference: command.executionReference,
-            conversationId: task.conversationId,
-            activationId: command.bindingId,
-            operationId: command.operationId,
-            target: "executor",
-            ...(command.originalWriterId ? { originalWriterId: command.originalWriterId } : {}),
-          });
-        else if (!isControlToolCommand(command))
+        if (!isControlToolCommand(command))
           cancellations.push({
             executionReference: command.executionReference,
             conversationId: task.conversationId,
@@ -217,7 +206,7 @@ export class DurableRemoteTools {
       if (task.intent && !pending.dispatched) {
         const intent = durableToolIntent(commit, task.id, index),
           command = pending.prepared.command;
-        const matches = isNamedToolCommand(command)
+        const matches = isControlToolCommand(command)
           ? command.nativeCallId === intent.callId &&
             isDeepStrictEqual(command.arguments, intent.arguments)
           : command.request.toolCallId === intent.callId &&

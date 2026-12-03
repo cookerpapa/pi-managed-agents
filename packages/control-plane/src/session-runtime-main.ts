@@ -7,10 +7,6 @@ import { NamedSubagentClient } from "./named-subagent-client.ts";
 import { ToolHostClient } from "./tool-host-client.ts";
 import { ToolCatalogAuthority } from "./tool-catalog-authority.ts";
 import { KafkaToolCatalogConsumer } from "@pi-cloud/event-log";
-import { ExecutionTargetService, ExecutionBindingView } from "./execution-target-service.ts";
-import { ExecutionTargetIngress } from "./execution-target-ingress.ts";
-import { ExecutorDispatcher } from "./executor-dispatcher.ts";
-import { HttpExecutorTransport } from "@pi-cloud/sandbox-control/executor-transport";
 import { executionTargetId } from "@pi-cloud/sandbox-control/execution";
 import { isControlToolName } from "@pi-cloud/protocol";
 import { createDatabase } from "@pi-cloud/database";
@@ -91,9 +87,6 @@ export async function startSessionRuntime(): Promise<void> {
   let toolHost: ToolHostClient | undefined;
   let catalogConsumer: KafkaToolCatalogConsumer | undefined;
   let queueDatabase: ReturnType<typeof createDatabase> | undefined;
-  let executorTransport: HttpExecutorTransport | undefined;
-  let executorCleanupTimer: ReturnType<typeof setInterval> | undefined;
-  let executorCleanup: Promise<void> | undefined;
   let queueViews: InputQueueView | undefined;
   let closePromise: Promise<void> | undefined;
   const startupSettled = Promise.withResolvers<void>();
@@ -106,11 +99,6 @@ export async function startSessionRuntime(): Promise<void> {
       () => queueDatabase?.destroy(),
       () => runtimeSettings?.close(),
       () => runtime?.close(),
-      async () => {
-        clearInterval(executorCleanupTimer);
-        await executorCleanup;
-        await executorTransport?.close();
-      },
       () => operationalMetrics?.close(),
       () => sandboxControl?.close(),
       () => unattachedSubagents?.close(),
@@ -179,6 +167,19 @@ export async function startSessionRuntime(): Promise<void> {
       },
       ...(images ? { images } : {}),
     });
+    // #52's Projector owns the Kafka partitions. This process only executes
+    // grants, with its own health endpoint and cleanup. In particular it must
+    // never install the direct Worker device binding endpoint in this mode.
+    if (sandboxControl.independentGrants) {
+      await sandboxControl.start();
+      const stop = () =>
+        void close().catch(() => {
+          process.exitCode = 1;
+        });
+      process.once("SIGTERM", stop);
+      process.once("SIGINT", stop);
+      return;
+    }
     const namedExecutorUrl = process.env.PI_CLOUD_SUBAGENT_EXECUTOR_URL;
     const subagents = namedExecutorUrl
       ? undefined
@@ -320,38 +321,6 @@ export async function startSessionRuntime(): Promise<void> {
     });
     queueViews = inputQueues;
     const { bindingView, consumeBindingChange } = sandboxControl;
-    executorTransport = new HttpExecutorTransport(config.supervisorManagementToken);
-    const executionTargets = new ExecutionTargetService({
-      database,
-      transport: executorTransport,
-      publish: (ids) => controlChanges.flushEntities("execution_binding", ids),
-    });
-    const executionBindings = new ExecutionBindingView(executionTargets, config.kafkaPartitions);
-    const executorDispatcher = new ExecutorDispatcher({
-      cube: sandboxControl.dispatcher,
-      routes: executionBindings,
-      transport: executorTransport,
-      publish: (topic, reply) => sandboxControl!.publishReply(topic, reply),
-      completion: sandboxControl.completion,
-      ...(sandboxControl.deviceCompletion
-        ? { deviceCompletion: sandboxControl.deviceCompletion }
-        : {}),
-    });
-    executorCleanupTimer = setInterval(() => {
-      executorCleanup ??= executionTargets
-        .cleanup()
-        .catch(() =>
-          operationalLog({
-            service: "pi-cloud-session-runtime",
-            level: "warn",
-            event: "executor.cleanup_unavailable",
-          }),
-        )
-        .finally(() => {
-          executorCleanup = undefined;
-        });
-    }, 2000);
-    executorCleanupTimer.unref();
     agentEvents = new SessionProjector({
       publicationToken: config.supervisorManagementToken,
       projectionGate: quiescence,
@@ -379,7 +348,7 @@ export async function startSessionRuntime(): Promise<void> {
           await subagents?.close();
         },
       },
-      toolCommands: executorDispatcher,
+      toolCommands: sandboxControl.dispatcher,
       controlTools,
       executionProbes: sandboxControl.probes,
       runtimeRetention: sandboxControl.retention,
@@ -387,25 +356,20 @@ export async function startSessionRuntime(): Promise<void> {
       controlChanges: {
         load: async (partitions, current) => {
           await bindingView.load(partitions, current);
-          if (current()) await executionBindings.load(partitions, current);
           if (current()) await controlTools.recover(partitions, current);
         },
         reset: () => {
           sandboxControl!.reset();
           bindingView.reset();
-          executionBindings.reset();
           inputQueues.reset();
           subagents?.reset();
           controlTools.reset();
           sandboxControl!.environments.reset();
           sandboxControl!.dispatcher.reset();
         },
-        prepare: async (change, current) => {
-          await executionBindings.prepare(change, current);
-        },
+        prepare: async () => {},
         consume: async (change, current, position) => {
           await consumeBindingChange(change, current, position);
-          await executionBindings.consume(change, current);
           if (current()) controlTools.wake(change.scope.tenantId, change.scope.piSessionId);
           inputQueues.consume(change, current);
         },
@@ -511,9 +475,6 @@ export async function startSessionRuntime(): Promise<void> {
       activeAgentEvents,
       quiescence,
     ).install(runtime.server);
-    new ExecutionTargetIngress(executionTargets, config.supervisorManagementToken).install(
-      runtime.server,
-    );
     new RunActivityIngress(
       config.supervisorManagementToken,
       (partition) => activeAgentEvents.ownerForPartition(partition),

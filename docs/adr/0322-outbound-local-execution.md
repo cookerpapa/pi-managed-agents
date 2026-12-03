@@ -1,5 +1,7 @@
 # ADR-0322: Outbound local execution with the existing destination contract
 
+Retired by [ADR-0393](0393-managed-execution-only.md). This record describes an earlier release.
+
 Date: 2026-11-13. Status: implemented and live-verified on 2026-11-14. Issue: #38.
 
 The owner authorizes local execution with cloud-only Pi loops. The first

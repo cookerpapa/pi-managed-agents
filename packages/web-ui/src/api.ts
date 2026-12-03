@@ -406,16 +406,6 @@ export class PiCloudApi extends SessionApi {
       this.#authorizationToken,
     )) as WorkspaceCapacitySnapshot;
   }
-  async registerResourceDevice(
-    input: import("@pi-cloud/protocol").RegisterResourceDeviceRequest,
-  ): Promise<void> {
-    await request(
-      this.#fetch,
-      "/v1/resource-backends/devices",
-      jsonRequest(input),
-      this.#authorizationToken,
-    );
-  }
   async resourceBackends(
     administrator = false,
   ): Promise<{ backends: readonly import("@pi-cloud/protocol").ResourceBackendResource[] }> {

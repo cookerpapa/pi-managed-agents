@@ -33,9 +33,7 @@ export function parseSessionLogFact(value: string | Buffer): SessionLogFact {
 
 export type PreparedSessionLogFact = Readonly<{
   fact: SessionLogFact;
-  tools: readonly (
-    AcceptedToolCommand | import("@pi-cloud/protocol").AcceptedExecutorToolCommand
-  )[];
+  tools: readonly AcceptedToolCommand[];
 }>;
 
 export function decodeSessionLogFact(value: string | Buffer): PreparedSessionLogFact {

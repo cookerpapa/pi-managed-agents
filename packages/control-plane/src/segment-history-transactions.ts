@@ -1,7 +1,6 @@
 import { decodeFlowPosition } from "@pi-cloud/runtime-core/flow-history-position";
 import { sql, type Transaction } from "kysely";
 import type { Database } from "@pi-cloud/database";
-import { unbindSessionTargets } from "./unbind-session-targets.ts";
 import { deletePostgresPiSessionsInTransaction } from "@pi-cloud/pi-session-postgres";
 import type { MessageHistoryMutations } from "./conversation-tree-service.ts";
 import { ControlPlaneStoreError } from "./control-plane-store-error.ts";
@@ -142,7 +141,6 @@ export function segmentHistoryTransactions(
         "position" in r ? "visible" : "web",
       );
       if (members.length) {
-        await unbindSessionTargets(tx, t, members);
         await tx
           .deleteFrom("sessions")
           .where("tenant_id", "=", t)

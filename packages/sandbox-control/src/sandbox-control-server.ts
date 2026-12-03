@@ -65,6 +65,7 @@ const MAXIMUM_TERMINAL_PENDING_INPUT_FRAMES = 128;
 export { SANDBOX_CONTROL_TERMINAL_PATH };
 
 export type SandboxControlServerOptions = {
+  dispatchToken?: string;
   workspaceGrant?(grant: GrantedWorkspaceTool, bytes: number): boolean;
   confirmToolRetention?(targets: ToolRetentionTarget[]): Promise<ToolRetentionCoverage>;
   retainResources?(uses: readonly PhysicalResourceUse[]): Promise<number>;
@@ -227,6 +228,7 @@ export class SandboxControlServer {
   readonly #host: string;
   readonly #port: number;
   readonly #serviceDigest: Buffer;
+  readonly #dispatchDigest?: Buffer;
   readonly #workspaceServiceDigest: Buffer | undefined;
   readonly #terminalDigest: Buffer | undefined;
   readonly #broker: SandboxControlBackend;
@@ -249,6 +251,13 @@ export class SandboxControlServer {
     this.#host = options.host;
     this.#port = options.port;
     this.#serviceDigest = digest(validServiceToken(options.serviceToken));
+    if (options.dispatchToken) {
+      this.#dispatchDigest = digest(validServiceToken(options.dispatchToken));
+      if (timingSafeEqual(this.#serviceDigest, this.#dispatchDigest))
+        throw Error("Resource dispatch credential must be separate");
+    }
+    if (options.workspaceGrant && !this.#dispatchDigest)
+      throw Error("Workspace dispatch requires its service credential");
     this.#workspaceServiceDigest =
       options.workspaceServiceToken === undefined
         ? undefined
@@ -354,7 +363,7 @@ export class SandboxControlServer {
     this.#installRoutes();
     if (options.workspaceGrant)
       this.#server.post(EXECUTE_GRANTED_WORKSPACE_TOOL_PATH, async (request, reply) => {
-        if (!this.#serviceAuthorized(request.headers.authorization)) return reply.code(401).send();
+        if (!this.#dispatchAuthorized(request.headers.authorization)) return reply.code(401).send();
         if (options.managementOnly || this.#readiness?.() === false) return reply.code(503).send();
         let grant;
         try {
@@ -546,6 +555,14 @@ export class SandboxControlServer {
     return token !== undefined && timingSafeEqual(this.#serviceDigest, candidate);
   }
 
+  #dispatchAuthorized(value: string | undefined): boolean {
+    const token = bearer(value);
+    return !!(
+      token &&
+      this.#dispatchDigest &&
+      timingSafeEqual(digest(token), this.#dispatchDigest)
+    );
+  }
   #serviceAuthorized(value: string | undefined): boolean {
     const credential = bearer(value);
     return credential !== undefined && timingSafeEqual(digest(credential), this.#serviceDigest);
@@ -744,7 +761,13 @@ export class SandboxControlServer {
       SANDBOX_CONTROL_SERVICE_PATH,
       { bodyLimit: SKILL_ENVELOPE_BYTES + 16384 },
       async (request, reply) => {
-        if (!this.#authorized(request.headers.authorization)) {
+        const isCreate =
+          (request.body as { type?: unknown } | null)?.type === "tool_sandbox.create";
+        if (
+          !(isCreate && this.#dispatchDigest
+            ? this.#dispatchAuthorized(request.headers.authorization)
+            : this.#authorized(request.headers.authorization))
+        ) {
           await reply.code(401).send({
             error: {
               code: "invalid_tool_broker_credential",

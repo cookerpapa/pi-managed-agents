@@ -1,3 +1,4 @@
+import { installedDispatchToken } from "./sandbox-control-config.ts";
 import { GrantedWorkspaceExecution } from "./granted-workspace-execution.ts";
 import { grantedWorkspaceEnvironment } from "./granted-workspace-environment.ts";
 import { ToolRetentionCache } from "./tool-retention-cache.ts";
@@ -81,16 +82,11 @@ export async function createSandboxSessionRuntime(options: {
       ),
       secret: options.managementToken,
     });
-    const deviceCompletion = process.env.PI_CLOUD_DEVICE_COMPLETION_URL
-      ? new ToolCompletionIssuer({
-          url: process.env.PI_CLOUD_DEVICE_COMPLETION_URL,
-          ca: completion.options.ca,
-          secret: options.managementToken,
-          ...(process.env.PI_CLOUD_DEVICE_COMPLETION_ADDRESS
-            ? { address: process.env.PI_CLOUD_DEVICE_COMPLETION_ADDRESS }
-            : {}),
-        })
-      : undefined;
+    const dispatchToken = await installedDispatchToken(
+      database,
+      config.serviceToken,
+      options.managementToken,
+    );
     const bindings = new PostgresSandboxBindings(
       options.publicationDatabase,
       config.sandboxDomainId,
@@ -100,6 +96,7 @@ export async function createSandboxSessionRuntime(options: {
       async () => {
         throw new Error("Physical closure belongs to resource management");
       },
+      !!dispatchToken,
     );
     let activity: SessionActivityRetention | undefined;
     const bindingView = new SandboxBindingView({
@@ -117,23 +114,23 @@ export async function createSandboxSessionRuntime(options: {
     });
     cleanup.push(() => execution.close());
     let nextManagement = 0;
-    const management = {
+    const management = (token: string) => ({
       create: (request: Parameters<SandboxControlClient["create"]>[0], signal?: AbortSignal) => {
         const urls = options.managementBaseUrls ?? [];
         if (!urls.length) throw Error("Sandbox management endpoint is unavailable");
         return new SandboxControlClient({
           baseUrl: urls[nextManagement++ % urls.length]!,
-          serviceToken: config.serviceToken,
+          serviceToken: token,
           allowInsecureHttp: true,
           requestTimeoutMs: 360000,
         }).create(request, signal);
       },
-    };
+    });
     const environments = new ToolEnvironmentCoordinator({
       bindings: bindingView,
       registered: (scope, id, current) =>
         bindingView.registered(scope, id, current, () => bindings.get(scope, id)),
-      management,
+      management: management(config.serviceToken),
     });
     cleanup.push(() => environments.reset());
 
@@ -255,15 +252,15 @@ export async function createSandboxSessionRuntime(options: {
         ).rows[0]
       : undefined;
     let workspaceGrants: GrantedWorkspaceExecution | undefined;
-    if (transport) {
+    if (transport && dispatchToken) {
       const prepare = new ToolEnvironmentCoordinator({
         bindings,
-        management,
+        management: management(dispatchToken),
         registered: (scope, id) => bindings.get(scope, id),
       });
       cleanup.push(() => prepare.reset());
       workspaceGrants = new GrantedWorkspaceExecution({
-        original: (scope, id) => bindings.get(scope, id),
+        original: (scope, id, executing) => bindings.get(scope, id, executing),
         environment: (op, id) => grantedWorkspaceEnvironment(database, op, id),
         ensure: (scope, env, _current, signal) =>
           prepare.ensure(scope, env, () => !closing, signal),
@@ -426,7 +423,8 @@ export async function createSandboxSessionRuntime(options: {
       },
     });
     const server = new SandboxControlServer({
-      ...(workspaceGrants && transport
+      ...(dispatchToken ? { dispatchToken } : {}),
+      ...(workspaceGrants && transport && dispatchToken
         ? {
             workspaceGrant: (
               grant: import("@pi-cloud/protocol").GrantedWorkspaceTool,
@@ -500,8 +498,8 @@ export async function createSandboxSessionRuntime(options: {
     cleanup.push(() => server.close());
     await server.listen();
     return {
+      independentGrants: !!dispatchToken,
       completion,
-      deviceCompletion,
       retention,
       sessionActivity,
       dispatcher,

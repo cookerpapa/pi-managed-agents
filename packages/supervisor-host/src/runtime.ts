@@ -29,7 +29,6 @@ import {
   type ReconnectingSupervisorWebSocketClientStop,
 } from "@pi-cloud/sandbox-supervisor";
 import { WorkerToolRuntime } from "./tools/worker-tool-runtime.ts";
-import { ExecutionTargetClient } from "./tools/execution-target-client.ts";
 import { FamilyModelPermits } from "./family-model-permits.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
@@ -147,7 +146,6 @@ export class PiWorkerRuntime {
     Pick<DurableSessionPublisher, "scoped" | "checkHealth" | "close"> | undefined;
   #ownsSessionMutationProducer = false;
   #nativeSessions: PostgresDurableSessionHost | undefined;
-  #executionTargets: ExecutionTargetClient | undefined;
   #agentRunner: RemoteToolSandboxTurnRunner | undefined;
   #images: ConfiguredImageAttachments | undefined;
   #toolReplies: KafkaToolReplyMailbox | undefined;
@@ -505,11 +503,6 @@ export class PiWorkerRuntime {
       ...(images ? { images: images.codec } : {}),
     });
     this.#nativeSessions = nativeSessions;
-    const executionTargets = new ExecutionTargetClient(
-      this.#config.controlPlaneBaseUrl,
-      this.#config.managementToken,
-    );
-    this.#executionTargets = executionTargets;
     const trustedTools = new WorkerToolRuntime({
       namedSubagents: process.env.PI_CLOUD_NAMED_SUBAGENTS === "1",
       implementation: (name) => this.#catalogConsumer?.view.implementation(name),
@@ -522,7 +515,6 @@ export class PiWorkerRuntime {
         }),
       nativeConversations: nativeSessions,
       maximumDepth: this.#config.subagentMaximumDepth,
-      prepareTarget: (command, target, signal) => executionTargets.bind(command, target, signal),
       wait: (id, callId, name, signal, scope, recovery) =>
         restoreToolReply(
           recovery
@@ -891,7 +883,6 @@ export class PiWorkerRuntime {
       () => this.#catalogConsumer?.close(),
       () => this.#toolReplies?.shutdown(),
       () => this.#images?.blobs.close(),
-      () => this.#executionTargets?.close(),
       () => this.#client?.stop(),
       () => this.#managementServer?.close(),
       () => this.#modelGateway?.close(),

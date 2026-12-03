@@ -59,7 +59,6 @@ import {
 } from "./conversation-tree-service.ts";
 import { DevelopmentEnvironmentService } from "./development-environment-service.ts";
 import { SourceControlService } from "./source-control-service.ts";
-import { ExecutionTargetService } from "./execution-target-service.ts";
 
 export type ControlPlaneModuleOptions = Omit<
   ControlPlaneStoreOptions,
@@ -70,7 +69,6 @@ export type ControlPlaneModuleOptions = Omit<
   messageHistoryMutations?: MessageHistoryMutations;
   delegatedRunHistory?: boolean;
   mcp?: McpConnectionService;
-  executionTargets?: ExecutionTargetService;
   schedules?: SessionScheduleService;
   skills?: SkillMarketService;
   sessionEventStreamOptions?: SessionEventStreamOptions;
@@ -216,11 +214,6 @@ export class ControlPlaneModule {
                 ? { environmentImageRevision: options.environmentImageRevision }
                 : {}),
             }),
-        },
-        {
-          provide: ExecutionTargetService,
-          useValue:
-            options.executionTargets ?? new ExecutionTargetService({ database: options.database }),
         },
         {
           provide: SessionAttachmentReader,

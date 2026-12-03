@@ -281,6 +281,7 @@ export class WorkspaceRuntimeStateRepositoryError extends Error {
 }
 
 export type PostgresWorkspaceRuntimeStateRepositoryOptions = {
+  independentGrants?: boolean;
   database: Kysely<Database>;
   sandboxDomainId: string;
   instanceId: string;
@@ -339,6 +340,7 @@ function developmentProfileKey(value: string): DevelopmentEnvironmentProfileKey 
 }
 
 export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntimeStateRepository {
+  readonly #independentGrants: boolean;
   readonly #database: Kysely<Database>;
   readonly #backendRevision: (() => number) | undefined;
   readonly #sandboxDomainId: string;
@@ -357,6 +359,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
   #ownershipLost = false;
 
   constructor(options: PostgresWorkspaceRuntimeStateRepositoryOptions) {
+    this.#independentGrants = options.independentGrants === true;
     this.#database = options.database;
     this.#sandboxDomainId = options.sandboxDomainId;
     this.#backendRevision = options.backendRevision;
@@ -854,35 +857,52 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         borrowedDevelopmentEnvironmentId = liveDevelopmentEnvironment.id;
         claimDevelopmentEnvironment = liveDevelopmentEnvironment.agent_activation_id === null;
       }
-      const authority = await transaction
-        .selectFrom("active_execution_scopes")
-        .select([
-          "tenant_id",
-          "project_id",
-          "workspace_id",
-          "session_id",
-          "run_id",
-          "turn_id",
-          "worker_id",
-        ])
-        .where("lease_id", "=", execution.leaseId)
-        .where("accepting_effects", "=", true)
-        .where(
-          sql<boolean>`exists(select 1 from session_leases l where l.lease_id=${execution.leaseId}::uuid
+      const authority = this.#independentGrants
+        ? (
+            await sql<{
+              tenant_id: string;
+              project_id: string;
+              workspace_id: string;
+              run_id: string;
+              worker_id: string;
+            }>`
+        select t.tenant_id,w.project_id,w.id as workspace_id,t.id as run_id,l.worker_id
+        from pma_segments.turns t join public.workspaces w on w.tenant_id=t.tenant_id and w.id=(t.workspace_grant->>'workspaceId')::uuid
+        join public.session_leases l on l.tenant_id=t.tenant_id and l.lease_id=${execution.leaseId}::uuid and l.pi_session_id=${input.assignment.sessionId}
+        where t.id=${input.assignment.turnId}::uuid and t.tenant_id=${input.assignment.tenantId}::uuid and w.deleted_at is null
+          and (t.workspace_grant->>'computeSessionId')::uuid is not distinct from ${input.computeSessionId ?? null}::uuid
+          and (t.workspace_grant->>'environmentVersionId')::uuid=${input.environmentVersionId ?? null}::uuid
+        for share of w`.execute(transaction)
+          ).rows[0]
+        : await transaction
+            .selectFrom("active_execution_scopes")
+            .select([
+              "tenant_id",
+              "project_id",
+              "workspace_id",
+              "session_id",
+              "run_id",
+              "turn_id",
+              "worker_id",
+            ])
+            .where("lease_id", "=", execution.leaseId)
+            .where("accepting_effects", "=", true)
+            .where(
+              sql<boolean>`exists(select 1 from session_leases l where l.lease_id=${execution.leaseId}::uuid
           and l.tool_bindings_closed_at is null)`,
-        )
-        .where("run_id", "=", execution.runId)
-        .where("fencing_token", "=", String(execution.fencingToken))
-        .where("valid_until", ">", sql<Date>`clock_timestamp()`)
-        .where(
-          sql<boolean>`exists(select from public.workspace_execution_compute_grants g
+            )
+            .where("run_id", "=", execution.runId)
+            .where("fencing_token", "=", String(execution.fencingToken))
+            .where("valid_until", ">", sql<Date>`clock_timestamp()`)
+            .where(
+              sql<boolean>`exists(select from public.workspace_execution_compute_grants g
             where g.tenant_id=active_execution_scopes.tenant_id
               ${executionWorkId(input.assignment) !== input.assignment.turnId ? sql`and g.run_id=active_execution_scopes.run_id` : sql``}
               and g.session_id=${input.assignment.sessionId}::uuid and g.turn_id=${input.assignment.turnId}::uuid
               and g.compute_session_id is not distinct from ${input.computeSessionId ?? null}::uuid
               and (g.environment_version_id is null or g.environment_version_id=${input.environmentVersionId ?? null}::uuid))`,
-        )
-        .executeTakeFirst();
+            )
+            .executeTakeFirst();
       if (
         authority === undefined ||
         authority.tenant_id !== input.assignment.tenantId ||
@@ -2408,7 +2428,11 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
           ]),
         )
         .where(
-          sql<boolean>`not exists (
+          this.#independentGrants
+            ? sql<boolean>`not exists(select from sandbox_tool_bindings b
+            where b.tenant_id=activation.tenant_id and (b.snapshot->>'physicalActivationId')::uuid=activation.workspace_runtime_id and not b.dispatch_closed)
+            and (activation.idle_expires_at is null or activation.idle_expires_at<=statement_timestamp())`
+            : sql<boolean>`not exists (
             select 1
               from active_execution_scopes authority
               join runs task on task.id = authority.run_id

@@ -359,7 +359,6 @@ window.renderChat = (sessionState='idle', history=false, childViews=false, peerF
     },
     listDevelopmentEnvironments:async()=>({environments:fixtureMachines,profiles:DEVELOPMENT_ENVIRONMENT_PROFILES,truncated:false}),
     resourceBackends:async()=>({backends:[]}),
-    listExecutionTargets:async()=>({targets:[]}),
     getModelCatalog:async()=>({models,revision:"a".repeat(64),reloadFailed:false,defaultModel:DEFAULT_NEW_CONVERSATION_MODEL}),
     getConversationTree:async(sessionId,view)=>{
       if(peerForks){

@@ -1,4 +1,3 @@
-import { unbindSessionTargets } from "./unbind-session-targets.ts";
 import type { MessageHistoryMutations } from "./conversation-tree-service.ts";
 import type { Database } from "@pi-cloud/database";
 import {
@@ -102,7 +101,6 @@ export class ConversationDeletionService {
         .executeTakeFirst();
       if (children) throw new ConversationDeletionError("Delegated work is still active");
     }
-    await unbindSessionTargets(transaction, tenantId, ids);
 
     if (!segmented) {
       await transaction

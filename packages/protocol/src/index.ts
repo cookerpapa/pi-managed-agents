@@ -576,7 +576,6 @@ export {
 export {
   effectiveToolCapabilities,
   isConversationToolOffered,
-  toolExecutionTarget,
   type ConversationToolScope,
 } from "./effective-tool-capabilities.ts";
 export {
@@ -732,10 +731,7 @@ export {
   type NativeCompactResult,
 } from "./conversation-commands.ts";
 export * from "./conversation-history.ts";
-export * from "./execution-target.ts";
-export * from "./android-tools.ts";
-export * from "./executor-transport.ts";
-export { isExecutorToolCommand, isNamedToolCommand } from "./tool-command.ts";
+export * from "./tool-environment-requirement.ts";
 
 export * from "./session-schedules.ts";
 export * from "./fork-provenance.ts";
@@ -760,7 +756,5 @@ export * from "./guest-executor.ts";
 export * from "./resource-retention.ts";
 
 export * from "./resource-backend.ts";
-
-export * from "./local-tools.ts";
 
 export * from "./granted-workspace-tool.ts";

@@ -1,3 +1,5 @@
+import { resourceDispatchToken } from "@pi-cloud/sandbox-control/config";
+import { GRANTED_WORKSPACE_TOOL_PATH } from "@pi-cloud/protocol";
 import { executionWorkId } from "@pi-cloud/protocol";
 import { installWorkspaceToolAdmission } from "./workspace-tool-admission.ts";
 import { loadSessionCommandRoute } from "./session-command-publication.ts";
@@ -24,7 +26,6 @@ import { SkillMarketService } from "./skill-market-service.ts";
 import { SessionScheduleService } from "./session-schedule-service.ts";
 import { createOrdinaryToolRegistry } from "./ordinary-tools/registry.ts";
 import { ImageGenerationClient } from "./ordinary-tools/image-generation-client.ts";
-import { executionToolCatalog } from "./execution-tool-catalog.ts";
 import type { ControlToolRegistry } from "./control-tool-registry.ts";
 import { ToolCatalogAuthority } from "./tool-catalog-authority.ts";
 import { ToolHostResourceClient } from "./tool-host-resource-client.ts";
@@ -51,6 +52,9 @@ export async function startToolHost(
   } = {},
 ) {
   const config = await loadToolHostConfig();
+  const dispatchToken = options.independentWorkspaceGrants
+    ? await resourceDispatchToken(config.supervisorManagementToken, config.sandboxControlToken)
+    : undefined;
   const executableId = process.env.PI_CLOUD_TOOL_RELEASE_ID;
   if (!executableId || !/^[a-zA-Z0-9_.:-]{1,256}$/.test(executableId))
     throw new Error("Tool host requires an immutable code revision");
@@ -98,8 +102,9 @@ export async function startToolHost(
     const data = new ToolHostResourceClient({
       baseUrl: process.env.PI_CLOUD_SESSION_EXECUTION_BASE_URL ?? "http://session-runtime:4300",
       token: config.sandboxControlToken,
+      ...(dispatchToken ? { dispatchToken } : {}),
     });
-    let catalog: ReturnType<typeof executionToolCatalog>;
+    let catalog: ReturnType<typeof createOrdinaryToolRegistry>;
     const skills = new SkillMarketService({
       database,
       ...(turnReads ? { turnContexts: turnReads } : {}),
@@ -144,7 +149,7 @@ export async function startToolHost(
           data.preparePackage(call, content, digest, signal),
         refreshServices: (call) => data.refreshServices(call),
       });
-    catalog = executionToolCatalog(tools);
+    catalog = tools;
     // Availability configuration is part of the selected implementation too.
     // Restarting the same binary with a withdrawn tool is an explicit new release.
     const releaseId = createHash("sha256")
@@ -213,11 +218,14 @@ export async function startToolHost(
       selected = snapshot;
       publicationPending = false;
     };
+    const grantCredential = dispatchToken ? Buffer.from(`Bearer ${dispatchToken}`) : undefined;
     const credentials = Buffer.from(`Bearer ${config.supervisorManagementToken}`);
     app.addHook("onRequest", async (request, reply) => {
       if (request.url.startsWith("/health/")) return;
       const supplied = Buffer.from(request.headers.authorization ?? "");
-      if (supplied.length !== credentials.length || !timingSafeEqual(supplied, credentials))
+      const required =
+        request.routeOptions.url === GRANTED_WORKSPACE_TOOL_PATH ? grantCredential : credentials;
+      if (!required || supplied.length !== required.length || !timingSafeEqual(supplied, required))
         return reply.code(401).send({ error: "unauthorized" });
     });
     if (options.independentWorkspaceGrants)

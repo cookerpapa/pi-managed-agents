@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { PostgresNotificationWake } from "@pi-cloud/database";
 import type { ResourceBackendConfiguration } from "@pi-cloud/protocol";
 import { createSandboxControl } from "./sandbox-control-runtime.ts";
-import { loadSandboxControlConfig } from "./sandbox-control-config.ts";
+import { installedDispatchToken, loadSandboxControlConfig } from "./sandbox-control-config.ts";
 import { SandboxControlServer, type SandboxControlBackend } from "./sandbox-control-server.ts";
 import { ResourceBackendRegistry, type ResourceBackend } from "./resource-backend-registry.ts";
 import {
@@ -24,6 +24,11 @@ type Options = Parameters<typeof createSandboxControl>[0];
 export async function createResourceBackendFleet(options: Options) {
   const config = options.config ?? (await loadSandboxControlConfig());
   const database = options.database;
+  const dispatchToken = await installedDispatchToken(
+    database,
+    config.serviceToken,
+    options.managementToken,
+  );
   const registry = new ResourceBackendRegistry({
     database,
     key: config.persistentStateKey,
@@ -208,6 +213,7 @@ export async function createResourceBackendFleet(options: Options) {
     host: config.host,
     port: config.port,
     serviceToken: config.serviceToken,
+    ...(dispatchToken ? { dispatchToken } : {}),
     terminalToken: config.terminalToken,
     ...(config.workspaceServiceToken
       ? { workspaceServiceToken: config.workspaceServiceToken }

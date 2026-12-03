@@ -5,6 +5,11 @@ import { Kysely, PostgresDialect } from "kysely";
 import { ConversationDeletionService } from "../../../packages/control-plane/src/conversation-deletion-service.ts";
 
 export async function legacyInventory(c) {
+  if (
+    (await c.query("select to_regclass('pma_segments.installation') is not null as matched"))
+      .rows[0].matched
+  )
+    return { format: 1, sessions: [] };
   const { rows } = await c.query(`select s.tenant_id,s.id,s.session_kind,s.pi_session_id,
     coalesce((select array_agg(r.id order by r.id) from public.runs r where r.tenant_id=s.tenant_id and r.session_id=s.id),'{}'::uuid[]) turns
     from public.sessions s order by s.tenant_id,s.id`);

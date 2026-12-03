@@ -20,8 +20,6 @@ alter table public.turn_control_requests add check(false),drop constraint turn_c
 alter table public.session_terminal_events add check(false),drop constraint session_terminal_events_run_fk;
 
 alter table turns add unique(tenant_id,id);
-alter table public.execution_target_bindings drop constraint execution_target_bindings_run_id_fkey,
- add foreign key(tenant_id,run_id) references turns(tenant_id,id);
 alter table public.environment_validations drop constraint environment_validations_run_fk,
  add foreign key(tenant_id,run_id) references turns(tenant_id,id) on delete cascade;
 alter table public.source_control_issue_jobs drop constraint source_control_issue_jobs_run_id_fkey,
@@ -86,52 +84,6 @@ do $$ begin
  end if;
 end $$;
 
-alter table turns add column execution_target_snapshot jsonb not null default '[]'::jsonb;
-create function freeze_turn_targets() returns trigger language plpgsql set search_path from current as $$
-begin
- if tg_op='UPDATE' then
-   if new.execution_target_snapshot is distinct from old.execution_target_snapshot then
-     raise exception 'Admitted target grants are immutable';
-   end if;
- else
-   select coalesce(jsonb_agg(jsonb_build_object('targetId',g.id,'revision',g.revision::text,'kind',g.kind,
-     'name',g.name,'capabilities',g.capabilities) order by g.id),'[]'::jsonb) into new.execution_target_snapshot
-   from (select e.* from sessions s join public.execution_targets e on e.tenant_id=s.tenant_id and e.bound_session_id=s.id
-     where s.tenant_id=new.tenant_id and s.flow_id=new.session_id and s.parent_session_id is null and e.enabled
-     order by e.id for share of e) g;
- end if;
- return new;
-end $$;
-create trigger freeze_turn_targets before insert or update of execution_target_snapshot on turns
- for each row execute function freeze_turn_targets();
-
 create view pma_session_reads.turn_tool_contexts as
- select t.id,t.tenant_id,s.id as session_id,s.parent_session_id,t.execution_target_snapshot,
- coalesce(t.workspace_grant->'tools','[]'::jsonb) as tools
+ select t.id,t.tenant_id,s.id as session_id,s.parent_session_id,coalesce(t.workspace_grant->'tools','[]'::jsonb) as tools
  from turns t join sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.session_id;
-create function guard_turn_target_binding() returns trigger language plpgsql set search_path from current as $$
-begin
- if not exists(select from pma_session_reads.turn_tool_contexts c join turns t on t.id=c.id
-   join public.session_leases l on l.tenant_id=c.tenant_id and l.pi_session_id=c.session_id::text and l.lease_id=t.lease_id
-   where c.id=new.run_id and c.tenant_id=new.tenant_id and c.session_id=new.session_id and l.pi_session_id=new.pi_session_id
-   and t.lease_id=new.writer_id and t.fencing_token=new.fencing_token and l.fencing_token=t.fencing_token
-   and l.released_at is null and l.writer_failed_at is null and l.writer_sealed_at is null and l.valid_until>clock_timestamp()
-   and t.state='running' and t.output_seal_id is null and new.conversation_id=1
-   and exists(select from jsonb_array_elements(c.execution_target_snapshot) g
-     where (g->>'targetId')::uuid=new.target_id and (g->>'revision')::bigint=new.target_revision)
-   for share of t,l) then raise exception 'Execution binding does not match admitted Turn'; end if;
- return new;
-end $$;
-create trigger guard_turn_target_binding before insert on public.execution_target_bindings
- for each row execute function guard_turn_target_binding();
-
-create function close_segment_target_bindings() returns trigger language plpgsql set search_path from current as $$
-begin
- update public.execution_target_bindings set closed=true where tenant_id=new.tenant_id and
-   pi_session_id=new.pi_session_id and writer_id=new.lease_id and not closed;
- return null;
-end $$;
-create trigger close_segment_target_bindings after update of writer_failed_at,writer_sealed_at,released_at on public.session_leases
- for each row when (old.writer_failed_at is null and old.writer_sealed_at is null and old.released_at is null
- and (new.writer_failed_at is not null or new.writer_sealed_at is not null or new.released_at is not null))
- execute function close_segment_target_bindings();

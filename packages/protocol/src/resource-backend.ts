@@ -1,7 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import { DevelopmentEnvironmentProfileKeySchema } from "./development-environment-profile.ts";
-import { UuidSchema } from "./protocol-primitives.ts";
 
 const name = Type.String({ minLength: 1, maxLength: 128, pattern: "^[^\\u0000-\\u001f\\u007f]+$" });
 const id = Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_.-]+$" });
@@ -102,46 +101,6 @@ export type ResourceBackendResource = {
   capabilities: { kind: "linux"; workspace: "independent-volume"; terminal: true; preview: true };
 };
 export const RESOURCE_BACKENDS_INTERNAL_PATH = "/internal/v1/resource-backends";
-const RegisterDeviceSchema = Type.Object(
-  {
-    targetId: UuidSchema,
-    name,
-    endpoint,
-    computeService: Type.Optional(
-      Type.Union([
-        Type.Null(),
-        Type.Object({ billing: Type.Literal("platform") }, { additionalProperties: false }),
-      ]),
-    ),
-  },
-  { additionalProperties: false },
-);
-export type RegisterResourceDevice = Static<typeof RegisterDeviceSchema>;
-const RegisterDeviceRequestSchema = Type.Object(
-  { tenantId: UuidSchema, device: RegisterDeviceSchema },
-  { additionalProperties: false },
-);
-export type RegisterResourceDeviceRequest = Static<typeof RegisterDeviceRequestSchema>;
-export function parseRegisterResourceDeviceRequest(value: unknown): RegisterResourceDeviceRequest {
-  if (!Value.Check(RegisterDeviceRequestSchema, value))
-    throw new TypeError("Invalid device organization or registration");
-  parseRegisterResourceDevice(value.device);
-  return value;
-}
-export function parseRegisterResourceDevice(value: unknown): RegisterResourceDevice {
-  if (!Value.Check(RegisterDeviceSchema, value)) throw new TypeError("Invalid device registration");
-  const url = new URL(value.endpoint);
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    (url.pathname !== "/" && !/^\/targets\/[0-9a-f-]{36}$/.test(url.pathname))
-  )
-    throw new TypeError("Use a device endpoint origin");
-  return { ...value, endpoint: url.origin + (url.pathname === "/" ? "" : url.pathname) };
-}
 export function parsePutResourceBackend(value: unknown): PutResourceBackend {
   if (!Value.Check(PutResourceBackendSchema, value))
     throw new TypeError("Invalid resource backend configuration");

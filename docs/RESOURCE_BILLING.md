@@ -36,25 +36,10 @@ An accepted pause/release closes service at the accepted cutoff. Physical cleanu
 may finish later, at platform expense. Positive deletion evidence is still needed
 to release resource ownership/quota; billing never supplies that evidence.
 The original allocation's policy survives later backend catalog edits. New
-backend registrations default to external/BYO unless explicitly offered as
+backend registrations default to externally billed unless explicitly offered as
 platform compute. The initial managed deployment opts into platform service.
 
-## Devices and BYO
-
-Ordinary Android/Linux device registration, connectivity and Tool activity do not
-create a compute charge. An administrator may explicitly provide
-`computeService: { billing: "platform" }` for a managed Android target that reports
-its actual allocation ID and provisioned capacity. Its passive availability
-observer uses the same period/receipt path. Physical/user phones and local Linux
-executors cannot invent that managed allocation through registration.
-`computeService: null` withdraws the service after existing unbind/closure checks.
-Changing device compute enrollment requires no active binding.
-
-Android service identity has `workspaceId: null`; it does not fabricate a Linux
-Workspace. Receiver/allocation changes split availability rather than extending
-an old period. Device unavailability or unregistering is not physical deletion
-proof. Model usage and separately provided storage keep their own accounting.
-No price settings or metering availability are required for BYO Tool execution.
+Historical Android service periods and their settled receipts remain available for accounting.
 
 ## Reclamation diagnostics
 

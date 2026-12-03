@@ -652,9 +652,40 @@ try {
       (await pool.query("select to_regclass('pma_segments.runs') as relation")).rows[0].relation,
       null,
     );
-    // In this disposable installation make a missed search_path lookup fail
-    // immediately instead of reading an empty, retired public business table.
-    await pool.query("alter table public.runs rename to fixture_retired_runs");
+    assert.deepEqual(
+      (
+        await pool.query(
+          "select table_schema,table_name,column_name from information_schema.columns where table_schema in ('public','pma_segments','pma_session_reads') and column_name='execution_target_snapshot'",
+        )
+      ).rows,
+      [],
+    );
+    const retired = [
+      "public.execution_targets",
+      "public.execution_target_bindings",
+      "public.runs",
+      "public.run_transitions",
+      "public.subagent_conversations",
+      "public.turn_control_requests",
+      "public.session_terminal_events",
+    ];
+    assert.deepEqual(
+      (
+        await pool.query(
+          "select name from unnest($1::text[]) name where to_regclass(name) is not null",
+          [retired],
+        )
+      ).rows,
+      [],
+    );
+    assert.equal(
+      (
+        await pool.query(
+          "select to_regprocedure('pma_segments.prefix_finish(uuid,uuid,uuid,uuid,text)') as retired",
+        )
+      ).rows[0].retired,
+      null,
+    );
   }
   const admin = new kafkaNative.KafkaJS.Kafka({
     kafkaJS: { brokers: kafka.brokers, logLevel: kafkaNative.KafkaJS.logLevel.NOTHING },
@@ -692,6 +723,7 @@ try {
   const toolPort = await port(),
     toolKey = randomBytes(32).toString("base64url"),
     vaultFile = await file("mcp-key", toolKey),
+    dispatchFile = await file("resource-dispatch-token", randomBytes(32).toString("base64url")),
     resourceFile = await file("resource-token", randomBytes(32).toString("base64url"));
   let workspacePeer;
   const realCube = process.argv.includes("--owned-cube-files");
@@ -703,6 +735,7 @@ try {
       db,
       brokers: kafka.brokers,
       token: (await readFile(resourceFile, "utf8")).trim(),
+      dispatchToken: (await readFile(dispatchFile, "utf8")).trim(),
       address: process.env.PI_CLOUD_CHECK_COMPLETION_ADDRESS,
     });
     clean.push(() => workspacePeer.close());
@@ -714,7 +747,7 @@ try {
     const { heldWorkspaceExecution } =
       await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
     workspacePeer = await heldWorkspaceExecution(
-      (await readFile(resourceFile, "utf8")).trim(),
+      (await readFile(dispatchFile, "utf8")).trim(),
       kafka.brokers,
     );
     clean.push(() => workspacePeer.close());
@@ -725,6 +758,7 @@ try {
     {
       ...mgEnv,
       ...(workspacePeer ? { PI_CLOUD_SESSION_EXECUTION_BASE_URL: workspacePeer.url } : {}),
+      PI_CLOUD_RESOURCE_DISPATCH_TOKEN_FILE: "/run/pma/dispatch",
       PI_CLOUD_TOOL_HOST_PORT: toolPort,
       PI_CLOUD_IMAGE_REVISION: tag,
       PI_CLOUD_TOOL_RELEASE_ID: tag,
@@ -737,6 +771,7 @@ try {
       ...mount(management, "management"),
       ...mount(vaultFile, "vault"),
       ...mount(resourceFile, "resources"),
+      ...mount(dispatchFile, "dispatch"),
     ],
   );
   await until("Tool host ready", () => health(toolPort), 45000);
@@ -813,6 +848,7 @@ try {
       "projector",
       {
         ...mgEnv,
+        PI_CLOUD_RESOURCE_DISPATCH_TOKEN_FILE: "/run/pma/dispatch",
         ...enEnv,
         ...(process.argv.includes("--native-partition-queues")
           ? { PI_CLOUD_TRIAL_NATIVE_PARTITION_QUEUES: "1" }
@@ -831,6 +867,7 @@ try {
       },
       [
         ...mount(management, "management"),
+        ...mount(dispatchFile, "dispatch"),
         ...mount(enroll, "enroll"),
         ...(profileSql || profileQueue || profileMessages
           ? [
@@ -882,6 +919,12 @@ try {
   assert.equal(await api.getCompaction(session), null, "Fresh Session has no compact command");
   assert.equal(await api.getCompaction(session, randomUUID()), null);
   for (const [method, route] of [
+    ["GET", "/v1/execution-targets"],
+    ["GET", "/v1/device-links/" + randomUUID()],
+    ["GET", "/v1/conversations/" + session + "/execution-target"],
+    ["PUT", "/v1/conversations/" + session + "/execution-target"],
+    ["GET", "/v1/execution-targets/" + randomUUID() + "/screen"],
+    ["POST", "/v1/resource-backends/devices"],
     ["POST", "/v1/source-control/gitlab/projects"],
     ["POST", "/v1/source-control/gitlab/webhook"],
     ["POST", "/v1/conversations/" + session + "/ssh-tickets"],
@@ -2789,7 +2832,17 @@ try {
     );
   }
   if (process.argv.includes("--audit-turns")) {
-    const missing = await pgFix.missingRelationErrors(["runs", "pma_segments.runs", "public.runs"]);
+    const missing = await pgFix.missingRelationErrors([
+      "runs",
+      "pma_segments.runs",
+      "public.runs",
+      "run_transitions",
+      "subagent_conversations",
+      "turn_control_requests",
+      "session_terminal_events",
+      "subagent_executions",
+      "conversation_turns",
+    ]);
     assert.equal(
       missing,
       0,

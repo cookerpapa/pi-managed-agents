@@ -49,6 +49,7 @@ spec:
             - { name: DATABASE_URL_FILE, value: /run/pi-cloud-secrets/database-url }
             - { name: PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE, value: /run/pi-cloud-secrets/mcp-credential-master-key }
             - { name: PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN_FILE, value: /run/pi-cloud-secrets/supervisor-management-token }
+            - { name: PI_CLOUD_RESOURCE_DISPATCH_TOKEN_FILE, value: /run/pi-cloud-secrets/resource-dispatch-token }
             - { name: PI_CLOUD_SANDBOX_CONTROL_TOKEN_FILE, value: /run/pi-cloud-secrets/sandbox-control-token }
             - { name: PI_CLOUD_SESSION_EXECUTION_BASE_URL, value: {{ .Values.sessionRuntime.executionBaseUrl | quote }} }
             - { name: PI_CLOUD_KAFKA_BROKERS, value: {{ join "," .Values.global.kafka.brokers | quote }} }
@@ -86,6 +87,7 @@ spec:
             - { name: platform-secrets, mountPath: /run/pi-cloud-secrets/mcp-credential-master-key, subPath: mcp-credential-master-key, readOnly: true }
             - { name: platform-secrets, mountPath: /run/pi-cloud-secrets/database-url, subPath: {{ .Values.external.database.secretKey }}, readOnly: true }
             - { name: platform-secrets, mountPath: /run/pi-cloud-secrets/supervisor-management-token, subPath: supervisor-management-token, readOnly: true }
+            - { name: platform-secrets, mountPath: /run/pi-cloud-secrets/resource-dispatch-token, subPath: resource-dispatch-token, readOnly: true }
             - { name: platform-secrets, mountPath: /run/pi-cloud-secrets/sandbox-control-token, subPath: sandbox-control-token, readOnly: true }
             {{- if .Values.imageAttachments.endpoint }}
             - { name: platform-secrets, mountPath: /run/pi-cloud-secrets/session-image-s3-credentials.json, subPath: {{ .Values.imageAttachments.credentialsSecretKey }}, readOnly: true }

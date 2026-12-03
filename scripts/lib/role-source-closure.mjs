@@ -17,7 +17,6 @@ const entries = {
   metering: "packages/accounting/src/main.ts",
   completion: "packages/cube-completion/src/main.ts",
   volumeGateway: "packages/sandbox-control/src/workspace-volume-gateway-main.ts",
-  android: "packages/android-executor/src/main.ts",
   boxlite: "packages/boxlite-node/src/main.ts",
 };
 

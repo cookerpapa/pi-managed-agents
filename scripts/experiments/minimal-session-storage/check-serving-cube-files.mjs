@@ -16,7 +16,7 @@ import { SandboxControlServer } from "../../../packages/sandbox-control/src/sand
 import { studyCubeConfig } from "./study-cube-config.mjs";
 import { withMountedFileGuest } from "./fork-cube-workspace.mjs";
 
-export async function startOwnedCubeFiles({ tmp, token, brokers, db, address }) {
+export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, db, address }) {
   assert(isIPv4(address), "Specify the host IP reachable by the test VM");
   const key = join(tmp, "guest-check.key"),
     cert = join(tmp, "guest-check.crt");
@@ -127,6 +127,7 @@ export async function startOwnedCubeFiles({ tmp, token, brokers, db, address }) 
         host: "127.0.0.1",
         port: 0,
         serviceToken: token,
+        dispatchToken,
         broker: { checkHealth: async () => {}, close: async () => {} },
         workspaceGrant: (g, n) => work.offer(g, n),
       });
@@ -201,7 +202,7 @@ export async function checkOwnedCubeFiles({
     90000,
   );
   const { rows } = await pool.query(
-    "select content::jsonb#>'{model,0}' as message from pma_segments.messages where run_id=$1 and role='toolResult' order by commit_seq,ordinal",
+    "select content::jsonb#>'{model,0}' as message from pma_segments.messages m join pma_segments.turns t on t.id=$1 and t.flow_id=m.flow_id and t.tenant_id=m.tenant_id where m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult' order by commit_seq,ordinal",
     [turnId],
   );
   assert.deepEqual(

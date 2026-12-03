@@ -14,7 +14,6 @@ For the #52 serving candidate, start with the [current cutover contracts](report
 | [Run lifecycle](RUN_LIFECYCLE.md) | Admission, claiming, continuation, Stop and closure |
 | [Stream durability](STREAM_DURABILITY.md) | Commit, projection, live coverage and crash contracts |
 | [Session clients](SESSION_CLIENT.md) | Shared HTTP/SSE client, input identities and state; independent of execution targets |
-| [Local execution](LOCAL_EXECUTION.md) | Explicit outbound Linux target, directory boundary and completion behavior |
 | [Cube provider](CUBESANDBOX_PROVIDER.md) | Tool execution, lifecycle and transport boundaries |
 | [Subagents](SUBAGENTS.md) | Native children, shared ownership and Workspace choices |
 | [Attachments](CHAT_ATTACHMENTS.md) | Long paste, uploads, visual input and retained originals |
@@ -22,7 +21,7 @@ For the #52 serving candidate, start with the [current cutover contracts](report
 | [Skills](SKILLS.md) | Cloud discovery, Agent publication, version selection and Sandbox resources |
 | [HTTP MCP](MCP.md) | Scoped connections, hot tool discovery, credential ownership and original-result recovery |
 | [Model billing](MODEL_BILLING.md) | Model receipts, price versions, statements and limits |
-| [Resource billing](RESOURCE_BILLING.md) | Service minutes, BYO exemption, capacity receipts and statements |
+| [Resource billing](RESOURCE_BILLING.md) | Service minutes, capacity receipts and statements |
 | [Schedules](SCHEDULES.md) | Scheduled input and ordinary Run admission |
 | [Threat model](THREAT_MODEL.md) | Trusted Runner and untrusted execution boundaries |
 | [Network matrix](NETWORK_MATRIX.md) | Component connections and network ownership |
@@ -48,7 +47,6 @@ work from remaining proposals and unverified limits.
 | [Distributed deployment](DISTRIBUTED_DEPLOYMENT.md) | Multi-machine deployment requirements |
 | [Private pilot](PRIVATE_PILOT.md) | Trial scope and acceptance |
 | [Optional modules](OPTIONAL_MODULES.md) | Optional integrations |
-| [Android target](ANDROID_EXECUTION.md) | Existing-device registration/binding, original-operation recovery and userdata |
 | [BoxLite provider](BOXLITE_EXECUTION.md) | Explicit stock compute adapter, shared storage and live acceptance |
 
 ## Decisions and evidence

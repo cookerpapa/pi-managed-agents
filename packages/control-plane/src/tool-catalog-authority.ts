@@ -7,6 +7,7 @@ import { sql, type Transaction } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import {
   parseToolCatalogPublication,
+  readStoredToolCatalogPublication,
   type ToolCatalogPublication,
   type ControlToolCatalog,
 } from "@pi-cloud/protocol";
@@ -37,7 +38,7 @@ type Selection = {
 };
 
 function publication(row: Row): ToolCatalogPublication {
-  return parseToolCatalogPublication({
+  return readStoredToolCatalogPublication({
     version: 2,
     scope: row.scope,
     ...(row.mcp ? { mcp: row.mcp } : {}),
@@ -82,9 +83,7 @@ async function changeAvailability(
     throw Error("Tool policy generation changed");
   }
   if (
-    !input.catalog.tools.some(
-      (tool) => tool.name === change.name && tool.environment.kind !== "target",
-    ) &&
+    !input.catalog.tools.some((tool) => tool.name === change.name) &&
     !(await sql`select from tool_host_revocations where tool_name=${change.name}`.execute(tx)).rows
       .length &&
     !(

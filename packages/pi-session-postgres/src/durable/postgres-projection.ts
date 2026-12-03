@@ -125,8 +125,7 @@ function toolRecoveryFields(
     const operationId = tool.target === "cube" ? tool.request?.operationId : tool.operationId;
     const bindingId = tool.target === "cube" ? tool.request?.activationId : tool.bindingId;
     if (
-      (tool.target !== "executor" &&
-        tool.target !== "control" &&
+      (tool.target !== "control" &&
         (tool.target !== "cube" || tool.request?.operation !== "tool.execute")) ||
       !Number.isSafeInteger(tool.taskId) ||
       tool.taskId < 1 ||

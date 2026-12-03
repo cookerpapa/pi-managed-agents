@@ -8,7 +8,6 @@ export const ToolCancellationSchema = Type.Object(
   {
     activationId: Uuid,
     operationId: Uuid,
-    target: Type.Optional(Type.Literal("executor")),
     originalWriterId: Type.Optional(Uuid),
   },
   { additionalProperties: false },

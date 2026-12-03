@@ -15,8 +15,6 @@
 !packages/web-ui/index.html
 !packages/web-ui/vite.config.ts
 !deploy/helm/pi-cloud-platform/files/model-catalog.json
-!deploy/android/automation/package.json
-!deploy/android/automation/package-lock.json
 !deploy/provider-gateway/image_request_policy.go
 !deploy/provider-gateway/image_request_policy_test.go
 !deploy/provider-gateway/image_request_policy.patch
@@ -170,4 +168,5 @@
 !scripts/serving/independent-session/legacy-retirement.mjs
 !scripts/serving/independent-session/execution-scopes.sql
 !scripts/serving/independent-session/physical-turn-binding.sql
+!scripts/serving/independent-session/granted-resource-binding.sql
 !scripts/serving/independent-session/workspace-compute-grants.sql

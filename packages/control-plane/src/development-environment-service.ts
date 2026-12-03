@@ -28,7 +28,11 @@ import { sql, type Kysely } from "kysely";
 import { ControlPlaneStoreError } from "./control-plane-store-error.ts";
 import type { TenantRequestIdentity } from "./tenant-identity.ts";
 import { Agent, fetch as internalFetch } from "undici";
-import { machineCreationPending, runRetainsResource } from "./resource-admission.ts";
+import {
+  independentWorkspaceBusy,
+  machineCreationPending,
+  runRetainsResource,
+} from "./resource-admission.ts";
 
 const internalDispatcher = new Agent();
 
@@ -39,6 +43,7 @@ const MAXIMUM_REDIRECTS = 3;
 const REQUEST_RECONCILE_INTERVAL_MS = 30_000;
 
 export type DevelopmentEnvironmentServiceOptions = Readonly<{
+  independentTurns?: boolean;
   database: Kysely<Database>;
   terminalToken: string;
   allowInsecureInternalHttp: boolean;
@@ -137,6 +142,7 @@ function resource(
 
 export class DevelopmentEnvironmentService {
   readonly #database: Kysely<Database>;
+  readonly #independentTurns: boolean;
   readonly #terminalToken: string;
   readonly #allowInsecureInternalHttp: boolean;
   readonly #id: () => string;
@@ -149,6 +155,7 @@ export class DevelopmentEnvironmentService {
     if (!/^[A-Za-z0-9._~+/=-]{32,4096}$/.test(options.terminalToken)) {
       throw new TypeError("Development environment service token is invalid");
     }
+    this.#independentTurns = options.independentTurns === true;
     this.#observeMachine = options.observeMachine;
     this.#database = options.database;
     this.#terminalToken = options.terminalToken;
@@ -610,14 +617,20 @@ export class DevelopmentEnvironmentService {
           "development_environment_creation_pending",
           "Wait for development machine creation to resolve before changing or releasing it",
         );
-      const active = await tx
-        .selectFrom("runs")
-        .select("id")
-        .where("tenant_id", "=", identity.tenantId)
-        .where("workspace_id", "=", machine.workspace_id)
-        .where(runRetainsResource())
-        .limit(1)
-        .executeTakeFirst();
+      const active = this.#independentTurns
+        ? (
+            await sql`select 1 where ${independentWorkspaceBusy(identity.tenantId, machine.workspace_id)}`.execute(
+              tx,
+            )
+          ).rows[0]
+        : await tx
+            .selectFrom("runs")
+            .select("id")
+            .where("tenant_id", "=", identity.tenantId)
+            .where("workspace_id", "=", machine.workspace_id)
+            .where(runRetainsResource())
+            .limit(1)
+            .executeTakeFirst();
       if (active || machine.agent_activation_id || machine.terminal_active)
         throw new ControlPlaneStoreError(
           "conflict",
@@ -727,19 +740,25 @@ export class DevelopmentEnvironmentService {
       }
       if (workspace.deleted_at !== null) return;
 
-      const activeTurn = await transaction
-        .selectFrom("runs as run")
-        .innerJoin("sessions as session_row", (join) =>
-          join
-            .onRef("session_row.tenant_id", "=", "run.tenant_id")
-            .onRef("session_row.id", "=", "run.session_id"),
-        )
-        .select("run.id")
-        .where("run.tenant_id", "=", identity.tenantId)
-        .where("session_row.workspace_id", "=", environment.workspace_id)
-        .where(runRetainsResource("run"))
-        .limit(1)
-        .executeTakeFirst();
+      const activeTurn = this.#independentTurns
+        ? (
+            await sql`select 1 where ${independentWorkspaceBusy(identity.tenantId, environment.workspace_id)}`.execute(
+              transaction,
+            )
+          ).rows[0]
+        : await transaction
+            .selectFrom("runs as run")
+            .innerJoin("sessions as session_row", (join) =>
+              join
+                .onRef("session_row.tenant_id", "=", "run.tenant_id")
+                .onRef("session_row.id", "=", "run.session_id"),
+            )
+            .select("run.id")
+            .where("run.tenant_id", "=", identity.tenantId)
+            .where("session_row.workspace_id", "=", environment.workspace_id)
+            .where(runRetainsResource("run"))
+            .limit(1)
+            .executeTakeFirst();
       if (activeTurn !== undefined) {
         throw new ControlPlaneStoreError(
           "conflict",

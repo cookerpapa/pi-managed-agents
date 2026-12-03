@@ -107,10 +107,4 @@ export {
   type SandboxHttpServiceTarget,
 } from "./sandbox-http-service-registry.ts";
 
-export {
-  HttpExecutorTransport,
-  ExecutorTransportFailure,
-  type ExecutorTransport,
-  type ExecutorStatus,
-} from "./executor-transport.ts";
 export { executionTargetId } from "./sandbox-execution.ts";

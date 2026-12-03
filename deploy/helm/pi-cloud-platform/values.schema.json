@@ -751,8 +751,7 @@
         "baseUrl",
         "resources",
         "observationBaseUrl",
-        "guestCidrs",
-        "public"
+        "guestCidrs"
       ],
       "properties": {
         "replicas": {
@@ -781,37 +780,6 @@
             "minLength": 1
           },
           "uniqueItems": true
-        },
-        "public": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["enabled", "address", "url", "nodePort", "clientCidrs"],
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "address": {
-              "type": "string"
-            },
-            "url": {
-              "type": "string",
-              "pattern": "^(|https://[^\\s/]+/v1/completions)$"
-            },
-            "nodePort": {
-              "type": "integer",
-              "minimum": 30000,
-              "maximum": 32767
-            },
-            "clientCidrs": {
-              "type": "array",
-              "minItems": 1,
-              "items": {
-                "type": "string",
-                "minLength": 1
-              },
-              "uniqueItems": true
-            }
-          }
         }
       }
     }

@@ -35,7 +35,11 @@ export function workspaceToolBindingId(scope: AcceptedToolCommand["scope"]) {
 }
 type Scope = AcceptedToolCommand["scope"];
 type Execute = Extract<GrantedWorkspaceTool["operation"], { action: "execute" }>;
-type Original = (scope: Scope, id: string) => Promise<SandboxBinding | undefined>;
+type Original = (
+  scope: Scope,
+  id: string,
+  executing?: boolean,
+) => Promise<SandboxBinding | undefined>;
 export type GrantedWorkspacePorts = {
   original: Original;
   environment: (op: Execute, id: string) => Promise<ToolEnvironmentRequest>;
@@ -127,7 +131,7 @@ export class GrantedWorkspaceExecution {
       try {
         await previous;
         if (!current()) return;
-        let binding = await this.ports.original(op.scope, id);
+        let binding = await this.ports.original(op.scope, id, true);
         if (!current()) return;
         if (!binding) {
           const env = await this.ports.environment(op, id);
