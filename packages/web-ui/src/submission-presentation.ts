@@ -53,20 +53,20 @@ export function withLocalSubmission(
   view: ComposerSubmissionView | null,
   queue?: InputQueueResource | null,
 ): readonly TurnView[] {
-  const head = queue?.items.find((i) => i.pendingOpener || queuedOpeningTurnId(i));
+  const head = queue?.items.find((i) => queuedOpeningTurnId(i));
+  const openingId = head && queuedOpeningTurnId(head);
   if (
     head &&
-    !turns.some(
-      (t) => t.mailboxInputId === head.inputId || t.turnId === queuedOpeningTurnId(head),
-    ) &&
+    openingId &&
+    !turns.some((t) => t.mailboxInputId === head.inputId || t.turnId === openingId) &&
     queue?.latestRead?.inputId !== head.inputId
   ) {
     // Show the accepted opening message until its history arrives. Its
-    // provisional ID is only a display key while the Worker claim is pending.
+    // opening Turn already exists even when its Worker has not claimed it.
     return [
       ...turns,
       {
-        turnId: queuedOpeningTurnId(head) ?? "mail:" + head.inputId,
+        turnId: openingId,
         runId: head.runId ?? null,
         mailboxInputId: head.inputId,
         mailboxPosition: head.runMailboxPosition ?? null,

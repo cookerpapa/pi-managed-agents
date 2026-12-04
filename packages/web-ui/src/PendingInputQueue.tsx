@@ -448,7 +448,6 @@ function PendingInputEditor() {
   const editable =
     editingItem &&
     !queuedOpeningTurnId(editingItem) &&
-    !editingItem.pendingOpener &&
     editingItem.runMailboxPosition === undefined;
   const editor = editing ? (
     <form
@@ -578,8 +577,7 @@ export function PendingInputQueue() {
   } = model;
   const nativeItems =
     queue?.items.filter(
-      (item) =>
-        item.runMailboxPosition === undefined && !queuedOpeningTurnId(item) && !item.pendingOpener,
+      (item) => item.runMailboxPosition === undefined && !queuedOpeningTurnId(item),
     ) ?? [];
   const editingItem = editing && nativeItems.find((item) => item.inputId === editing.inputId);
   const showAll = expanded || editing !== null;

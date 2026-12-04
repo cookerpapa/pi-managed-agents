@@ -1,5 +1,8 @@
 # Session clients
 
+In the #52 v44 candidate, accepting an opener returns its input ID and Turn ID before any Worker starts. The timeline can display this work as awaiting a Worker. A later steer or follow-up sent to a busy Session is queued in the mailbox and may have a null Turn ID until adoption. SSE read receipts follow ordered control settlement. An idle manual compact gets its Turn ID at registration and can still be withdrawn before a Worker claims it. [Turn admission](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
+
+
 ## Independent Session history pages
 
 The public response groups visible messages by Turn ID. A long Turn can span several pages. Cursors identify a position in the current branch and expire when pruning changes its Flow. The client reloads the latest window after an obsolete cursor response. Adopted attachments and scheduled inputs retain their original display information across Fork and source deletion. A scheduled opening supplies the Turn's `scheduledOrigin`. A scheduled steer or follow-up supplies `scheduledOrigin` on that user transcript item and its `input.placed` observation. Inputs awaiting adoption continue to appear in the queue.

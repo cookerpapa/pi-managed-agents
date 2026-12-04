@@ -169,7 +169,13 @@ export class SessionScheduleService {
       .select([
         "r.id as lastId",
         this.options.mailbox ? "r.id as lastTurnId" : "r.turn_id as lastTurnId",
-        "r.state as lastState",
+        this.options.mailbox
+          ? sql<
+              string | null
+            >`case when r.state='queued' and r.started_at is not null then 'running' else r.state end`.as(
+              "lastState",
+            )
+          : "r.state as lastState",
         "r.output_seal_id as lastSeal",
         "r.output_sealed_at as lastSealedAt",
         "r.created_at as admittedAt",
@@ -384,6 +390,7 @@ export class SessionScheduleService {
               "id",
               this.options.mailbox ? "id as turn_id" : "turn_id",
               "state",
+              "started_at",
               "recovery_requested_at",
               "output_seal_id",
               "output_sealed_at",
@@ -401,7 +408,7 @@ export class SessionScheduleService {
           ? { lastTurnId: last?.turn_id ?? null }
           : { lastRunId: last?.id ?? null }),
         activeRun:
-          last && busyRun(last)
+          last && busyRun(last) && (!this.options.mailbox || last.started_at !== null)
             ? {
                 ...(this.options.mailbox ? {} : { runId: last.id }),
                 turnId: last.turn_id,

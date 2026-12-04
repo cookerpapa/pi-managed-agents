@@ -1,8 +1,8 @@
 # Scheduled Agent inputs
 
-## Independent Session candidate (#52, installation v4)
+## Independent Session candidate (#52, installation v44)
 
-The schedule tool accepts one optional `behavior` on create and in the update patch. The schedule editor exposes the same setting. The command executor records an occurrence and advances its plan in a single synchronous transaction. Each occurrence has a stable mailbox input ID. A Worker opens a Turn only when it claims an idle Session. A running Session accepts scheduled mail through the ordinary Pi boundaries.
+The schedule tool accepts one optional `behavior` on create and in the update patch. The schedule editor exposes the same setting. The command executor records an occurrence and advances its plan in a single synchronous transaction. Each occurrence has a stable mailbox input ID. Control opens a waiting Turn in that transaction if the Session is idle and the scheduled input is the first eligible one. The Worker later claims the existing Turn. A running Session accepts scheduled mail through the ordinary Pi boundaries.
 
 | Behavior | While the previous occurrence is still pending | Once Pi has recorded the previous input as placed |
 | --- | --- | --- |
@@ -11,7 +11,7 @@ The schedule tool accepts one optional `behavior` on create and in the update pa
 
 For example, to check a queue each minute during an incident, call `schedule` with `{"action":"create","name":"Queue check","prompt":"Check the queue","timing":{"kind":"cron","expression":"* * * * *","timezone":"Asia/Shanghai"},"behavior":"steer"}`. Change the behavior to `non_overlapping` for a periodic report. Missed-deadline policy remains independent. Repeating an admission after an uncertain response uses the same occurrence identity.
 
-Only the opener grants the plan page a Stop action. A schedule that contributed a steer or follow-up to a human or another plan's Turn cannot stop that Turn. Deleting a plan prevents future triggers. Mail already delivered and the immutable opener of an active Turn survive plan deletion.
+The plan page can stop a started Turn only when its own occurrence opened it. A schedule that contributed a steer or follow-up to a human or another plan's Turn cannot stop that Turn. Deleting a plan prevents future triggers. Mail already delivered and the immutable opener of an active Turn survive plan deletion.
 
 ## Currently deployed Run-based path
 

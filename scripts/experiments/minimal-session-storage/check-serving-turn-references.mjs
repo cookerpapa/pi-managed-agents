@@ -82,7 +82,7 @@ export async function checkServingTurnReferences({
       async () =>
         (
           await query(
-            "select 1 from pma_segments.turns where tenant_id=$1 and idempotency_key=$2 and state='completed'",
+            "select 1 from pma_segments.turns t where tenant_id=$1 and exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$2) and state='completed'",
             [t, answer.inputId],
           )
         ).length,
@@ -271,7 +271,7 @@ export async function checkScheduledSteer({
     async () =>
       (
         await pool.query(
-          "select t.id from pma_segments.sessions s join pma_segments.turns t on t.session_id=s.flow_id where s.id=$1 and t.state='running'",
+          "select t.id from pma_segments.sessions s join pma_segments.turns t on t.flow_id=s.flow_id where s.id=$1 and t.state='running'",
           [sessionId],
         )
       ).rows[0]?.id,

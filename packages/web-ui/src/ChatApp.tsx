@@ -1744,7 +1744,10 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     let targetTurnId = activeCompact?.initialOperation ? activeCompact.turnId : currentTurn?.turnId;
     setOperation("cancelling");
     try {
-      if (activeCompact && !activeCompact.turnId) {
+      if (
+        activeCompact?.state === "queued" &&
+        (activeCompact.initialOperation || !activeCompact.turnId)
+      ) {
         const command = await api.withdrawUnclaimedCompact(
           state.session.sessionId,
           activeCompact.commandId,

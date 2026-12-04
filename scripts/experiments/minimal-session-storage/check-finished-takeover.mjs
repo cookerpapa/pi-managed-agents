@@ -29,7 +29,7 @@ export async function checkFinishedTakeover({
           await pool.query(
             `select t.id,(select count(*)::int from pma_segments.messages m where m.run_id=t.id and m.entry_id is not null) entries,
         (select (b.content::jsonb->>'nativeSequence')::int from pma_segments.messages b where b.run_id=t.id and b.sealed_writer_id is not null) cutoff
-       from pma_segments.turns t where t.idempotency_key=$1 and t.state='completed'`,
+       from pma_segments.turns t where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.state='completed'`,
             [command.commandId],
           )
         ).rows[0],

@@ -17,6 +17,8 @@ export async function checkImmutableOpener({
     and not attisdropped and attname=any($1::text[])`,
     [
       [
+        "idempotency_key",
+        "ready_at",
         "initial_input",
         "input_text",
         "input_uploads",
@@ -27,6 +29,29 @@ export async function checkImmutableOpener({
     ],
   );
   assert.deepEqual(columns.rows, []);
+  const retired = await pool.query(
+    `select proname from pg_proc where pronamespace='pma_segments'::regnamespace
+    and proname=any($1::text[])`,
+    [
+      [
+        "turn_can_head",
+        "set_turn_ready",
+        "promote_ready_turn",
+        "signal_mail_head",
+        "notify_session_mail_head",
+        "freeze_claim_environment_version",
+      ],
+    ],
+  );
+  assert.deepEqual(retired.rows, []);
+  assert.equal(
+    (
+      await pool.query(
+        "select indisunique from pg_index where indexrelid='pma_segments.turns_unsettled_by_session'::regclass",
+      )
+    ).rows[0].indisunique,
+    true,
+  );
   const mutate = async (id, action) =>
     api.mutateQueuedInput(
       session,
@@ -43,7 +68,47 @@ export async function checkImmutableOpener({
     api.acceptTurn(session, "opening attachment", key, undefined, [upload], "steer");
   const opener = await send();
   assert.equal(opener.delivery, "input");
-  assert.equal(opener.turnId, null);
+  assert(opener.turnId);
+  const state = async (id) =>
+    (
+      await pool.query(
+        "select model_snapshot,workspace_grant,state,lease_id,started_at from pma_segments.turns where id=$1",
+        [id],
+      )
+    ).rows[0];
+  const frozen = await state(opener.turnId);
+  assert.equal(frozen.state, "queued");
+  assert.equal(frozen.started_at, null);
+  assert.equal(frozen.lease_id, null);
+  const v1 = frozen.workspace_grant.environmentVersionId,
+    v2 = randomUUID();
+  assert(v1);
+  // Switch the isolated project's active image before starting any Worker.
+  const env = await pool.connect();
+  try {
+    await env.query("begin");
+    assert.equal(
+      (
+        await env.query(
+          "update public.environment_versions set active=false where id=$1 and tenant_id=$2 and active",
+          [v1, identity.tenantId],
+        )
+      ).rowCount,
+      1,
+    );
+    await env.query(
+      `insert into public.environment_versions(id,tenant_id,project_id,version_number,profile_key,profile_version,image_revision,spec_sha256,recipe,recipe_sha256,state,active,validated_at)
+      select $2,tenant_id,project_id,version_number+1,profile_key,profile_version,image_revision,spec_sha256,recipe,recipe_sha256,state,true,validated_at from public.environment_versions where id=$1`,
+      [v1, v2],
+    );
+    await env.query("commit");
+  } catch (e) {
+    await env.query("rollback");
+    throw e;
+  } finally {
+    env.release();
+  }
+
   const follow = await api.acceptTurn(
     session,
     "later message",
@@ -81,12 +146,15 @@ export async function checkImmutableOpener({
       const { turn } = JSON.parse(marker);
       return (
         await pool.query(
-          "select id from pma_segments.turns where id=$1 and idempotency_key=$2 and state='running'",
+          "select id from pma_segments.turns t where id=$1 and exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$2) and state='running'",
           [turn, inputId],
         )
       ).rows[0]?.id;
     });
   const turn = await heldTurn(opener.inputId);
+  assert.equal(turn, opener.turnId);
+  assert.deepEqual((await state(turn)).workspace_grant, frozen.workspace_grant);
+  assert.deepEqual((await state(turn)).model_snapshot, frozen.model_snapshot);
   await assert.rejects(
     mutate(opener.inputId, { action: "cancel" }),
     (error) => error.status === 409,
@@ -114,6 +182,8 @@ export async function checkImmutableOpener({
   );
   assert.equal(next.delivery, "input");
   const resumed = await heldTurn(next.inputId);
+  assert.equal(next.turnId, resumed);
+  assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
   docker(["kill", first]);
   await startWorker(1);
   await until(
@@ -132,7 +202,8 @@ export async function checkImmutableOpener({
     [next.inputId],
   );
   assert.deepEqual(adoption.rows, [{ turn_id: resumed, state: "placed", entries: 1 }]);
+  assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
   console.log(
-    "immutable_opener_passed idle_browser_input queue_mutations stop_returns_attachment replacement_adopts_same_input_once",
+    "immutable_opener_passed freeze_on_admission before_first_claim idle_browser_input queue_mutations stop_returns_attachment replacement_adopts_same_input_once",
   );
 }

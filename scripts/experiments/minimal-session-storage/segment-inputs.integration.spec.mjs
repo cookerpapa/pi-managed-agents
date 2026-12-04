@@ -680,7 +680,7 @@ it.skipIf(!endpoint)(
       const spare = rt.worker({ workerId: spareId, bootId, capacity: 1, leaseDurationMs: 30000 });
       try {
         const claimed = await spare.claimNext();
-        assert.equal(pending.turn_id, null);
+        assert.equal(pending.turn_id, claimed.id);
         assert.equal(
           (await pool.query("select turn_id from user_or_agent_messages where id=$1", [id])).rows[0]
             .turn_id,
@@ -865,7 +865,7 @@ it.skipIf(!endpoint)(
         "continue payment tests",
         "turn:" + randomUUID(),
       );
-      assert.equal(resumedInput.turnId, null);
+      assert(resumedInput.turnId);
       const priorMailIds = [agentAtStop.id, during.id, after.id];
       const carried = async () =>
         (
@@ -967,14 +967,15 @@ it.skipIf(!endpoint)(
           ).rows,
           [{ turn_id: null, state: "pending" }],
         );
-        assert.deepEqual(
-          (
-            await pool.query("select turn_id,state from user_or_agent_messages where id=$1", [
-              newer.inputId,
-            ])
-          ).rows,
-          [{ turn_id: null, state: "pending" }],
-        );
+        const [successor] = (
+          await pool.query(
+            "select m.turn_id,t.state,t.lease_id from user_or_agent_messages m join turns t on t.id=m.turn_id where m.id=$1 and m.starts_turn",
+            [newer.inputId],
+          )
+        ).rows;
+        assert(successor.turn_id && successor.turn_id !== nextJob.id);
+        assert.equal(successor.state, "queued");
+        assert.equal(successor.lease_id, null);
         await nextJob.release();
         // A message arrives after the Worker's last empty read, before its
         // ordered normal seal. All unadopted inputs share one successor.
@@ -982,7 +983,7 @@ it.skipIf(!endpoint)(
         await rt.store.register(tenant, [sid]);
         const t17 = randomUUID();
         await pool.query(
-          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,state) values($1,$2,$3,1,$1,'queued')",
+          "insert into turns(id,tenant_id,flow_id,mailbox_position,state) values($1,$2,$3,1,'queued')",
           [t17, tenant, sid],
         );
         const active = await racer.claimNext([tenant, sid, t17, randomUUID(), sid, sid]);
@@ -1032,29 +1033,124 @@ it.skipIf(!endpoint)(
           false,
         );
         assert.equal(mail.length, 2);
+        const t18 = mail[0].turn_id;
+        assert(t18 && t18 !== t17);
         assert.deepEqual(
           mail.map((i) => [i.id, i.turn_id, i.starts_turn, i.mode, i.state]),
           [
-            [m.id, null, false, "follow_up", "pending"],
+            [m.id, t18, true, "follow_up", "pending"],
             [n.id, null, false, "steer", "pending"],
           ],
         );
         assert.equal(
           (await pool.query("select count(*)::int n from turns where flow_id=$1", [sid])).rows[0].n,
-          1,
+          2,
         );
-        await rt.inputs.withdraw(tenant, sid, sender, m.id);
+        await assert.rejects(rt.inputs.withdraw(tenant, sid, sender, m.id), /opening message/);
         await active.release();
-        const promoted = await racer.claimNext([tenant, sid, n.id, randomUUID(), sid, sid]);
-        assert(promoted && promoted.id !== t17);
-        assert.equal((await rt.inputs.selectAt(promoted.scope, "start")).body, "urgent");
-        await assert.rejects(rt.inputs.withdraw(tenant, sid, sender, n.id), /opening message/);
+        const promoted = await racer.claimNext([tenant, sid, t18, randomUUID(), sid, sid]);
+        assert.equal(promoted.id, t18);
+        assert.equal((await rt.inputs.selectAt(promoted.scope, "start")).body, "late message");
+        assert.equal((await rt.inputs.selectAt(promoted.scope, "postTools", 802)).id, n.id);
+        await assert.rejects(rt.inputs.withdraw(tenant, sid, sender, m.id), /opening message/);
         assert.equal(
-          (await pool.query("select starts_turn from user_or_agent_messages where id=$1", [n.id]))
+          (await pool.query("select starts_turn from user_or_agent_messages where id=$1", [m.id]))
             .rows[0].starts_turn,
           true,
         );
-        await promoted.release();
+        const closeUnread = async (target, window) => {
+          await rt.inputs.stop({ tenant, session: window }, target.id, randomUUID(), 2000);
+          await projectFixtureBoundary(
+            rt.leases,
+            {
+              topic: "mail",
+              partition: 0,
+              offset: offset++,
+              fact: {
+                kind: "work_finished",
+                scope: target.scope,
+                factId: randomUUID(),
+                agentId: "root",
+                baseSequence: 0,
+                nativeSequence: 0,
+                terminal: {
+                  type: "turn.cancelled",
+                  payload: { reason: "user_request", forced: false },
+                },
+                occurredAt: new Date().toISOString(),
+              },
+            },
+            async () => {},
+          );
+          await target.release();
+        };
+        await closeUnread(promoted, sid);
+        const agentWindow = randomUUID(),
+          input = randomUUID();
+        await rt.store.register(tenant, [agentWindow]);
+        const letter = {
+          tenant,
+          session: agentWindow,
+          sender: session,
+          id: input,
+          source: "agent",
+          mode: "follow_up",
+          text: "Ticket confirmed",
+        };
+        const opener = await rt.inputs.admit(letter);
+        assert(opener.turn_id && opener.starts_turn);
+        assert.equal((await rt.inputs.admit(letter)).turn_id, opener.turn_id);
+        const target = (turn) => [
+          tenant,
+          agentWindow,
+          turn,
+          randomUUID(),
+          agentWindow,
+          agentWindow,
+        ];
+        const firstWork = await racer.claimNext(target(opener.turn_id));
+        assert.equal(firstWork.id, opener.turn_id);
+        assert.equal((await rt.inputs.selectAt(firstWork.scope, "start")).id, input);
+        await closeUnread(firstWork, agentWindow);
+        assert.deepEqual(
+          (
+            await pool.query("select state,turn_id from user_or_agent_messages where id=$1", [
+              input,
+            ])
+          ).rows,
+          [{ state: "pending", turn_id: null }],
+        );
+        await pool.query(
+          "update sessions set agent_mail_paused=false where tenant_id=$1 and id=$2",
+          [tenant, agentWindow],
+        );
+        const [reopened] = (
+          await pool.query(
+            "select m.turn_id,t.state,t.lease_id from user_or_agent_messages m join turns t on t.id=m.turn_id where m.id=$1 and m.starts_turn",
+            [input],
+          )
+        ).rows;
+        assert(reopened.turn_id && reopened.turn_id !== opener.turn_id);
+        assert.equal(reopened.state, "queued");
+        assert.equal(reopened.lease_id, null);
+        const lateStop = await rt.inputs.stop(
+          { tenant, session: agentWindow },
+          firstWork.id,
+          randomUUID(),
+          2000,
+        );
+        assert.equal(lateStop.turnId, firstWork.id);
+        assert.equal(
+          (await pool.query("select stop_request from turns where id=$1", [reopened.turn_id]))
+            .rows[0].stop_request,
+          null,
+        );
+        const nextWork = await racer.claimNext(target(reopened.turn_id));
+        assert.equal(nextWork.id, reopened.turn_id);
+        const cold = await openSegmentNative(rt.store, nextWork, "mail", () => {});
+        assert.equal(cold.resumed, false);
+        assert.equal((await rt.inputs.selectAt(nextWork.scope, "start")).id, input);
+        await closeUnread(nextWork, agentWindow);
       } finally {
         await racer.close();
       }

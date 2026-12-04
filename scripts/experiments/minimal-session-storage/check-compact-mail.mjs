@@ -47,7 +47,8 @@ async function exerciseCompactMail(
     "watching tab received queued command",
     () =>
       observed.some(
-        (c) => c.commandId === winner.commandId && c.state === "queued" && c.turnId === null,
+        (c) =>
+          c.commandId === winner.commandId && c.state === "queued" && c.turnId === winner.turnId,
       ),
     15000,
   );
@@ -58,20 +59,25 @@ async function exerciseCompactMail(
     () => observed.some((c) => c.commandId === winner.commandId && c.state === "cancelled"),
     15000,
   );
-  assert.equal(cancelled.turnId, null);
+  assert(winner.turnId);
+  assert.equal(cancelled.turnId, winner.turnId);
   assert.deepEqual(await api.withdrawUnclaimedCompact(session, winner.commandId), cancelled);
   const [first, duplicate] = await Promise.all([send(), send()]);
   assert.equal(first.commandId, duplicate.commandId);
   assert.notEqual(first.replayed, duplicate.replayed);
-  assert.equal(first.turnId, null);
-  assert.equal(first.runId, null);
+  assert(first.turnId && first.turnId !== winner.turnId);
+  assert.equal(duplicate.turnId, first.turnId);
   assert.equal(first.state, "queued");
   assert.equal(first.initialOperation, true);
   const before = await api.getCompaction(session, first.commandId);
   assert.deepEqual(before, { ...first, replayed: false });
-  assert.equal(
-    (await pool.query("select from pma_segments.turns where session_id=$1", [session])).rowCount,
-    0,
+  assert.deepEqual(
+    (
+      await pool.query("select state,lease_id,started_at from pma_segments.turns where id=$1", [
+        first.turnId,
+      ])
+    ).rows,
+    [{ state: "queued", lease_id: null, started_at: null }],
   );
   await assert.rejects(api.compactConversation(session, "Different instructions", key));
   const requests = fake.metrics().completed;
@@ -99,7 +105,7 @@ async function exerciseCompactMail(
       async () =>
         (
           await pool.query(
-            "select from pma_segments.messages where run_id=$1 and sealed_writer_id=$2",
+            "select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id where t.id=$1 and m.sealed_writer_id=$2",
             [terminal.turn, terminal.writer],
           )
         ).rowCount,
@@ -130,22 +136,25 @@ async function exerciseCompactMail(
     () => observed.some((c) => c.commandId === first.commandId && c.state === "no_op"),
     15000,
   );
+  const turnMessages = `(select m.* from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+    and m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p
+     where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1) where t.id=$1)`;
   const {
     rows: [head],
   } = await pool.query(
-    `select pma_segments.segment_next_native_id(t.tenant_id,t.session_id,b.native_seq)::int as next_id,b.native_seq::int as native_seq,
-  (select max(m.entry_id)::int from pma_segments.messages m where m.run_id=t.id) as last_entry,
-  (select max(m.document_id)::int from pma_segments.messages m where m.run_id=t.id) as last_document,
-  (select (m.content::jsonb->>'taskId')::int from pma_segments.messages m where m.compact_request_id=$2 and m.run_id=t.id) as summary_task,
-  (select f.native_inbox_id::int from pma_segments.flows f where f.tenant_id=t.tenant_id and f.flow_id=t.session_id) as inbox_id
+    `select pma_segments.segment_next_native_id(t.tenant_id,t.flow_id,b.native_seq)::int as next_id,b.native_seq::int as native_seq,
+  (select max(m.entry_id)::int from ${turnMessages} m) as last_entry,
+  (select max(m.document_id)::int from ${turnMessages} m) as last_document,
+  (select (m.content::jsonb->>'taskId')::int from ${turnMessages} m where m.compact_request_id=$2) as summary_task,
+  (select f.native_inbox_id::int from pma_segments.flows f where f.tenant_id=t.tenant_id and f.flow_id=t.flow_id) as inbox_id
   from pma_segments.turns t join pma_segments.settled_history_turns b on b.id=t.id where t.id=$1`,
     [settled.turnId, first.commandId],
   );
   assert(head.next_id > head.summary_task);
   const transitions = (
     await pool.query(
-      `select entry_id,commit_seq,ordinal,source_offset,content from pma_segments.messages
-    where run_id=$1 and role='pma.compact-task' order by commit_seq,ordinal`,
+      `select entry_id,commit_seq,ordinal,source_offset,content from ${turnMessages} h
+    where role='pma.compact-task' order by commit_seq,ordinal`,
       [settled.turnId],
     )
   ).rows;
@@ -171,7 +180,7 @@ async function exerciseCompactMail(
     0,
   );
 
-  assert(settled.initialOperation && settled.turnId === settled.runId);
+  assert(settled.initialOperation && settled.turnId === first.turnId);
   assert.equal(
     fake.metrics().completed,
     requests,
@@ -179,10 +188,9 @@ async function exerciseCompactMail(
   );
   assert.equal(
     (
-      await pool.query(
-        "select from pma_segments.messages where run_id=$1 and role in ('user','assistant')",
-        [settled.turnId],
-      )
+      await pool.query(`select from ${turnMessages} h where role in ('user','assistant')`, [
+        settled.turnId,
+      ])
     ).rowCount,
     0,
   );
@@ -205,7 +213,7 @@ async function exerciseCompactMail(
       fake.metrics().inflight &&
       (
         await pool.query(
-          "select id from pma_segments.turns where session_id=$1 and state='running' and operation_kind='chat'",
+          "select id from pma_segments.turns where flow_id=$1 and state='running' and operation_kind='chat'",
           [session],
         )
       ).rows[0],
@@ -240,13 +248,13 @@ async function exerciseCompactMail(
     45000,
   );
   assert.equal(
-    (await pool.query("select from pma_segments.turns where session_id=$1", [session])).rowCount,
-    2,
+    (await pool.query("select from pma_segments.turns where flow_id=$1", [session])).rowCount,
+    3,
   );
   assert.equal((await api.getCompaction(session, inTurn.commandId)).state, "no_op");
   const order = await pool.query(
-    `select (select max(commit_seq) from pma_segments.messages where run_id=$1 and role='assistant') <
-      (select min(commit_seq) from pma_segments.messages where run_id=$1 and compact_request_id=$2) as after_answer`,
+    `select (select max(commit_seq) from ${turnMessages} h where role='assistant') <
+      (select min(commit_seq) from ${turnMessages} h where compact_request_id=$2) as after_answer`,
     [running.id, inTurn.commandId],
   );
   assert.equal(order.rows[0].after_answer, true);
@@ -261,7 +269,7 @@ async function exerciseCompactMail(
       async () =>
         (
           await pool.query(
-            "select from pma_segments.turns where session_id=$1 and state='completed'",
+            "select from pma_segments.turns where flow_id=$1 and state='completed'",
             [session],
           )
         ).rowCount === 3,
@@ -294,7 +302,7 @@ async function exerciseCompactMail(
     assert.equal(
       (
         await pool.query(
-          "select from pma_segments.messages where run_id=$1 and role='pma.compact-task' and content::jsonb#>>'{record,state,checkpoint,phase}'='summarize' and content::jsonb#>>'{record,state,status}'='running' ",
+          `select from ${turnMessages} h where role='pma.compact-task' and content::jsonb#>>'{record,state,checkpoint,phase}'='summarize' and content::jsonb#>>'{record,state,status}'='running' `,
           [result.turnId],
         )
       ).rowCount,
@@ -303,18 +311,15 @@ async function exerciseCompactMail(
     assert.equal(
       (
         await pool.query(
-          "select from pma_segments.messages where run_id=$1 and entry_id is not null and (content::jsonb->>'head') is not null",
+          `select from ${turnMessages} h where entry_id is not null and (content::jsonb->>'head') is not null`,
           [result.turnId],
         )
       ).rowCount,
       1,
     );
     assert.equal(
-      (
-        await pool.query("select from pma_segments.messages where run_id=$1 and role='assistant'", [
-          result.turnId,
-        ])
-      ).rowCount,
+      (await pool.query(`select from ${turnMessages} h where role='assistant'`, [result.turnId]))
+        .rowCount,
       0,
     );
     const retained = [];
@@ -324,9 +329,13 @@ async function exerciseCompactMail(
       retained.push(...page.turns);
       cursor = page.history.hasBefore ? page.history.before : null;
     } while (cursor);
-    assert(retained.some((t) => t.turnId === result.turnId && t.operation?.state === "applied"));
     assert(
-      retained.some((t) => t.turnId === running.id && t.prompt === prompt),
+      retained.some(
+        (t) => t.openingInputId === result.commandId && t.operation?.state === "applied",
+      ),
+    );
+    assert(
+      retained.some((t) => t.prompt === prompt),
       "Web history must cross the model compaction marker",
     );
     await until(
@@ -363,7 +372,7 @@ async function exerciseCompactMail(
       async () =>
         (
           await pool.query(
-            "select from pma_segments.turns where session_id=$1 and state='completed'",
+            "select from pma_segments.turns where flow_id=$1 and state='completed'",
             [session],
           )
         ).rowCount === 6,
@@ -384,13 +393,13 @@ async function exerciseCompactMail(
     JSON.stringify({
       event: "session.compact_mail",
       idleBeforeWorker: first.state,
-      allocatedOnClaim: !!settled.turnId,
+      allocatedOnAdmission: settled.turnId === first.turnId,
       maintenance: settled.state,
       maintenanceHead: head,
       activeSameTurn: true,
       droppedHint: dropWake,
       handoff,
-      turns: 2,
+      turns: 3,
     }),
   );
 }

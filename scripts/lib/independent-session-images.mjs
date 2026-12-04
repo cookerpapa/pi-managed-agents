@@ -38,6 +38,7 @@ const sqlAssets = [
   "compact-mail",
   "session-mail-boundaries",
   "session-mail-pause",
+  "control-turn-admission",
 ].map((n) => segment + n + ".sql");
 export const independentSessionImages = [
   [

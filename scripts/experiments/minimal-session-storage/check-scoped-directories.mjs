@@ -149,7 +149,7 @@ export async function checkScopedDirectories({
       const { rows } = await pool.query(
         `select m.content::jsonb#>'{model,0}' as result from pma_segments.turns t
         join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
-        where t.idempotency_key=$1 and t.state='completed' and m.role='toolResult' and m.source_offset<=t.output_seal_offset
+        where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.state='completed' and m.role='toolResult' and m.source_offset<=t.output_seal_offset
         and m.source_offset>coalesce((select max(prev.output_seal_offset) from pma_segments.turns prev where prev.tenant_id=t.tenant_id and prev.flow_id=t.flow_id and prev.mailbox_position<t.mailbox_position),-1)
         order by m.commit_seq,m.ordinal`,
         [mail.inputId],

@@ -119,10 +119,25 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     });
     await api.updateSessionModel(s, pickA);
     const initial = await submit("start A", "turn:" + randomUUID());
-    assert.equal(initial.turnId, null);
+    assert(initial.turnId);
+    const beforeClaim = await read(initial.turnId);
+    assert.equal(beforeClaim.state, "queued");
+    assert.equal(beforeClaim.m.modelId, pickA.modelId);
+    assert.equal(beforeClaim.g.cwd, "/workspace/game");
+    await api.updateSessionModel(s, pickB);
+    await assert.rejects(
+      api.rebindConversationWorkspace(
+        s,
+        second.workspaceId,
+        "turn:" + randomUUID(),
+        "/workspace/other",
+      ),
+      (e) => e.status === 409,
+    );
     const old = await newWorker();
     const owner = (await old.ask({ op: "claimed" })).scope;
     const t17 = owner.turnId;
+    assert.equal(t17, initial.turnId);
     const active = await read(t17);
     assert.equal(active.m.modelId, pickA.modelId);
     assert(active.m.runtime.catalogRevision);
@@ -222,7 +237,9 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     const branchWorkspace = (
       await pool.query("select desired_workspace from sessions where id=$1", [branch])
     ).rows[0].desired_workspace;
-    assert.deepEqual(branchWorkspace, active.g);
+    const { environmentVersionId, ...logicalGrant } = active.g;
+    assert(environmentVersionId);
+    assert.deepEqual(branchWorkspace, logicalGrant);
     await submit("continue on B", "turn:" + randomUUID());
     await replacement.ask({ op: "release" });
     const t18 = (await replacement.ask({ op: "claimed" })).scope.turnId;

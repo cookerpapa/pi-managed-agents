@@ -1,5 +1,7 @@
 # Architecture
 
+The #52 v44 candidate opens one Turn on the control side when an idle Session has eligible mail. Control freezes the model, logical workspace, directory, compute type and project environment version at that point. Workers claim existing Turns and attach leases. Settlement of a predecessor and releasing paused Agent mail can make the next input eligible. [Serving contract and migration](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
+
 The #52 v42 candidate supports Cube and BoxLite workspaces. The matched schema retires device registrations, executor bindings and Turn device snapshots. [Decision and upgrade conditions](adr/0393-managed-execution-only.md).
 
 The v40 candidate keeps accepted input text and attachment references in Session mail. The opening input ID links the claimed Turn to that mail. An accepted ordinary opener is fixed even while waiting for a Worker. A user can still take back later queued messages, and Stop returns unread user inputs. [Input admission and recovery](adr/0391-session-mail-adoption-and-work-scoped-stop.md).

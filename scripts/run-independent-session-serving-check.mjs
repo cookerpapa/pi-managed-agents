@@ -342,7 +342,82 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 42 && process.argv.includes("--mailbox-upgrade")) {
+      if (before === 43 && process.argv.includes("--mailbox-upgrade")) {
+        const fixture = [identity.tenantId, logical, second];
+        await c.query(
+          "insert into flows(tenant_id,flow_id) select $1,f from unnest($2::uuid[]) f",
+          [fixture[0], [logical, second]],
+        );
+        await c.query(
+          "insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model,agent_mail_paused) select $1,f,f,f,'root',$3::jsonb,f=$4 from unnest($2::uuid[]) f",
+          [fixture[0], [logical, second], JSON.stringify({ modelId: "model-A" }), second],
+        );
+        for (const [sessionId, source] of [
+          [logical, "user"],
+          [second, "agent"],
+        ]) {
+          await c.query(
+            "insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,request_key,body,fingerprint,state) values($1,$2,$2,$2,$3,'follow_up','upgrade','unread','v43','pending')",
+            [fixture[0], sessionId, source],
+          );
+        }
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(docker(["wait", role("undrained-v43", "migrate", {}, [])]).trim(), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, 43);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.equal(docker(["wait", role("control-turn-upgrade", "migrate", {}, [])]).trim(), "0");
+        const pending = async () =>
+          (
+            await c.query(
+              "select id,flow_id,model_snapshot->>'modelId' as model,lease_id,started_at from turns where tenant_id=$1 and state='queued' order by mailbox_position,id",
+              [fixture[0]],
+            )
+          ).rows;
+        const [opened] = await pending();
+        assert.equal((await pending()).length, 1);
+        assert.equal(opened.flow_id, logical);
+        assert.equal(opened.model, "model-A");
+        assert.equal(opened.lease_id, null);
+        assert.equal(opened.started_at, null);
+        assert.equal(
+          (
+            await c.query(
+              "select turn_id from user_or_agent_messages where id=$1 and starts_turn",
+              [logical],
+            )
+          ).rows[0].turn_id,
+          opened.id,
+        );
+        assert.equal(
+          docker(["wait", role("control-turn-upgrade-retry", "migrate", {}, [])]).trim(),
+          "0",
+        );
+        assert.deepEqual(await pending(), [opened]);
+        assert.equal(
+          (
+            await c.query(
+              "select from pg_attribute where attrelid='turns'::regclass and not attisdropped and attname in ('idempotency_key','ready_at')",
+            )
+          ).rowCount,
+          0,
+        );
+        // The remaining serving checks start Workers. Remove only the two
+        // synthetic admissions used to inspect the old, unclaimed mailbox.
+        await c.query(
+          "delete from user_or_agent_messages where tenant_id=$1 and session_id=any($2::uuid[])",
+          [fixture[0], [logical, second]],
+        );
+        await c.query("delete from turns where id=$1", [opened.id]);
+        console.log(
+          "v43 control-Turn upgrade preserved a paused input, opened the eligible input exactly once and removed claim-only fields.",
+        );
+      } else if (before === 42 && process.argv.includes("--mailbox-upgrade")) {
         await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
           identity.tenantId,
           logical,
@@ -559,14 +634,16 @@ try {
         assert.deepEqual((await c.query("select version,topic from installation")).rows, [
           { version: installationVersion, topic },
         ]);
-        assert.deepEqual(
-          (
-            await c.query("select body,turn_id,state from user_or_agent_messages where id=$1", [
-              first,
-            ])
-          ).rows,
-          [{ body: "keep this test input", turn_id: null, state: "pending" }],
-        );
+        const [mail] = (
+          await c.query(
+            "select body,turn_id,state,starts_turn from user_or_agent_messages where id=$1",
+            [first],
+          )
+        ).rows;
+        assert(mail.turn_id && mail.starts_turn);
+        assert.equal(mail.state, "pending");
+        assert.equal(mail.body, "keep this test input");
+        await c.query("delete from turns where id=$1", [mail.turn_id]);
         await c.query("delete from sessions where tenant_id=$1 and id=$2", [
           identity.tenantId,
           logical,
@@ -627,6 +704,19 @@ try {
           "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1",
           [owner],
         );
+        const undrained = role("multiple-unfinished-upgrade", "migrate", {}, []);
+        assert.notEqual(docker(["wait", undrained]).trim(), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, 43);
+        assert.equal(
+          (await c.query("select from turns where flow_id=$1 and state='queued'", [logical]))
+            .rowCount,
+          2,
+        );
+        // Resolve one unclaimed old work item before retrying the matched cut.
+        await c.query("update user_or_agent_messages set state='withdrawn' where turn_id=$1", [
+          second,
+        ]);
+        await c.query("update turns set state='cancelled',settled_at=now() where id=$1", [second]);
         const upgrade = role("queue-upgrade", "migrate", {}, []);
         assert.equal(docker(["wait", upgrade]).trim(), "0");
         assert.equal(
@@ -647,12 +737,12 @@ try {
           true,
         );
         const { rows } = await c.query(
-          "select id,ready_at is not null as ready from turns where flow_id=$1 order by mailbox_position",
+          "select id,state from turns where flow_id=$1 order by mailbox_position",
           [logical],
         );
         assert.deepEqual(rows, [
-          { id: first, ready: true },
-          { id: second, ready: false },
+          { id: first, state: "queued" },
+          { id: second, state: "cancelled" },
         ]);
         assert(
           (await c.query("select starts_turn from user_or_agent_messages where id=$1", [input]))
@@ -660,7 +750,7 @@ try {
         );
         await c.query("delete from turns where flow_id=$1", [logical]);
         console.log(
-          "Matched queue upgrade rejected an active old boot, preserved both Turns and their input, and promoted only the head.",
+          "Matched upgrade rejected an active boot and overlapping Turns; after draining it preserved the remaining eligible opener.",
         );
       }
     } finally {
@@ -1026,8 +1116,8 @@ try {
         await writer.query("set local lock_timeout='1s'");
         const inserted = await writer.query(
           `insert into pma_segments.turns
-          (id,tenant_id,flow_id,mailbox_position,idempotency_key,state)
-          select gen_random_uuid(),tenant_id,flow_id,1,gen_random_uuid(),'queued'
+          (id,tenant_id,flow_id,mailbox_position,state)
+          select gen_random_uuid(),tenant_id,flow_id,1,'queued'
           from pma_segments.sessions where id=$1`,
           [session],
         );
@@ -2188,7 +2278,7 @@ try {
      percentile_cont(0.95) within group(order by extract(epoch from t.settled_at-b.created_at)*1000) observer_settlement_p95_ms,
      percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-b.created_at)*1000) observer_settlement_p99_ms,
      percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-(b.content::jsonb->>'occurredAt')::timestamptz)*1000) terminal_settlement_p99_ms
-     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key join pma_segments.messages b on b.tenant_id=t.tenant_id and b.pi_session_id=t.session_id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])`,
+     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.starts_turn join pma_segments.messages b on b.tenant_id=t.tenant_id and b.flow_id=t.flow_id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])`,
       [ids],
     );
     // Reconstruct the stages from recorded clocks after the load. No extra
@@ -2197,8 +2287,8 @@ try {
       ? (
           await pool.query(
             `with times as materialized (
-      select coalesce(opener.accepted_at,t.created_at) as created_at,t.started_at,(b.content::jsonb->>'occurredAt')::timestamptz as occurred_at,t.settled_at from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.id=t.idempotency_key
-      join pma_segments.messages b on b.tenant_id=t.tenant_id and b.pi_session_id=t.session_id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])
+      select coalesce(opener.accepted_at,t.created_at) as created_at,t.started_at,(b.content::jsonb->>'occurredAt')::timestamptz as occurred_at,t.settled_at from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.starts_turn
+      join pma_segments.messages b on b.tenant_id=t.tenant_id and b.flow_id=t.flow_id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])
     ), boundaries as (select q,(select min(created_at) from times)+q*($2::float8/$3)*interval '1 second' as at
       from unnest(array[0.25,0.50,0.75,1.0]::float8[]) q)
     select q,count(*) filter(where created_at<=at and started_at>at)::int waiting_claim,

@@ -109,7 +109,14 @@ export class SegmentInputs extends SegmentMailReader {
       values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${admittedMode},${text},${JSON.stringify(uploads)}::jsonb,${hash},null,${requestKey},'pending',${scheduledOrigin ? JSON.stringify(scheduledOrigin) : null}::jsonb) returning *`.execute(
         tx,
       );
-    return row;
+    const {
+      rows: [opened],
+    } = await sql`select * from open_next_session_turn(${tenant}::uuid,${session}::uuid)`.execute(
+      tx,
+    );
+    return opened?.opening_input === row.id
+      ? { ...row, turn_id: opened.opened_turn, starts_turn: true }
+      : row;
   }
   async stop({ tenant, session }, turn, key, gracePeriodMs, scheduleId) {
     return this.db.transaction().execute(async (tx) => {
@@ -255,8 +262,7 @@ export class SegmentInputs extends SegmentMailReader {
   }
   async queue(tenant, session, sender, tx = this.db, after = 0, limit = 64) {
     return (
-      await sql`select m.id,m.mode,m.body,m.uploads,m.state,m.withdrawing,m.position,m.turn_id,m.accepted_at,m.starts_turn,r.id as active_turn,
-     (m.mode='input' and m.turn_id is null and m.state='pending') as pending_opener,
+      await sql`select m.id,m.mode,m.body,m.uploads,m.state,m.withdrawing,m.position,m.turn_id,m.accepted_at,m.starts_turn,case when r.state='running' then r.id end as active_turn,
      case when m.starts_turn and r.state='queued' then r.mailbox_position end as initial_position,
      (m.steer_seen_epoch=r.fencing_token and r.state='running' and r.output_seal_id is null and l.released_at is null and l.writer_failed_at is null and l.valid_until>statement_timestamp()) as owner_notified
      from user_or_agent_messages m join sessions s on s.tenant_id=m.tenant_id and s.id=m.session_id

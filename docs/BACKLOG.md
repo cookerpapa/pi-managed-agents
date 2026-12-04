@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Move Turn creation and metadata freezing into control admission, settlement and mail resume. Retire Worker mailbox claims and their database fields. Exercise concurrent intake, stopped unread openers, lease-only claims, immutable settings and handoff. [v44 cutover](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
+
 - [x] Remove personal Linux and Android executors, their public and private ingress, device catalogs, bindings and frozen snapshots. [ADR-0393](adr/0393-managed-execution-only.md).
 
 [December 2 implementation order and combined acceptance](reports/independent-session-cutover-plan-20261128.zh.md#12-月-2-日统筹实施顺序).

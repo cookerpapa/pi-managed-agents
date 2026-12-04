@@ -417,7 +417,8 @@ export function SessionSchedules({
                             : t("schedule.resume")}
                         </button>
                         {row.lastRun &&
-                        ["queued", "running", "cancelling"].includes(row.lastRun.state) ? (
+                        (["running", "cancelling"].includes(row.lastRun.state) ||
+                          (row.lastRun.state === "queued" && !!row.lastRun.runId)) ? (
                           <button
                             type="button"
                             disabled={!!busy}

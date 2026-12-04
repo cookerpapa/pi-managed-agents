@@ -65,7 +65,7 @@ export async function checkScheduleBehavior({
     const key = "turn:" + randomUUID();
     const user = await api.acceptTurn(sessionId, prompt, key);
     assert.equal(user.kind, "input");
-    assert.equal(user.turnId, null);
+    assert(user.turnId);
     assert.equal((await api.acceptTurn(sessionId, prompt, key)).inputId, user.inputId);
     assert.equal((await api.inputReceipt(sessionId, key)).status, "accepted");
     await timers.create(scope, id, {
@@ -96,7 +96,7 @@ export async function checkScheduleBehavior({
   assert.equal(draft.turnId, null);
   assert.equal(await pinCount(), 1);
   const queue = await api.getInputQueue(draftSession);
-  assert.equal(queue.items.find((i) => i.inputId === draft.inputId).runId, null);
+  assert.equal(queue.items.find((i) => i.inputId === draft.inputId).turnId, null);
   await api.mutateQueuedInput(
     draftSession,
     draft.inputId,
@@ -127,9 +127,13 @@ export async function checkScheduleBehavior({
     assert.equal(rows[0].turn_id, null);
     assert.equal(rows[0].mode, p.behavior === "steer" ? "steer" : "follow_up");
     assert.equal(
-      (await pool.query("select from pma_segments.turns where session_id=$1", [p.sessionId]))
-        .rowCount,
-      0,
+      (
+        await pool.query(
+          "select from pma_segments.turns where flow_id=$1 and state='queued' and lease_id is null",
+          [p.sessionId],
+        )
+      ).rowCount,
+      1,
     );
   }
   await startWorker(0);
@@ -211,8 +215,11 @@ export async function checkScheduleBehavior({
       "schedule tool created the requested behavior and returned a native result",
       async () => {
         const r = await pool.query(
-          `select p.behavior from public.session_schedules p join pma_segments.turns t on t.session_id=p.session_id
-        join pma_segments.messages m on m.run_id=t.id where p.tenant_id=$1 and p.session_id=$2 and p.name=$3
+          `select p.behavior from public.session_schedules p join pma_segments.sessions s on s.id=p.session_id and s.tenant_id=p.tenant_id
+        join pma_segments.turns t on t.flow_id=s.flow_id and t.tenant_id=s.tenant_id
+        join pma_segments.messages m on m.flow_id=t.flow_id and m.tenant_id=t.tenant_id and m.source_offset<=t.output_seal_offset
+        and m.source_offset>coalesce((select max(prior.output_seal_offset) from pma_segments.turns prior
+          where prior.tenant_id=t.tenant_id and prior.flow_id=t.flow_id and prior.mailbox_position<t.mailbox_position),-1) where p.tenant_id=$1 and p.session_id=$2 and p.name=$3
         and t.state='completed' and m.role='toolResult' and (m.content::jsonb#>>'{model,0,isError}')::boolean=false`,
           [identity.tenantId, sessionId, key],
         );
@@ -245,11 +252,12 @@ export async function checkScheduleBehavior({
         } = await pool.query(
           `select t.id root,d.writer,d.destination,d.caller_lane lane,d.caller_task task,d.call_id call,d.operation_id operation,
         m.commit_seq seq,d.value,(b.content::jsonb->>'fencingToken')::int epoch from pma_segments.subagent_deliveries d
-        join pma_segments.messages m on m.run_id=d.root_id and m.role='pma.tool-intent' and (m.content::jsonb->>'operationId')::uuid=d.operation_id
-        join pma_segments.turns t on t.id=d.root_id join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id=d.writer
+        join pma_segments.turns t on t.id=d.root_id
+        join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id and m.role='pma.tool-intent' and (m.content::jsonb->>'operationId')::uuid=d.operation_id
+        join pma_segments.messages b on b.tenant_id=t.tenant_id and b.flow_id=t.flow_id and b.sealed_writer_id=d.writer
         where d.tool='schedule' and d.sent and t.state='completed' and m.tenant_id=$1
           and (d.value->>'text')::jsonb->>'id'=$2 and (d.value->>'text')::jsonb->>'state'='paused'
-          and exists(select from pma_segments.messages result where result.run_id=t.id and result.role='toolResult'
+          and exists(select from pma_segments.messages result where result.tenant_id=t.tenant_id and result.flow_id=t.flow_id and result.source_offset between m.source_offset and t.output_seal_offset and result.role='toolResult'
             and result.content::jsonb#>>'{model,0,toolCallId}'=d.call_id and result.content::jsonb#>>'{model,0,isError}'='false')`,
           [identity.tenantId, created.id],
         );
@@ -394,8 +402,8 @@ async function checkScheduledForkHistory({
     async () =>
       (
         await pool.query(
-          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id and m.source_offset<=t.output_seal_offset and m.role='assistant'
-      where t.idempotency_key=$1 and t.state='completed' order by m.commit_seq desc limit 1`,
+          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id and m.source_offset<=t.output_seal_offset and m.role='assistant'
+      where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.state='completed' order by m.commit_seq desc limit 1`,
           [accepted.inputId],
         )
       ).rows[0],
@@ -440,8 +448,8 @@ async function checkScheduledForkHistory({
     async () =>
       (
         await pool.query(
-          `select t.id,m.entry_id,t.scheduled_origin from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id and m.source_offset<=t.output_seal_offset
-        where t.session_id=$1 and t.scheduled_origin is not null and t.state='completed' and m.role='assistant' and m.entry_id is not null order by m.commit_seq desc,m.ordinal desc limit 1`,
+          `select t.id,m.entry_id,t.scheduled_origin from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id and m.source_offset<=t.output_seal_offset
+        where t.flow_id=$1 and t.scheduled_origin is not null and t.state='completed' and m.role='assistant' and m.entry_id is not null order by m.commit_seq desc,m.ordinal desc limit 1`,
           [sessionId],
         )
       ).rows[0],
@@ -528,8 +536,8 @@ async function checkScheduledForkHistory({
     async () =>
       (
         await pool.query(
-          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id and m.source_offset<=t.output_seal_offset and m.role='assistant'
-    where t.idempotency_key=$1 and t.state='completed' order by m.commit_seq desc limit 1`,
+          `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id and m.source_offset<=t.output_seal_offset and m.role='assistant'
+    where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.state='completed' order by m.commit_seq desc limit 1`,
           [added.inputId],
         )
       ).rows[0],

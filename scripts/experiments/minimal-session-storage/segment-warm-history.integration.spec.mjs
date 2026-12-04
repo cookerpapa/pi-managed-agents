@@ -158,8 +158,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
     async function enqueue(session, n, prompt = "Continue " + n) {
       const id = randomUUID();
       await pool.query(
-        `with created as (insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,state)
-          select $1,$2,s.flow_id,$4,$1,'queued' from sessions s where s.id=$3 and s.tenant_id=$2 returning id)
+        `with created as (insert into turns(id,tenant_id,flow_id,mailbox_position,state)
+          select $1,$2,s.flow_id,$4,'queued' from sessions s where s.id=$3 and s.tenant_id=$2 returning id)
           insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,request_key,body,fingerprint,turn_id,starts_turn)
           select $2,$3,id,$3,'user','input',id::text,$5,'fixture',id,true from created`,
         [id, tenant, session, n, prompt],
@@ -410,7 +410,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         version = randomUUID(),
         count = process.env.PMA_WARM_LARGE === "1" ? 104 : 17;
       await pool.query(
-        "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,state,settled_at) values($1,$2,$3,1,$1,'completed',clock_timestamp())",
+        "insert into turns(id,tenant_id,flow_id,mailbox_position,state,settled_at) values($1,$2,$3,1,'completed',clock_timestamp())",
         [first, tenant, root],
       );
       let id = 3,

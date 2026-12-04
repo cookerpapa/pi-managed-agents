@@ -63,6 +63,10 @@ export async function acceptSessionCompact(db, tenant, session, sender, id, key,
           values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,'command','compact',${key},${instructions},${hash},${owner.flow_id}::uuid,${turn?.operation_kind === "compact" ? null : (turn?.id ?? null)}::uuid)`.execute(
         tx,
       );
+      if (!turn)
+        await sql`select * from open_next_session_turn(${tenant}::uuid,${session}::uuid)`.execute(
+          tx,
+        );
     }
     const receipt = await readSessionCompaction(tx, tenant, session, id);
     if (!receipt)
@@ -78,9 +82,17 @@ export function withdrawUnclaimedCompact(db, tenant, session, id) {
   return db.transaction().execute(async (tx) => {
     await sql`set local synchronous_commit=on`.execute(tx);
     await lockWindow(tx, tenant, session);
-    await sql`update user_or_agent_messages set state='withdrawn',body='' where tenant_id=${tenant}::uuid and session_id=${session}::uuid and id=${id}::uuid and mode='compact' and turn_id is null and state='pending'`.execute(
-      tx,
-    );
+    const {
+      rows: [mail],
+    } = await sql`update user_or_agent_messages m set state='withdrawn',body=''
+      where m.tenant_id=${tenant}::uuid and m.session_id=${session}::uuid and m.id=${id}::uuid and m.mode='compact' and m.state='pending'
+        and (m.turn_id is null or (m.starts_turn and exists(select from turns t where t.id=m.turn_id and t.state='queued' and t.started_at is null)))
+      returning m.turn_id`.execute(tx);
+    if (mail?.turn_id) {
+      await sql`update turns set state='cancelled',settled_at=clock_timestamp()
+      where id=${mail.turn_id}::uuid and started_at is null and state='queued'`.execute(tx);
+      await sql`select * from open_next_session_turn(${tenant}::uuid,${session}::uuid)`.execute(tx);
+    }
     const observed = await readSessionCompaction(tx, tenant, session, id);
     if (!observed) throw new ControlPlaneStoreError("not_found", "Compact command was not found");
     return observed;

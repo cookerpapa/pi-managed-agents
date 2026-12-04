@@ -259,8 +259,7 @@ export async function startIndependentWorker() {
           retry: { maxRetries: MODEL_RETRY_COUNT },
         },
       });
-      const initial =
-        job.operation_kind === "compact" ? job.idempotency_key : (job.first_message ?? job.id);
+      const initial = job.first_message ?? job.id;
       const attached =
         opened.resumed && (await opened.storage.submissionByRequest(1, initial, ctx));
       const previousCommand =

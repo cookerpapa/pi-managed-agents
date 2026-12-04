@@ -10,6 +10,7 @@ import {
   installFlowMessages,
   installSessionMailBoundaries,
   installSessionMailPause,
+  installControlTurnAdmission,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import {
   installFlowDisplayCoverage,
@@ -396,7 +397,7 @@ export async function migrate(config) {
       if (!index?.indisvalid) {
         // Cancellation can leave an invalid index with the final name.
         if (index) await c.query("drop index concurrently pma_segments.turns_unsettled_by_session");
-        await createUnsettledTurnIndex(c, true);
+        await createUnsettledTurnIndex(c, true, row.version);
       }
       const legacyOpenings =
         row.version < 17 &&
@@ -928,6 +929,13 @@ export async function migrate(config) {
         await c.query("update installation set version=43");
         await c.query("commit");
       }
+      if (row.version < 44) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installControlTurnAdmission(c);
+        await c.query("update installation set version=44");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -973,6 +981,7 @@ export async function migrate(config) {
       await retireTurnInputCopies(c);
       await retireFamilyRelations(c);
       await installSessionMailPause(c);
+      await installControlTurnAdmission(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

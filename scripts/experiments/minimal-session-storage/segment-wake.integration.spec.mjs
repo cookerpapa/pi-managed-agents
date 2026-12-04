@@ -71,7 +71,7 @@ it.skipIf(!endpoint)(
       async function enqueue(s, position = 1, client = pool) {
         const id = randomUUID();
         await client.query(
-          "insert into turns(id,tenant_id,flow_id,mailbox_position,idempotency_key,state) values($1,$2,$3,$4,$1,'queued')",
+          "insert into turns(id,tenant_id,flow_id,mailbox_position,state) values($1,$2,$3,$4,'queued')",
           [id, t, s, position],
         );
         return id;
@@ -155,7 +155,7 @@ it.skipIf(!endpoint)(
           } = await pool.query(
             `select
             (select count(*)::int from turns where tenant_id=$1 and state='queued') queued,
-            (select count(*)::int from turns where ready_at is not null and tenant_id=$1) ready,
+            (select count(*)::int from turns where state='queued' and lease_id is null and output_seal_id is null and tenant_id=$1) ready,
             (select count(*)::int from session_leases where tenant_id=$1) leases`,
             [t],
           );
@@ -175,7 +175,7 @@ it.skipIf(!endpoint)(
         const {
           rows: [first],
         } = await pool.query(
-          "select flow_id from turns where ready_at is not null and tenant_id=$1 order by ready_at,id limit 1",
+          "select flow_id from turns where state='queued' and lease_id is null and output_seal_id is null and tenant_id=$1 order by created_at,id limit 1",
           [t],
         );
         await pool.query(
@@ -371,15 +371,29 @@ it.skipIf(!endpoint)(
         },
       };
 
-      // An early hint for an already-busy Session may be consumed before its
-      // predecessor seals. The terminal transaction must signal again.
-      const next = await enqueue(sessions[1], 2);
+      const later = await runtime.inputs.admit({
+        tenant: t,
+        session: sessions[1],
+        sender: t,
+        id: randomUUID(),
+        source: "user",
+        mode: "follow_up",
+        text: "continue after the seal",
+      });
+      assert.equal(later.turn_id, null);
       assert.equal(
-        (await pool.query("select ready_at from turns where id=$1", [next])).rows[0].ready_at,
-        null,
+        (
+          await pool.query("select from turns where flow_id=$1 and mailbox_position=2", [
+            sessions[1],
+          ])
+        ).rowCount,
+        0,
       );
-      assert(!executions.has(next));
       await finish(single);
+      const next = (
+        await pool.query("select turn_id from user_or_agent_messages where id=$1", [later.id])
+      ).rows[0].turn_id;
+      assert(next);
       await until(() => executions.has(next), "successor after seal");
       // Only the listener belonging to this disposable schema is terminated.
       await pool.query("select pg_terminate_backend($1)", [original[0].pid]);
@@ -401,6 +415,9 @@ it.skipIf(!endpoint)(
       await until(() => lost.every((id) => executions.has(id)), "backlog after router restart");
       assert(scheduler.snapshot().tick >= 1, "missed commits were covered by a directed probe");
       assert((await listeners()).length === 1);
+      // These lease-only Workers never adopt input. Stop the mail-backed Turn
+      // before releasing it so the unread opener is returned to its sender.
+      await runtime.inputs.stop({ tenant: t, session: sessions[1] }, next, randomUUID(), 2000);
       for (const [id, v] of executions) if (!v.closed) await finish(id);
       assert.equal(
         (

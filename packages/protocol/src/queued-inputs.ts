@@ -53,7 +53,6 @@ const queueItemFields = {
   /** Absolute Run ordering; only present for unclaimed initial messages. */
   initialTurnId: Type.Optional(UuidSchema),
   startsTurn: Type.Optional(Type.Literal(true)),
-  pendingOpener: Type.Optional(Type.Literal(true)),
   runMailboxPosition: Type.Optional(PositiveSafeIntegerSchema),
   acceptedAt: UtcTimestampSchema,
   status: Type.Union([

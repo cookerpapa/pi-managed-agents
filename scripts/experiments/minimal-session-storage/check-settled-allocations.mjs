@@ -43,7 +43,7 @@ export async function checkSettledAllocations({
       from pma_segments.turns t join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id is not null
         and b.source_offset=t.output_seal_offset and b.content::jsonb->>'sealId'=t.output_seal_id::text
       join pma_segments.flows f on f.tenant_id=t.tenant_id and f.flow_id=t.session_id
-      where t.idempotency_key=$1 and t.state in ('completed','cancelled','failed') and t.output_sealed_at is not null`,
+      where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.state in ('completed','cancelled','failed') and t.output_sealed_at is not null`,
             [input],
           )
         ).rows[0],
@@ -127,7 +127,7 @@ export async function checkSettledAllocations({
       if (
         (
           await pool.query(
-            "select from pma_segments.turns where id=$1 and idempotency_key=$2 and state='running'",
+            "select from pma_segments.turns t where id=$1 and exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$2) and state='running'",
             [h.turn, first.inputId],
           )
         ).rowCount
@@ -195,7 +195,7 @@ export async function checkSettledAllocations({
       fake.metrics().inflight &&
       (
         await pool.query(
-          "select id from pma_segments.turns where idempotency_key=$1 and state='running'",
+          "select id from pma_segments.turns t where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and state='running'",
           [before.inputId],
         )
       ).rows[0],

@@ -1,6 +1,5 @@
 import { installFlowIdentities } from "./flow-identities.mjs";
 import { installFlowDisplayCoverage, installForkSql } from "./fork-sql.mjs";
-import { lockMailboxHeads, openMailboxTurns } from "./mailbox-claims.mjs";
 // Ownership adapter for the #52 segmented Run queue. Public Worker identities,
 // renewable leases and the on-disk epoch are the same ones the serving coordinator uses.
 import { homedir } from "node:os";
@@ -19,9 +18,15 @@ import {
 } from "../../../packages/pi-session-postgres/src/postgres-session-lease-observer.ts";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 
-export function createUnsettledTurnIndex(db, concurrently = false) {
-  return db.query(`create index ${concurrently ? "concurrently " : ""}turns_unsettled_by_session
-    on turns(tenant_id,session_id,mailbox_position)
+export function createUnsettledTurnIndex(db, concurrently = false, version = 1) {
+  const keys =
+    version >= 44
+      ? "tenant_id,flow_id"
+      : version >= 39
+        ? "tenant_id,flow_id,mailbox_position"
+        : "tenant_id,session_id,mailbox_position";
+  return db.query(`create ${version >= 44 ? "unique " : ""}index ${concurrently ? "concurrently " : ""}turns_unsettled_by_session
+    on turns(${keys})
     where state not in ('completed','failed','timed_out','cancelled')
        or (output_seal_id is not null and output_sealed_at is null)`);
 }
@@ -59,7 +64,12 @@ export async function installIndependentSessionLeases(db, { deferFlowNames = fal
     await installFlowIdentities(db);
     await retireTurnInputCopies(db);
     await installSessionMailPause(db);
+    await installControlTurnAdmission(db);
   }
+}
+
+export async function installControlTurnAdmission(db) {
+  await db.query(await readFile(new URL("control-turn-admission.sql", import.meta.url), "utf8"));
 }
 
 export async function installSessionMailPause(db) {
@@ -294,38 +304,30 @@ export class SegmentWorker {
     try {
       const jobs = await this.db.transaction().execute(async (tx) => {
         await sql`set local synchronous_commit=on`.execute(tx);
-        const selectJobs = (count, target, skip, ids) => {
-          let eligible = sql`r.ready_at<=statement_timestamp()`;
+        const selectJobs = (count, target, skip) => {
+          let eligible = sql`true`;
           if (target) {
             const [tenant, session, turn, , flow] = target;
-            eligible = sql`r.ready_at is not null and r.tenant_id=${tenant}::uuid and s.id=${session}::uuid and r.id=${turn}::uuid and r.flow_id=${flow}::uuid`;
+            eligible = sql`r.tenant_id=${tenant}::uuid and s.id=${session}::uuid and r.id=${turn}::uuid and r.flow_id=${flow}::uuid`;
           }
           return sql`select r.id,r.tenant_id,r.flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
           coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id
-            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.idempotency_key,r.stop_on_resume,r.started_at,r.model_snapshot,
-          prev.workspace_grant as previous_workspace,
-          segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' and m.state <> 'withdrawn' order by m.native_id nulls last,m.starts_turn desc,m.position limit 1) as first_message,
+            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.workspace_grant,r.stop_on_resume,r.started_at,r.model_snapshot,
+          prev.id as previous_turn_id,prev.workspace_grant as previous_workspace,
+          segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.starts_turn and m.state<>'withdrawn' limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs
           from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
-          left join turns prev on prev.tenant_id=r.tenant_id and prev.flow_id=r.flow_id and prev.mailbox_position=r.mailbox_position-1
-          where ${eligible} ${ids ? sql`and r.id=any(${ids}::uuid[])` : sql``} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.lease_id is null and r.output_seal_id is null
+          left join lateral previous_execution(r.tenant_id,r.flow_id,r.mailbox_position) prev on true
+          where ${eligible} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.lease_id is null and r.output_seal_id is null
             and not exists(select from session_leases l where l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.released_at is null)
-            and not exists(select from turns p where p.tenant_id=r.tenant_id and p.flow_id=r.flow_id and p.mailbox_position<r.mailbox_position and
-              (p.state not in ('completed','failed','timed_out','cancelled') or (p.output_seal_id is not null and p.output_sealed_at is null)))
-          order by r.ready_at,r.id limit ${count} for update of r,s skip locked`.execute(tx);
+            order by r.created_at,r.id limit ${count} for update of r,s skip locked`.execute(tx);
         };
         const candidates = hint ? (await selectJobs(1, hint)).rows : [];
-        const heads = hint && !candidates.length ? await lockMailboxHeads(tx, 1, hint) : [];
-        const preferredHead = heads[0];
-        let free = reserved - candidates.length - heads.length;
-        if (free > 0) {
-          candidates.push(...(await selectJobs(free, undefined, candidates[0]?.id)).rows);
-          free = reserved - candidates.length - heads.length;
-        }
+        const free = reserved - candidates.length;
         if (free > 0)
-          heads.push(...(await lockMailboxHeads(tx, free, undefined, preferredHead?.id)));
-        if (!candidates.length && !heads.length) return [];
+          candidates.push(...(await selectJobs(free, undefined, candidates[0]?.id)).rows);
+        if (!candidates.length) return [];
         const worker = await tx
           .selectFrom("workers")
           .select(["state", "boot_id", "supervisor_id", "max_concurrent_sessions"])
@@ -347,14 +349,7 @@ export class SegmentWorker {
             tx,
           );
         const available = Math.max(0, this.capacity - used);
-        const selected = candidates.slice(0, Math.max(0, available - (preferredHead ? 1 : 0)));
-        const newIds = await openMailboxTurns(tx, heads.slice(0, available - selected.length));
-        if (newIds.length) {
-          const opened = (await selectJobs(newIds.length, undefined, undefined, newIds)).rows;
-          if (opened.length !== newIds.length)
-            throw Error("New mailbox Turn lost claim eligibility");
-          selected.push(...opened);
-        }
+        const selected = candidates.slice(0, available);
         if (!selected.length) return [];
         const leases = await this.#coordinator.grantPhysicalSessionBatch(
           tx,
@@ -375,13 +370,11 @@ export class SegmentWorker {
           and exists(select from supervisor_connections c where c.worker_id=${this.workerId}::uuid
             and c.boot_id=${this.bootId}::uuid and c.supervisor_id=${worker.supervisor_id}
             and c.state='active' and c.expires_at>clock_timestamp())
-          returning r.id,r.workspace_grant`.execute(tx);
+          returning r.id`.execute(tx);
         if (attached.rows.length !== selected.length)
           throw Error("Worker management connection is unavailable");
-        const grants = new Map(attached.rows.map((r) => [r.id, r.workspace_grant]));
         return selected.map((job, i) => ({
           ...job,
-          workspace_grant: grants.get(job.id),
           turnId: job.id,
           scope: {
             tenantId: job.tenant_id,

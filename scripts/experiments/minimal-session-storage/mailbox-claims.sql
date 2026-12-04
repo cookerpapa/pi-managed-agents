@@ -1,5 +1,5 @@
 -- Installed after the independent Turn queue. Existing queued Turns can drain;
--- new inputs become eligible without allocating a Turn or freezing its settings.
+-- v44 migrates this earlier inbox layout to control-side Turn admission.
 alter table user_or_agent_messages drop constraint user_or_agent_messages_check,
   drop constraint user_or_agent_messages_source_check,
   add column scheduled_origin jsonb,

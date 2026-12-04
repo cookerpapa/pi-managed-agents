@@ -28,7 +28,7 @@ Cancellation uses an operation-specific target, including its original Guest boo
 
 ## Independent Session transport
 
-Each independent claim issues a single Turn ID. A Session publication identifies its tenant, logical Session, Turn, writer incarnation and fencing generation. Native object IDs, command IDs, operation IDs and original Guest cancellation targets keep their own identities. Only typed addressing metadata is compacted. Model content, tool arguments and Pi Storage writes are opaque to this change. The maintained family SDK can use its own internal attribution structures at the adapter boundary. The independent wire rejects the preceding duplicate-address format.
+The control admission issues a single Turn ID. A Worker claim or handoff carries that same ID. A Session publication identifies its tenant, logical Session, Turn, writer incarnation and fencing generation. Native object IDs, command IDs, operation IDs and original Guest cancellation targets keep their own identities. Only typed addressing metadata is compacted. Model content, tool arguments and Pi Storage writes are opaque to this change. The maintained family SDK can use its own internal attribution structures at the adapter boundary. The independent wire rejects the preceding duplicate-address format.
 
 The matched cutover drains all writers and settles history before removing the old source prefix. Kafka source offsets already present in retained history continue to identify the same partition and position. Personal directory authority belongs to the installation and MCP connection records. History can reconstruct the declarations and prompt sections shown at a model request. The live account directory can also change while every Session is idle.
 

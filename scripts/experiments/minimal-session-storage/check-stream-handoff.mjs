@@ -29,7 +29,7 @@ export async function checkStreamHandoff({
           (
             await pool.query(
               `select t.id,m.entry_id from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id
-           where t.idempotency_key=$1 and t.flow_id=(select flow_id from pma_segments.sessions where id=$2) and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
+           where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.flow_id=(select flow_id from pma_segments.sessions where id=$2) and t.state='completed' and m.role='assistant' order by m.commit_seq desc limit 1`,
               [accepted.inputId, session],
             )
           ).rows[0],
@@ -387,7 +387,7 @@ export async function checkStreamReplay({
       async () =>
         (
           await pool.query(
-            "select from pma_segments.turns where idempotency_key=$1 and session_id=$2 and state='completed' and output_seal_offset is not null",
+            "select from pma_segments.turns t where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and flow_id=$2 and state='completed' and output_seal_offset is not null",
             [other.inputId, neighbor],
           )
         ).rowCount,

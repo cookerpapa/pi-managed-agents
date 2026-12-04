@@ -126,7 +126,7 @@ export async function openSegmentNative(
     }
     return opened;
   }
-  if (job.recovering || Number(job.mailbox_position) > 1) {
+  if (job.recovering || job.previous_turn_id) {
     let entries = [];
     const importEntries = (rows) => {
       entries = rows.map((r) => ({ type: "entry", value: r.entry }));

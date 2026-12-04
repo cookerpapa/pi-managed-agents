@@ -39,8 +39,8 @@ export const segmentRootOpeningHead = `select r.state,r.lease_id,r.mailbox_posit
  i.doc_id as inbox_id,i.items as inbox_items,
  case when i.created_seq<=cut.native_seq then jsonb_build_object(i.doc_id::text,1) end as inbox_routes,
  case when a.content<>'null' then json_build_object('id',a.document_id::text,'seq',a.commit_seq::text,'content',a.content) end as agent_config
- from turns r left join turns p on p.tenant_id=r.tenant_id and p.flow_id=r.flow_id and p.mailbox_position=r.mailbox_position-1
- left join lateral segment_previous_cut(r.tenant_id,r.flow_id,r.mailbox_position) cut on p.id is not null
+ from turns r left join lateral previous_execution(r.tenant_id,r.flow_id,r.mailbox_position) p on true
+ left join lateral segment_previous_cut(r.tenant_id,r.flow_id,p.mailbox_position+1) cut on p.id is not null
  left join lateral agent_config_at(r.tenant_id,r.flow_id,1,cut.native_seq) a on true
  left join lateral (select nullif(m.native_world_change,0)::text as id from messages m where m.tenant_id=r.tenant_id and m.flow_id=r.flow_id
    and m.native_world_change is not null and m.commit_seq<=cut.native_seq order by m.commit_seq desc limit 1) w on true
