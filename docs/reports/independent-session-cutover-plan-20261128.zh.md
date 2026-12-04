@@ -10,7 +10,7 @@
 
 公开入信回执可立即给出独立开轮的 Turn ID。本轮中的普通后续信入队时仍可没有 Turn ID。聊天中的“待领取”仅表示该工作尚无 Worker。空闲手动压缩也有 Turn ID，领取前撤回会保留已取消的控制记录。后续上下文与缓存跳过从未执行的这类工作。若用户 Stop 抢在第一笔 Pi 提交前，冷启动也能按有序封口确认本代原生截止为零；已保存的中断文字仍保留。用户改变默认模型只影响以后建立的 Turn，待领取时也已锁定工作目录和计算目标。实际弹性 VM 继续按需分配。项目配置、信件和租约各保留原有持久化归属。
 
-配套实测覆盖了入信后、首次领取前切换模型或激活新环境版本；已登记的一轮沿用旧配置，下一轮采用新配置。v43 升级测试保留暂停信，给合格旧信只建立一轮，重跑安装不重复。集成测试用同一封未读 Agent 信停止再恢复，控制面建立第二个 Turn，旧 Stop 仍指向第一个。在真正的 Worker 和三副本 Kafka 上完成了首信附件退回和换机原信仅采用一次。空闲手动压缩、领取前撤回、真实摘要和随后续聊从配套 Session API、历史与 SSE 验证。[升级与服务检查](../../scripts/run-independent-session-serving-check.mjs) · [开场与恢复](../../scripts/experiments/minimal-session-storage/segment-inputs.integration.spec.mjs)
+配套实测覆盖了入信后、首次领取前切换模型或激活新环境版本；已登记的一轮沿用旧配置，下一轮采用新配置。v43 升级测试保留暂停信，给合格旧信只建立一轮，重跑安装不重复。集成测试用同一封未读 Agent 信停止再恢复，控制面建立第二个 Turn，旧 Stop 仍指向第一个。在真实 Worker 和三副本 Kafka 上验证了首信附件退回和换机原信仅采用一次。计划在已登记的用户 Turn 期间触发时只写信箱，steer 与 follow-up 按各自边界进入同一轮。空闲手动压缩、领取前撤回、真实摘要和随后续聊从配套 Session API、历史与 SSE 验证。[升级与服务检查](../../scripts/run-independent-session-serving-check.mjs) · [开场与恢复](../../scripts/experiments/minimal-session-storage/segment-inputs.integration.spec.mjs)
 
 ## 12 月 4 日 Stop 实施与验收
 
@@ -26,7 +26,7 @@ v42 已通过按消息位置读取网页历史、托管 Cube Guest 执行，以�
 
 | 实施顺序 | 修改与验收 |
 | --- | --- |
-| 0. 验证停止目标可以区分两次开场 | M17 开启 T17，Pi 采用前停止，收件箱只剩未采用的 M17。用户只点恢复，Worker 再领 M17。检查 v42 的领取幂等键、开场信关联和旧 Stop 回执。必须既能开启新工作，也能拒绝旧浏览器迟到的首次 Stop。见下文“同一封信两次开场”。在此之前先定产品行为，暂缓固定公开协议的最终形状。 |
+| 0. 两次开场的目标身份 | v44 已移除会阻止 M17 再次开工的唯一键。同一未读信恢复时由控制面建出 T18，原 T17 的 Stop 保持原目标。共享信件 ID 仍不能独立标识两次开场；新 Stop 公开协议须携带区分这两次工作的条件，见下文。 |
 | 1a. 从领取产生按钮目标 | 从已提交的开场信关联生成“正在运行”状态。SSE、首次打开、刷新和重连快照一并携带同一 `openingInputId`。把 Stop 目标从历史分页移到这份状态中。首信尚未被 Pi 采用时即可 Stop，查看旧页时按钮仍指向本 Session 当前显示的工作。迟到的旧回执和 SSE 事件按目标及既有流顺序处理。 |
 | 1b. 校验开场信，可靠发布 | 在控制事务中按租户、Session、输入 ID 和开场关联查目标，核对可停止状态和权限。已完成的 M17 请求即使首次在 T18 才到，也只报告 M17 的结果。固定操作 ID 与信箱到达上界，共用同一工作的回执。Kafka 持久确认后回“已收到”，经管理连接通知目标 Worker。配套替换请求和回执 schema、聊天和计划调用及测试夹具，移除旧 Turn 路由和 `targetRunId` 回执。 |
 | 2. 按分区顺序投影和结算 | 将 Stop 接入已有的封口、草稿和控制范围观察路径，沿用裁剪所需的 Session fencing。Projector 异步提交历史，控制侧在同步事务里结算生效结果、信件、租约和观察进度。若依次收到 offset 6 到 10 的提醒，观察器从上次结算位置读到已投影且可安全结算的上界，同一 offset 的事实整组处理。测丢提醒的补查、PG 重启、同一命令落在两个 offset、故障后同工作换代。裁剪也接这个观察器，继续保有自己的历史切换和 GC 条件。 |
@@ -48,9 +48,9 @@ v42 已通过按消息位置读取网页历史、托管 Cube Guest 执行，以�
 | Stop 后投多封 Agent 信，再投用户首信；另测无用户首信，显式恢复与投信同时发生 | Agent 信都只入队。用户首信可以先开启下一轮。显式恢复时有合格信则建轮等待领取，无信则只清暂停，之后投信正常唤醒。两个事务的锁顺序各测一次，再测提示丢失、重复唤醒和并发领取，确认无漏信、无空 Turn、同次工作只领一次。 |
 | A 派 B、B 派 C 和 D，B 空闲、C 正运行、D 从未被领取；另有 A 的手动 Fork G | 在 B 点批量停止只给 C 的原工作发 Stop。另造 B、C 均已被用户停止，B 有三封待发信、C 无信。批量恢复后 B 获一次调度机会，C 解除暂停且保持空闲。A、D、G 以及自然结束的同级会话照常。固定清单后新增孩子、某个目标重开或再被用户 Stop、API 重启重试，都不扩大影响范围。 |
 
-**同一封信两次开场。** 单凭 `sessionId + openingInputId`，两个页面分别对由同一封 M17 开始的旧工作、新工作发起首次点击时，服务端无法从各自首次出现的幂等键判断页面所见的轮次。若当前领取逻辑拒绝 M17 第二次开场，则还需解决恢复后无法领取的问题。先在候选入口同时复现两种约束。建议优先比较复用控制侧已有的本次开场标识作为按钮的条件值，网页随运行快照原样带回。它在同一次故障接手前后稳定，两次开场之间不同。另一种办法是在二次投递时产生新的输入身份，需核对原信的采用与去重。保持原信内容、已读语义及网页正文位置；由实测明确所需协议或存储改动后再审定。该处尚未作为已实施的字段或接口。
+**同一封信两次开场。** 单凭 `sessionId + openingInputId`，两个页面分别对由同一封 M17 开始的旧工作、新工作发起首次点击时，服务端无法从各自首次出现的幂等键判断页面所见的轮次。v42 的领取唯一键冲突已在 v44 修复；原信重开、冷加载及旧工作 Stop 均已用真实 PG 验证。建议优先比较复用控制侧已有的本次开场标识作为按钮的条件值，网页随运行快照原样带回。它在同一次故障接手前后稳定，两次开场之间不同。另一种办法是在二次投递时产生新的输入身份，需核对原信的采用与去重。保持原信内容、已读语义及网页正文位置；由实测明确所需协议或存储改动后再审定。该处尚未作为已实施的字段或接口。
 
-**信箱资格与恢复入口。** 开关只约束 `source='agent'`。旧库五态，目标为 `pending / sending / placed / withdrawn`，网页只显示已送达、已读。Agent 信被预留后遇到先到的有效 Stop，释放旧预留回到 pending。未被预留的 Agent 信保持原行。控制观察器同步结算暂停、退信和游标。终态 withdrawn 支持原文、附件退回和重试识别。检查[投信与空闲判定](../../scripts/experiments/minimal-session-storage/segment-inputs.mjs)、[队首与建轮复核](../../scripts/experiments/minimal-session-storage/control-turn-admission.sql)、[运行中取信](../../scripts/experiments/minimal-session-storage/segment-mail-reader.mjs)及[附件引用](../../scripts/serving/independent-session/turn-references.sql)。恢复操作只解锁投递资格，已有工作的 Session 复用定向信箱提醒，空闲且有可投递信的 Session 复用调度提醒。用户主动以一封新信续聊时先领取用户信，再开放原 Agent 信。
+**信箱资格与恢复入口。** 开关只约束 `source='agent'`。旧库五态，目标为 `pending / sending / placed / withdrawn`，网页只显示已送达、已读。Agent 信被预留后遇到先到的有效 Stop，释放旧预留回到 pending。未被预留的 Agent 信保持原行。控制观察器同步结算暂停、退信和游标。终态 withdrawn 支持原文、附件退回和重试识别。检查[投信与空闲判定](../../scripts/experiments/minimal-session-storage/segment-inputs.mjs)、[队首与建轮复核](../../scripts/experiments/minimal-session-storage/control-turn-admission.sql)、[运行中取信](../../scripts/experiments/minimal-session-storage/segment-mail-reader.mjs)及[附件引用](../../scripts/serving/independent-session/turn-references.sql)。恢复操作只解锁投递资格，已有工作的 Session 复用定向信箱提醒，空闲且有可投递信的 Session 复用调度提醒。用户主动以一封新信续聊时，控制面为这封用户信建轮，再开放原 Agent 信。
 
 **管理子树与发布。** 控制面按租户、`family_id` 和 `parent_session_id` 选中当前节点及全部委派后代。普通 Stop 只及本轮，侧栏批量 Stop 的目标固定为受理时已开始的工作。恢复仅选仍由用户 Stop 暂停的会话，包含没有信的会话。每个目标保留原工作的身份或当时生效的暂停依据，重试只续办未完成项。控制侧按 Session 检查与投信、领取并发的情况。验收里加入分批操作中途 Worker/API 失联和“旧恢复重试发生在新的暂停之后”。升级回放旧 Stop 不得再次 abort、解开新暂停或重复派发。对双请求键、可靠发布、批量操作进度优先验证已有记录；需要增加持久化信息时先审最小差异。能续租却卡住的 Worker，隔离与回收时限及同机影响仍须实测。[管理树原设计](../research/session-fork-design-review-20261125.md#6-原生-piworkspacestop-和删除) · [现有子会话登记](../../scripts/experiments/minimal-session-storage/fork-storage.mjs)
 
@@ -198,6 +198,8 @@ v36 已接入裁剪后冷准入的部分。控制侧换 Flow 时沿用本次已�
 旧 GitLab 接入继续退役。另对保留的 GitHub App 做了只读盘点，当时线上没有 GitHub 仓库连接或未结束的 GitHub Issue 任务。旧的 Issue 启动协调器调用旧 Run 登记入口；若要在独立安装启用这条可选入口，应接 Session 投信，再按领取结果关联 Turn。此次没有更改 GitHub 用户配置或发送外部评论。
 
 ## 12 月 2 日统筹实施顺序
+
+本节记录 12 月 2 日的方案和当时的实测。建轮与冻结时机已由 [v44 控制面建轮](#v44-控制面建轮与配置冻结)取代。
 
 [ADR-0391](../adr/0391-session-mail-adoption-and-work-scoped-stop.md) 记录本次复核后的合同。沿用 `integrate/independent-session-runtime` 集成分支。A0 表示当前回答，F1 表示后续来信。四组读写改造使用同一个候选安装，在统一验收通过后切换流量。下文带版本号的章节保留实测时的行为。
 
