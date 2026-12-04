@@ -3,7 +3,10 @@
 import native from "@confluentinc/kafka-javascript";
 import { KafkaLogConsumer } from "../../../packages/event-log/src/kafka-log-consumer.ts";
 import { KafkaWorkerProducer } from "../../../packages/event-log/src/kafka-worker-producer.ts";
-import { decodeWorkspaceFact, encodeWorkspaceFact } from "./workspace-operations.mjs";
+import {
+  encodeSessionLogFact,
+  parseKafkaAcceptedFact,
+} from "@pi-cloud/runtime-core/kafka-accepted-fact";
 
 export async function openDelegatedTransport(brokers, topic, apply) {
   const kafka = new native.KafkaJS.Kafka({
@@ -22,7 +25,7 @@ export async function openDelegatedTransport(brokers, topic, apply) {
     replayOffsets: async (bounds) => new Map(bounds.map((b) => [b.partition, b.low])),
     decode: (v) => {
       try {
-        return decodeWorkspaceFact(v).fact;
+        return parseKafkaAcceptedFact(v);
       } catch (error) {
         for (const p of waiters.values()) p.reject(error);
         throw error;
@@ -88,7 +91,7 @@ export async function openDelegatedTransport(brokers, topic, apply) {
             producer.append(0, {
               sessionId: fact.scope.piSessionId,
               factId: fact.factId,
-              value: encodeWorkspaceFact(fact),
+              value: encodeSessionLogFact(fact),
             }),
             receipt.promise,
           ]);

@@ -31,6 +31,10 @@ import { WorkerToolRuntime } from "../../../packages/supervisor-host/src/tools/w
 import { ControlToolRegistry } from "../../../packages/control-plane/src/control-tool-registry.ts";
 import { delegatedControl } from "./delegated-runs.mjs";
 import { readDelegationIntent, historyScope } from "./open-segment-native.mjs";
+import {
+  encodeSessionLogFact,
+  parseKafkaAcceptedFact,
+} from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
 
 export async function workerDelegationTool(
@@ -406,21 +410,20 @@ export async function resumeParent(
           recovery: c.recovery,
         };
       });
-      const fact = decodeWorkspaceFact(
-        Buffer.from(
-          encodeWorkspaceFact({
-            kind: "durable_commit",
-            scope,
-            commit,
-            tools,
-            origins: [],
-            cancellations: [],
-            display: [],
-            factId: randomUUID(),
-            occurredAt: new Date().toISOString(),
-          }),
-        ),
-      ).fact;
+      const submission = {
+        kind: "durable_commit",
+        scope,
+        commit,
+        tools,
+        origins: [],
+        cancellations: [],
+        display: [],
+        factId: randomUUID(),
+        occurredAt: new Date().toISOString(),
+      };
+      const fact = independent
+        ? decodeWorkspaceFact(Buffer.from(encodeWorkspaceFact(submission))).fact
+        : parseKafkaAcceptedFact(encodeSessionLogFact(submission));
       if (independent) await independent.publish(fact);
       const seq = p.apply();
       ready?.confirmed();

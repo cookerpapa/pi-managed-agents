@@ -2,7 +2,10 @@ import { durableControlIntent } from "@pi-cloud/protocol";
 import kafkaNative from "@confluentinc/kafka-javascript";
 import { KafkaLogConsumer } from "../../../packages/event-log/src/kafka-log-consumer.ts";
 import { KafkaWorkerProducer } from "../../../packages/event-log/src/kafka-worker-producer.ts";
-import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
+import {
+  encodeSessionLogFact,
+  parseKafkaAcceptedFact,
+} from "@pi-cloud/runtime-core/kafka-accepted-fact";
 
 export async function readRetainedPrefix(brokers, topic, native, plan, consumer) {
   const admin = new kafkaNative.KafkaJS.Kafka({
@@ -23,7 +26,7 @@ export async function readRetainedPrefix(brokers, topic, native, plan, consumer)
       start = Number(starts.get(0));
       return starts;
     },
-    decode: (v) => decodeWorkspaceFact(v).fact,
+    decode: parseKafkaAcceptedFact,
     handler: async (r, current) => {
       await consumer?.observe(r, current, reader);
       for (const ref of r.fact.tools)
@@ -53,7 +56,7 @@ export async function readRetainedPrefix(brokers, topic, native, plan, consumer)
       await producer.append(0, {
         sessionId: f.scope.piSessionId,
         factId: f.factId,
-        value: encodeWorkspaceFact(f),
+        value: encodeSessionLogFact(f),
       });
     await reader.start();
     await reader.waitUntilAssigned(15000);

@@ -23,7 +23,10 @@ import { ForkStorage, installForkTables, setForkLayout } from "./fork-storage.mj
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 import { normalRootProjection } from "./normal-root-projection.mjs";
 import { delegatedControl } from "./delegated-runs.mjs";
-import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
+import {
+  encodeSessionLogFact,
+  parseKafkaAcceptedFact,
+} from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { readRetainedPrefix } from "./retained-control-prefix.mjs";
 import { waitingDelegation, executeChild, resumeParent } from "./direct-delegation-worker.mjs";
 
@@ -261,13 +264,11 @@ it.skipIf(!process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL).each([
           const family = new AcceptedFamilyCheckpoint(),
             records = [];
           for (const [i, base] of prefix.entries()) {
-            const { fact } = decodeWorkspaceFact(
-              Buffer.from(
-                encodeWorkspaceFact({
-                  ...base,
-                  tools: base.tools.map((ref) => ({ ...ref, operationId: id })),
-                }),
-              ),
+            const fact = parseKafkaAcceptedFact(
+              encodeSessionLogFact({
+                ...base,
+                tools: base.tools.map((ref) => ({ ...ref, operationId: id })),
+              }),
             );
             records.push(fact);
             const pos = { topic, partition: 0, offset: BigInt(i) };
