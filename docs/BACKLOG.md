@@ -2,6 +2,9 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Publish single-work Stop into the Session partition and settle it by observation. Qualify a Stop before adoption, a preceding normal finish, a preceding fault with no replacement Worker and interruption text in the next model request. [Candidate gate](reports/independent-session-cutover-plan-20261128.zh.md#v45-单会话有序-stop).
+- [ ] Review durable binding of secondary click keys and fixed subtree action targets. Qualify partial batch retries before matched release.
+
 - [x] Move Turn creation and metadata freezing into control admission, settlement and mail resume. Retire Worker mailbox claims and their database fields. Exercise concurrent intake, stopped unread openers, lease-only claims, immutable settings and handoff. [v44 cutover](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
 
 - [x] Remove personal Linux and Android executors, their public and private ingress, device catalogs, bindings and frozen snapshots. [ADR-0393](adr/0393-managed-execution-only.md).
@@ -19,10 +22,9 @@
 - [x] Migrate v42 held rows to pending under the Session pause flag in v43. Apply the same eligibility to claim, hot reads and notifications; retain user draft returns and the attachment pins. Qualify normal closure after a Stop request, user continuation ahead of paused Agent mail and upgrade rollback. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收).
 - [ ] Qualify both mail/resume lock orders through the explicit resume API after resolving the reopened input identity.
 - [ ] Implement sidebar subtree Stop and resume using fixed, authorized management descendants. Verify empty-mailbox resume, independent Forks, partial retries and a later user pause. [Product contract](adr/0391-session-mail-adoption-and-work-scoped-stop.md#侧栏操作的范围).
-- [ ] Expose the opening input ID with running status from claim onward. Accept Stop by Session, opener and request key, then publish the resolved target to Kafka. Qualify pre-adoption refresh, delayed clicks, takeover, coalesced requests and the lifetime of a previously held Agent opener. [December 4 implementation order](reports/independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收).
 - [x] Clear the node-tar high-severity finding. Install the digest-pinned Confluent release module with the fixed extractor on the host and in both Kafka runtime images. Keep the audit gate active.
 - [x] Coalesce two authorized clients stopping the same work. Verify both clients' retries preserve the original receipt and leave a newer Turn unchanged.
-- [ ] Settle ordered Stop, normal completion, fault takeover and mail with the partition observer. Release the Worker slot after local abort and verify previously granted Guest commands can finish across a chat Stop. Exercise lost notifications, an unresponsive Worker and explicit process termination separately. [Acceptance matrix](reports/independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收).
+- [ ] Exercise lost abort notifications and a wedged Worker alongside healthy sibling Sessions. Verify local slot release across process supervision. [Acceptance matrix](reports/independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收).
 - [x] Protect prepared objects while their physical Turn is unfinished and give matched Session timers and attachment collection one owner each.
 - [x] Retain the closed epoch on the logical Session across a Flow change and GC. Reject a late old publication under a cold reader denied Turn, lease and edit-audit access.
 - [ ] Order prune in the Session partition and gate physical collection on the actual broker floor. Exercise the equality boundary, cold takeover, late old writers and a surviving Fork. [Accepted design](adr/0380-session-history-retirement.md#accepted-52-amendment-for-pruning).

@@ -48,6 +48,7 @@ export interface LiveSessionTailSource {
 
 export type CanonicalSessionView = Readonly<{
   historyFlow?: string;
+  work?: import("@pi-cloud/protocol").SessionWorkStatus;
   compact?: ConversationCompactResource | null;
   conversation: ConversationDetailResource;
   canonicalThroughSequence: number;
@@ -152,10 +153,21 @@ export class OpenSessionEventStream {
     response.once("close", close);
     try {
       if (this.#resume) {
-        const compact = this.#snapshot?.compact;
+        const compact = this.#snapshot?.compact,
+          work = this.#snapshot?.work;
         this.#snapshot = undefined;
         if (
           !(await writeChunk(response, "event: stream.resume\ndata: {}\n\n", this.#sendTimeoutMs))
+        )
+          return;
+        if (
+          work &&
+          !(await this.#sendValue(
+            response,
+            { type: "session.work", work },
+            "event",
+            "session.work",
+          ))
         )
           return;
         if (
@@ -196,6 +208,18 @@ export class OpenSessionEventStream {
           continue;
         }
         if (item.historyFlow !== undefined && item.historyFlow !== this.#historyFlow) return;
+        if (item.work) {
+          if (
+            !(await this.#sendValue(
+              response,
+              { type: "session.work", work: item.work },
+              "event",
+              "session.work",
+            ))
+          )
+            return;
+          continue;
+        }
         if (item.compact) {
           if (
             !(await this.#sendValue(
@@ -371,6 +395,7 @@ export class SessionEventStream {
         subscription,
         snapshot: {
           schemaVersion: 3,
+          ...(canonical.work ? { work: canonical.work } : {}),
           ...(canonical.compact === undefined ? {} : { compact: canonical.compact }),
           conversation: {
             ...canonical.conversation,

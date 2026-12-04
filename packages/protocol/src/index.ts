@@ -409,6 +409,8 @@ export {
   parseAcceptedConversationInputResource,
   parseConversationDetailResource,
   parseSessionViewSnapshotResource,
+  parseSessionWorkStatus,
+  type SessionWorkStatus,
   parseConversationTurnTranscriptResource,
   parseConversationListResource,
   parseConversationTreeView,

@@ -56,14 +56,15 @@ export async function verifyRetainedSuffix(brokers, topic, distances, pool) {
           "Missing retained source for " + f.kind + " at " + m.partition + "/" + m.offset,
         );
         assert.equal(f.scope.piSessionId, f.scope.sessionId);
-        if (f.kind === "execution_seal") assert.equal(f.recover, true);
+        if (f.kind === "execution_seal")
+          assert(f.recover === true || f.terminal?.type === "turn.cancelled");
         const matches = await pool.query(
           `select role from pma_segments.messages where tenant_id=$1
           and source_topic=$2 and source_partition=$3 and source_offset<$4 and role in ('pma.writer-seal','pma.late-seal')
           and content::jsonb->>'sealId'=$5 and content::jsonb->>'sessionId'=$6 and (content::jsonb->>'fencingToken')::bigint=$7
           and coalesce(sealed_writer_id::text,content::jsonb->>'writerId')=$8 and content::jsonb->>'occurredAt'=$9
           and case when role='pma.late-seal' then content::jsonb->>'kind'=$10
-            when $10='execution_seal' then content::jsonb->>'outcome'='worker_lost'
+            when $10='execution_seal' then content::jsonb->>'outcome'=case when $11='turn.cancelled' then 'cancelled' else 'worker_lost' end
             else (content::jsonb->>'nativeSequence')::bigint=$12::bigint end
           and ($10<>'work_finished' or content::jsonb->>'nativeTerminal'=$11)`,
           [

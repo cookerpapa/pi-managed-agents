@@ -1,3 +1,4 @@
+import { readSessionWorkStatus } from "../../../packages/control-plane/src/session-work-status.ts";
 import { KafkaDraftLog } from "../../experiments/minimal-session-storage/kafka-draft-log.mjs";
 import { serveSegmentScheduler } from "../../experiments/minimal-session-storage/segment-wake.mjs";
 import { WatchedSessionView } from "../../../packages/control-plane/src/input-queue-view.ts";
@@ -282,7 +283,56 @@ export async function startIndependentProjector() {
     scheduler = await serveSegmentScheduler(wakePool, {
       onDatabaseLost: () => reader.reloadRecoveryState(),
       onCompactView: compactChanged,
+      onWork: async (tenant, session) => {
+        const assignment = rt.partitionAssignment(kafkaProducerLane(session, config.partitions));
+        if (!assignment || !live.eventHub.hasSubscribers(tenant, session)) return;
+        try {
+          const work = await readSessionWorkStatus(browserReads, tenant, session);
+          if (work && !assignment.aborted) live.eventHub.publishWork(tenant, work);
+        } catch {
+          live.eventHub.resyncSession(tenant, session);
+        }
+      },
       onPlaced: (t, s, id) => rt.browser.observedPlacement(t, s, id),
+      onStopped: async (tenant, session, work, id, offset) => {
+        const partition = kafkaProducerLane(session, config.partitions);
+        const assignment = rt.partitionAssignment(partition);
+        if (!assignment || !live.eventHub.hasSubscribers(tenant, session)) return;
+        try {
+          const {
+            rows: [r],
+          } =
+            await sql`select b.flow_id,b.content::jsonb as seal,b.source_topic,b.source_partition,b.source_offset,b.display_through
+            from messages b where b.tenant_id=${tenant}::uuid and b.source_topic=${config.topic}
+              and b.source_partition=${partition} and b.source_offset=${offset}::bigint and b.content::jsonb->>'sealId'=${id}
+              and b.content::jsonb->>'sessionId'=${session} and b.role in ('pma.writer-seal','pma.late-seal')`.execute(
+              browserReads,
+            );
+          if (!r || assignment.aborted) return;
+          live.accept(
+            tenant,
+            parsePiCloudEvent({
+              schemaVersion: 1,
+              eventId: id,
+              sessionId: session,
+              turnId: work,
+              agentId: "root",
+              seq: Number(r.display_through),
+              occurredAt: r.seal.occurredAt,
+              ...r.seal.terminal,
+            }),
+            r.flow_id,
+            {
+              topic: r.source_topic,
+              partition: r.source_partition,
+              offset: String(r.source_offset),
+              ordinal: 0,
+            },
+          );
+        } catch {
+          live.eventHub.resyncSession(tenant, session);
+        }
+      },
       connectionString: config.write,
       host: process.env.HOST ?? "127.0.0.1",
       port: integer("PI_CLOUD_SEGMENT_WAKE_PORT", 4301),

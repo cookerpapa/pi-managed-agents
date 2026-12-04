@@ -225,6 +225,7 @@ export function installSessionLink(
               (!item.event &&
                 !item.placement &&
                 !item.compact &&
+                !item.work &&
                 !item.inputQueue &&
                 !item.observation &&
                 !item.progress)
@@ -432,6 +433,7 @@ export class SessionMultiplexClient implements LiveSessionTailSource {
     const target =
       w.event?.sessionId ??
       w.placement?.sessionId ??
+      w.work?.sessionId ??
       w.compact?.sessionId ??
       w.progress?.sessionId ??
       w.observation?.sessionId ??
@@ -443,6 +445,7 @@ export class SessionMultiplexClient implements LiveSessionTailSource {
     } else if (w.placement) this.hub.publishPlacement(c.tenant, w.placement, w.historyFlow);
     else if (w.progress) this.hub.publishProgress(c.tenant, w.progress);
     else if (w.observation) this.hub.publishObservation(c.tenant, w.observation);
+    else if (w.work) this.hub.publishWork(c.tenant, w.work);
     else if (w.compact) this.hub.publishCompact(c.tenant, w.compact, w.historyFlow);
     else if (w.inputQueue) this.hub.publishInputQueue(c.tenant, w.inputQueue);
   }

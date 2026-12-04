@@ -394,6 +394,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
         sessionId: f.scope.piSessionId,
         value: encodeWorkspaceFact(f),
       });
+    rt.inputs.publishStopFact = send;
     async function until(fn) {
       const stop = Date.now() + 18000;
       while (Date.now() < stop) {

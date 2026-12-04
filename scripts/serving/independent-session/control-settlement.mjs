@@ -1,3 +1,7 @@
+import {
+  retryStopPublications,
+  stopPublisher,
+} from "../../experiments/minimal-session-storage/stop-publication.mjs";
 import { randomUUID } from "node:crypto";
 import { KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
@@ -43,6 +47,7 @@ export async function startControlSettlement(config, store, token) {
     await writer.start();
     const expiry = new SessionLeaseExpiry(store.db, config.topic, config.partitions);
     reconcile = expiry.reconcile({
+      retryStops: () => retryStopPublications(store.db, stopPublisher(writer, config.partitions)),
       signal: abort.signal,
       publish: (partition, fact) =>
         writer.append(partition, {

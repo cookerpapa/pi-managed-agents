@@ -33,7 +33,6 @@ import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 
 import { FamilyPresentation } from "./family-presentation.mjs";
-import { preserveInterruptedText } from "../../../packages/sandbox-supervisor/src/durable/interrupted-text.ts";
 
 const endpoint = process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL;
 it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
@@ -87,7 +86,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       const result = await rawQuery(...args);
       if (
         typeof args[0] === "string" &&
-        args[0].includes("select entry_id,commit_seq,content from messages")
+        args[0].includes("select entry_id,commit_seq,content from model_context_entries")
       )
         for (const row of result.rows)
           if (row.content !== undefined) observedBytes += Buffer.byteLength(row.content);
@@ -179,6 +178,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       let seq = 0,
         modelContext,
         images = 0;
+      let stopped;
       const publish = async (fact) => {
         assert(
           await consumeFixtureRecord(
@@ -202,6 +202,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         coldCopy ? { ...job, warmHistory: undefined } : job,
         topic,
         async (commit) => {
+          if (stopped) return;
           if (!sample) {
             assert(commit.writes.every((w) => w.type !== "entry"));
             return;
@@ -341,13 +342,12 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
                 (b) => b.type === "text" && b.text.length >= 12,
               ),
             );
-            await rt.inputs.stop({ tenant, session: job.logical_id }, job.id, randomUUID(), 30000);
+            rt.inputs.publishStopFact = async (fact) => {
+              await publish(fact);
+              stopped = fact;
+            };
+            await rt.inputs.stop({ tenant, session: job.logical_id }, job.id, randomUUID());
             await convo.abort(ctx);
-            await preserveInterruptedText({
-              conversation: convo,
-              context: ctx,
-              assertCurrent: () => job.authority.assertCurrent(),
-            });
           }
           await convo.waitForIdle(ctx);
           const settled = await sub.wait(ctx);
@@ -367,6 +367,10 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
             assert.deepEqual(labels, ["1", "2", "3", "X"]);
           }
           if (userStop) assert.equal(settled.reason, "aborted");
+          if (stopped) {
+            result.seal = stopped.factId;
+            return result;
+          }
           const fact = {
             kind: "work_finished",
             scope: job.scope,
@@ -500,40 +504,16 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
             [second],
           )
         ).rows[0];
-        assert.deepEqual(proof, {
-          state: "cancelled",
-          version: initial.seal,
-          uncovered: 0,
-          preserved: 1,
-        });
-        const verification = await pool.connect();
-        try {
-          await verification.query("begin");
-          await verification.query(
-            `insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset)
-            select tenant_id,flow_id,'pma.interrupted-text','{}',source_topic,source_partition,source_offset
-            from messages where sealed_writer_id=(select lease_id from turns where id=$1)`,
-            [second],
-          );
-          const accepted = () =>
-            verification.query(
-              `select segment_cache_version(tenant_id,id,state::text,output_seal_id,output_seal_offset) as version from turns where id=$1`,
-              [second],
-            );
-          assert.equal((await accepted()).rows[0].version, null);
-          await verification.query(
-            "delete from messages where flow_id=(select flow_id from turns where id=$1) and role='pma.interrupted-text'",
-            [second],
-          );
-          await verification.query(
-            `update messages set content=jsonb_set(content::jsonb,'{nativeTerminal}','"turn.completed"')::text where sealed_writer_id=(select lease_id from turns where id=$1)`,
-            [second],
-          );
-          assert.equal((await accepted()).rows[0].version, null);
-        } finally {
-          await verification.query("rollback");
-          verification.release();
-        }
+        assert.deepEqual(proof, { state: "cancelled", version: null, uncovered: 1, preserved: 0 });
+        assert.equal(
+          (
+            await pool.query(
+              "select count(*)::int n from model_context_entries where flow_id=$1 and role='pma.interrupted-text-context' and content like '%[Reply interrupted]%'",
+              [root],
+            )
+          ).rows[0].n,
+          1,
+        );
         two.gate.resolve();
         await until(() => scheduler.snapshot().waiting === 1);
         if (tier === "ssd") {
@@ -542,11 +522,11 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
         }
         const next = await enqueue(root, 3);
         const holder = await until(() => gates.get(next));
-        assert.equal(holder.job.previous_cache_version, initial.seal);
+        assert.equal(holder.job.previous_cache_version, null);
         const cold = await run(holder.job, { coldCopy: true });
         const hit = await run(holder.job, { sample: true });
-        assert.equal(hit.path, tier === "ssd" ? "disk" : "warm");
-        assert.equal(hit.bytes, 0);
+        assert.equal(hit.path, "cold");
+        assert.equal(hit.bytes, cold.bytes);
         assert(cold.bytes >= totalBytes);
         assert.equal(hit.digest, cold.digest);
         assert.equal(hit.images, count);

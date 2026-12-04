@@ -194,12 +194,11 @@ export function SessionSchedules({
                 disabled={!!busy}
                 onClick={() =>
                   void act(deleted.id, async () => {
-                    await api.cancelTurn(
-                      sessionId,
-                      deleted.activeRun!.turnId,
-                      newIdempotencyKey("cancel"),
-                      { scheduleId: deleted.id },
-                    );
+                    await (
+                      deleted.activeRun!.runId ? api.cancelTurn.bind(api) : api.stopWork.bind(api)
+                    )(sessionId, deleted.activeRun!.turnId, newIdempotencyKey("cancel"), {
+                      scheduleId: deleted.id,
+                    });
                     setDeleted({ ...deleted, activeRun: null });
                   })
                 }
@@ -424,7 +423,9 @@ export function SessionSchedules({
                             disabled={!!busy}
                             onClick={() =>
                               void act(row.id, () =>
-                                api.cancelTurn(
+                                (row.lastRun!.runId
+                                  ? api.cancelTurn.bind(api)
+                                  : api.stopWork.bind(api))(
                                   sessionId,
                                   row.lastRun!.turnId,
                                   newIdempotencyKey("cancel"),

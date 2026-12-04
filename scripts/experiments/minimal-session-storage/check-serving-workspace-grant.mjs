@@ -53,6 +53,7 @@ export async function heldWorkspaceExecution(token, brokers) {
   }
 }
 export async function checkServingWorkspaceGrant({
+  observedRequests,
   peer,
   api,
   project,
@@ -154,7 +155,7 @@ export async function checkServingWorkspaceGrant({
     randomUUID(),
   );
   await until("second admitted Bash", () => peer.grants.length === 2);
-  await api.cancelTurn(session, last.turnId, randomUUID());
+  await api.stopWork(session, last.turnId, randomUUID());
   await until(
     "cancelled Turn settled",
     async () =>
@@ -171,6 +172,22 @@ export async function checkServingWorkspaceGrant({
     false,
   );
   assert.equal(peer.grants.filter((g) => g.operation.action === "execute").length, 2);
+  const before = observedRequests.length;
+  const next = await claimedInput(session, fake.prompt("continue_after_tool_stop"), randomUUID());
+  await until(
+    "next Turn after interrupted Bash",
+    async () =>
+      (
+        await pool.query("select from pma_segments.turns where id=$1 and state='completed'", [
+          next.turnId,
+        ])
+      ).rowCount,
+  );
+  assert(
+    observedRequests.slice(before).some((r) => r.stoppedToolUnknown),
+    "Missing unknown outcome in the next model request",
+  );
+  assert.equal(peer.grants.length, 2, "Cold context read reissued a sandbox action");
   const lost = await claimedInput(
     session,
     fake.prompt("grant_loss", { kind: "guest", rounds: 1 }),
@@ -211,7 +228,8 @@ export async function checkServingWorkspaceGrant({
       partition: grant.source.partition,
       otherTurnCompletedWhileHeld: true,
       originalReply: true,
-      originalCancel: true,
+      chatSentPhysicalCancel: false,
+      nextModelSawUnknown: true,
       lostBash: "unknown without redelivery",
       projectorRouteTable: false,
     }),

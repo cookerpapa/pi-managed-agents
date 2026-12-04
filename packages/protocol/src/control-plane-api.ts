@@ -942,9 +942,28 @@ export const ConversationDetailResourceSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const SessionWorkStatusSchema = Type.Object(
+  {
+    sessionId: UuidSchema,
+    historyFlow: UuidSchema,
+    turnId: Type.Union([UuidSchema, Type.Null()]),
+    position: Type.String({ pattern: "^(0|[1-9][0-9]{0,18})$" }),
+    phase: Type.Union([
+      Type.Literal("idle"),
+      Type.Literal("waiting"),
+      Type.Literal("running"),
+      Type.Literal("closed"),
+    ]),
+  },
+  { additionalProperties: false },
+);
+export type SessionWorkStatus = Static<typeof SessionWorkStatusSchema>;
+export const parseSessionWorkStatus = (value: unknown) =>
+  parseSchema(SessionWorkStatusSchema, value, "Session work status");
 export const SessionViewSnapshotResourceSchema = Type.Object(
   {
     schemaVersion: Type.Literal(3),
+    work: Type.Optional(SessionWorkStatusSchema),
     compact: Type.Optional(Type.Union([ConversationCompactResourceSchema, Type.Null()])),
     conversation: ConversationDetailResourceSchema,
   },
@@ -1225,7 +1244,7 @@ export const CreateTurnCancellationRequestSchema = Type.Object(
 export const AcceptedTurnCancellationResourceSchema = Type.Object(
   {
     controlRequestId: UuidSchema,
-    targetRunId: UuidSchema,
+    targetRunId: Type.Optional(UuidSchema),
     turnId: UuidSchema,
     sessionId: UuidSchema,
     state: Type.Literal("pending"),

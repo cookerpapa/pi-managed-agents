@@ -1,3 +1,4 @@
+import { readSessionWorkStatus } from "./session-work-status.ts";
 import { visibleMessagePage } from "./visible-message-page.ts";
 import { readSessionCompaction } from "./session-compaction-read.ts";
 import {
@@ -263,12 +264,14 @@ export class ConversationReader {
       stopAtTurnId?: string;
       stopAtPosition?: string;
       includeCompact?: boolean;
+      includeWork?: boolean;
     } = {},
   ): Promise<{
     conversation: ConversationDetailResource;
     canonicalThroughSequence: number;
     historyFlow?: string;
     compact?: import("@pi-cloud/protocol").ConversationCompactResource | null;
+    work?: import("@pi-cloud/protocol").SessionWorkStatus;
   }> {
     return this.#database
       .transaction()
@@ -282,10 +285,17 @@ export class ConversationReader {
           this.placedInputHistory,
         );
         const canonical = await reader.#readConversation(sessionId, query, filters);
-        if (!filters.includeCompact || !this.flowRootHistory || !this.placedInputHistory)
+        if (
+          (!filters.includeCompact && !filters.includeWork) ||
+          !this.flowRootHistory ||
+          !this.placedInputHistory
+        )
           return canonical;
         return {
           ...canonical,
+          ...(filters.includeWork
+            ? { work: await readSessionWorkStatus(transaction, this.#tenantId, sessionId) }
+            : {}),
           compact: await readSessionCompaction(transaction, this.#tenantId, sessionId),
         };
       });

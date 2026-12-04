@@ -1236,7 +1236,7 @@ export class ControlPlaneStore {
   getConversationView(
     sessionId: string,
     query?: ConversationHistoryQuery,
-    options?: { includeCompact?: boolean },
+    options?: { includeCompact?: boolean; includeWork?: boolean },
   ) {
     return this.#conversations.getConversationView(sessionId, query, options);
   }

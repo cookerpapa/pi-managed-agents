@@ -132,78 +132,126 @@ export async function checkImmutableOpener({
   assert.equal(returned.items[0].inputId, follow.inputId);
   await api.acknowledgeReturnedInputs(session, returned.requestId);
 
-  const first = await startWorker(0);
-  const heldTurn = (inputId) =>
-    until("Worker before Pi adopts opener", async () => {
-      const marker = docker([
-        "exec",
-        first,
-        "sh",
-        "-c",
-        "if test -s /tmp/held-before-input.json; then cat /tmp/held-before-input.json; fi",
-      ]);
-      if (!marker) return;
-      const { turn } = JSON.parse(marker);
-      return (
-        await pool.query(
-          "select id from pma_segments.turns t where id=$1 and exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$2) and state='running'",
-          [turn, inputId],
-        )
-      ).rows[0]?.id;
+  const subscribers = new AbortController(),
+    streams = [];
+  function view() {
+    const seen = {};
+    const stream = api.streamSession({
+      sessionId: session,
+      signal: subscribers.signal,
+      onSnapshot(s) {
+        seen.snapshot = s.work;
+        seen.current = s.work;
+      },
+      onWork(w) {
+        seen.current = w;
+      },
+      onEvent() {},
+      onStatus() {},
     });
-  const turn = await heldTurn(opener.inputId);
-  assert.equal(turn, opener.turnId);
-  assert.deepEqual((await state(turn)).workspace_grant, frozen.workspace_grant);
-  assert.deepEqual((await state(turn)).model_snapshot, frozen.model_snapshot);
-  await assert.rejects(
-    mutate(opener.inputId, { action: "cancel" }),
-    (error) => error.status === 409,
-  );
-  await api.cancelTurn(session, turn, "stop:" + randomUUID());
-  docker(["exec", first, "touch", "/tmp/release-before-input"]);
-  const stopped = await until("Stop returns the unread opener", async () => {
-    const receipt = await api.getReturnedInputs(session);
-    return receipt.items[0]?.inputId === opener.inputId && receipt;
-  });
-  assert.equal(stopped.items[0].text, "opening attachment");
-  assert.deepEqual(
-    stopped.items[0].uploads.map((u) => u.id),
-    [upload],
-  );
-  await api.acknowledgeReturnedInputs(session, stopped.requestId);
-  docker(["exec", first, "rm", "/tmp/release-before-input"]);
-  const next = await api.acceptTurn(
-    session,
-    fake.prompt("resume_opener"),
-    "turn:" + randomUUID(),
-    undefined,
-    undefined,
-    "follow_up",
-  );
-  assert.equal(next.delivery, "input");
-  const resumed = await heldTurn(next.inputId);
-  assert.equal(next.turnId, resumed);
-  assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
-  docker(["kill", first]);
-  await startWorker(1);
-  await until(
-    "replacement completes the same Turn",
-    async () =>
-      (
-        await pool.query("select 1 from pma_segments.turns where id=$1 and state='completed'", [
-          resumed,
-        ])
-      ).rowCount,
-  );
-  const adoption = await pool.query(
-    `select m.turn_id,m.state,
+    streams.push(stream);
+    return seen;
+  }
+  try {
+    const original = view();
+    await until(
+      "waiting Turn in initial snapshot",
+      () => original.snapshot?.turnId === opener.turnId && original.snapshot.phase === "waiting",
+    );
+    const first = await startWorker(0);
+    const heldTurn = (inputId) =>
+      until("Worker before Pi adopts opener", async () => {
+        const marker = docker([
+          "exec",
+          first,
+          "sh",
+          "-c",
+          "if test -s /tmp/held-before-input.json; then cat /tmp/held-before-input.json; fi",
+        ]);
+        if (!marker) return;
+        const { turn } = JSON.parse(marker);
+        return (
+          await pool.query(
+            "select id from pma_segments.turns t where id=$1 and exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$2) and state='running'",
+            [turn, inputId],
+          )
+        ).rows[0]?.id;
+      });
+    const turn = await heldTurn(opener.inputId);
+    assert.equal(turn, opener.turnId);
+    assert.deepEqual((await state(turn)).workspace_grant, frozen.workspace_grant);
+    assert.deepEqual((await state(turn)).model_snapshot, frozen.model_snapshot);
+    await assert.rejects(
+      mutate(opener.inputId, { action: "cancel" }),
+      (error) => error.status === 409,
+    );
+    await until(
+      "claim delivered before Pi adoption",
+      () => original.current?.turnId === turn && original.current.phase === "running",
+    );
+    const refreshed = view();
+    await until(
+      "refresh identified running work before any native input",
+      () => refreshed.snapshot?.phase === "running" && refreshed.snapshot.turnId === turn,
+    );
+    const clicks = await Promise.all(
+      [randomUUID(), randomUUID()].map((key) => api.stopWork(session, turn, key)),
+    );
+    assert.equal(clicks[0].controlRequestId, clicks[1].controlRequestId);
+    assert(!("targetRunId" in clicks[0]));
+    await until("both tabs observed Stop while local execution is held", () =>
+      [original, refreshed].every(
+        (v) => v.current?.turnId === turn && v.current.phase === "closed",
+      ),
+    );
+    docker(["exec", first, "touch", "/tmp/release-before-input"]);
+    const stopped = await until("Stop returns the unread opener", async () => {
+      const receipt = await api.getReturnedInputs(session);
+      return receipt.items[0]?.inputId === opener.inputId && receipt;
+    });
+    assert.equal(stopped.items[0].text, "opening attachment");
+    assert.deepEqual(
+      stopped.items[0].uploads.map((u) => u.id),
+      [upload],
+    );
+    await api.acknowledgeReturnedInputs(session, stopped.requestId);
+    docker(["exec", first, "rm", "/tmp/release-before-input"]);
+    const next = await api.acceptTurn(
+      session,
+      fake.prompt("resume_opener"),
+      "turn:" + randomUUID(),
+      undefined,
+      undefined,
+      "follow_up",
+    );
+    assert.equal(next.delivery, "input");
+    const resumed = await heldTurn(next.inputId);
+    assert.equal(next.turnId, resumed);
+    assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
+    docker(["kill", first]);
+    await startWorker(1);
+    await until(
+      "replacement completes the same Turn",
+      async () =>
+        (
+          await pool.query("select 1 from pma_segments.turns where id=$1 and state='completed'", [
+            resumed,
+          ])
+        ).rowCount,
+    );
+    const adoption = await pool.query(
+      `select m.turn_id,m.state,
     (select count(*)::int from pma_segments.messages p where p.tenant_id=m.tenant_id and p.source_input_id=m.id::text and p.input_display is not null) as entries
     from pma_segments.user_or_agent_messages m where m.id=$1`,
-    [next.inputId],
-  );
-  assert.deepEqual(adoption.rows, [{ turn_id: resumed, state: "placed", entries: 1 }]);
-  assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
-  console.log(
-    "immutable_opener_passed freeze_on_admission before_first_claim idle_browser_input queue_mutations stop_returns_attachment replacement_adopts_same_input_once",
-  );
+      [next.inputId],
+    );
+    assert.deepEqual(adoption.rows, [{ turn_id: resumed, state: "placed", entries: 1 }]);
+    assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
+    console.log(
+      "immutable_opener_passed freeze_on_admission before_first_claim idle_browser_input queue_mutations stop_returns_attachment replacement_adopts_same_input_once",
+    );
+  } finally {
+    subscribers.abort();
+    await Promise.allSettled(streams);
+  }
 }

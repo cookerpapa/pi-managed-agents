@@ -1171,7 +1171,10 @@ export class ControlPlaneController {
           tenantId: identity.tenantId,
           sessionId,
           loadCanonical: () =>
-            store.getConversationView(sessionId, undefined, { includeCompact: true }),
+            store.getConversationView(sessionId, undefined, {
+              includeCompact: true,
+              includeWork: true,
+            }),
         }),
       ),
     );

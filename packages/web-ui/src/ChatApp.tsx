@@ -205,6 +205,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   const commandEvents = useRef(commands.notify);
   commandEvents.current = commands.notify;
   const inputRevision = useRef(0);
+  const [workStatus, setWorkStatus] = useState<import("@pi-cloud/protocol").SessionWorkStatus>();
   const [queueRefreshGeneration, setQueueRefreshGeneration] = useState(0);
   const [streamQueue, setStreamQueue] = useState<
     import("@pi-cloud/protocol").InputQueueResource | null
@@ -472,8 +473,16 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     ? commandAllowed
     : canMutate && canQueue && !coldCompactActive;
 
+  const work = workStatus?.sessionId === state.session?.sessionId ? workStatus : undefined;
+  const runningTarget = work
+    ? work.phase === "running"
+      ? work.turnId
+      : null
+    : currentTurn?.status === "running"
+      ? currentTurn.turnId
+      : null;
   const composerAction =
-    currentTurn?.status === "running" || activeCompact !== null || coldCompactActive
+    runningTarget || activeCompact !== null || coldCompactActive
       ? hasComposerDraft
         ? composerPreference.enterMode
         : "stop"
@@ -911,6 +920,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             setReconnectGeneration((v) => v + 1);
             return;
           }
+          setWorkStatus(snapshot.work);
           if (snapshot.compact) commands.acceptedCompact(snapshot.compact);
           else if (snapshot.compact === null) commands.clearCompact();
           update({
@@ -1014,6 +1024,18 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           update({ type: "input.placed", placement });
           setQueueRefreshGeneration((n) => n + 1);
           refreshTreeSoon();
+        },
+        onWork(next) {
+          if (controller.signal.aborted || currentStreamSession.current !== next.sessionId) return;
+          setWorkStatus((prior) => {
+            if (prior?.sessionId !== next.sessionId) return next;
+            if (prior.historyFlow !== next.historyFlow) return prior;
+            const rank = { idle: 0, waiting: 1, running: 2, closed: 3 };
+            return BigInt(next.position) > BigInt(prior.position) ||
+              (next.position === prior.position && rank[next.phase] >= rank[prior.phase])
+              ? next
+              : prior;
+          });
         },
         onInputQueue(queue) {
           if (controller.signal.aborted || currentStreamSession.current !== sessionId) return;
@@ -1642,7 +1664,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           placement: composerPlacement(
             renderedState.current,
             latestQueue.current?.sessionId === sessionId ? latestQueue.current : null,
-            currentTurn !== undefined,
+            work ? work.phase === "running" || work.phase === "waiting" : currentTurn !== undefined,
           ),
           confirmed: (accepted, key) => {
             confirmComposerTurn(accepted, input, attached, key);
@@ -1737,11 +1759,11 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
       !canMutate ||
       selectedDelegatedSession !== null ||
       state.session === null ||
-      (currentTurn?.status !== "running" && !activeCompact && !coldCompactActive) ||
+      (!runningTarget && !activeCompact && !coldCompactActive) ||
       operation !== null
     )
       return;
-    let targetTurnId = activeCompact?.initialOperation ? activeCompact.turnId : currentTurn?.turnId;
+    let targetTurnId = activeCompact?.initialOperation ? activeCompact.turnId : runningTarget;
     setOperation("cancelling");
     try {
       if (
@@ -1761,7 +1783,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
         targetTurnId = command.turnId;
       }
       if (!targetTurnId) return;
-      await api.cancelTurn(state.session.sessionId, targetTurnId, newIdempotencyKey("cancel"));
+      if (work || (currentTurn && !currentTurn.runId) || (activeCompact && !activeCompact.runId))
+        await api.stopWork(state.session.sessionId, targetTurnId, newIdempotencyKey("cancel"));
+      else await api.cancelTurn(state.session.sessionId, targetTurnId, newIdempotencyKey("cancel"));
       update({ type: "turn.cancellation.requested", turnId: targetTurnId });
       if (coldCompactActive) {
         // An unclaimed command settles directly in PG and has no native SSE tail.

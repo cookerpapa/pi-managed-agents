@@ -104,7 +104,28 @@ export async function checkStreamHandoff({
               )
             ).rowCount,
         );
-      if (stopAfterLoss) await api.cancelTurn(session, turn, "stop:" + randomUUID());
+      if (stopAfterLoss) {
+        const receipt = await api.stopWork(session, turn, "stop:" + randomUUID());
+        if (controlLock)
+          await until(
+            "work Stop persisted behind the fault while the observer is blocked",
+            async () => {
+              const {
+                rows: [r],
+              } = await pool.query(
+                `select t.state,s.agent_mail_paused from pma_segments.turns t
+            join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.flow_id
+            join pma_segments.messages b on b.flow_id=t.flow_id and b.tenant_id=t.tenant_id and b.role='pma.late-seal'
+              and b.content::jsonb->>'sealId'=$2 and b.content::jsonb->>'outcome'='cancelled' where t.id=$1`,
+                [turn, receipt.controlRequestId],
+              );
+              if (!r) return false;
+              assert.equal(r.state, "running");
+              assert.equal(r.agent_mail_paused, false);
+              return true;
+            },
+          );
+      }
     } finally {
       if (controlLock) {
         try {
@@ -122,13 +143,18 @@ export async function checkStreamHandoff({
             `select m.content::jsonb as seal
        from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.role='pma.writer-seal'
        join public.session_leases l on l.lease_id=m.sealed_writer_id and l.writer_seal_offset=m.source_offset
-       where t.id=$1 and t.state='queued' and l.released_at is not null`,
+       where t.id=$1 and l.released_at is not null`,
             [turn],
           )
         ).rows[0],
       60000,
     );
-    assert.equal(seal.seal.outcome, "worker_lost");
+    assert(
+      stopAfterLoss
+        ? ["cancelled", "worker_lost"].includes(seal.seal.outcome)
+        : seal.seal.outcome === "worker_lost",
+    );
+    if (holdControl) assert.equal(seal.seal.outcome, "worker_lost");
     assert.equal(seal.seal.sessionId, session);
     assert(Number.isSafeInteger(seal.seal.fencingToken) && seal.seal.fencingToken > 0);
     const published = Math.max(...positions);
@@ -157,12 +183,8 @@ export async function checkStreamHandoff({
       beforeTakeover = r;
       assert.equal(r.interrupted, 1);
     }
-    await startWorker(1);
-    await until(
-      "replacement completed the same Turn and delivered its SSE terminal",
-      () => terminal?.turnId === turn,
-      45000,
-    );
+    if (!stopAfterLoss) await startWorker(1);
+    await until("ordered terminal reached the viewing tab", () => terminal?.turnId === turn, 45000);
     assert(terminal.seq > published);
     if (stopAfterLoss) {
       assert.equal(terminal.type, "turn.cancelled");
@@ -239,6 +261,12 @@ export async function checkStreamHandoff({
           }),
         );
       }
+      const leases = await pool.query(
+        "select from public.session_leases where tenant_id=(select tenant_id from pma_segments.sessions where id=$1) and pi_session_id=$2",
+        [continuation, session],
+      );
+      if (!forkAtStop) assert.equal(leases.rowCount, 1, "Stop after loss restarted a Worker");
+      await startWorker(1);
       const before = observedRequests.length;
       // The browser posts its chosen delivery mode even if the projected
       // cancellation is visible before the synchronous control sweep finishes.

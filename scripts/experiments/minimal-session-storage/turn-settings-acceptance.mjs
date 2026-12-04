@@ -354,7 +354,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     });
     const [stopped] = await Promise.all([
       replacement.receive(),
-      api.cancelTurn(s, interrupted, "stop:" + randomUUID()),
+      api.stopWork(s, interrupted, "stop:" + randomUUID()),
     ]);
     assert.equal(stopped.kind, "finished");
     assert.equal(stopped.terminalState, "turn.cancelled");

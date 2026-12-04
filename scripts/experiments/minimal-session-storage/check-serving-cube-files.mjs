@@ -240,7 +240,7 @@ export async function checkOwnedCubeFiles({
     peer.submissions.find((op) => op.turn === next.turnId),
   );
   const reads = peer.bindingReads();
-  await api.cancelTurn(session, next.turnId, randomUUID());
+  await api.stopWork(session, next.turnId, randomUUID());
   await until(
     "Worker settled user Stop",
     async () =>

@@ -65,7 +65,12 @@ export async function installIndependentSessionLeases(db, { deferFlowNames = fal
     await retireTurnInputCopies(db);
     await installSessionMailPause(db);
     await installControlTurnAdmission(db);
+    await installOrderedStop(db);
   }
+}
+
+export async function installOrderedStop(db) {
+  await db.query(await readFile(new URL("ordered-stop.sql", import.meta.url), "utf8"));
 }
 
 export async function installControlTurnAdmission(db) {
@@ -313,13 +318,13 @@ export class SegmentWorker {
           return sql`select r.id,r.tenant_id,r.flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
           coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id
-            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.workspace_grant,r.stop_on_resume,r.started_at,r.model_snapshot,
+            and b.sealed_writer_id is not null and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.workspace_grant,r.started_at,r.model_snapshot,
           prev.id as previous_turn_id,prev.workspace_grant as previous_workspace,
           segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.starts_turn and m.state<>'withdrawn' limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs
           from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
           left join lateral previous_execution(r.tenant_id,r.flow_id,r.mailbox_position) prev on true
-          where ${eligible} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.lease_id is null and r.output_seal_id is null
+          where ${eligible} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.stop_request is null and r.lease_id is null and r.output_seal_id is null
             and not exists(select from session_leases l where l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.released_at is null)
             order by r.created_at,r.id limit ${count} for update of r,s skip locked`.execute(tx);
         };
@@ -362,7 +367,7 @@ export class SegmentWorker {
           tenants = selected.map((job) => job.tenant_id);
         // The Turn guard trigger reads the newly granted physical leases in this statement.
         const attached = await sql`update turns r set
-          state=case when stop_on_resume then 'cancel_requested' else 'running' end,
+          state='running',
           lease_id=g.writer,fencing_token=g.epoch,started_at=coalesce(started_at,clock_timestamp())
           from unnest(${turns}::uuid[],${tenants}::uuid[],${leases.map((l) => l.lease_id)}::uuid[],
               ${leases.map((l) => l.fencing_token)}::bigint[]) as g(turn_id,tenant,writer,epoch)
@@ -403,7 +408,6 @@ export class SegmentWorker {
         };
         const steerHint = new SteerHint();
         const stop = new AbortController();
-        if (job.stop_on_resume) stop.abort();
         const active = {
           identity,
           guard,
@@ -491,10 +495,9 @@ export class SegmentWorker {
       order by r.lease_id,m.steer_notice desc) union all select r.lease_id,null::bigint,'compact' from turns r
       where r.lease_id=any(${owners}::uuid[]) and r.state='running' and r.output_seal_id is null
         and exists(select from user_or_agent_messages m where m.turn_id=r.id and m.mode='compact' and m.state='pending')
-      union all select lease_id,null::bigint,'stop' from turns
-      where lease_id=any(${owners}::uuid[]) and state='cancel_requested' and output_seal_id is null`.execute(
-        this.db,
-      );
+      union all select (stop_request#>>'{fact,scope,writerId}')::uuid,null::bigint,'stop' from turns
+      where lease_id=any(${owners}::uuid[]) and stop_request ? 'published'
+        and (stop_request#>>'{fact,scope,writerId}')::uuid=lease_id`.execute(this.db);
     for (const { lease_id, steer_notice, kind } of rows) {
       if (kind === "compact") {
         this.#compact(lease_id);
@@ -585,6 +588,13 @@ export class SegmentWorker {
         try {
           await execute(job);
         } catch (error) {
+          // A stopped or expired Session can lose its local fence while Pi is
+          // unwinding. Release this slot; shared transport failures still retire the boot.
+          if (
+            error instanceof InactiveSessionLeaseError ||
+            (job.stopSignal.aborted && error?.name === "AbortError")
+          )
+            return;
           if (!onError) throw error;
           await onError(error);
         } finally {
@@ -697,11 +707,12 @@ export class SessionLeaseExpiry {
       await publish(kafkaProducerLane(seal.scope.sessionId, this.partitions), seal);
     return pending.length;
   }
-  async reconcile({ publish, signal, intervalMs = 1000, onError }) {
+  async reconcile({ publish, retryStops, signal, intervalMs = 1000, onError }) {
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 1)
       throw Error("Invalid lease reconciliation interval");
     while (!signal.aborted) {
       try {
+        await retryStops?.();
         if ((await this.publishExpired(publish)) === 32) continue;
       } catch (e) {
         if (!onError) throw e;

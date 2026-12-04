@@ -253,8 +253,8 @@ export async function readPrefix(db, row, head, cache, independent = false) {
   if (hit) records = hit.records;
   else {
     const { rows } = await db.query(
-      `select entry_id,commit_seq,content from messages where tenant_id=$1 and ${independent ? "flow_id" : "pi_session_id"}=$2
-      and conversation_id=1 and entry_id >= $3 and entry_id < $4 and commit_seq <= $5 order by commit_seq,ordinal`,
+      `select entry_id,commit_seq,content from ${independent ? "model_context_entries" : "messages"} where tenant_id=$1 and ${independent ? "flow_id" : "pi_session_id"}=$2
+      and conversation_id=1 and entry_id >= $3 and (entry_id < $4 ${independent ? "or (entry_id=$4 and role='pma.interrupted-text-context')" : ""}) and commit_seq <= $5 order by commit_seq,ordinal`,
       [row.tenant_id, row.session_id, head.floor, head.nextId, head.seq],
     );
     records = rows.map((r) => {

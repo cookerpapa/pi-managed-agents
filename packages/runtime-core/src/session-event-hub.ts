@@ -5,6 +5,7 @@ import type {
   InputQueueResource,
   InputPlaced,
   ConversationCompactResource,
+  SessionWorkStatus,
   NativeInputConfirmation,
 } from "@pi-cloud/protocol";
 import {
@@ -27,6 +28,7 @@ export type SessionEventWake = {
   inputQueue?: InputQueueResource;
   placement?: InputPlaced;
   compact?: ConversationCompactResource;
+  work?: SessionWorkStatus;
 };
 
 type PendingRead = {
@@ -182,6 +184,12 @@ export class SessionEventSubscription {
     this.#inputQueue = undefined;
   }
 
+  notifyWork(work: SessionWorkStatus): void {
+    if (this.#closed || this.#resync) return;
+    this.#push({ throughSequence: null, historyFlow: work.historyFlow, work }, () =>
+      Buffer.byteLength(JSON.stringify(work)),
+    );
+  }
   notifyCompact(compact: ConversationCompactResource, historyFlow?: string): void {
     if (this.#closed || this.#resync) return;
     this.#push({ throughSequence: null, compact, ...(historyFlow ? { historyFlow } : {}) }, () =>
@@ -379,6 +387,10 @@ export class SessionEventHub {
   }
   hasSubscribers(tenant: string, session: string): boolean {
     return (this.#subscriptions.get(this.#key(tenant, session))?.size ?? 0) > 0;
+  }
+  publishWork(tenant: string, work: SessionWorkStatus): void {
+    for (const sub of this.#subscriptions.get(this.#key(tenant, work.sessionId)) ?? [])
+      sub.notifyWork(work);
   }
   publishCompact(tenant: string, compact: ConversationCompactResource, historyFlow?: string): void {
     for (const sub of this.#subscriptions.get(this.#key(tenant, compact.sessionId)) ?? [])

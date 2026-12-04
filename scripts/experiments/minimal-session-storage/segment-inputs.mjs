@@ -1,3 +1,5 @@
+import { ControlPlaneStoreError } from "../../../packages/control-plane/src/control-plane-store-error.ts";
+import { publishStop } from "./stop-publication.mjs";
 import { SegmentMailReader } from "./segment-mail-reader.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "kysely";
@@ -9,8 +11,9 @@ export class InputConflict extends Error {}
 const terminal = new Set(["placed", "withdrawn"]);
 
 export class SegmentInputs extends SegmentMailReader {
-  constructor(db) {
+  constructor(db, publishStopFact) {
     super(db);
+    this.publishStopFact = publishStopFact;
     this.settings = new SessionDefaults(db);
   }
   async admit(input) {
@@ -118,8 +121,9 @@ export class SegmentInputs extends SegmentMailReader {
       ? { ...row, turn_id: opened.opened_turn, starts_turn: true }
       : row;
   }
-  async stop({ tenant, session }, turn, key, gracePeriodMs, scheduleId) {
-    return this.db.transaction().execute(async (tx) => {
+  async stop({ tenant, session }, turn, key, scheduleId) {
+    if (!this.publishStopFact) throw Error("Stop publisher unavailable");
+    const accepted = await this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
       const {
         rows: [window],
@@ -129,65 +133,96 @@ export class SegmentInputs extends SegmentMailReader {
         );
       if (!window) throw new InputConflict("Unknown Session");
       const {
-        rows: [old],
-      } =
-        await sql`select id,stop_request from turns where tenant_id=${tenant}::uuid and flow_id=${window.flow_id}::uuid and stop_request is not null and stop_request->>'key'=${key}`.execute(
-          tx,
-        );
-      if (old) {
-        if (
-          old.id !== turn ||
-          old.stop_request.gracePeriodMs !== gracePeriodMs ||
-          old.stop_request.scheduleId !== scheduleId
-        )
-          throw new InputConflict("Stop identity changed");
-        return { ...old.stop_request.receipt, replayed: true };
-      }
-      const {
         rows: [target],
-      } =
-        await sql`select state,started_at,stop_request,output_seal_id,scheduled_origin,(select b.content::jsonb->>'outcome'
-          from messages b where b.tenant_id=turns.tenant_id and b.flow_id=turns.flow_id and b.sealed_writer_id=turns.lease_id) as effective_seal from turns where tenant_id=${tenant}::uuid and flow_id=${window.flow_id}::uuid and id=${turn}::uuid for no key update`.execute(
-          tx,
-        );
+      } = await sql`select id,state,started_at,stop_request,lease_id,fencing_token,scheduled_origin
+        from turns where tenant_id=${tenant}::uuid and flow_id=${window.flow_id}::uuid and id=${turn}::uuid for no key update`.execute(
+        tx,
+      );
       if (scheduleId && target?.scheduled_origin?.scheduleId !== scheduleId)
         throw new InputConflict("This schedule did not open the Turn");
-      // Different clients can stop the same work. Its first authorized request
-      // owns the cutoff and grace period; later requests only read that receipt.
-      if (target?.stop_request) return { ...target.stop_request.receipt, replayed: true };
-      if (
-        !target ||
-        !target.started_at ||
-        (target.effective_seal && target.effective_seal !== "worker_lost") ||
-        !["queued", "running", "settling"].includes(target.state)
-      )
+      const {
+        rows: [old],
+      } =
+        await sql`select id,stop_request from turns where tenant_id=${tenant}::uuid and flow_id=${window.flow_id}::uuid
+        and stop_request is not null and stop_request->>'key'=${key}`.execute(tx);
+      if (old && (old.id !== turn || old.stop_request.scheduleId !== scheduleId))
+        throw new InputConflict("Stop identity changed");
+      if (target?.stop_request?.fact) return { request: target.stop_request, replayed: true };
+      if (!target?.started_at || !["running", "queued", "settling"].includes(target.state))
         throw new InputConflict("Turn is not available for Stop");
+      let writerId = target.lease_id,
+        epoch = target.fencing_token;
+      if (!writerId) {
+        const {
+          rows: [fault],
+        } = await sql`select b.sealed_writer_id,b.content::jsonb->>'fencingToken' as epoch
+          from messages b where b.tenant_id=${tenant}::uuid and b.flow_id=${window.flow_id}::uuid and b.sealed_writer_id is not null
+          and b.content::jsonb->>'sessionId'=${session} and b.content::jsonb->>'outcome'='worker_lost'
+          and b.source_offset>coalesce((select max(p.output_seal_offset) from turns p join turns t on t.id=${turn}::uuid
+          where p.flow_id=t.flow_id and p.tenant_id=t.tenant_id and p.mailbox_position<t.mailbox_position),-1)
+          order by b.source_offset desc limit 1`.execute(tx);
+        if (!fault) throw new InputConflict("Missing fault boundary for stopped work");
+        writerId = fault.sealed_writer_id;
+        epoch = fault.epoch;
+      }
       const {
         rows: [cut],
       } = await sql`select coalesce(max(arrival_position),0)::text as position
         from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid`.execute(
         tx,
       );
-      const receipt = {
-        controlRequestId: randomUUID(),
-        targetRunId: turn,
-        turnId: turn,
-        sessionId: session,
-        state: "pending",
-        acceptedAt: new Date().toISOString(),
-        replayed: false,
+      const id = randomUUID(),
+        at = new Date().toISOString();
+      const fact = {
+        kind: "execution_seal",
+        scope: {
+          tenantId: tenant,
+          sessionId: session,
+          piSessionId: session,
+          turnId: turn,
+          writerId,
+          fencingToken: Number(epoch),
+        },
+        recover: false,
+        agentId: "root",
+        baseSequence: 0,
+        factId: id,
+        occurredAt: at,
+        terminal: { type: "turn.cancelled", payload: { reason: "user_request", forced: true } },
       };
-      // A sealed writer cannot act on a new control. Its replacement claims
-      // the existing Turn with the stop signal already set.
-      const recovering =
-        (target.state === "queued" && target.started_at !== null) || target.output_seal_id !== null;
-      const state = recovering ? target.state : "cancel_requested";
-      await sql`update turns set stop_request=${JSON.stringify({ key, gracePeriodMs, scheduleId, receipt, mailThrough: cut.position })}::jsonb,state=${state},stop_on_resume=stop_on_resume or ${recovering} where id=${turn}::uuid`.execute(
+      const request = {
+        key,
+        scheduleId,
+        fact,
+        mailThrough: cut.position,
+        receipt: {
+          controlRequestId: id,
+          turnId: turn,
+          sessionId: session,
+          state: "pending",
+          acceptedAt: at,
+          replayed: false,
+        },
+      };
+      await sql`update turns set stop_request=${JSON.stringify(request)}::jsonb where id=${turn}::uuid`.execute(
         tx,
       );
-      return receipt;
+      return { request, replayed: false };
     });
+    const { request, replayed } = accepted;
+    if (request.fact && !request.published) {
+      try {
+        await publishStop(this.db, request.fact, this.publishStopFact);
+      } catch {
+        throw new ControlPlaneStoreError(
+          "input_delivery_unavailable",
+          "Stop publication is unconfirmed. Retry with the same request key.",
+        );
+      }
+    }
+    return { ...request.receipt, replayed };
   }
+
   async sendAgent(o) {
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);

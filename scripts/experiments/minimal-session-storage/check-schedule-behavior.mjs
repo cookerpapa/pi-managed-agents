@@ -162,7 +162,7 @@ export async function checkScheduleBehavior({
     const turn = detail.turns.find((t) => t.turnId === m.turn_id);
     assert.equal(turn?.scheduledOrigin, undefined);
     await assert.rejects(
-      api.cancelTurn(plan.sessionId, m.turn_id, "stop:" + randomUUID(), { scheduleId: plan.id }),
+      api.stopWork(plan.sessionId, m.turn_id, "stop:" + randomUUID(), { scheduleId: plan.id }),
       /schedule did not open the Turn/i,
     );
     const item = turn?.transcript?.items.find((i) => i.kind === "user" && i.inputId === m.id);

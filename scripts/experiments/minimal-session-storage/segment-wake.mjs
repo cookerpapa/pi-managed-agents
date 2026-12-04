@@ -67,6 +67,8 @@ export async function serveSegmentScheduler(
     onDatabaseLost,
     onCompactView,
     onPlaced,
+    onStopped,
+    onWork,
   },
 ) {
   checkToken(token);
@@ -101,6 +103,16 @@ export async function serveSegmentScheduler(
       if (payload.startsWith("[")) {
         const hint = JSON.parse(payload);
         router.notifySegment(hint);
+        return true;
+      }
+      if (payload.startsWith("work:")) {
+        const [, tenant, session] = payload.split(":");
+        onWork?.(tenant, session);
+        return true;
+      }
+      if (payload.startsWith("stopped:")) {
+        const [, tenant, session, work, id, offset] = payload.split(":");
+        onStopped?.(tenant, session, work, id, offset);
         return true;
       }
       if (payload.startsWith("placed:")) {

@@ -1,6 +1,8 @@
 import {
   parsePiCloudEvent,
   parseSessionViewSnapshotResource,
+  parseSessionWorkStatus,
+  type SessionWorkStatus,
   type PiCloudEvent,
   type SessionViewSnapshotResource,
   parseInputQueueObservation,
@@ -106,6 +108,7 @@ export type StreamSessionEventsOptions = {
   sessionId: string;
   signal: AbortSignal;
   onSnapshot(snapshot: SessionViewSnapshotResource): void;
+  onWork?(work: SessionWorkStatus): void;
   onEvent(event: PiCloudEvent): void;
   onToolProgress?(progress: ToolProgress): void;
   onRunObservation?(observation: RunObservation): void;
@@ -214,6 +217,8 @@ async function consumeResponse(
         }
         if (snapshot.compact && snapshot.compact.sessionId !== options.sessionId)
           throw new SessionStreamError("Compaction snapshot belongs to another Session", false);
+        if (snapshot.work && snapshot.work.sessionId !== options.sessionId)
+          throw new SessionStreamError("Work status belongs to another Session", false);
         options.onSnapshot(snapshot);
         applied.cursor = id;
         snapshotReceived = true;
@@ -222,6 +227,16 @@ async function consumeResponse(
       }
       if (!snapshotReceived) {
         throw new SessionStreamError("SSE live event arrived before its Session snapshot", false);
+      }
+      if (
+        frame.event === "session.work" ||
+        (framed && (value as { type?: unknown })?.type === "session.work")
+      ) {
+        const work = parseSessionWorkStatus((value as { work?: unknown })?.work);
+        if (work.sessionId !== options.sessionId)
+          throw new SessionStreamError("Work status belongs to another Session", false);
+        options.onWork?.(work);
+        continue;
       }
       if (
         frame.event === "compact.updated" ||

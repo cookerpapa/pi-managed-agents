@@ -53,8 +53,14 @@ export async function checkTerminalOrder({
         );
         for (const record of messages) {
           const { fact } = decodeWorkspaceFact(record.value);
-          if (fact.scope?.sessionId === session && !events.has(fact.kind))
-            events.set(fact.kind, { offset: record.offset, scope: fact.scope, wire: record.value });
+          const key = fact.kind === "execution_seal" && !fact.recover ? "control.stop" : fact.kind;
+          if (fact.scope?.sessionId === session && !events.has(key))
+            events.set(key, {
+              offset: record.offset,
+              scope: fact.scope,
+              wire: record.value,
+              id: fact.factId,
+            });
         }
       }
       return events.get(kind);
@@ -71,7 +77,16 @@ export async function checkTerminalOrder({
     );
     assert.equal(done.scope.writerId, forced.scope.writerId);
     assert(done.offset < forced.offset);
-    if (stop) await api.cancelTurn(session, done.scope.turnId, "stop:" + randomUUID());
+    if (stop) {
+      const receipt = await api.stopWork(session, done.scope.turnId, "stop:" + randomUUID());
+      const observed = await until(
+        "control-issued Stop in the blocked partition",
+        () => observe("control.stop"),
+        15000,
+      );
+      assert.equal(observed.id, receipt.controlRequestId);
+      assert(observed.offset > forced.offset);
+    }
     await held.query("commit");
     holding = false;
     const result = await until(

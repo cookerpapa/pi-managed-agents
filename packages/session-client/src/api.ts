@@ -510,6 +510,21 @@ export class SessionApi {
       this.#authorizationToken,
     );
   }
+  async stopWork(
+    sessionId: string,
+    workId: string,
+    key: string,
+    options: { scheduleId?: string } = {},
+  ) {
+    return parseAcceptedTurnCancellationResource(
+      await request(
+        this.#fetch,
+        `/v1/sessions/${encodeURIComponent(sessionId)}/stop`,
+        jsonRequest({ workId, ...options }, key),
+        this.#authorizationToken,
+      ),
+    );
+  }
   async cancelTurn(
     sessionId: string,
     turnId: string,

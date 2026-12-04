@@ -134,7 +134,7 @@ export async function checkSettledAllocations({
       )
         return h;
     });
-    await api.cancelTurn(session, hold.turn, "stop:" + randomUUID());
+    await api.stopWork(session, hold.turn, "stop:" + randomUUID());
     docker(["exec", worker, "touch", "/tmp/release-before-input"]);
     return inspect(first.inputId, label);
   }
@@ -200,7 +200,7 @@ export async function checkSettledAllocations({
         )
       ).rows[0],
   );
-  await api.cancelTurn(session, running.id, "stop:" + randomUUID());
+  await api.stopWork(session, running.id, "stop:" + randomUUID());
   await inspect(before.inputId, "stop-before-first-token");
   const completed = await api.acceptTurn(
     session,

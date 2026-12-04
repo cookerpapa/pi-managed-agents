@@ -1,5 +1,8 @@
 # Session clients
 
+On the #52 v45 candidate the live snapshot includes `work`. The `session.work` SSE update carries its Session, Flow, position, phase and target work UUID. Use the running UUID captured at click time with `PiCloudApi.stopWork` or `POST /v1/sessions/{sessionId}/stop` and a stable `Idempotency-Key`. HTTP 202 confirms receipt by Kafka; observed terminal status confirms completion. Each browser connection sees the same work target.
+
+
 In the #52 v44 candidate, accepting an opener returns its input ID and Turn ID before any Worker starts. The timeline can display this work as awaiting a Worker. A later steer or follow-up sent to a busy Session is queued in the mailbox and may have a null Turn ID until adoption. SSE read receipts follow ordered control settlement. An idle manual compact gets its Turn ID at registration and can still be withdrawn before a Worker claims it. [Turn admission](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
 
 

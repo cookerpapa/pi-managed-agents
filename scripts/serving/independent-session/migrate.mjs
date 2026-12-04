@@ -11,6 +11,7 @@ import {
   installSessionMailBoundaries,
   installSessionMailPause,
   installControlTurnAdmission,
+  installOrderedStop,
 } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import {
   installFlowDisplayCoverage,
@@ -936,6 +937,13 @@ export async function migrate(config) {
         await c.query("update installation set version=44");
         await c.query("commit");
       }
+      if (row.version < 45) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installOrderedStop(c);
+        await c.query("update installation set version=45");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -982,6 +990,7 @@ export async function migrate(config) {
       await retireFamilyRelations(c);
       await installSessionMailPause(c);
       await installControlTurnAdmission(c);
+      await installOrderedStop(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { Kysely, PostgresDialect, sql } from "kysely";
 import { restoreForkPrefix } from "./session-prefix.mjs";
 export class SegmentHistoryReader {
-  constructor(pool) {
+  constructor(pool, independent = false) {
+    this.independent = independent;
     this.db = new Kysely({ dialect: new PostgresDialect({ pool }) });
     this.pool = pool;
   }
@@ -20,7 +21,7 @@ export class SegmentHistoryReader {
     limit,
     cursor,
     floor = 1,
-    { coordinatesOnly = false, marker = false, onRange } = {},
+    { coordinatesOnly = false, marker = false, modelContext = false, onRange } = {},
   ) {
     assert(Number.isSafeInteger(limit) && limit > 0, "Invalid page size");
     if (cursor) assert(cursor.flow === s.flow_id, "History cursor is obsolete");
@@ -46,7 +47,7 @@ export class SegmentHistoryReader {
       onRange?.(range);
       const before = cursor?.segment === range.segment_no ? cursor.entry : null;
       const page =
-        await sql`select entry_id,commit_seq,ordinal${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from message_entries
+        await sql`select entry_id,commit_seq,ordinal${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from ${modelContext && (this.independent || this.inputs) ? sql`model_context_entries` : sql`message_entries`}
         where tenant_id=${t}::uuid and flow_id=${range.source_flow}::uuid and conversation_id=${range.conversation_id}
         and entry_id is not null ${marker ? sql`and context_head is not null` : sql``}
         and entry_id between ${Math.max(floor, Number(range.first_entry))} and ${range.last_entry}
@@ -80,6 +81,7 @@ export class SegmentHistoryReader {
     const floor = minimum > 1 ? minimum : await this.contextFloor(tx, t, s, cursor);
     for (;;) {
       const rows = await this.readPage(tx, t, s, 64, cursor, floor, {
+        modelContext: true,
         onRange: (r) => {
           if (r.interrupted_entry_id != null && Number(r.interrupted_entry_id) >= floor)
             frozen.add(r.source_flow);

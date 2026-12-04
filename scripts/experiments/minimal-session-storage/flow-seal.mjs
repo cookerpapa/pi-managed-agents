@@ -1,6 +1,15 @@
 import { sql } from "kysely";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 
+export function isControlStop(fact) {
+  return (
+    fact.kind === "execution_seal" &&
+    !fact.recover &&
+    fact.terminal?.type === "turn.cancelled" &&
+    fact.terminal.payload.reason === "user_request"
+  );
+}
+
 export async function projectWriterSeal(
   { db, topic: sourceTopic, partitions },
   { fact, topic, partition, offset },
@@ -17,7 +26,8 @@ export async function projectWriterSeal(
   )
     throw Error("Invalid Session boundary position");
   const fault = fact.kind === "execution_seal" && fact.recover === true;
-  if (!fault && fact.kind !== "work_finished") throw Error("Unexpected Session boundary");
+  if (!fault && !isControlStop(fact) && fact.kind !== "work_finished")
+    throw Error("Unexpected Session boundary");
   const terminal = fault ? undefined : fact.terminal;
   const outcome = fault
     ? "worker_lost"
@@ -33,7 +43,8 @@ export async function projectWriterSeal(
     sessionId: s.sessionId,
     fencingToken: s.fencingToken,
     outcome,
-    nativeSequence: fault ? nativeCutoff : fact.nativeSequence,
+    ...(isControlStop(fact) ? { controlStop: true } : {}),
+    nativeSequence: fact.kind === "execution_seal" ? nativeCutoff : fact.nativeSequence,
     ...(terminal ? { nativeTerminal: terminal.type, terminal, agentId: fact.agentId } : {}),
     occurredAt: fact.occurredAt,
   };
@@ -53,7 +64,7 @@ export async function projectWriterSeal(
     if (!won) return false;
     const head = await projectHistory(tx, won, terminal, outcome, through);
     if (
-      !fault &&
+      fact.kind === "work_finished" &&
       fact.nativeSequence > 0 &&
       (head?.version !== fact.factId || head.seq !== fact.nativeSequence)
     )

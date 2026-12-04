@@ -296,7 +296,7 @@ export async function checkScheduledSteer({
   );
   if (verifyStopScope) {
     await assert.rejects(
-      api.cancelTurn(sessionId, turn, "cancel:" + randomUUID(), { scheduleId: schedule }),
+      api.stopWork(sessionId, turn, "cancel:" + randomUUID(), { scheduleId: schedule }),
       (error) => error.status === 409,
     );
   }
@@ -375,12 +375,12 @@ export async function checkScheduledSteer({
     const deleted = await api.deleteSchedule(ownedSession, ownedSchedule, plan.revision);
     assert.equal(deleted.activeRun?.turnId, running.turnId);
     const key = "cancel:" + randomUUID();
-    const receipt = await api.cancelTurn(ownedSession, running.turnId, key, {
+    const receipt = await api.stopWork(ownedSession, running.turnId, key, {
       scheduleId: ownedSchedule,
     });
     assert.equal(receipt.turnId, running.turnId);
     assert(
-      (await api.cancelTurn(ownedSession, running.turnId, key, { scheduleId: ownedSchedule }))
+      (await api.stopWork(ownedSession, running.turnId, key, { scheduleId: ownedSchedule }))
         .replayed,
     );
     await until(

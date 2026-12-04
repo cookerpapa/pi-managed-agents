@@ -137,7 +137,8 @@ async function readRecoveryCut(tx, scope, topic) {
       segment_next_native_id(b.tenant_id,b.flow_id,(b.content::jsonb->>'nativeSequence')::bigint) as next_id
     from messages b
     left join lateral (select z.source_offset,(z.content::jsonb->>'nativeSequence')::bigint as native_seq
-      from messages z where z.tenant_id=b.tenant_id and z.flow_id=b.flow_id and z.sealed_writer_id is not null
+      from messages z where z.tenant_id=b.tenant_id and z.flow_id=b.flow_id and (z.sealed_writer_id is not null or
+        (z.role='pma.late-seal' and z.content::jsonb->>'outcome'='cancelled'))
       and z.source_topic=b.source_topic and z.source_partition=b.source_partition and z.source_offset<b.source_offset
       and z.content::jsonb->>'outcome'<>'worker_lost' order by z.source_offset desc limit 1) prior on true
     left join lateral (select m.content from messages m where m.tenant_id=b.tenant_id and m.flow_id=b.flow_id
@@ -291,7 +292,7 @@ export async function readIndependentRecovery(
       );
       const firstProposal = [...proposals].reduce((first, id) => Math.min(first, id), nextId);
       const { rows: entries } =
-        await sql`select entry_id,conversation_id,commit_seq,ordinal,content,role from messages
+        await sql`select entry_id,conversation_id,commit_seq,ordinal,content,role from ${projection ? sql`messages` : sql`model_context_entries`}
       where ${source} and conversation_id=1 and commit_seq<=${seq} and entry_id is not null and
         (entry_id=any(${[...pins]}::bigint[]) or ${projection ? sql`(role='toolResult' and entry_id>=${firstProposal})` : sql`entry_id>=${floor}`})
       order by commit_seq,ordinal`.execute(tx);

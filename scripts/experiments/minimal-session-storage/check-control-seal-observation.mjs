@@ -74,7 +74,7 @@ export async function checkControlSealObservation({
       "Projection advertised a speculative read receipt",
     );
     assert.notEqual((await api.getInputQueue(session)).latestRead?.inputId, first.inputId);
-    await assert.rejects(api.cancelTurn(session, first.turnId, randomUUID()));
+    await assert.rejects(api.stopWork(session, first.turnId, randomUUID()));
     assert.equal(
       (
         await pool.query(

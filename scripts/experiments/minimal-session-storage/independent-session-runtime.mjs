@@ -1,4 +1,4 @@
-import { projectWriterSeal } from "./flow-seal.mjs";
+import { isControlStop, projectWriterSeal } from "./flow-seal.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { observeSessionSeals } from "./seal-observer.mjs";
 import { isSessionCommandTool } from "@pi-cloud/protocol";
@@ -669,21 +669,48 @@ export class SessionHistoryProjector {
       reason: "writer_already_sealed",
       ...(fact.kind === "work_finished" ? { nativeTerminal: fact.terminal.type } : {}),
     };
+    const stop = isControlStop(fact);
     const { rows } = await this.store.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=off`.execute(tx);
-      return sql`with effective as materialized (
-      select tenant_id,flow_id,source_offset,content::jsonb->>'sealId' as seal_id
-      from messages where sealed_writer_id is not null and tenant_id=${s.tenantId}::uuid and content::jsonb->>'sessionId'=${s.sessionId} and content::jsonb->>'fencingToken'=${String(s.fencingToken)}
-        and source_topic=${topic} and source_partition=${partition}
-    ), late as (insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset)
-      select b.tenant_id,b.flow_id,'pma.late-seal',
-        (cast(${JSON.stringify(observed)} as jsonb) || jsonb_build_object('effectiveSealId', b.seal_id))::text,
-        ${topic},${partition},${String(offset)}::bigint
-      from effective b where b.source_offset<${String(offset)}::bigint and b.seal_id<>${fact.factId}
-      on conflict do nothing)
-      select flow_id,source_offset from effective where source_offset<=${String(offset)}::bigint and seal_id=${fact.factId}`.execute(
+      const {
+        rows: [boundary],
+      } = await sql`select m.flow_id,m.source_offset,m.display_through,m.content::jsonb as seal,
+          exists(select from sessions s where s.tenant_id=m.tenant_id and s.id=${s.sessionId}::uuid and s.flow_id=m.flow_id and s.retired_flow_fence<${s.fencingToken}::bigint) as live_window
+        from messages m where sealed_writer_id=${s.writerId}::uuid and tenant_id=${s.tenantId}::uuid
+          and content::jsonb->>'sessionId'=${s.sessionId} and content::jsonb->>'fencingToken'=${String(s.fencingToken)}
+          and source_topic=${topic} and source_partition=${partition} and source_offset<=${String(offset)}::bigint`.execute(
         tx,
       );
+      if (
+        !boundary ||
+        boundary.seal.sealId === fact.factId ||
+        BigInt(boundary.source_offset) >= offset
+      )
+        return { rows: boundary?.seal.sealId === fact.factId ? [boundary] : [] };
+      if (stop && !boundary.live_window) return { rows: [] };
+      const terminal = stop && boundary.seal.outcome === "worker_lost";
+      const content = {
+        ...observed,
+        effectiveSealId: boundary.seal.sealId,
+        ...(stop ? { nativeTerminal: fact.terminal.type } : {}),
+        ...(terminal
+          ? {
+              outcome: "cancelled",
+              nativeSequence: boundary.seal.nativeSequence,
+              terminal: fact.terminal,
+              draftOffset: String(boundary.source_offset),
+              agentId: fact.agentId,
+            }
+          : {}),
+      };
+      await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through)
+        values(${s.tenantId}::uuid,${boundary.flow_id}::uuid,'pma.late-seal',${JSON.stringify(content)},
+          ${topic},${partition},${String(offset)}::bigint,${terminal ? Number(boundary.display_through) + 1 : null}::bigint)
+        on conflict do nothing`.execute(tx);
+      if (!terminal) return { rows: [] };
+      return sql`select flow_id,source_offset,true as work_stop from messages where tenant_id=${s.tenantId}::uuid
+        and flow_id=${boundary.flow_id}::uuid and role='pma.late-seal' and content::jsonb->>'sealId'=${fact.factId}
+        and content::jsonb->>'outcome'='cancelled'`.execute(tx);
     });
     return rows[0];
   }
@@ -706,7 +733,9 @@ export class SessionHistoryProjector {
     if (!owner) {
       if (boundary) {
         const prior = await this.#observeClosedWriter(record);
-        if (prior && BigInt(prior.source_offset) === offset) {
+        if (prior?.work_stop && BigInt(prior.source_offset) === offset) {
+          this.#noteControlEvidence(term, offset);
+        } else if (prior && BigInt(prior.source_offset) === offset) {
           this.#noteEffectiveSeal(term, partition, offset, current);
           draftEdits?.push({
             kind: "close",
@@ -784,7 +813,7 @@ export class SessionHistoryProjector {
             const interrupted = {
               sealId: fact.factId,
               writerId: s.writerId,
-              reason: fact.kind === "execution_seal" ? "worker_lost" : state,
+              reason: state,
               blocks: fragments,
             };
             await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through)
@@ -809,7 +838,9 @@ export class SessionHistoryProjector {
       if (!current()) return false;
       if (!changed) {
         const prior = await this.#observeClosedWriter(record);
-        if (prior && BigInt(prior.source_offset) === offset) {
+        if (prior?.work_stop && BigInt(prior.source_offset) === offset) {
+          this.#noteControlEvidence(term, offset);
+        } else if (prior && BigInt(prior.source_offset) === offset) {
           this.#noteEffectiveSeal(term, partition, offset, current);
           draftEdits?.push({ kind: "close", owner });
         } else if (prior && draftEdits) draftEdits.duplicateOf = BigInt(prior.source_offset);
@@ -928,7 +959,7 @@ export class SessionHistoryProjector {
 export class IndependentSessionRuntime extends SessionHistoryProjector {
   constructor(options) {
     super(options);
-    this.inputs = this.store.inputs = new SegmentInputs(this.store.db);
+    this.inputs = this.store.inputs = new SegmentInputs(this.store.db, options.publishStopFact);
     this.leases = new SessionLeaseExpiry(this.store.db, this.topic, this.partitions);
     this.onControlEvidence = () => this.sealObserver?.hint();
   }

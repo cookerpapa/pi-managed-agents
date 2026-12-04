@@ -2,6 +2,18 @@
 
 2026-11-28 · #52 候选实施中，目标存储尚待整体验收 · 分支 `integrate/independent-session-runtime` · [GitHub #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)。早期运行基线为 `fcae7dee`。11 月 29 日修订了分区恢复、封口与流式输出的实施顺序，以及第 5 节的个人目录规则。
 
+## v45 单会话有序 Stop
+
+Session API 的 `POST /v1/sessions/{sessionId}/stop` 使用工作 UUID 和本次点击的幂等键。API 同步固定这次工作的 writer 代际、命令 ID 与退信上界，然后向 Session 的 Kafka 分区发布控制封口。HTTP 成功回执要求 Kafka 持久确认。若 API 在两次提交之间退出，会话命令执行器重发同一事实；尚待确认的同一工作不能另领新的代际。管理连接在确认后按原租约实例通知 Worker 释放本地等待。普通工具和模型输出不增加操作回执写入。[控制发布](../../scripts/experiments/minimal-session-storage/stop-publication.mjs)
+
+Projector 只追加历史。Stop 先到时直接关闭开放代际，并冻结仍有效的公开文字。正常结束先到时其结果优先。故障先到时，第二条控制 Stop 使用现有迟到封口历史终结原工作，控制观察器在同步事务中结算信箱、工作和观察位置。网页从 SSE 快照和运行状态更新取得原工作 UUID，第一条 Pi 输入尚未采用时也可以停止。已停止的工作无需启动新 Worker 收尾。冷加载按原生截止从现有历史生成模型可见的中断文字和未收到正式结果的工具说明，复用原记录，原工具不会重发。[有序结算和上下文读取](../../scripts/experiments/minimal-session-storage/ordered-stop.sql)
+
+隔离三副本 Kafka 和 PG 的实测中，正常结束在 offset 7，故障封口在 8，随后到达的 Stop 没有覆盖正常完成。另一次故意阻塞控制观察，Worker 已经退出，故障之后的 Stop 自行结束工作；网页只显示一份 32 字节中断文字，后续模型请求包含它，从中断文字 Fork 并删除来源后仍能恢复。两条独立的网页订阅分别在领取前和领取后打开，首条输入尚未采用时看到同一工作，Stop 生效时都收到关闭状态。[故障与 Fork 验收](../../scripts/experiments/minimal-session-storage/check-stream-handoff.mjs) · [双页面验收](../../scripts/experiments/minimal-session-storage/check-immutable-opener.mjs)
+
+v44 安装升级时仍有 Worker 在线，迁移被拒绝；排空后重试，原 Session 的投信暂停状态保留，旧的 `turns.stop_on_resume` 字段已删除。控制观察器结算 Stop 后以该封口的分区位置提示网页订阅者读取正式历史。
+
+**待审的控制回执。** 对同一工作，两次点击已经归并为一次有效停止。v44 隔离 PG 的反例是：第一个标签页用 K1，第二个用 K2，均停止 T17；将 K2 改配 T18，原存储只认出 K1，错误接受。单纯重试原 K2/T17 不会停错。侧栏批量操作还需在失败后识别首次选中的管理后代及暂停原因。复用现有 outbox 记录这些控制动作的目标与结果尚待确认。该设计不涉及浏览器所在设备的执行能力，候选沙箱继续仅支持托管 Cube 和 BoxLite。
+
 ## v44 控制面建轮与配置冻结
 
 控制面在同一笔同步事务里入信、锁逻辑 Session，并在空闲且有合格输入时登记唯一的待领取 Turn。首信、Turn 和冻结的模型、逻辑工作目录、计算类型及项目环境版本同时可见，租约和开始时间此时为空。忙碌、待领取或故障待接手的 Session 仅收信。正常终局结算和解除 Agent 收信暂停同样调用这个入口，有信才建下一轮。调度器仍定向通知，Worker 只签领已有的 Turn，故障接手保留其身份和配置。[控制事务与安装 SQL](../../scripts/experiments/minimal-session-storage/control-turn-admission.sql) · [Worker 签领](../../scripts/experiments/minimal-session-storage/independent-session-leases.mjs)

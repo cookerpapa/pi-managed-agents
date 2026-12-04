@@ -1,4 +1,7 @@
 import { acceptSessionCompact, withdrawUnclaimedCompact } from "./compact-admission.mjs";
+import { KafkaWorkerProducer } from "@pi-cloud/event-log";
+import { randomUUID } from "node:crypto";
+import { stopPublisher } from "../../experiments/minimal-session-storage/stop-publication.mjs";
 import { openSessionApi } from "../../../packages/control-plane/src/session-api-main.ts";
 import { createDatabase } from "@pi-cloud/database";
 import { sql } from "kysely";
@@ -29,7 +32,7 @@ const supportedWrites = new Set([
   "/v1/resource-backends",
   "/v1/projects/:id/sessions",
   "/v1/sessions/:id/turns",
-  "/v1/sessions/:id/turns/:id/cancellations",
+  "/v1/sessions/:id/stop",
   "/v1/sessions/:id/queued-inputs/:id/actions",
   "/v1/sessions/:id/returned-inputs/acknowledgements",
   "/v1/sessions/:id/model",
@@ -42,16 +45,29 @@ const supportedWrites = new Set([
   "/v1/conversations/:id",
 ]);
 
-export function startIndependentSessionApi() {
-  return openSessionApi(async () => {
+export async function startIndependentSessionApi() {
+  const failed = Promise.withResolvers();
+  failed.promise.catch(() => {});
+  const api = await openSessionApi(async () => {
     const config = await installation();
     const store = new ForkStorage(await openStore(config));
+    const producer = new KafkaWorkerProducer({
+      brokers: config.brokers,
+      topic: config.topic,
+      independentSessionLog: true,
+      clientId: "pma-stop-api-" + randomUUID(),
+      onFailure: (error) => failed.reject(error),
+    });
     try {
+      await producer.start();
       const reads = createDatabase({ connectionString: config.read, maxConnections: 5 });
-      const inputs = (store.inputs = new SegmentInputs(store.db));
+      const inputs = (store.inputs = new SegmentInputs(
+        store.db,
+        stopPublisher(producer, config.partitions),
+      ));
       return {
         close: async () => {
-          await Promise.all([reads.destroy(), store.db.destroy()]);
+          await Promise.all([producer.close(), reads.destroy(), store.db.destroy()]);
         },
         layout: {
           sessionCompactCommands: {
@@ -89,8 +105,7 @@ export function startIndependentSessionApi() {
               if (!identity || (req.method !== "GET" && identity.role === "viewer")) return;
               const canAddressChild =
                 req.method === "GET" ||
-                (req.method === "POST" &&
-                  req.routeOptions.url === "/v1/sessions/:session/turns/:turnId/cancellations");
+                (req.method === "POST" && req.routeOptions.url === "/v1/sessions/:session/stop");
               const {
                 rows: [s],
               } =
@@ -128,8 +143,9 @@ export function startIndependentSessionApi() {
         },
       };
     } catch (error) {
-      await store.db.destroy();
+      await Promise.all([producer.close(), store.db.destroy()]);
       throw error;
     }
   });
+  return { ...api, failed: failed.promise };
 }

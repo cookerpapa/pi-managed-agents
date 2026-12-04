@@ -26,7 +26,13 @@ it.skipIf(!endpoint)(
     dsn.searchParams.set("options", "-c search_path=" + schema + ",public");
     const control = createDatabase({ connectionString: endpoint, maxConnections: 12 });
     const pool = new pg.Pool({ connectionString: dsn.href, max: 12 });
-    const runtime = new IndependentSessionRuntime({ pool, topic: "wake", partitions: 1 });
+    const stops = new Map();
+    const runtime = new IndependentSessionRuntime({
+      pool,
+      topic: "wake",
+      partitions: 1,
+      publishStopFact: async (f) => stops.set(f.scope.turnId, f),
+    });
     let reads = 0;
     const workerDb = new Kysely({
       dialect: new PostgresDialect({ pool: new pg.Pool({ connectionString: dsn.href, max: 12 }) }),
@@ -77,7 +83,7 @@ it.skipIf(!endpoint)(
         return id;
       }
       async function settle(job) {
-        const fact = {
+        const fact = stops.get(job.id) ?? {
           kind: "work_finished",
           factId: randomUUID(),
           scope: job.scope,
@@ -417,7 +423,7 @@ it.skipIf(!endpoint)(
       assert((await listeners()).length === 1);
       // These lease-only Workers never adopt input. Stop the mail-backed Turn
       // before releasing it so the unread opener is returned to its sender.
-      await runtime.inputs.stop({ tenant: t, session: sessions[1] }, next, randomUUID(), 2000);
+      await runtime.inputs.stop({ tenant: t, session: sessions[1] }, next, randomUUID());
       for (const [id, v] of executions) if (!v.closed) await finish(id);
       assert.equal(
         (

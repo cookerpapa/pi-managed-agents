@@ -153,12 +153,16 @@ try {
       key,
       process.argv.includes("--scoped-directories") ||
         process.argv.includes("--stop-after-loss") ||
+        process.argv.includes("--workspace-first-binding") ||
         process.argv.includes("--mcp-inflight-handoff")
         ? (body) => {
             // Retain only the fixture's tool names and whether its synthetic Skill was shown.
             offeredDirectories.push({
               tools: body.tools?.map((t) => t.name) ?? [],
               skill: JSON.stringify(body).includes("SCOPED_SKILL_CHECK"),
+              stoppedToolUnknown: JSON.stringify(body.input).includes(
+                "The execution result is unknown",
+              ),
               sawInterrupted: JSON.stringify(body.input).includes("PMA_DONE handoff_text"),
               interruptedCopies:
                 JSON.stringify(body.input).split("PMA_DONE handoff_text").length - 1,
@@ -342,7 +346,49 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 43 && process.argv.includes("--mailbox-upgrade")) {
+      if (before === 44 && process.argv.includes("--mailbox-upgrade")) {
+        await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+          identity.tenantId,
+          logical,
+        ]);
+        await c.query(
+          "insert into sessions(tenant_id,id,flow_id,family_id,agent_name,agent_mail_paused) values($1,$2,$2,$2,'root',true)",
+          [identity.tenantId, logical],
+        );
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(docker(["wait", role("undrained-v44", "migrate", {}, [])]).trim(), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, 44);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.equal(docker(["wait", role("ordered-stop-upgrade", "migrate", {}, [])]).trim(), "0");
+        assert.equal(
+          (await c.query("select version from installation")).rows[0].version,
+          installationVersion,
+        );
+        assert.equal(
+          (
+            await c.query(
+              "select from pg_attribute where attrelid='turns'::regclass and attname='stop_on_resume' and not attisdropped",
+            )
+          ).rowCount,
+          0,
+        );
+        assert.deepEqual(
+          (
+            await c.query(
+              "select s.agent_mail_paused,w.phase from sessions s join session_work_status w on w.tenant_id=s.tenant_id and w.session_id=s.id where s.tenant_id=$1 and s.id=$2",
+              [identity.tenantId, logical],
+            )
+          ).rows,
+          [{ agent_mail_paused: true, phase: "idle" }],
+        );
+        console.log("v44 ordered Stop upgrade enforced drain and retained the paused Session.");
+      } else if (before === 43 && process.argv.includes("--mailbox-upgrade")) {
         const fixture = [identity.tenantId, logical, second];
         await c.query(
           "insert into flows(tenant_id,flow_id) select $1,f from unnest($2::uuid[]) f",
@@ -1413,6 +1459,7 @@ try {
     const { checkServingWorkspaceGrant } =
       await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
     await checkServingWorkspaceGrant({
+      observedRequests: offeredDirectories,
       killWorker: (name) => docker(["kill", name]),
       peer: workspacePeer,
       api,
@@ -2697,7 +2744,7 @@ try {
           ).rows[0],
         30000,
       );
-      await api.cancelTurn(target.session, target.turn, "stop:" + randomUUID());
+      await api.stopWork(target.session, target.turn, "stop:" + randomUUID());
       await until(
         "targeted child Stop leaves parent able to complete",
         async () =>
@@ -2717,7 +2764,7 @@ try {
       "turn:" + randomUUID(),
     );
     await until("model in flight", () => fake.metrics().inflight > 0);
-    await api.cancelTurn(session, held.turnId, "stop:" + randomUUID());
+    await api.stopWork(session, held.turnId, "stop:" + randomUUID());
     await until(
       "cancelled and sealed",
       async () =>

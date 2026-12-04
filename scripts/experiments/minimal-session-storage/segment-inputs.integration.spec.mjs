@@ -1,3 +1,4 @@
+import { retryStopPublications } from "./stop-publication.mjs";
 import { projectFixtureBoundary, consumeFixtureRecord } from "./seal-observation-fixture.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
 import { openPageApi } from "./flow-page-api.mjs";
@@ -46,8 +47,14 @@ it.skipIf(!endpoint)(
       schema = "mail_" + randomUUID().replaceAll("-", "");
     const url = new URL(endpoint);
     url.searchParams.set("options", "-c search_path=" + schema + ",public");
+    const stopLog = new Map();
     const pool = new pg.Pool({ connectionString: url.href }),
-      rt = new IndependentSessionRuntime({ pool, topic: "mail", partitions: 1 });
+      rt = new IndependentSessionRuntime({
+        pool,
+        topic: "mail",
+        partitions: 1,
+        publishStopFact: async (f) => stopLog.set(f.scope.turnId, f),
+      });
     const app = Fastify(),
       token = randomUUID() + randomUUID(),
       sender = randomUUID();
@@ -780,14 +787,14 @@ it.skipIf(!endpoint)(
       const stopKey = "stop:" + randomUUID();
       const secondKey = "stop:" + randomUUID();
       const stops = await Promise.all(
-        [stopKey, secondKey].map((key) => api.cancelTurn(session, job.id, key)),
+        [stopKey, secondKey].map((key) => api.stopWork(session, job.id, key)),
       );
       assert.equal(stops.filter((receipt) => !receipt.replayed).length, 1);
       assert.equal(stops[0].controlRequestId, stops[1].controlRequestId);
       assert.equal(stops[0].acceptedAt, stops[1].acceptedAt);
-      assert((await api.cancelTurn(session, job.id, stopKey)).replayed);
+      assert((await api.stopWork(session, job.id, stopKey)).replayed);
       await assert.rejects(
-        api.cancelTurn(session, job.id, randomUUID(), { scheduleId: randomUUID() }),
+        api.stopWork(session, job.id, randomUUID(), { scheduleId: randomUUID() }),
       );
       const agentMail = (text) =>
         rt.inputs.admit({
@@ -801,31 +808,14 @@ it.skipIf(!endpoint)(
         });
       const during = await agentMail("during stop");
       assert.equal(during.state, "pending");
-      const sealStop = (scope, seq) =>
+      const sealStop = (scope) =>
         consumeFixtureRecord(
           rt,
-          {
-            topic: "mail",
-            partition: 0,
-            offset: offset++,
-            fact: {
-              kind: "work_finished",
-              scope,
-              factId: randomUUID(),
-              agentId: "root",
-              baseSequence: 0,
-              nativeSequence: seq,
-              terminal: {
-                type: "turn.cancelled",
-                payload: { reason: "user_request", forced: false },
-              },
-              occurredAt: new Date().toISOString(),
-            },
-          },
+          { topic: "mail", partition: 0, offset: offset++, fact: stopLog.get(scope.turnId) },
           () => true,
           async () => true,
         );
-      assert(await sealStop(job.scope, commits.at(-1).seq));
+      assert(await sealStop(job.scope));
       await objects.reap(0);
       assert.equal(await objectState(), undefined);
       const stopped = (
@@ -910,7 +900,7 @@ it.skipIf(!endpoint)(
       try {
         const nextJob = await racer.claimNext();
         for (const key of [stopKey, secondKey]) {
-          const repeated = await api.cancelTurn(session, job.id, key);
+          const repeated = await api.stopWork(session, job.id, key);
           assert(repeated.replayed);
           assert.equal(repeated.controlRequestId, stops[0].controlRequestId);
         }
@@ -920,7 +910,7 @@ it.skipIf(!endpoint)(
           null,
         );
         assert.deepEqual(await carried(), expectedMail("pending", null));
-        await api.cancelTurn(session, nextJob.id, "stop:" + randomUUID());
+        await api.stopWork(session, nextJob.id, "stop:" + randomUUID());
         const late = await agentMail("while closing again");
         await assert.rejects(
           api.acceptTurn(session, "strict while stopping", "turn:" + randomUUID()),
@@ -942,19 +932,7 @@ it.skipIf(!endpoint)(
               topic: "mail",
               partition: 0,
               offset: offset++,
-              fact: {
-                kind: "work_finished",
-                scope: nextJob.scope,
-                factId: randomUUID(),
-                agentId: "root",
-                baseSequence: 0,
-                nativeSequence: 0,
-                terminal: {
-                  type: "turn.cancelled",
-                  payload: { reason: "user_request", forced: false },
-                },
-                occurredAt: new Date().toISOString(),
-              },
+              fact: stopLog.get(nextJob.id),
             },
             async () => {},
           ),
@@ -1001,7 +979,7 @@ it.skipIf(!endpoint)(
         );
         // The cancellation request is visible to control, but the accepted normal
         // seal wins. Neither user drafts nor future Agent mail may be paused.
-        await rt.inputs.stop({ tenant, session: sid }, t17, randomUUID(), 2000);
+        await rt.inputs.stop({ tenant, session: sid }, t17, randomUUID());
         assert(
           await projectFixtureBoundary(
             rt.leases,
@@ -1059,26 +1037,37 @@ it.skipIf(!endpoint)(
           true,
         );
         const closeUnread = async (target, window) => {
-          await rt.inputs.stop({ tenant, session: window }, target.id, randomUUID(), 2000);
+          const key = randomUUID();
+          if (window !== sid) {
+            // An API boot dies after appending but before receiving the broker receipt.
+            const publish = rt.inputs.publishStopFact;
+            let uncertain;
+            try {
+              rt.inputs.publishStopFact = async (f) => {
+                uncertain = f;
+                await publish(f);
+                throw Error("ACK lost");
+              };
+              await assert.rejects(
+                rt.inputs.stop({ tenant, session: window }, target.id, key),
+                /unconfirmed/,
+              );
+            } finally {
+              rt.inputs.publishStopFact = publish;
+            }
+            await retryStopPublications(rt.store.db, async (f) => {
+              assert.deepEqual(f, uncertain);
+              await publish(f);
+            });
+          }
+          await rt.inputs.stop({ tenant, session: window }, target.id, key);
           await projectFixtureBoundary(
             rt.leases,
             {
               topic: "mail",
               partition: 0,
               offset: offset++,
-              fact: {
-                kind: "work_finished",
-                scope: target.scope,
-                factId: randomUUID(),
-                agentId: "root",
-                baseSequence: 0,
-                nativeSequence: 0,
-                terminal: {
-                  type: "turn.cancelled",
-                  payload: { reason: "user_request", forced: false },
-                },
-                occurredAt: new Date().toISOString(),
-              },
+              fact: stopLog.get(target.id),
             },
             async () => {},
           );
@@ -1137,7 +1126,6 @@ it.skipIf(!endpoint)(
           { tenant, session: agentWindow },
           firstWork.id,
           randomUUID(),
-          2000,
         );
         assert.equal(lateStop.turnId, firstWork.id);
         assert.equal(
