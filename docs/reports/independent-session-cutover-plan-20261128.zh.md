@@ -6,15 +6,18 @@
 
 v42 已通过按消息位置读取网页历史、托管 Cube Guest 执行，以及按分区同步结算已读和封口的候选验收。Stop 自身还没有进入 Session 分区。隔离测试中，正常结束已经在 Kafka，稍后点击 Stop，结果是 Turn 正常完成，待发用户信却被退回。仅改变 PG 投影到达时间，信又可以开启下一轮。下面各项使用同一个 #52 候选安装。[复现与入口](independent-session-schema-review-20261203.zh.md#12-月-4-日复核-stop) · [行为约定](../adr/0391-session-mail-adoption-and-work-scoped-stop.md#停止当前工作)
 
-**公开协议。** 拟将 #52 聊天 Stop 改为 `POST /v1/sessions/{sessionId}/stop`，请求体带 `openingInputId`，沿用 `Idempotency-Key` 请求头。点击时固定两者，超时重试原样重发。受理回执包含 Session、开场信、稳定操作号和受理状态。计划页沿用原计划归属检查。浏览器的历史位置继续服务翻页、Fork 和跳转。现有[领取事务](../../scripts/experiments/minimal-session-storage/mailbox-claims.mjs)已经设置开场信关联；[网页读取器](../../packages/control-plane/src/conversation-reader.ts)仍从读到的运行中正文分组补查 Turn ID。[公开入口](../../scripts/experiments/minimal-session-storage/segment-input-api.mjs)、[共享客户端](../../packages/session-client/src/api.ts)、[聊天按钮](../../packages/web-ui/src/ChatApp.tsx)和[计划页](../../packages/web-ui/src/SessionSchedules.tsx)须配套切换。
+**公开协议草案。** 首次开场的寻址方式如下，同一封未读信再次开场的约束见第 0 项。拟将 #52 聊天 Stop 改为 `POST /v1/sessions/{sessionId}/stop`，请求体带 `openingInputId`，沿用 `Idempotency-Key` 请求头。点击时固定两者，超时重试原样重发。受理回执包含 Session、开场信、稳定操作号和受理状态。计划页沿用原计划归属检查。浏览器的历史位置继续服务翻页、Fork 和跳转。现有[领取事务](../../scripts/experiments/minimal-session-storage/mailbox-claims.mjs)已经设置开场信关联；[网页读取器](../../packages/control-plane/src/conversation-reader.ts)仍从读到的运行中正文分组补查 Turn ID。[公开入口](../../scripts/experiments/minimal-session-storage/segment-input-api.mjs)、[共享客户端](../../packages/session-client/src/api.ts)、[聊天按钮](../../packages/web-ui/src/ChatApp.tsx)和[计划页](../../packages/web-ui/src/SessionSchedules.tsx)须配套切换。
 
 | 实施顺序 | 修改与验收 |
 | --- | --- |
+| 0. 验证停止目标可以区分两次开场 | M17 开启 T17，Pi 采用前停止，收件箱只剩未采用的 M17。用户只点恢复，Worker 再领 M17。检查 v42 的领取幂等键、开场信关联和旧 Stop 回执。必须既能开启新工作，也能拒绝旧浏览器迟到的首次 Stop。见下文“同一封信两次开场”。在此之前先定产品行为，暂缓固定公开协议的最终形状。 |
 | 1a. 从领取产生按钮目标 | 从已提交的开场信关联生成“正在运行”状态。SSE、首次打开、刷新和重连快照一并携带同一 `openingInputId`。把 Stop 目标从历史分页移到这份状态中。首信尚未被 Pi 采用时即可 Stop，查看旧页时按钮仍指向本 Session 当前显示的工作。迟到的旧回执和 SSE 事件按目标及既有流顺序处理。 |
 | 1b. 校验开场信，可靠发布 | 在控制事务中按租户、Session、输入 ID 和开场关联查目标，核对可停止状态和权限。已完成的 M17 请求即使首次在 T18 才到，也只报告 M17 的结果。固定操作 ID 与信箱到达上界，共用同一工作的回执。Kafka 持久确认后回“已收到”，经管理连接通知目标 Worker。配套替换请求和回执 schema、聊天和计划调用及测试夹具，移除旧 Turn 路由和 `targetRunId` 回执。 |
 | 2. 按分区顺序投影和结算 | 将 Stop 接入已有的封口、草稿和控制范围观察路径，沿用裁剪所需的 Session fencing。Projector 异步提交历史，控制侧在同步事务里结算生效结果、信件、租约和观察进度。若依次收到 offset 6 到 10 的提醒，观察器从上次结算位置读到已投影且可安全结算的上界，同一 offset 的事实整组处理。测丢提醒的补查、PG 重启、同一命令落在两个 offset、故障后同工作换代。裁剪也接这个观察器，继续保有自己的历史切换和 GC 条件。 |
 | 3. 分开收尾，删旧入口 | 生效 Stop 冻结可见半句一次，拒绝后续旧输出和新的工具意图。Worker 收到匹配的通知中断 Pi、撤下模型请求和本地等待，本地退出后还槽。去掉靠 Worker 再发取消封口、聊天 Stop 转成 Guest 取消、投影前就按 cancel_requested 退信的旧路径。逐项核对 stop_request、stop_on_resume 的剩余读者，验证幂等、待发布恢复、信箱截止和接手保护后再退役旧字段。保留执行端按原操作显式取消的能力。 |
-| 4. 同一套服务入口联验 | 用真实 Kafka、PG、Worker、网页和托管 Guest 验证下表，补做 BoxLite 实机检查。打开页面、刷新、SSE 重连都以控制侧已结算的状态显示“已停止”。在相同构建上通过功能与故障验收后，再做可见消息/s、封口和本地释放槽位的延迟测量。 |
+| 4. 切换信箱读写与升级 | 同时更改投信、空闲判定、待领取候选及其“更早来信”子查询、定向唤醒、领取后复查、运行中 Worker 的 steer/follow-up 选择和预留恢复。统一用四种信件状态与 Session 暂停开关。检查附件回收、退信确认、监控和旧触发器。排空旧写者后，核对每个旧 `held` 的暂停归属，在同一次迁移中将它转为 `pending`，保留顺序、原身份和附件引用，去掉旧约束分支、专用索引及读写路径。归属不符先查明。新装与 v42 升级都测，故意中断升级后须可安全重试。 |
+| 5. 接侧栏两条命令 | 由控制面沿已有管理父子关系选取目标。批量停止复用单会话 Stop；批量恢复在各 Session 锁下解开这次用户暂停。共享 SDK 和侧栏使用同一接口。验收授权、跨分区、本次目标清单、部分成功后的幂等重试和旧恢复迟到。确认现有命令记录能否承载稳定清单与进度，再决定存法。 |
+| 6. 同一套服务入口联验 | 用真实 Kafka、PG、Worker、网页和托管 Guest 验证下表，补做 BoxLite 实机检查。打开页面、刷新、SSE 重连都以控制侧已结算的状态显示“已停止”。在相同构建上通过功能与故障验收后，再做可见消息/s、封口、恢复调度和释放槽位的延迟测量。 |
 
 | 人为安排的次序 | 应观察到的结果 |
 | --- | --- |
@@ -25,8 +28,15 @@ v42 已通过按消息位置读取网页历史、托管 Cube Guest 执行，以�
 | A 的故障封口已到，针对同一工作的 Stop 在接手前到，或恰在 B 开始后到 | 旧代关闭和本次工作停止分别结算。待接手的工作被拦住，已开始接手的 B 收到针对该工作的中断，另一轮不受影响。中断文字按源位置去重。 |
 | Bash 已获准，Stop 生效，Guest 延迟接单或返回 | 页面可先停止，Worker 可释放槽位。观察 Guest 实际仍能完成原命令，聊天 Stop 发出的物理取消次数为零。核对停止后的上下文只记录已知结果，重放不重发命令。另行显式终止具体进程时仍按原目标执行。 |
 | Kafka 已确认 Stop，Worker 失联，或收到了通知但本地调用卡住 | 告知用户已停止只取决于控制观察的结算。验证通知丢失、重连、旧通知晚到、租约本地过期，以及一个卡住的 Session 对同机其他 Session 的影响。本地仍占用的槽位不能提前计入空闲。 |
+| M17 的采用在 100、Stop 在 101；对调两条记录并重复。观察器分别一次读完、中途重启再读 | 顺序一得到 `placed`，网页保持已读。顺序二关闭同一代，迟到采用被挡。截止内用户信可取回，Agent 信待投，计划信本次撤回。控制侧按顺序使用已结算状态，故障封口后同一工作仍可接受 Stop。 |
+| Stop 后投多封 Agent 信，再投用户首信；另测无用户首信，显式恢复与投信同时发生 | Agent 信都只入队。用户首信可以先开启下一轮。显式恢复时有信则可领取，无信则只清暂停，之后投信正常唤醒。两个事务的锁顺序各测一次，再测提示丢失、重复唤醒和并发领取，确认无漏信、无空 Turn、同次工作只领一次。 |
+| A 派 B、B 派 C 和 D，B 空闲、C 正运行、D 从未被领取；另有 A 的手动 Fork G | 在 B 点批量停止只给 C 的原工作发 Stop。另造 B、C 均已被用户停止，B 有三封待发信、C 无信。批量恢复后 B 获一次调度机会，C 解除暂停且保持空闲。A、D、G 以及自然结束的同级会话照常。固定清单后新增孩子、某个目标重开或再被用户 Stop、API 重启重试，都不扩大影响范围。 |
 
-**实施时须拿到的证据。** 先在同一候选安装验证一个开场信 ID 只会开启一次工作，包括“Agent 首信尚未采用就 Stop，之后暂挂的信获释”这条路径。核对旧回执能按原目标找回、重试不会把这封信当成另一轮的开场身份。再验证已有受理记录能支持双请求键重试及跨进程可靠发布。方案先复用现有信箱和控制记录；若上述约束确需新增存储，提交最小复现和增量写入代价再审。能续租却不响应中断的 Worker，隔离和强制回收的时限、影响范围需靠故障实测确定。
+**同一封信两次开场。** 单凭 `sessionId + openingInputId`，两个页面分别对由同一封 M17 开始的旧工作、新工作发起首次点击时，服务端无法从各自首次出现的幂等键判断页面所见的轮次。若当前领取逻辑拒绝 M17 第二次开场，则还需解决恢复后无法领取的问题。先在候选入口同时复现两种约束。建议优先比较复用控制侧已有的本次开场标识作为按钮的条件值，网页随运行快照原样带回。它在同一次故障接手前后稳定，两次开场之间不同。另一种办法是在二次投递时产生新的输入身份，需核对原信的采用与去重。保持原信内容、已读语义及网页正文位置；由实测明确所需协议或存储改动后再审定。该处尚未作为已实施的字段或接口。
+
+**信箱资格与恢复入口。** 开关只约束 `source='agent'`。旧库五态，目标为 `pending / sending / placed / withdrawn`，网页只显示已送达、已读。Agent 信被预留后遇到先到的有效 Stop，释放旧预留回到 pending。未被预留的 Agent 信保持原行。控制观察器同步结算暂停、退信和游标。终态 withdrawn 支持原文、附件退回和重试识别。检查[投信与空闲判定](../../scripts/experiments/minimal-session-storage/segment-inputs.mjs)、[队首与领取复核](../../scripts/experiments/minimal-session-storage/mailbox-claims.mjs)、[运行中取信](../../scripts/experiments/minimal-session-storage/segment-mail-reader.mjs)及[附件引用](../../scripts/serving/independent-session/turn-references.sql)。恢复操作只解锁投递资格，已有工作的 Session 复用定向信箱提醒，空闲且有可投递信的 Session 复用调度提醒。用户主动以一封新信续聊时先领取用户信，再开放原 Agent 信。
+
+**管理子树与发布。** 控制面按租户、`family_id` 和 `parent_session_id` 选中当前节点及全部委派后代。普通 Stop 只及本轮，侧栏批量 Stop 的目标固定为受理时已开始的工作。恢复仅选仍由用户 Stop 暂停的会话，包含没有信的会话。每个目标保留原工作的身份或当时生效的暂停依据，重试只续办未完成项。控制侧按 Session 检查与投信、领取并发的情况。验收里加入分批操作中途 Worker/API 失联和“旧恢复重试发生在新的暂停之后”。升级回放旧 Stop 不得再次 abort、解开新暂停或重复派发。对双请求键、可靠发布、批量操作进度优先验证已有记录；需要增加持久化信息时先审最小差异。能续租却卡住的 Worker，隔离与回收时限及同机影响仍须实测。[管理树原设计](../research/session-fork-design-review-20261125.md#6-原生-piworkspacestop-和删除) · [现有子会话登记](../../scripts/experiments/minimal-session-storage/fork-storage.mjs)
 
 手动 `/compact` 沿用信箱里的维护命令，工具批次或回答结束后在 Pi 空闲时串行压缩。网页从历史和 SSE 观察采用及结果。候选已实现的已读范围结算、follow-up 预留和手动压缩，作为这次联验的回归基线。[手动压缩](../adr/0390-serial-manual-compaction.md)
 
