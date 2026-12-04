@@ -345,7 +345,11 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(
       (await pool.query("select state from user_or_agent_messages where id=$1", [queued.id]))
         .rows[0].state,
-      "held",
+      "pending",
+    );
+    assert.equal(
+      (await pool.query("select from deliverable_session_mail where id=$1", [queued.id])).rowCount,
+      0,
     );
     await replacement.ask({ op: "release" });
     await submit("continue payment tests", "turn:" + randomUUID());

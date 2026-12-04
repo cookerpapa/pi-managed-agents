@@ -29,6 +29,7 @@ export class SegmentMailReader {
   async reservedFollowUp(s, id) {
     const { rows } =
       await sql`select m.* from user_or_agent_messages m join turns r on r.id=m.turn_id
+      join sessions sess on sess.tenant_id=m.tenant_id and sess.id=m.session_id and (m.source<>'agent' or not sess.agent_mail_paused)
       where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.turn_id=${s.turnId}::uuid
         and m.mode='follow_up' and m.state='sending' and m.boundary_task is not null
         ${id ? sql`and m.id=${id}::uuid` : sql``}
@@ -54,9 +55,11 @@ export class SegmentMailReader {
           : sql`m.mode<>'compact'`;
     const belongs = tool || yieldPoint ? sql`m.turn_id is null` : sql`m.turn_id=${s.turnId}::uuid`;
     const eligible = sql`m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid
-      and ${belongs} and m.state='pending' and ${mode}`;
+      and ${belongs} and ${mode}`;
     const maybe =
-      await sql`select 1 from user_or_agent_messages m where ${eligible} limit 1`.execute(this.db);
+      await sql`select 1 from deliverable_session_mail m where ${eligible} limit 1`.execute(
+        this.db,
+      );
     if (!maybe.rows.length) {
       onEmpty?.();
       return;
@@ -73,7 +76,7 @@ export class SegmentMailReader {
       } = await sql`with candidate as (
           select m.id,case when m.starts_turn
             then jsonb_build_object('initial',true,'position',r.mailbox_position,'acceptedAt',r.created_at) end as opening_display
-          from user_or_agent_messages m join turns r on r.id=${s.turnId}::uuid and r.tenant_id=m.tenant_id
+          from deliverable_session_mail m join turns r on r.id=${s.turnId}::uuid and r.tenant_id=m.tenant_id
           where ${eligible} and
             r.flow_id=${locked.rows[0].flow_id}::uuid and r.lease_id=${s.writerId}::uuid and r.fencing_token=${s.fencingToken}
             and r.state='running' and r.output_seal_id is null
@@ -84,8 +87,8 @@ export class SegmentMailReader {
          where m.tenant_id=${s.tenantId}::uuid and m.session_id=${s.sessionId}::uuid and m.id=c.id returning m.*,
            ${
              at === "postTools"
-               ? sql`exists(select from user_or_agent_messages more where (more.tenant_id,more.session_id)=(m.tenant_id,m.session_id) and more.turn_id is null
-             and more.state='pending' and more.mode='steer' and more.id<>m.id)`
+               ? sql`exists(select from deliverable_session_mail more where (more.tenant_id,more.session_id)=(m.tenant_id,m.session_id) and more.turn_id is null
+             and more.mode='steer' and more.id<>m.id)`
                : sql`false`
            } as more_steers`.execute(tx);
       return m;

@@ -47,7 +47,7 @@ export async function readSessionCompactionView(
     join public.sessions p on p.tenant_id=s.tenant_id and p.id=s.id and p.pruned_at is null
     left join lateral (
       select jsonb_build_object('id',m.id,'turn',m.turn_id,'state',m.state,'opened',m.starts_turn or (m.turn_id is null and not exists(
-        select from user_or_agent_messages prior where prior.tenant_id=m.tenant_id and prior.session_id=m.session_id and prior.turn_id is null and prior.state='pending' and prior.position<m.position)),
+        select from deliverable_session_mail prior where prior.tenant_id=m.tenant_id and prior.session_id=m.session_id and prior.turn_id is null and prior.position<m.position)),
         'position',m.position::text,'at',m.accepted_at) as mail
       from user_or_agent_messages m
       where m.tenant_id=s.tenant_id and m.session_id=s.id and m.mode='compact' and m.command_flow=s.flow_id

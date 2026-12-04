@@ -58,7 +58,12 @@ export async function installIndependentSessionLeases(db, { deferFlowNames = fal
   if (!deferFlowNames) {
     await installFlowIdentities(db);
     await retireTurnInputCopies(db);
+    await installSessionMailPause(db);
   }
+}
+
+export async function installSessionMailPause(db) {
+  await db.query(await readFile(new URL("session-mail-pause.sql", import.meta.url), "utf8"));
 }
 
 export async function retireTurnInputCopies(db) {
@@ -489,7 +494,7 @@ export class SegmentWorker {
       from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
       join user_or_agent_messages m on m.session_id=s.id and m.tenant_id=r.tenant_id and m.turn_id is null
       where r.lease_id=any(${owners}::uuid[]) and r.state='running' and r.output_seal_id is null
-        and m.state='pending' and m.mode='steer' and m.steer_notice is not null ${outstanding}
+        and (m.source<>'agent' or not s.agent_mail_paused) and m.state='pending' and m.mode='steer' and m.steer_notice is not null ${outstanding}
       order by r.lease_id,m.steer_notice desc) union all select r.lease_id,null::bigint,'compact' from turns r
       where r.lease_id=any(${owners}::uuid[]) and r.state='running' and r.output_seal_id is null
         and exists(select from user_or_agent_messages m where m.turn_id=r.id and m.mode='compact' and m.state='pending')

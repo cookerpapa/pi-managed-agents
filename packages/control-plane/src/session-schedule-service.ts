@@ -582,7 +582,7 @@ export class SessionScheduleService {
         ).rows[0];
         overlap =
           !!previous &&
-          (["pending", "sending", "held"].includes(previous.mail) ||
+          (["pending", "sending"].includes(previous.mail) ||
             (previous.mail === "placed" &&
               plan.behavior === "non_overlapping" &&
               previous.state !== null &&

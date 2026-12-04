@@ -241,10 +241,6 @@ export async function checkOwnedCubeFiles({
   );
   const reads = peer.bindingReads();
   await api.cancelTurn(session, next.turnId, randomUUID());
-  await until("cancellation addressed the original operation", () =>
-    peer.cancellations.some((c) => c.operation === running.operation && c.boot === running.boot),
-  );
-  assert.equal(peer.bindingReads(), reads);
   await until(
     "Worker settled user Stop",
     async () =>
@@ -254,10 +250,19 @@ export async function checkOwnedCubeFiles({
         ])
       ).rowCount,
   );
+  const late = await until("the admitted Bash completed after chat Stop", () =>
+    peer.completed.find((r) => r.operationId === running.operation),
+  );
+  assert.equal(late.result.isError, false);
+  assert.equal(
+    peer.cancellations.some((c) => c.operation === running.operation),
+    false,
+  );
+  assert.equal(peer.bindingReads(), reads);
   console.log(
     JSON.stringify({
       event: "workspace.cube_file_tools",
-      cancelOriginalBoot: true,
+      guestCompletedAcrossStop: true,
       cancelBindingReads: peer.bindingReads() - reads,
       tools: rows.map((r) => r.message.toolName),
       httpsResults: peer.completed.length,

@@ -342,7 +342,51 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 35 && process.argv.includes("--retired-fence-upgrade")) {
+      if (before === 42 && process.argv.includes("--mailbox-upgrade")) {
+        await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+          identity.tenantId,
+          logical,
+        ]);
+        await c.query(
+          "insert into sessions(tenant_id,id,flow_id,family_id,agent_name) values($1,$2,$2,$2,'root')",
+          [identity.tenantId, logical],
+        );
+        await c.query(
+          `insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,request_key,body,fingerprint,state)
+          values($1,$2,$3,$2,'agent','follow_up','upgrade','unread report','v42','held')`,
+          [identity.tenantId, logical, input],
+        );
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        const read = async () =>
+          (
+            await c.query(
+              "select id,position,arrival_position,body,request_key,state from user_or_agent_messages where id=$1",
+              [input],
+            )
+          ).rows[0];
+        const original = await read();
+        assert.notEqual(
+          docker(["wait", role("missing-agent-pause", "migrate", {}, [])]).trim(),
+          "0",
+        );
+        assert.equal((await c.query("select version from installation")).rows[0].version, 42);
+        assert.deepEqual(await read(), original);
+        await c.query("update sessions set agent_mail_paused=true where id=$1", [logical]);
+        assert.equal(docker(["wait", role("resume-mail-upgrade", "migrate", {}, [])]).trim(), "0");
+        assert.deepEqual(await read(), { ...original, state: "pending" });
+        assert.equal(
+          (await c.query("select from deliverable_session_mail where id=$1", [input])).rowCount,
+          0,
+        );
+        await assert.rejects(
+          c.query("update user_or_agent_messages set state='held' where id=$1", [input]),
+          { code: "23514" },
+        );
+        console.log("Upgraded v42 paused mail in place after transactional rollback.");
+      } else if (before === 35 && process.argv.includes("--retired-fence-upgrade")) {
         // An upgraded Session can have a live window with no surviving old seal.
         await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
           identity.tenantId,

@@ -4,6 +4,12 @@
 
 ## 12 月 4 日 Stop 实施与验收
 
+**v43 候选进展。** 已在 v42 安装上用 Agent 首信建轮，在 Pi 正式采用前预留并停止，观察封口后同一行变成 `held`，解绑 Turn。隔离实验将开关解除、仅将该信恢复为待投，再经真实 Worker 领取。PG 在创建第二轮时返回 23505：两轮的租户、Flow、领取幂等键完全相同。即使修正领取，两个页面同时用 M17 发起首次 Stop 仍然可能指向两次不同开场。第 0 项需要评审领取键及按钮身份；故障接手同一 Turn 时保持原身份。
+
+v43 已切换四态信箱。调度初选、锁后的领取复核、运行中取信与通知读取相同的投递资格。控制观察器结算生效的用户取消才暂停 Agent 信，先到的正常封口保留待发信。隔离 PG 检查了 v42 异常暂停归属触发事务回滚、修正后升级及重复安装，核对原信 ID、到达和投递顺序、正文和去重键。真实服务的竞争测试中，正常结束在 offset 7、同代故障封口在 8，重放故障封口后仍只有一个生效边界。Stop 的控制面 Kafka 发布和侧栏批量动作仍待接通。
+
+同一候选 Worker 收到聊天中断时取消本地等待，保留既有的显式工具取消路径。Cube 实机顺序完成 write、edit、read、bash；第五个长 Bash 在聊天已停止后仍以同一操作 ID 回报成功，Guest 收到的聊天取消次数为零。复现使用配套服务验收的 `--load --owned-cube-files`、`--load --terminal-order --with-stop` 以及 PG 信箱集成测试。[信箱验收](../../scripts/experiments/minimal-session-storage/segment-inputs.integration.spec.mjs) · [真实 Guest 验收](../../scripts/experiments/minimal-session-storage/check-serving-cube-files.mjs)
+
 v42 已通过按消息位置读取网页历史、托管 Cube Guest 执行，以及按分区同步结算已读和封口的候选验收。Stop 自身还没有进入 Session 分区。隔离测试中，正常结束已经在 Kafka，稍后点击 Stop，结果是 Turn 正常完成，待发用户信却被退回。仅改变 PG 投影到达时间，信又可以开启下一轮。下面各项使用同一个 #52 候选安装。[复现与入口](independent-session-schema-review-20261203.zh.md#12-月-4-日复核-stop) · [行为约定](../adr/0391-session-mail-adoption-and-work-scoped-stop.md#停止当前工作)
 
 **公开协议草案。** 首次开场的寻址方式如下，同一封未读信再次开场的约束见第 0 项。拟将 #52 聊天 Stop 改为 `POST /v1/sessions/{sessionId}/stop`，请求体带 `openingInputId`，沿用 `Idempotency-Key` 请求头。点击时固定两者，超时重试原样重发。受理回执包含 Session、开场信、稳定操作号和受理状态。计划页沿用原计划归属检查。浏览器的历史位置继续服务翻页、Fork 和跳转。现有[领取事务](../../scripts/experiments/minimal-session-storage/mailbox-claims.mjs)已经设置开场信关联；[网页读取器](../../packages/control-plane/src/conversation-reader.ts)仍从读到的运行中正文分组补查 Turn ID。[公开入口](../../scripts/experiments/minimal-session-storage/segment-input-api.mjs)、[共享客户端](../../packages/session-client/src/api.ts)、[聊天按钮](../../packages/web-ui/src/ChatApp.tsx)和[计划页](../../packages/web-ui/src/SessionSchedules.tsx)须配套切换。

@@ -53,7 +53,7 @@ export class SegmentInputs extends SegmentMailReader {
     const {
       rows: [s],
     } =
-      await sql`select flow_id,agent_mail_paused from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
+      await sql`select flow_id from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
         tx,
       );
     if (!s) throw new InputConflict("Unknown Session");
@@ -79,13 +79,12 @@ export class SegmentInputs extends SegmentMailReader {
       if (old.fingerprint !== hash) throw new InputConflict("Input identity changed");
       return { ...old, replayed: true };
     }
-    const held = source === "agent" && s.agent_mail_paused;
     // The Session lock serializes classification with another admission and with claim.
     // Keep the requested mode in the fingerprint; an idempotent retry returns the stored mode.
     const occupied = sql`exists(select from turns where tenant_id=${tenant}::uuid and flow_id=${s.flow_id}::uuid
       and (state not in ('completed','failed','timed_out','cancelled') or (output_seal_id is not null and output_sealed_at is null)))
-      or exists(select from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid
-        and turn_id is null and state='pending')`;
+      or exists(select from deliverable_session_mail where tenant_id=${tenant}::uuid and session_id=${session}::uuid
+        and turn_id is null)`;
     if (strict || mode === "input") {
       const { rows } = await sql`select 1 where ${occupied}`.execute(tx);
       if (rows.length) throw new InputConflict("Session is busy");
@@ -107,7 +106,7 @@ export class SegmentInputs extends SegmentMailReader {
       rows: [row],
     } =
       await sql`insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,body,uploads,fingerprint,turn_id,request_key,state,scheduled_origin)
-      values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${admittedMode},${text},${JSON.stringify(uploads)}::jsonb,${hash},null,${requestKey},${held ? "held" : "pending"},${scheduledOrigin ? JSON.stringify(scheduledOrigin) : null}::jsonb) returning *`.execute(
+      values(${tenant}::uuid,${session}::uuid,${id}::uuid,${sender}::uuid,${source},${admittedMode},${text},${JSON.stringify(uploads)}::jsonb,${hash},null,${requestKey},'pending',${scheduledOrigin ? JSON.stringify(scheduledOrigin) : null}::jsonb) returning *`.execute(
         tx,
       );
     return row;
@@ -179,10 +178,6 @@ export class SegmentInputs extends SegmentMailReader {
       await sql`update turns set stop_request=${JSON.stringify({ key, gracePeriodMs, scheduleId, receipt, mailThrough: cut.position })}::jsonb,state=${state},stop_on_resume=stop_on_resume or ${recovering} where id=${turn}::uuid`.execute(
         tx,
       );
-      if (recovering)
-        await sql`update sessions set agent_mail_paused=true where tenant_id=${tenant}::uuid and id=${session}::uuid`.execute(
-          tx,
-        );
       return receipt;
     });
   }

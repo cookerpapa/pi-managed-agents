@@ -800,7 +800,7 @@ it.skipIf(!endpoint)(
           text,
         });
       const during = await agentMail("during stop");
-      assert.equal(during.state, "held");
+      assert.equal(during.state, "pending");
       const sealStop = (scope, seq) =>
         consumeFixtureRecord(
           rt,
@@ -840,7 +840,7 @@ it.skipIf(!endpoint)(
       );
       assert.deepEqual(
         stopped.find((r) => r.id === agentAtStop.id),
-        { id: agentAtStop.id, state: "held", return_requested: false },
+        { id: agentAtStop.id, state: "pending", return_requested: false },
       );
       assert.deepEqual((await inputsPage()).entries, nav.entries);
       assert.equal(
@@ -855,6 +855,11 @@ it.skipIf(!endpoint)(
           .n,
         1,
       );
+      const paused = await pool.query(
+        "select agent_mail_paused,(select count(*)::int from deliverable_session_mail where session_id=$1) as eligible from sessions where id=$1",
+        [session],
+      );
+      assert.deepEqual(paused.rows, [{ agent_mail_paused: true, eligible: 0 }]);
       const resumedInput = await api.acceptTurn(
         session,
         "continue payment tests",
@@ -871,11 +876,11 @@ it.skipIf(!endpoint)(
         ).rows;
       const expectedMail = (state, turn_id) =>
         priorMailIds.map((id) => ({ id, state, turn_id, starts_turn: false, boundary_task: null }));
-      assert.deepEqual(await carried(), expectedMail("held", null));
+      assert.deepEqual(await carried(), expectedMail("pending", null));
       assert.deepEqual(
         (await inputsPage()).entries,
         nav.entries,
-        "held and rebound mail is invisible until placed",
+        "paused Agent mail is invisible until placed",
       );
       // A human can reopen before the old writer's cancellation reaches PG.
       // A fresh queued Turn has no writer and can stop immediately. First
@@ -960,7 +965,7 @@ it.skipIf(!endpoint)(
               late.id,
             ])
           ).rows,
-          [{ turn_id: null, state: "held" }],
+          [{ turn_id: null, state: "pending" }],
         );
         assert.deepEqual(
           (
@@ -993,6 +998,9 @@ it.skipIf(!endpoint)(
           (await pool.query("select count(*)::int n from turns where flow_id=$1", [sid])).rows[0].n,
           1,
         );
+        // The cancellation request is visible to control, but the accepted normal
+        // seal wins. Neither user drafts nor future Agent mail may be paused.
+        await rt.inputs.stop({ tenant, session: sid }, t17, randomUUID(), 2000);
         assert(
           await projectFixtureBoundary(
             rt.leases,
@@ -1017,6 +1025,11 @@ it.skipIf(!endpoint)(
         const { rows: mail } = await pool.query(
           "select id,turn_id,starts_turn,state,mode from user_or_agent_messages where session_id=$1 order by position",
           [sid],
+        );
+        assert.equal(
+          (await pool.query("select agent_mail_paused from sessions where id=$1", [sid])).rows[0]
+            .agent_mail_paused,
+          false,
         );
         assert.equal(mail.length, 2);
         assert.deepEqual(

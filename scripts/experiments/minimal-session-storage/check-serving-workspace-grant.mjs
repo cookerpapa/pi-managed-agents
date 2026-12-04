@@ -155,12 +155,6 @@ export async function checkServingWorkspaceGrant({
   );
   await until("second admitted Bash", () => peer.grants.length === 2);
   await api.cancelTurn(session, last.turnId, randomUUID());
-  const cancel = await until(
-    "original workspace cancellation",
-    () => peer.grants.find((g) => g.operation.action === "cancel"),
-    30000,
-  );
-  assert.equal(cancel.operation.operationId, peer.grants[1].operation.operationId);
   await until(
     "cancelled Turn settled",
     async () =>
@@ -169,6 +163,12 @@ export async function checkServingWorkspaceGrant({
           last.turnId,
         ])
       ).rowCount,
+  );
+  // Simulate a Guest finishing the previously admitted operation after Stop.
+  await peer.reply(peer.grants[1]);
+  assert.equal(
+    peer.grants.some((g) => g.operation.action === "cancel"),
+    false,
   );
   assert.equal(peer.grants.filter((g) => g.operation.action === "execute").length, 2);
   const lost = await claimedInput(

@@ -125,7 +125,8 @@ export function segmentWorkspaceTools(job, mailbox, codec, storage) {
         });
         admitted.push(task);
       }
-      for (const w of commit.writes) {
+      // A chat Stop abandons this Worker's wait. Explicit operation cancellation still targets the Guest.
+      for (const w of job.stopSignal?.aborted ? [] : commit.writes) {
         const native = w.type === "task" && durableToolState(w.value);
         if (!native?.aborted) continue;
         const task = tasks.get(native.id);
