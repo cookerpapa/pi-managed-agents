@@ -2,9 +2,11 @@
 
 Under [ADR-0393](adr/0393-managed-execution-only.md), only Cube and BoxLite are execution providers. Earlier Android and local-device milestones below are historical.
 
+The v46 candidate resolves a single-session Stop from the applied history position. Public subtree control, observed Agent-mail visibility and the independent timeline reader remain separate gates. [December 4–5 review](reports/independent-session-cutover-plan-20261128.zh.md#v46-会话位置与单会话-stop).
+
 In v44 the control transaction opens the sole eligible Turn and freezes settings before a Worker can claim it. [Admission and upgrade](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
 
-The current #52 candidate has integrated Session-owned mail, synchronous read receipts, fixed Guest tools and v35 shared-attachment reads. v36 retains the closed Session fence across Flow reclamation. Integrate ordered prune and broker-floor-gated collection, retire the remaining seal-time authority lookups and qualify ordered Stop. Continue file-backed Skills, final role composition and throughput/tail acceptance. The owner deferred attachment transfers. [Acceptance and deferred decisions](reports/independent-session-cutover-plan-20261128.zh.md#12-月-3-日可独立实施的入口).
+The current #52 candidate has integrated Session-owned mail, synchronous read receipts, fixed Guest tools and v35 shared-attachment reads. v36 retains the closed Session fence across Flow reclamation. Integrate ordered prune and broker-floor-gated collection, verify the remaining release-role authority boundaries and qualify subtree Stop/resume. Continue file-backed Skills, final role composition and throughput/tail acceptance. The owner deferred attachment transfers. [Acceptance and deferred decisions](reports/independent-session-cutover-plan-20261128.zh.md#12-月-3-日可独立实施的入口).
 
 The integrated candidate restores and verifies Kafka-backed draft chunks on partition transfer. It keeps execution recovery on the retained source. Include multi-owner backlog, late writes and actual provider acceptance in the final matched gate. [Shared draft acceptance](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 

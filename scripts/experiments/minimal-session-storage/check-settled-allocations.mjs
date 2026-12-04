@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 // Compare retained PG identities with the original native commits in the isolated
 // broker. This is a diagnostic reader; the replacement Worker opens no consumer.
 import assert from "node:assert/strict";
@@ -134,7 +135,7 @@ export async function checkSettledAllocations({
       )
         return h;
     });
-    await api.stopWork(session, hold.turn, "stop:" + randomUUID());
+    await api.stopSession(session, await browserPosition(api, session));
     docker(["exec", worker, "touch", "/tmp/release-before-input"]);
     return inspect(first.inputId, label);
   }
@@ -200,7 +201,7 @@ export async function checkSettledAllocations({
         )
       ).rows[0],
   );
-  await api.stopWork(session, running.id, "stop:" + randomUUID());
+  await api.stopSession(session, await browserPosition(api, session));
   await inspect(before.inputId, "stop-before-first-token");
   const completed = await api.acceptTurn(
     session,

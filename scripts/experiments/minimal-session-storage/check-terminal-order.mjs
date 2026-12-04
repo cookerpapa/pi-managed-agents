@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 import { decodeWorkspaceFact } from "./workspace-operations.mjs";
 import { verifyRetainedSuffix } from "./verify-retained-suffix.mjs";
 import assert from "node:assert/strict";
@@ -78,7 +79,7 @@ export async function checkTerminalOrder({
     assert.equal(done.scope.writerId, forced.scope.writerId);
     assert(done.offset < forced.offset);
     if (stop) {
-      const receipt = await api.stopWork(session, done.scope.turnId, "stop:" + randomUUID());
+      const receipt = await api.stopSession(session, await browserPosition(api, session));
       const observed = await until(
         "control-issued Stop in the blocked partition",
         () => observe("control.stop"),

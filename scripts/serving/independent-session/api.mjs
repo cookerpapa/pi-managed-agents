@@ -1,3 +1,5 @@
+import { Admin } from "@platformatic/kafka";
+import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { acceptSessionCompact, withdrawUnclaimedCompact } from "./compact-admission.mjs";
 import { KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { randomUUID } from "node:crypto";
@@ -58,16 +60,43 @@ export async function startIndependentSessionApi() {
       clientId: "pma-stop-api-" + randomUUID(),
       onFailure: (error) => failed.reject(error),
     });
+    const bounds = new Admin({
+      bootstrapBrokers: config.brokers,
+      clientId: "pma-session-stop-position",
+      autocreateTopics: false,
+    });
     try {
       await producer.start();
       const reads = createDatabase({ connectionString: config.read, maxConnections: 5 });
       const inputs = (store.inputs = new SegmentInputs(
         store.db,
         stopPublisher(producer, config.partitions),
+        async (session) => {
+          const partitionIndex = kafkaProducerLane(session, config.partitions);
+          const [result] = await bounds.listOffsets({
+            topics: [{ name: config.topic, partitions: [{ partitionIndex, timestamp: -1n }] }],
+          });
+          const lane = result?.partitions[0];
+          if (
+            result?.name !== config.topic ||
+            lane?.partitionIndex !== partitionIndex ||
+            lane.offset < 0n
+          )
+            throw new ControlPlaneStoreError(
+              "input_delivery_unavailable",
+              "Session log position is unavailable",
+            );
+          return lane.offset;
+        },
       ));
       return {
         close: async () => {
-          await Promise.all([producer.close(), reads.destroy(), store.db.destroy()]);
+          await Promise.all([
+            producer.close(),
+            bounds.close(),
+            reads.destroy(),
+            store.db.destroy(),
+          ]);
         },
         layout: {
           sessionCompactCommands: {
@@ -143,7 +172,7 @@ export async function startIndependentSessionApi() {
         },
       };
     } catch (error) {
-      await Promise.all([producer.close(), store.db.destroy()]);
+      await Promise.all([producer.close(), bounds.close(), store.db.destroy()]);
       throw error;
     }
   });

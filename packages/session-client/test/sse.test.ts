@@ -259,6 +259,42 @@ function event(
   };
 }
 
+it("carries applied Kafka offsets including a terminal, independently of pagination and the work UUID", async () => {
+  const flow = "50000000-0000-4000-8000-000000000001";
+  const prefix = `tenant/${SESSION_ID}/${flow}/session-source/2/`;
+  const start = snapshot();
+  start.work = {
+    sessionId: SESSION_ID,
+    historyFlow: flow,
+    revision: "7",
+    position: "97",
+    phase: "running",
+  };
+  const end = { ...event(3, ""), type: "turn.completed", payload: { stopReason: "stop" } };
+  const body = [
+    ...sessionJsonFrames(start, "snapshot", undefined, prefix + "99/0/1"),
+    "id: " + prefix + "100/0/2\n" + frame("assistant.text.delta", event(2, "text")),
+    "id: " + prefix + "101/0/3\n" + frame("turn.completed", end),
+  ].join("");
+  const seen: string[] = [],
+    abort = new AbortController();
+  await streamSessionEvents({
+    sessionId: SESSION_ID,
+    signal: abort.signal,
+    fetchImplementation: async () => eventStream(body),
+    onStatus() {},
+    onSnapshot(v) {
+      seen.push(v.work!.position);
+    },
+    onEvent(e, at) {
+      expect(at?.historyFlow).toBe(flow);
+      seen.push(at!.offset);
+      if (e.type === "turn.completed") abort.abort();
+    },
+  });
+  expect(seen).toEqual(["99", "100", "101"]);
+});
+
 function snapshot(liveEvents: PiCloudEvent[] = []): SessionViewSnapshotResource {
   return {
     schemaVersion: 3,

@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
@@ -103,7 +104,7 @@ export async function checkFinishedTakeover({
   );
   assert.equal((await seals())[0].seal.nativeSequence, terminal.sequence);
   let followUp;
-  if (action === "stop") await api.stopWork(session, turnId, "stop:" + randomUUID());
+  if (action === "stop") await api.stopSession(session, await browserPosition(api, session));
   if (action === "follow-up")
     followUp = await api.acceptTurn(
       session,

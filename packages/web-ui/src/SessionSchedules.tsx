@@ -143,6 +143,14 @@ export function SessionSchedules({
       timed_out: t("schedule.failed"),
       settling: t("schedule.settling"),
     })[value] ?? value;
+  async function stopScheduled(
+    target: NonNullable<SessionSchedule["lastRun"]> | NonNullable<ScheduleDeletion["activeRun"]>,
+    scheduleId: string,
+  ) {
+    if (target.stopPosition) await api.stopSession(sessionId, target.stopPosition, { scheduleId });
+    else if (target.runId)
+      await api.cancelTurn(sessionId, target.turnId, newIdempotencyKey("cancel"), { scheduleId });
+  }
   async function save() {
     if (!editor) return;
     const e = editor;
@@ -188,17 +196,13 @@ export function SessionSchedules({
         {deleted ? (
           <div role="status" className="product-schedule-notice">
             {deleted.activeRun ? t("schedule.deletedActive") : t("schedule.deleted")}
-            {deleted.activeRun && canMutate ? (
+            {(deleted.activeRun?.runId || deleted.activeRun?.stopPosition) && canMutate ? (
               <button
                 type="button"
                 disabled={!!busy}
                 onClick={() =>
                   void act(deleted.id, async () => {
-                    await (
-                      deleted.activeRun!.runId ? api.cancelTurn.bind(api) : api.stopWork.bind(api)
-                    )(sessionId, deleted.activeRun!.turnId, newIdempotencyKey("cancel"), {
-                      scheduleId: deleted.id,
-                    });
+                    await stopScheduled(deleted.activeRun!, deleted.id);
                     setDeleted({ ...deleted, activeRun: null });
                   })
                 }
@@ -416,22 +420,14 @@ export function SessionSchedules({
                             : t("schedule.resume")}
                         </button>
                         {row.lastRun &&
+                        (row.lastRun.stopPosition || row.lastRun.runId) &&
                         (["running", "cancelling"].includes(row.lastRun.state) ||
                           (row.lastRun.state === "queued" && !!row.lastRun.runId)) ? (
                           <button
                             type="button"
                             disabled={!!busy}
                             onClick={() =>
-                              void act(row.id, () =>
-                                (row.lastRun!.runId
-                                  ? api.cancelTurn.bind(api)
-                                  : api.stopWork.bind(api))(
-                                  sessionId,
-                                  row.lastRun!.turnId,
-                                  newIdempotencyKey("cancel"),
-                                  { scheduleId: row.id },
-                                ),
-                              )
+                              void act(row.id, () => stopScheduled(row.lastRun!, row.id))
                             }
                           >
                             {t("schedule.stop")}

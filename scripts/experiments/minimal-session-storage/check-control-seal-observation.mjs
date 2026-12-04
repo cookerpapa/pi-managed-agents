@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
@@ -38,7 +39,7 @@ export async function checkControlSealObservation({
       await pool.query(
         `select t.state,t.stop_request is not null as stopped,b.sealed_writer_id as writer,
     b.content::jsonb->>'sealId' as seal,b.source_offset,l.released_at is not null as released,c.through_offset
-    from pma_segments.turns t join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id is not null
+    from pma_segments.turns t join pma_segments.messages b on b.flow_id=t.flow_id and b.tenant_id=t.tenant_id and b.sealed_writer_id=t.lease_id
     join public.session_leases l on l.lease_id=b.sealed_writer_id
     left join pma_segments.control_seal_positions c on c.topic=b.source_topic and c.partition=b.source_partition where t.id=$1`,
         [id],
@@ -56,7 +57,7 @@ export async function checkControlSealObservation({
         (
           await pool.query(
             `select 1 from pma_segments.turns t
-      join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id=t.lease_id
+      join pma_segments.messages b on b.flow_id=t.flow_id and b.tenant_id=t.tenant_id and b.sealed_writer_id=t.lease_id
       join public.session_leases l on l.lease_id=t.lease_id where t.id=$1 and t.state='running' and l.released_at is null`,
             [first.turnId],
           )
@@ -64,7 +65,7 @@ export async function checkControlSealObservation({
     );
     const evidence = await pool.query(
       `select u.state,m.entry_id from pma_segments.user_or_agent_messages u
-      join pma_segments.messages m on m.run_id=u.turn_id and m.source_input_id=u.id::text
+      join pma_segments.messages m on m.tenant_id=u.tenant_id and m.source_input_id=u.id::text
       where u.turn_id=$1 and u.id=$2`,
       [first.turnId, first.inputId],
     );
@@ -74,7 +75,7 @@ export async function checkControlSealObservation({
       "Projection advertised a speculative read receipt",
     );
     assert.notEqual((await api.getInputQueue(session)).latestRead?.inputId, first.inputId);
-    await assert.rejects(api.stopWork(session, first.turnId, randomUUID()));
+    await assert.rejects(api.stopSession(session, await browserPosition(api, session)));
     assert.equal(
       (
         await pool.query(
@@ -184,7 +185,7 @@ export async function checkLiveReadReceipt({
     assert.equal(
       (
         await pool.query(
-          "select from pma_segments.messages where run_id=$1 and sealed_writer_id is not null",
+          "select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and t.lease_id=m.sealed_writer_id where t.id=$1",
           [input.turnId],
         )
       ).rowCount,

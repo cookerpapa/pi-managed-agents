@@ -1,3 +1,4 @@
+import { controlPosition } from "./check-stop-position.mjs";
 import { projectFixtureBoundary } from "./seal-observation-fixture.mjs";
 // All wake sockets have a PG-registered Worker identity. The pool counts the
 // actual queue SELECTs; one successful claim also runs its normal lease SQL.
@@ -423,7 +424,10 @@ it.skipIf(!endpoint)(
       assert((await listeners()).length === 1);
       // These lease-only Workers never adopt input. Stop the mail-backed Turn
       // before releasing it so the unread opener is returned to its sender.
-      await runtime.inputs.stop({ tenant: t, session: sessions[1] }, next, randomUUID());
+      await runtime.inputs.stop(
+        { tenant: t, session: sessions[1] },
+        await controlPosition(runtime.inputs, { tenant: t, session: sessions[1] }),
+      );
       for (const [id, v] of executions) if (!v.closed) await finish(id);
       assert.equal(
         (

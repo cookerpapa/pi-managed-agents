@@ -3,6 +3,7 @@ import {
   parseSessionViewSnapshotResource,
   parseSessionWorkStatus,
   type SessionWorkStatus,
+  type SessionPosition,
   type PiCloudEvent,
   type SessionViewSnapshotResource,
   parseInputQueueObservation,
@@ -109,7 +110,7 @@ export type StreamSessionEventsOptions = {
   signal: AbortSignal;
   onSnapshot(snapshot: SessionViewSnapshotResource): void;
   onWork?(work: SessionWorkStatus): void;
-  onEvent(event: PiCloudEvent): void;
+  onEvent(event: PiCloudEvent, position?: SessionPosition): void;
   onToolProgress?(progress: ToolProgress): void;
   onRunObservation?(observation: RunObservation): void;
   onCompact?(command: ConversationCompactResource): void;
@@ -137,6 +138,14 @@ async function wait(delayMs: number, signal: AbortSignal): Promise<void> {
     }
     signal.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+// Positions travel on the existing replay cursor, including chunked SSE frames.
+function sourcePosition(cursor: string | undefined, session: string): SessionPosition | undefined {
+  const parts = cursor?.split("/");
+  if (parts?.length !== 8 || parts[1] !== session || !/^(0|[1-9][0-9]{0,18})$/.test(parts[5]!))
+    return;
+  return { historyFlow: parts[2]!, offset: parts[5]! };
 }
 
 async function consumeResponse(
@@ -219,6 +228,13 @@ async function consumeResponse(
           throw new SessionStreamError("Compaction snapshot belongs to another Session", false);
         if (snapshot.work && snapshot.work.sessionId !== options.sessionId)
           throw new SessionStreamError("Work status belongs to another Session", false);
+        const at = sourcePosition(id, options.sessionId);
+        if (
+          at &&
+          snapshot.work?.historyFlow === at.historyFlow &&
+          BigInt(snapshot.work.position) < BigInt(at.offset)
+        )
+          snapshot.work.position = at.offset;
         options.onSnapshot(snapshot);
         applied.cursor = id;
         snapshotReceived = true;
@@ -291,7 +307,7 @@ async function consumeResponse(
       if (event.sessionId !== options.sessionId || (!framed && frame.event !== event.type)) {
         throw new SessionStreamError("SSE event identity is invalid", false);
       }
-      options.onEvent(event);
+      options.onEvent(event, sourcePosition(id, options.sessionId));
       applied.cursor = id;
     }
   } finally {

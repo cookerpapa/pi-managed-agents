@@ -66,7 +66,12 @@ export async function installIndependentSessionLeases(db, { deferFlowNames = fal
     await installSessionMailPause(db);
     await installControlTurnAdmission(db);
     await installOrderedStop(db);
+    await installSessionStopPosition(db);
   }
+}
+
+export async function installSessionStopPosition(db) {
+  await db.query(await readFile(new URL("session-stop-position.sql", import.meta.url), "utf8"));
 }
 
 export async function installOrderedStop(db) {

@@ -46,6 +46,7 @@ type ResourceRow = Pick<
 > & {
   lastId: string | null;
   lastTurnId: string | null;
+  stopPosition: import("@pi-cloud/protocol").SessionPosition | null;
   lastState: string | null;
   lastSeal: string | null;
   lastSealedAt: Date | null;
@@ -77,6 +78,7 @@ export class SessionScheduleService {
       mailbox?: {
         table: string;
         turnTable: string;
+        stopWindowTable: string;
         deliver(
           tx: Transaction<Database>,
           scope: Scope,
@@ -132,6 +134,16 @@ export class SessionScheduleService {
       Selectable<Database["runs"]>
     >`${sql.table(this.options.mailbox?.turnTable ?? "runs")}`.as("r");
   }
+  #stopPosition() {
+    return this.options.mailbox
+      ? sql<
+          import("@pi-cloud/protocol").SessionPosition | null
+        >`(select jsonb_build_object('historyFlow',w.flow_id,'offset',w.floor::text)
+          from ${sql.table(this.options.mailbox.stopWindowTable)} w where w.id=r.id and w.started_at is not null and w.end_offset is null)`.as(
+          "stopPosition",
+        )
+      : sql<null>`null`.as("stopPosition");
+  }
   #lastTurn() {
     const port = this.options.mailbox;
     if (!port) return sql<string | null>`p.last_run_id`;
@@ -168,6 +180,7 @@ export class SessionScheduleService {
       ])
       .select([
         "r.id as lastId",
+        this.#stopPosition(),
         this.options.mailbox ? "r.id as lastTurnId" : "r.turn_id as lastTurnId",
         this.options.mailbox
           ? sql<
@@ -213,6 +226,7 @@ export class SessionScheduleService {
           ? {
               ...(this.options.mailbox ? {} : { runId: row.lastId }),
               turnId: row.lastTurnId,
+              ...(row.stopPosition ? { stopPosition: row.stopPosition } : {}),
               state: row.lastSeal && !row.lastSealedAt ? "settling" : row.lastState,
               scheduledAt: origin.scheduledAt,
               admittedAt: iso(row.admittedAt),
@@ -389,6 +403,7 @@ export class SessionScheduleService {
             .select([
               "id",
               this.options.mailbox ? "id as turn_id" : "turn_id",
+              this.#stopPosition(),
               "state",
               "started_at",
               "recovery_requested_at",
@@ -412,6 +427,7 @@ export class SessionScheduleService {
             ? {
                 ...(this.options.mailbox ? {} : { runId: last.id }),
                 turnId: last.turn_id,
+                ...(last.stopPosition ? { stopPosition: last.stopPosition } : {}),
                 state: last.state,
               }
             : null,

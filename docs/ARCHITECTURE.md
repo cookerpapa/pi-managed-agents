@@ -1,6 +1,6 @@
 # Architecture
 
-In the #52 v45 candidate control publishes a work-scoped Stop seal after recording its target. The partition observer settles the result and mail independently of Worker cleanup. A stopped tool may finish in its managed sandbox. The running target travels with the public stream before formal input adoption. [Stop ordering and acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v45-单会话有序-stop).
+The #52 Session client submits the applied position of the writable Flow when the user presses Stop. A snapshot pairs the running state and the Session source offset. Control resolves the work under the Session lock, coalesces its Stop and publishes one logical command in the Session partition. The observer settles mail and work independently of Worker cleanup. [Position and recovery contract](adr/0391-session-mail-adoption-and-work-scoped-stop.md#停止当前工作).
 
 The #52 v44 candidate opens one Turn on the control side when an idle Session has eligible mail. Control freezes the model, logical workspace, directory, compute type and project environment version at that point. Workers claim existing Turns and attach leases. Settlement of a predecessor and releasing paused Agent mail can make the next input eligible. [Serving contract and migration](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
 

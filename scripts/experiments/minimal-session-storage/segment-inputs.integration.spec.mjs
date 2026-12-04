@@ -1,3 +1,4 @@
+import { browserPosition, controlPosition } from "./check-stop-position.mjs";
 import { retryStopPublications } from "./stop-publication.mjs";
 import { projectFixtureBoundary, consumeFixtureRecord } from "./seal-observation-fixture.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
@@ -784,17 +785,16 @@ it.skipIf(!endpoint)(
         ).rows[0]?.state;
       await objects.reap(0);
       assert.equal(await objectState(), "ready");
-      const stopKey = "stop:" + randomUUID();
-      const secondKey = "stop:" + randomUUID();
+      const firstStopPosition = await browserPosition(api, session);
       const stops = await Promise.all(
-        [stopKey, secondKey].map((key) => api.stopWork(session, job.id, key)),
+        [1, 2].map(() => api.stopSession(session, firstStopPosition)),
       );
       assert.equal(stops.filter((receipt) => !receipt.replayed).length, 1);
       assert.equal(stops[0].controlRequestId, stops[1].controlRequestId);
       assert.equal(stops[0].acceptedAt, stops[1].acceptedAt);
-      assert((await api.stopWork(session, job.id, stopKey)).replayed);
+      assert((await api.stopSession(session, firstStopPosition)).replayed);
       await assert.rejects(
-        api.stopWork(session, job.id, randomUUID(), { scheduleId: randomUUID() }),
+        api.stopSession(session, firstStopPosition, { scheduleId: randomUUID() }),
       );
       const agentMail = (text) =>
         rt.inputs.admit({
@@ -899,8 +899,8 @@ it.skipIf(!endpoint)(
       });
       try {
         const nextJob = await racer.claimNext();
-        for (const key of [stopKey, secondKey]) {
-          const repeated = await api.stopWork(session, job.id, key);
+        {
+          const repeated = await api.stopSession(session, firstStopPosition);
           assert(repeated.replayed);
           assert.equal(repeated.controlRequestId, stops[0].controlRequestId);
         }
@@ -910,7 +910,7 @@ it.skipIf(!endpoint)(
           null,
         );
         assert.deepEqual(await carried(), expectedMail("pending", null));
-        await api.stopWork(session, nextJob.id, "stop:" + randomUUID());
+        await api.stopSession(session, await browserPosition(api, session));
         const late = await agentMail("while closing again");
         await assert.rejects(
           api.acceptTurn(session, "strict while stopping", "turn:" + randomUUID()),
@@ -979,7 +979,10 @@ it.skipIf(!endpoint)(
         );
         // The cancellation request is visible to control, but the accepted normal
         // seal wins. Neither user drafts nor future Agent mail may be paused.
-        await rt.inputs.stop({ tenant, session: sid }, t17, randomUUID());
+        await rt.inputs.stop(
+          { tenant, session: sid },
+          await controlPosition(rt.inputs, { tenant, session: sid }),
+        );
         assert(
           await projectFixtureBoundary(
             rt.leases,
@@ -1037,7 +1040,7 @@ it.skipIf(!endpoint)(
           true,
         );
         const closeUnread = async (target, window) => {
-          const key = randomUUID();
+          const cursor = await controlPosition(rt.inputs, { tenant, session: window });
           if (window !== sid) {
             // An API boot dies after appending but before receiving the broker receipt.
             const publish = rt.inputs.publishStopFact;
@@ -1049,7 +1052,7 @@ it.skipIf(!endpoint)(
                 throw Error("ACK lost");
               };
               await assert.rejects(
-                rt.inputs.stop({ tenant, session: window }, target.id, key),
+                rt.inputs.stop({ tenant, session: window }, cursor),
                 /unconfirmed/,
               );
             } finally {
@@ -1060,7 +1063,7 @@ it.skipIf(!endpoint)(
               await publish(f);
             });
           }
-          await rt.inputs.stop({ tenant, session: window }, target.id, key);
+          await rt.inputs.stop({ tenant, session: window }, cursor);
           await projectFixtureBoundary(
             rt.leases,
             {
@@ -1100,6 +1103,7 @@ it.skipIf(!endpoint)(
         const firstWork = await racer.claimNext(target(opener.turn_id));
         assert.equal(firstWork.id, opener.turn_id);
         assert.equal((await rt.inputs.selectAt(firstWork.scope, "start")).id, input);
+        const firstView = await controlPosition(rt.inputs, { tenant, session: agentWindow });
         await closeUnread(firstWork, agentWindow);
         assert.deepEqual(
           (
@@ -1122,12 +1126,9 @@ it.skipIf(!endpoint)(
         assert(reopened.turn_id && reopened.turn_id !== opener.turn_id);
         assert.equal(reopened.state, "queued");
         assert.equal(reopened.lease_id, null);
-        const lateStop = await rt.inputs.stop(
-          { tenant, session: agentWindow },
-          firstWork.id,
-          randomUUID(),
-        );
-        assert.equal(lateStop.turnId, firstWork.id);
+        const lateStop = await rt.inputs.stop({ tenant, session: agentWindow }, firstView);
+        assert(lateStop.replayed);
+        assert(!("turnId" in lateStop));
         assert.equal(
           (await pool.query("select stop_request from turns where id=$1", [reopened.turn_id]))
             .rows[0].stop_request,

@@ -1,6 +1,6 @@
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
-import { UuidSchema, UtcTimestampSchema } from "./protocol-primitives.ts";
+import { SessionPositionSchema, UuidSchema, UtcTimestampSchema } from "./protocol-primitives.ts";
 import { MAX_AGENT_INPUT_CHARACTERS, assertUserInputBudget } from "./agent-input-budget.ts";
 
 function validatePrompt(text: string): void {
@@ -111,6 +111,7 @@ export const SessionScheduleSchema = Type.Object(
           runId: Type.Optional(UuidSchema),
           turnId: UuidSchema,
           state: Type.String(),
+          stopPosition: Type.Optional(SessionPositionSchema),
           scheduledAt: UtcTimestampSchema,
           admittedAt: UtcTimestampSchema,
         },
@@ -226,7 +227,12 @@ export const ScheduleDeletionSchema = Type.Object(
     lastTurnId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
     activeRun: Type.Union([
       Type.Object(
-        { runId: Type.Optional(UuidSchema), turnId: UuidSchema, state: Type.String() },
+        {
+          runId: Type.Optional(UuidSchema),
+          turnId: UuidSchema,
+          state: Type.String(),
+          stopPosition: Type.Optional(SessionPositionSchema),
+        },
         { additionalProperties: false },
       ),
       Type.Null(),

@@ -1,3 +1,4 @@
+import { browserPosition } from "./experiments/minimal-session-storage/check-stop-position.mjs";
 import { installationVersion } from "./serving/independent-session/config.mjs";
 import WebSocket from "ws";
 import { independentSessionImages } from "./lib/independent-session-images.mjs";
@@ -346,7 +347,35 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 44 && process.argv.includes("--mailbox-upgrade")) {
+      if (before === 45 && process.argv.includes("--mailbox-upgrade")) {
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(docker(["wait", role("undrained-v45", "migrate", {}, [])]).trim(), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, 45);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.equal(
+          docker(["wait", role("position-stop-upgrade", "migrate", {}, [])]).trim(),
+          "0",
+        );
+        assert.equal(
+          (
+            await c.query(
+              "select to_regclass('pma_segments.session_stop_request') as old,version from installation",
+            )
+          ).rows[0].old,
+          null,
+        );
+        assert.equal(
+          (await c.query("select version from installation")).rows[0].version,
+          installationVersion,
+        );
+        console.log("drained_v45_position_stop_upgrade_passed");
+      } else if (before === 44 && process.argv.includes("--mailbox-upgrade")) {
         await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
           identity.tenantId,
           logical,
@@ -959,6 +988,7 @@ try {
   if (load) {
     const remote = await httpMcpFixture(
       process.argv.includes("--schedule-history-only") ||
+        process.argv.includes("--schedule-steer") ||
         process.argv.includes("--mcp-inflight-handoff")
         ? { holdCallNumber: 1 }
         : {},
@@ -1086,6 +1116,42 @@ try {
     [...mount(management, "management"), ...mount(vaultFile, "vault")],
   );
   await until("API ready", () => health(apiPort), 45000);
+  async function startWeb() {
+    const [webPort, adminPort, unusedProviderPort] = await Promise.all([port(), port(), port()]);
+    const web = url(webPort),
+      webName = "pma-web-" + suffix;
+    // Bind the staging ingress to loopback, and supply only web-facing settings.
+    docker([
+      "run",
+      "-d",
+      "--network",
+      "host",
+      "--name",
+      webName,
+      "-e",
+      "PI_CLOUD_WEB_LISTEN=http://127.0.0.1:" + webPort,
+      "-e",
+      "PI_CLOUD_ADMIN_LISTEN=http://127.0.0.1:" + adminPort,
+      "-e",
+      "PI_CLOUD_PROVIDER_LISTEN=http://127.0.0.1:" + unusedProviderPort,
+      "-e",
+      "PI_CLOUD_CONTROL_PLANE_UPSTREAM=127.0.0.1:" + apiPort,
+      "-e",
+      "PI_CLOUD_ADMIN_ORIGIN_BASE_URL=" + web,
+      "-e",
+      "PI_CLOUD_PUBLIC_ORIGIN_BASE_URL=" + web,
+      process.env.PI_CLOUD_CHECK_WEB_IMAGE ?? "pi-managed-agents/segment-web:" + tag,
+    ]);
+    names.push(webName);
+    clean.push(() => docker(["rm", "-f", webName]));
+    await until("web ingress", () =>
+      fetch(web + "/healthz").then(
+        (r) => r.ok,
+        () => false,
+      ),
+    );
+    return web;
+  }
   const api = new PiCloudApi((p, o) => fetch(new URL(p, apiUrl), o), identity.credential.token);
   const project = await api.createProject("Serving check");
   let session, title;
@@ -1751,6 +1817,53 @@ try {
       host: url(toolPort),
       activate: () => selectCommands(second),
     });
+  } else if (load && process.argv.includes("--browser-stop")) {
+    const web = await startWeb();
+    await startWorker(0);
+    await withChromePage({ profilePrefix: "session-position-stop-" }, async (page) => {
+      await page.navigate(web);
+      const logged = await page.evaluate(
+        `fetch('/v1/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(${JSON.stringify({ username, password: pass })})}).then(r=>r.status)`,
+      );
+      assert(logged < 300);
+      await page.navigate(web + "/?session=" + session);
+      await page.waitFor(
+        "document.querySelector('.product-conversation-heading strong')?.textContent===" +
+          JSON.stringify(title),
+        20000,
+      );
+      let posted, status;
+      const path = "/v1/sessions/" + session + "/stop";
+      page.onNetworkEvent((method, m) => {
+        if (method === "Network.requestWillBeSent" && new URL(m.request.url).pathname === path) {
+          assert(
+            !Object.keys(m.request.headers).some((k) => k.toLowerCase() === "idempotency-key"),
+          );
+          posted = JSON.parse(m.request.postData);
+        }
+        if (method === "Network.responseReceived" && new URL(m.response.url).pathname === path)
+          status = m.response.status;
+      });
+      await api.acceptTurn(
+        session,
+        fake.prompt("browser_stop", { firstByteMs: 20000 }),
+        randomUUID(),
+      );
+      await page.waitFor("document.querySelector('.product-stop-button:not(:disabled)')", 15000);
+      await page.evaluate("document.querySelector('.product-stop-button').click()");
+      await until("Chrome Stop acknowledged", () => status, 15000);
+      assert.equal(status, 202);
+      assert.deepEqual(Object.keys(posted), ["position"]);
+      assert.deepEqual(Object.keys(posted.position).sort(), ["historyFlow", "offset"]);
+      await until(
+        "control settled Chrome Stop",
+        async () => (await api.getSessionWorkStatus(session)).phase === "closed",
+      );
+      await page.waitFor(
+        "document.querySelector('.product-send-button') && !document.querySelector('.product-stop-button')",
+      );
+      console.log("chrome_position_stop_passed one_public_position_no_click_key");
+    });
   } else if (immutableOpener) {
     const { checkImmutableOpener } =
       await import("./experiments/minimal-session-storage/check-immutable-opener.mjs");
@@ -2091,6 +2204,7 @@ try {
       identity,
       tool: external.name,
       verifyStopScope: true,
+      heldMcp: external.remote,
       pauseApi: () => docker(["pause", apiRole]),
       resumeApi: () => docker(["unpause", apiRole]),
     });
@@ -2103,6 +2217,7 @@ try {
       stopAfterLoss: process.argv.includes("--stop-after-loss"),
       holdControl: process.argv.includes("--stop-before-control"),
       forkAtStop: process.argv.includes("--fork-at-stop"),
+      stopDuringStream: process.argv.includes("--stop-during-stream"),
       observedRequests: offeredDirectories,
       fake,
       until,
@@ -2744,7 +2859,7 @@ try {
           ).rows[0],
         30000,
       );
-      await api.stopWork(target.session, target.turn, "stop:" + randomUUID());
+      await api.stopSession(target.session, await browserPosition(api, target.session));
       await until(
         "targeted child Stop leaves parent able to complete",
         async () =>
@@ -2764,7 +2879,7 @@ try {
       "turn:" + randomUUID(),
     );
     await until("model in flight", () => fake.metrics().inflight > 0);
-    await api.stopWork(session, held.turnId, "stop:" + randomUUID());
+    await api.stopSession(session, await browserPosition(api, session));
     await until(
       "cancelled and sealed",
       async () =>
@@ -2792,39 +2907,7 @@ try {
     }
   } else {
     const token = "PMA-" + randomBytes(5).toString("hex");
-    const [webPort, adminPort, unusedProviderPort] = await Promise.all([port(), port(), port()]);
-    const web = url(webPort),
-      webName = "pma-web-" + suffix;
-    // Bind the staging ingress to loopback, and supply only web-facing settings.
-    docker([
-      "run",
-      "-d",
-      "--network",
-      "host",
-      "--name",
-      webName,
-      "-e",
-      "PI_CLOUD_WEB_LISTEN=http://127.0.0.1:" + webPort,
-      "-e",
-      "PI_CLOUD_ADMIN_LISTEN=http://127.0.0.1:" + adminPort,
-      "-e",
-      "PI_CLOUD_PROVIDER_LISTEN=http://127.0.0.1:" + unusedProviderPort,
-      "-e",
-      "PI_CLOUD_CONTROL_PLANE_UPSTREAM=127.0.0.1:" + apiPort,
-      "-e",
-      "PI_CLOUD_ADMIN_ORIGIN_BASE_URL=" + web,
-      "-e",
-      "PI_CLOUD_PUBLIC_ORIGIN_BASE_URL=" + web,
-      process.env.PI_CLOUD_CHECK_WEB_IMAGE ?? "pi-managed-agents/segment-web:" + tag,
-    ]);
-    names.push(webName);
-    clean.push(() => docker(["rm", "-f", webName]));
-    await until("web ingress", () =>
-      fetch(web + "/healthz").then(
-        (r) => r.ok,
-        () => false,
-      ),
-    );
+    const web = await startWeb();
     let first;
     async function terminal(number) {
       const row = await until(

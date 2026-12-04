@@ -1,3 +1,4 @@
+import { SessionPositionSchema } from "./protocol-primitives.ts";
 import { ResourceBackendSelectionSchema } from "./resource-backend.ts";
 import { WorkspaceCapacityGiBSchema } from "./workspace-capacity.ts";
 import { ScheduledOriginSchema } from "./scheduled-origin.ts";
@@ -942,16 +943,38 @@ export const ConversationDetailResourceSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const SessionStopRequestSchema = Type.Object(
+  {
+    position: SessionPositionSchema,
+    scheduleId: Type.Optional(UuidSchema),
+  },
+  { additionalProperties: false },
+);
+export const parseSessionStopRequest = (v: unknown) =>
+  parseSchema(SessionStopRequestSchema, v, "Session Stop request");
+export const SessionStopReceiptSchema = Type.Object(
+  {
+    controlRequestId: UuidSchema,
+    sessionId: UuidSchema,
+    acceptedAt: UtcTimestampSchema,
+    state: Type.Literal("pending"),
+    replayed: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+export const parseSessionStopReceipt = (v: unknown) =>
+  parseSchema(SessionStopReceiptSchema, v, "Session Stop receipt");
 const SessionWorkStatusSchema = Type.Object(
   {
     sessionId: UuidSchema,
     historyFlow: UuidSchema,
-    turnId: Type.Union([UuidSchema, Type.Null()]),
-    position: Type.String({ pattern: "^(0|[1-9][0-9]{0,18})$" }),
+    revision: Type.String({ pattern: "^(0|[1-9][0-9]{0,18})$" }),
+    position: SessionPositionSchema.properties.offset,
     phase: Type.Union([
       Type.Literal("idle"),
       Type.Literal("waiting"),
       Type.Literal("running"),
+      Type.Literal("settling"),
       Type.Literal("closed"),
     ]),
   },

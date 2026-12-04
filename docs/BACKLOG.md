@@ -3,7 +3,9 @@
 ## Minimal Session storage feasibility
 
 - [x] Publish single-work Stop into the Session partition and settle it by observation. Qualify a Stop before adoption, a preceding normal finish, a preceding fault with no replacement Worker and interruption text in the next model request. [Candidate gate](reports/independent-session-cutover-plan-20261128.zh.md#v45-单会话有序-stop).
-- [ ] Review durable binding of secondary click keys and fixed subtree action targets. Qualify partial batch retries before matched release.
+- [ ] Qualify fixed subtree Stop/resume targets and partial batch retries before matched release.
+- [ ] Qualify adopted-only Agent mail with both the live stream and refresh while the control observer is delayed.
+- [ ] Remove Turn-based presentation grouping and the active-opener lookup from the independent timeline after the rendering and stream consumers agree on message positions.
 
 - [x] Move Turn creation and metadata freezing into control admission, settlement and mail resume. Retire Worker mailbox claims and their database fields. Exercise concurrent intake, stopped unread openers, lease-only claims, immutable settings and handoff. [v44 cutover](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
 
@@ -18,9 +20,9 @@
 - [x] Retire the five disabled public legacy tables and the independent installation's obsolete `prefix_finish`. Migrate live readers and check restrictive drops on fresh and upgraded installations. [v40 dependency inventory](reports/independent-session-schema-review-20261203.zh.md#v40-复核与退役顺序).
 - [x] Reserve a follow-up at onYield and adopt that exact input after the answer commits and Pi is idle. Qualify crash recovery before and after both publications.
 - [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).
-- [ ] Verify two claims of the same unread Agent input across an explicit resume. A fresh click from the old page must leave the new work running. Review the minimal addressing change before fixing the public Stop contract.
+- [x] Address independent Stop by the applied Session history position, including the seal before new work and the empty-flow origin. Preserve unread mail on repeated opening and cross-worker recovery.
 - [x] Migrate v42 held rows to pending under the Session pause flag in v43. Apply the same eligibility to claim, hot reads and notifications; retain user draft returns and the attachment pins. Qualify normal closure after a Stop request, user continuation ahead of paused Agent mail and upgrade rollback. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收).
-- [ ] Qualify both mail/resume lock orders through the explicit resume API after resolving the reopened input identity.
+- [ ] Qualify both mail/resume lock orders through the explicit resume API with the range-based Stop contract.
 - [ ] Implement sidebar subtree Stop and resume using fixed, authorized management descendants. Verify empty-mailbox resume, independent Forks, partial retries and a later user pause. [Product contract](adr/0391-session-mail-adoption-and-work-scoped-stop.md#侧栏操作的范围).
 - [x] Clear the node-tar high-severity finding. Install the digest-pinned Confluent release module with the fixed extractor on the host and in both Kafka runtime images. Keep the audit gate active.
 - [x] Coalesce two authorized clients stopping the same work. Verify both clients' retries preserve the original receipt and leave a newer Turn unchanged.

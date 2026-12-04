@@ -14,6 +14,7 @@ export async function checkStreamHandoff({
   prune,
   stopAfterLoss,
   holdControl,
+  stopDuringStream = false,
   forkAtStop = false,
   observedRequests,
 }) {
@@ -48,6 +49,7 @@ export async function checkStreamHandoff({
   let connected = false;
   const positions = new Set();
   let visible = "";
+  let lastTextPosition;
   let turn;
   let terminal;
   const connection = api.streamSession({
@@ -57,8 +59,9 @@ export async function checkStreamHandoff({
     onSnapshot: () => {
       connected = true;
     },
-    onEvent(event) {
+    onEvent(event, position) {
       if (event.type === "assistant.text.delta") {
+        lastTextPosition = position;
         turn = event.turnId;
         positions.add(event.seq);
         visible = event.payload.replace ? event.payload.text : visible + event.payload.text;
@@ -83,6 +86,43 @@ export async function checkStreamHandoff({
       30000,
     );
     const visibleBytes = Buffer.byteLength(visible);
+    if (stopDuringStream) {
+      const { pgPosition, clicked } = await until(
+        "live source is ahead of retained messages",
+        async () => {
+          const status = await api.getSessionWorkStatus(session);
+          const clicked = lastTextPosition;
+          return (
+            status.phase === "running" &&
+            clicked?.historyFlow === status.historyFlow &&
+            BigInt(clicked.offset) > BigInt(status.position) && {
+              pgPosition: status.position,
+              clicked,
+            }
+          );
+        },
+        10000,
+      );
+      const ack = await api.stopSession(session, clicked);
+      assert(!("turnId" in ack));
+      await until("live Stop observation", () => terminal?.type === "turn.cancelled", 15000);
+      const view = await api.getConversation(session);
+      assert(
+        view.turns
+          .flatMap((t) => t.transcript?.items ?? [])
+          .some((item) => item.kind === "text" && item.interrupted),
+      );
+      console.log(
+        JSON.stringify({
+          event: "session.stop.live_position",
+          pgPosition,
+          clickedOffset: clicked.offset,
+          visibleBytes,
+        }),
+      );
+      return;
+    }
+
     const controlLock = holdControl ? await pool.connect() : undefined;
     try {
       if (controlLock) {
@@ -105,7 +145,8 @@ export async function checkStreamHandoff({
             ).rowCount,
         );
       if (stopAfterLoss) {
-        const receipt = await api.stopWork(session, turn, "stop:" + randomUUID());
+        assert(lastTextPosition, "live fragment must carry its own source position");
+        const receipt = await api.stopSession(session, lastTextPosition);
         if (controlLock)
           await until(
             "work Stop persisted behind the fault while the observer is blocked",

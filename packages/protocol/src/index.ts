@@ -760,3 +760,6 @@ export * from "./resource-retention.ts";
 export * from "./resource-backend.ts";
 
 export * from "./granted-workspace-tool.ts";
+
+export { parseSessionStopRequest, parseSessionStopReceipt } from "./control-plane-api.ts";
+export type { SessionPosition } from "./protocol-primitives.ts";

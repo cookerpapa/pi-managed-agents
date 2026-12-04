@@ -4,8 +4,7 @@ import {
   ControlPlaneApiValidationError,
   parseUuidPathParameter,
   parseAcceptTurnRequest,
-  parseCreateTurnCancellationRequest,
-  parseIdempotencyKey,
+  parseSessionStopRequest,
   parseUpdateSessionModelRequest,
   parseRebindConversationWorkspaceRequest,
   parseQueuedInputAction,
@@ -184,13 +183,10 @@ export function installSegmentInputApi(app, inputs, authorize) {
         and sender_id=${a.sender}::uuid and source='user'`.execute(inputs.db);
     return { status: receipt.rows.length ? "accepted" : "unconfirmed" };
   });
+  route("GET", "/work-status", (_req, a) => inputs.workStatus(a));
   route("POST", "/stop", async (req, a, res) => {
-    const { workId, ...options } = req.body ?? {};
-    const turn = parseUuidPathParameter(workId, "workId");
-    const key = parseIdempotencyKey(req.headers["idempotency-key"]);
-    if ("gracePeriodMs" in options) throw new InputConflict("Stop has no grace period");
-    const { scheduleId } = parseCreateTurnCancellationRequest(options);
-    const receipt = await inputs.stop(a, turn, key, scheduleId);
+    const { position, scheduleId } = parseSessionStopRequest(req.body);
+    const receipt = await inputs.stop(a, position, scheduleId);
     return res.code(202).send(receipt);
   });
   route("POST", "/turns", async (req, a) => {

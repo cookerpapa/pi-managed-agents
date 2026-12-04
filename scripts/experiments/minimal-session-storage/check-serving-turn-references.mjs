@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 // Exercised after the timed load against the same running API, Worker and Projector.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
@@ -247,6 +248,7 @@ export async function checkScheduledSteer({
   identity,
   tool,
   verifyStopScope,
+  heldMcp,
   pauseApi,
   resumeApi,
 }) {
@@ -277,6 +279,8 @@ export async function checkScheduledSteer({
       ).rows[0]?.id,
   );
   if (initial.kind === "run") assert.equal(initial.turnId, turn);
+  if (heldMcp)
+    await until("first tool executing before scheduled mail", () => heldMcp.state.calls.length > 0);
   const schedules = segmentSchedules(db, new SegmentInputs(db));
   const schedule = randomUUID();
   await schedules.create({ tenantId: identity.tenantId, sessionId }, schedule, {
@@ -296,7 +300,7 @@ export async function checkScheduledSteer({
   );
   if (verifyStopScope) {
     await assert.rejects(
-      api.stopWork(sessionId, turn, "cancel:" + randomUUID(), { scheduleId: schedule }),
+      api.stopSession(sessionId, await browserPosition(api, sessionId), { scheduleId: schedule }),
       (error) => error.status === 409,
     );
   }
@@ -309,6 +313,19 @@ export async function checkScheduledSteer({
     "steer",
   );
   assert.equal(input.kind, "input");
+  if (heldMcp) {
+    await until(
+      "steer reached Worker before releasing its tool",
+      async () =>
+        (
+          await pool.query(
+            "select from pma_segments.user_or_agent_messages where id=$1 and steer_seen_epoch is not null",
+            [input.inputId],
+          )
+        ).rowCount,
+    );
+    heldMcp.release("PMA_TOOL schedule_race 1");
+  }
   await until(
     "Pi adopted the steer",
     async () =>
@@ -321,12 +338,14 @@ export async function checkScheduledSteer({
     30000,
   );
   const placed = await pool.query(
-    "select run_id from pma_segments.messages where tenant_id=$1 and source_input_id=$2",
+    `select u.turn_id from pma_segments.messages m join pma_segments.user_or_agent_messages u
+      on u.tenant_id=m.tenant_id and u.id::text=m.source_input_id
+      where m.tenant_id=$1 and m.source_input_id=$2 and u.state='placed'`,
     [identity.tenantId, input.inputId],
   );
   assert.deepEqual(
     placed.rows,
-    [{ run_id: turn }],
+    [{ turn_id: turn }],
     "The running Pi must adopt the steer in the original Turn",
   );
   console.log(
@@ -374,15 +393,13 @@ export async function checkScheduledSteer({
     );
     const deleted = await api.deleteSchedule(ownedSession, ownedSchedule, plan.revision);
     assert.equal(deleted.activeRun?.turnId, running.turnId);
-    const key = "cancel:" + randomUUID();
-    const receipt = await api.stopWork(ownedSession, running.turnId, key, {
+    const position = deleted.activeRun.stopPosition;
+    assert.deepEqual(position, running.stopPosition);
+    const receipt = await api.stopSession(ownedSession, position, {
       scheduleId: ownedSchedule,
     });
-    assert.equal(receipt.turnId, running.turnId);
-    assert(
-      (await api.stopWork(ownedSession, running.turnId, key, { scheduleId: ownedSchedule }))
-        .replayed,
-    );
+    assert(!("turnId" in receipt));
+    assert((await api.stopSession(ownedSession, position, { scheduleId: ownedSchedule })).replayed);
     await until(
       "post-deletion scoped Stop settled",
       async () =>

@@ -205,6 +205,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   const commandEvents = useRef(commands.notify);
   commandEvents.current = commands.notify;
   const inputRevision = useRef(0);
+  const appliedPosition = useRef<import("@pi-cloud/protocol").SessionPosition | undefined>(
+    undefined,
+  );
   const [workStatus, setWorkStatus] = useState<import("@pi-cloud/protocol").SessionWorkStatus>();
   const [queueRefreshGeneration, setQueueRefreshGeneration] = useState(0);
   const [streamQueue, setStreamQueue] = useState<
@@ -476,9 +479,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   const work = workStatus?.sessionId === state.session?.sessionId ? workStatus : undefined;
   const runningTarget = work
     ? work.phase === "running"
-      ? work.turnId
-      : null
-    : currentTurn?.status === "running"
+    : currentTurn?.status === "running" && currentTurn.runId
       ? currentTurn.turnId
       : null;
   const composerAction =
@@ -921,6 +922,10 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             return;
           }
           setWorkStatus(snapshot.work);
+          appliedPosition.current = snapshot.work && {
+            historyFlow: snapshot.work.historyFlow,
+            offset: snapshot.work.position,
+          };
           if (snapshot.compact) commands.acceptedCompact(snapshot.compact);
           else if (snapshot.compact === null) commands.clearCompact();
           update({
@@ -941,8 +946,24 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             setWorkspaceRebindOpen(true);
           }
         },
-        onEvent(event) {
+        onEvent(event, position) {
           if (controller.signal.aborted || currentStreamSession.current !== sessionId) return;
+          if (
+            position &&
+            appliedPosition.current?.historyFlow === position.historyFlow &&
+            BigInt(appliedPosition.current.offset) <= BigInt(position.offset)
+          ) {
+            appliedPosition.current = position;
+            if (["turn.completed", "turn.cancelled", "turn.failed"].includes(event.type)) {
+              setWorkStatus((prior) =>
+                prior?.historyFlow === position.historyFlow &&
+                prior.phase === "running" &&
+                BigInt(prior.position) < BigInt(position.offset)
+                  ? { ...prior, position: position.offset, phase: "settling" }
+                  : prior,
+              );
+            }
+          }
           if (
             event.type === "tool.completed" &&
             renderedState.current.turns.some(
@@ -1030,9 +1051,11 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           setWorkStatus((prior) => {
             if (prior?.sessionId !== next.sessionId) return next;
             if (prior.historyFlow !== next.historyFlow) return prior;
-            const rank = { idle: 0, waiting: 1, running: 2, closed: 3 };
-            return BigInt(next.position) > BigInt(prior.position) ||
-              (next.position === prior.position && rank[next.phase] >= rank[prior.phase])
+            const rank = { idle: 0, waiting: 1, running: 2, settling: 3, closed: 4 };
+            return BigInt(next.revision) > BigInt(prior.revision) ||
+              (next.revision === prior.revision &&
+                rank[next.phase] >= rank[prior.phase] &&
+                BigInt(next.position) >= BigInt(prior.position))
               ? next
               : prior;
           });
@@ -1763,7 +1786,15 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
       operation !== null
     )
       return;
-    let targetTurnId = activeCompact?.initialOperation ? activeCompact.turnId : runningTarget;
+    let targetTurnId = activeCompact?.initialOperation ? activeCompact.turnId : currentTurn?.turnId;
+    const cursor = work && {
+      historyFlow: work.historyFlow,
+      offset:
+        appliedPosition.current?.historyFlow === work.historyFlow &&
+        BigInt(appliedPosition.current.offset) > BigInt(work.position)
+          ? appliedPosition.current.offset
+          : work.position,
+    };
     setOperation("cancelling");
     try {
       if (
@@ -1782,11 +1813,13 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           return;
         targetTurnId = command.turnId;
       }
-      if (!targetTurnId) return;
-      if (work || (currentTurn && !currentTurn.runId) || (activeCompact && !activeCompact.runId))
-        await api.stopWork(state.session.sessionId, targetTurnId, newIdempotencyKey("cancel"));
-      else await api.cancelTurn(state.session.sessionId, targetTurnId, newIdempotencyKey("cancel"));
-      update({ type: "turn.cancellation.requested", turnId: targetTurnId });
+      if (cursor) {
+        await api.stopSession(state.session.sessionId, cursor);
+      } else {
+        if (!targetTurnId || !(currentTurn?.runId || activeCompact?.runId)) return;
+        await api.cancelTurn(state.session.sessionId, targetTurnId, newIdempotencyKey("cancel"));
+        update({ type: "turn.cancellation.requested", turnId: targetTurnId });
+      }
       if (coldCompactActive) {
         // An unclaimed command settles directly in PG and has no native SSE tail.
         const sessionId = state.session.sessionId;

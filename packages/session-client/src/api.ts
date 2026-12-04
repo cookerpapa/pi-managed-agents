@@ -20,6 +20,9 @@ import {
   parseReturnedInputsResource,
   type ReturnedInputsResource,
   parseAcceptedTurnCancellationResource,
+  parseSessionStopReceipt,
+  type SessionPosition,
+  parseSessionWorkStatus,
   parseAcceptedConversationInputResource,
   parseConversationDetailResource,
   parseConversationListResource,
@@ -510,17 +513,26 @@ export class SessionApi {
       this.#authorizationToken,
     );
   }
-  async stopWork(
+  async getSessionWorkStatus(sessionId: string) {
+    return parseSessionWorkStatus(
+      await request(
+        this.#fetch,
+        `/v1/sessions/${encodeURIComponent(sessionId)}/work-status`,
+        {},
+        this.#authorizationToken,
+      ),
+    );
+  }
+  async stopSession(
     sessionId: string,
-    workId: string,
-    key: string,
+    position: SessionPosition,
     options: { scheduleId?: string } = {},
   ) {
-    return parseAcceptedTurnCancellationResource(
+    return parseSessionStopReceipt(
       await request(
         this.#fetch,
         `/v1/sessions/${encodeURIComponent(sessionId)}/stop`,
-        jsonRequest({ workId, ...options }, key),
+        jsonRequest({ position, ...options }),
         this.#authorizationToken,
       ),
     );

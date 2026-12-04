@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 import { installPositionTestMetadata } from "./flow-paging-fixture.mjs";
 import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import { openPageApi } from "./flow-page-api.mjs";
@@ -354,7 +355,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     });
     const [stopped] = await Promise.all([
       replacement.receive(),
-      api.stopWork(s, interrupted, "stop:" + randomUUID()),
+      api.stopSession(s, await browserPosition(api, s)),
     ]);
     assert.equal(stopped.kind, "finished");
     assert.equal(stopped.terminalState, "turn.cancelled");

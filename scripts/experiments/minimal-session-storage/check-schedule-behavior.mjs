@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 import { readyTextUpload } from "./check-serving-turn-references.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -162,7 +163,9 @@ export async function checkScheduleBehavior({
     const turn = detail.turns.find((t) => t.turnId === m.turn_id);
     assert.equal(turn?.scheduledOrigin, undefined);
     await assert.rejects(
-      api.stopWork(plan.sessionId, m.turn_id, "stop:" + randomUUID(), { scheduleId: plan.id }),
+      api.stopSession(plan.sessionId, await browserPosition(api, plan.sessionId), {
+        scheduleId: plan.id,
+      }),
       /schedule did not open the Turn/i,
     );
     const item = turn?.transcript?.items.find((i) => i.kind === "user" && i.inputId === m.id);

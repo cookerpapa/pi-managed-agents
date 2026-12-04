@@ -40,6 +40,7 @@ const sqlAssets = [
   "session-mail-pause",
   "control-turn-admission",
   "ordered-stop",
+  "session-stop-position",
 ].map((n) => segment + n + ".sql");
 export const independentSessionImages = [
   [

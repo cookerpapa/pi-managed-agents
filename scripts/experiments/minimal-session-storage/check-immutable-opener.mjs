@@ -1,3 +1,4 @@
+import { positionOf } from "./check-stop-position.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readyTextUpload } from "./check-serving-turn-references.mjs";
@@ -154,10 +155,7 @@ export async function checkImmutableOpener({
   }
   try {
     const original = view();
-    await until(
-      "waiting Turn in initial snapshot",
-      () => original.snapshot?.turnId === opener.turnId && original.snapshot.phase === "waiting",
-    );
+    await until("waiting Turn in initial snapshot", () => original.snapshot?.phase === "waiting");
     const first = await startWorker(0);
     const heldTurn = (inputId) =>
       until("Worker before Pi adopts opener", async () => {
@@ -185,24 +183,22 @@ export async function checkImmutableOpener({
       mutate(opener.inputId, { action: "cancel" }),
       (error) => error.status === 409,
     );
-    await until(
-      "claim delivered before Pi adoption",
-      () => original.current?.turnId === turn && original.current.phase === "running",
-    );
+    await until("claim delivered before Pi adoption", () => original.current?.phase === "running");
     const refreshed = view();
     await until(
       "refresh identified running work before any native input",
-      () => refreshed.snapshot?.phase === "running" && refreshed.snapshot.turnId === turn,
+      () => refreshed.snapshot?.phase === "running" && !("turnId" in refreshed.snapshot),
     );
+    const firstPosition = positionOf(refreshed.snapshot);
     const clicks = await Promise.all(
-      [randomUUID(), randomUUID()].map((key) => api.stopWork(session, turn, key)),
+      [original.current, refreshed.snapshot].map((status) =>
+        api.stopSession(session, positionOf(status)),
+      ),
     );
     assert.equal(clicks[0].controlRequestId, clicks[1].controlRequestId);
-    assert(!("targetRunId" in clicks[0]));
+    assert(!("targetRunId" in clicks[0]) && !("turnId" in clicks[0]));
     await until("both tabs observed Stop while local execution is held", () =>
-      [original, refreshed].every(
-        (v) => v.current?.turnId === turn && v.current.phase === "closed",
-      ),
+      [original, refreshed].every((v) => v.current?.phase === "closed"),
     );
     docker(["exec", first, "touch", "/tmp/release-before-input"]);
     const stopped = await until("Stop returns the unread opener", async () => {
@@ -227,6 +223,12 @@ export async function checkImmutableOpener({
     assert.equal(next.delivery, "input");
     const resumed = await heldTurn(next.inputId);
     assert.equal(next.turnId, resumed);
+    const nextView = await api.getSessionWorkStatus(session);
+    assert.equal(nextView.phase, "running");
+    assert(BigInt(nextView.position) > BigInt(firstPosition.offset));
+    const lateClick = await api.stopSession(session, firstPosition);
+    assert.equal(lateClick.controlRequestId, clicks[0].controlRequestId);
+    assert.equal((await state(resumed)).state, "running");
     assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
     docker(["kill", first]);
     await startWorker(1);
@@ -247,8 +249,70 @@ export async function checkImmutableOpener({
     );
     assert.deepEqual(adoption.rows, [{ turn_id: resumed, state: "placed", entries: 1 }]);
     assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
+    // A normal finish with no preceding Stop. A fresh click from that old
+    // page cannot create an intent on the following work. The normal seal
+    // itself, however, is already a valid position to stop its successor.
+    const normalSeal = await api.getSessionWorkStatus(session);
+    assert.equal(normalSeal.phase, "closed");
+    assert(BigInt(normalSeal.position) > BigInt(nextView.position));
+    const third = await api.acceptTurn(
+      session,
+      fake.prompt("stop_successor", { firstByteMs: 15000 }),
+      randomUUID(),
+    );
+    await until(
+      "successor running",
+      async () => (await api.getSessionWorkStatus(session)).phase === "running",
+    );
+    await assert.rejects(
+      api.stopSession(session, positionOf(nextView)),
+      (error) => error.status === 409,
+    );
+    await assert.rejects(
+      api.stopSession(session, { historyFlow: randomUUID(), offset: normalSeal.position }),
+      (error) => error.status === 409,
+    );
+    await assert.rejects(
+      api.stopSession(session, {
+        historyFlow: normalSeal.historyFlow,
+        offset: "9223372036854775807",
+      }),
+      (error) => error.status === 409,
+    );
+    assert.equal((await state(third.turnId)).state, "running");
+    await api.stopSession(session, positionOf(normalSeal));
+    await until(
+      "preceding seal stops its successor",
+      async () => (await state(third.turnId)).state === "cancelled",
+    );
+    const anchor = (await api.getConversation(session)).turns
+      .flatMap((g) => g.transcript?.items ?? [])
+      .findLast((item) => item.kind === "text" && !item.interrupted && item.historyCursor);
+    assert(anchor, "completed answer of the second work remains available");
+    await api.pruneAtPosition(session, anchor.historyCursor, "prune:" + randomUUID());
+    const pruned = await api.getSessionWorkStatus(session);
+    assert.notEqual(pruned.historyFlow, normalSeal.historyFlow);
+    const fourth = await api.acceptTurn(
+      session,
+      fake.prompt("after_prune", { firstByteMs: 15000 }),
+      randomUUID(),
+    );
+    await until(
+      "new writable Flow is running",
+      async () => (await api.getSessionWorkStatus(session)).phase === "running",
+    );
+    await assert.rejects(
+      api.stopSession(session, positionOf(normalSeal)),
+      (error) => error.status === 409,
+    );
+    assert.equal((await state(fourth.turnId)).state, "running");
+    await api.stopSession(session, positionOf(pruned));
+    await until(
+      "new Flow stops from its own initial position",
+      async () => (await state(fourth.turnId)).state === "cancelled",
+    );
     console.log(
-      "immutable_opener_passed freeze_on_admission before_first_claim idle_browser_input queue_mutations stop_returns_attachment replacement_adopts_same_input_once",
+      "immutable_opener_passed freeze_on_admission before_first_claim idle_browser_input queue_mutations stop_returns_attachment replacement_adopts_same_input_once stale_click_rejected predecessor_seal_stops_next pruned_flow_refused",
     );
   } finally {
     subscribers.abort();

@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 // Operator acceptance: the production provider creates one disposable VM.
 // Its only completion endpoint uses fixture TLS and the isolated Kafka cluster.
 import assert from "node:assert/strict";
@@ -240,7 +241,7 @@ export async function checkOwnedCubeFiles({
     peer.submissions.find((op) => op.turn === next.turnId),
   );
   const reads = peer.bindingReads();
-  await api.stopWork(session, next.turnId, randomUUID());
+  await api.stopSession(session, await browserPosition(api, session));
   await until(
     "Worker settled user Stop",
     async () =>

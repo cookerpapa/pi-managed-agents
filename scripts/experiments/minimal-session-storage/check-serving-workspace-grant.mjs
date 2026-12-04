@@ -1,3 +1,4 @@
+import { browserPosition } from "./check-stop-position.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { KafkaToolReplyPublisher } from "@pi-cloud/event-log";
@@ -155,7 +156,7 @@ export async function checkServingWorkspaceGrant({
     randomUUID(),
   );
   await until("second admitted Bash", () => peer.grants.length === 2);
-  await api.stopWork(session, last.turnId, randomUUID());
+  await api.stopSession(session, await browserPosition(api, session));
   await until(
     "cancelled Turn settled",
     async () =>

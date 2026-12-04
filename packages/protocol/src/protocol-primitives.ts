@@ -40,3 +40,13 @@ export const ExecutionModeSchema = Type.Union([
 export type ExecutionMode = Static<typeof ExecutionModeSchema>;
 
 export const ResourceLimitSchema = Type.Union([PositiveSafeIntegerSchema, Type.Null()]);
+
+/** Applied source position of a writable Session history. -1 precedes its first record. */
+export const SessionPositionSchema = Type.Object(
+  {
+    historyFlow: UuidSchema,
+    offset: Type.String({ pattern: "^(-1|0|[1-9][0-9]{0,18})$" }),
+  },
+  { additionalProperties: false },
+);
+export type SessionPosition = Static<typeof SessionPositionSchema>;

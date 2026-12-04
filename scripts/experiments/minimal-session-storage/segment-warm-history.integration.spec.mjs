@@ -1,3 +1,4 @@
+import { controlPosition } from "./check-stop-position.mjs";
 import {
   ImageAttachmentCodec,
   PostgresAttachmentStore,
@@ -346,7 +347,10 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
               await publish(fact);
               stopped = fact;
             };
-            await rt.inputs.stop({ tenant, session: job.logical_id }, job.id, randomUUID());
+            await rt.inputs.stop(
+              { tenant, session: job.logical_id },
+              await controlPosition(rt.inputs, { tenant, session: job.logical_id }),
+            );
             await convo.abort(ctx);
           }
           await convo.waitForIdle(ctx);

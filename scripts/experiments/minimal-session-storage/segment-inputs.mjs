@@ -1,3 +1,4 @@
+import { readSessionWorkStatus } from "../../../packages/control-plane/src/session-work-status.ts";
 import { ControlPlaneStoreError } from "../../../packages/control-plane/src/control-plane-store-error.ts";
 import { publishStop } from "./stop-publication.mjs";
 import { SegmentMailReader } from "./segment-mail-reader.mjs";
@@ -11,9 +12,10 @@ export class InputConflict extends Error {}
 const terminal = new Set(["placed", "withdrawn"]);
 
 export class SegmentInputs extends SegmentMailReader {
-  constructor(db, publishStopFact) {
+  constructor(db, publishStopFact, readSourceEnd) {
     super(db);
     this.publishStopFact = publishStopFact;
+    this.readSourceEnd = readSourceEnd;
     this.settings = new SessionDefaults(db);
   }
   async admit(input) {
@@ -121,8 +123,32 @@ export class SegmentInputs extends SegmentMailReader {
       ? { ...row, turn_id: opened.opened_turn, starts_turn: true }
       : row;
   }
-  async stop({ tenant, session }, turn, key, scheduleId) {
+  workStatus({ tenant, session }) {
+    return readSessionWorkStatus(this.db, tenant, session);
+  }
+  async stop({ tenant, session }, position, scheduleId) {
     if (!this.publishStopFact) throw Error("Stop publisher unavailable");
+    const offset = BigInt(position.offset);
+    if (offset < -1n || offset > 9223372036854775807n)
+      throw new InputConflict("Invalid Session position");
+    const observed = await this.workStatus({ tenant, session });
+    if (position.historyFlow !== observed.historyFlow)
+      throw new InputConflict("Session history changed");
+    // A streamed fragment may be ahead of PG. Check the source log only in that
+    // case, outside the Session lock. No token is materialized by this check.
+    if (offset > BigInt(observed.position)) {
+      if (!this.readSourceEnd) throw new InputConflict("Position is ahead of the Session log");
+      let end;
+      try {
+        end = await this.readSourceEnd(session);
+      } catch {
+        throw new ControlPlaneStoreError(
+          "input_delivery_unavailable",
+          "Could not confirm the live log position. Retry with the same position.",
+        );
+      }
+      if (offset >= end) throw new InputConflict("Position is ahead of the Session log");
+    }
     const accepted = await this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
       const {
@@ -131,25 +157,22 @@ export class SegmentInputs extends SegmentMailReader {
         await sql`select flow_id from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
           tx,
         );
-      if (!window) throw new InputConflict("Unknown Session");
+      if (!window || window.flow_id !== position.historyFlow)
+        throw new InputConflict("Session history changed");
       const {
         rows: [target],
-      } = await sql`select id,state,started_at,stop_request,lease_id,fencing_token,scheduled_origin
-        from turns where tenant_id=${tenant}::uuid and flow_id=${window.flow_id}::uuid and id=${turn}::uuid for no key update`.execute(
-        tx,
-      );
-      if (scheduleId && target?.scheduled_origin?.scheduleId !== scheduleId)
-        throw new InputConflict("This schedule did not open the Turn");
-      const {
-        rows: [old],
       } =
-        await sql`select id,stop_request from turns where tenant_id=${tenant}::uuid and flow_id=${window.flow_id}::uuid
-        and stop_request is not null and stop_request->>'key'=${key}`.execute(tx);
-      if (old && (old.id !== turn || old.stop_request.scheduleId !== scheduleId))
-        throw new InputConflict("Stop identity changed");
-      if (target?.stop_request?.fact) return { request: target.stop_request, replayed: true };
-      if (!target?.started_at || !["running", "queued", "settling"].includes(target.state))
-        throw new InputConflict("Turn is not available for Stop");
+        await sql`select t.id,t.state,t.started_at,t.stop_request,t.lease_id,t.fencing_token,t.scheduled_origin,
+        w.floor,w.end_offset from turns t join session_stop_windows w on w.id=t.id
+        where t.tenant_id=${tenant}::uuid and t.flow_id=${window.flow_id}::uuid and t.started_at is not null
+          and w.floor<=${position.offset}::bigint and (w.end_offset is null or w.end_offset>${position.offset}::bigint)
+        order by t.mailbox_position desc limit 1 for no key update of t`.execute(tx);
+      if (!target || (scheduleId && target.scheduled_origin?.scheduleId !== scheduleId))
+        throw new InputConflict("This Session position cannot be stopped");
+      if (target.stop_request?.fact) return { request: target.stop_request, replayed: true };
+      if (target.end_offset !== null || !["running", "queued", "settling"].includes(target.state))
+        throw new InputConflict("This work has already finished");
+      const turn = target.id;
       let writerId = target.lease_id,
         epoch = target.fencing_token;
       if (!writerId) {
@@ -158,8 +181,7 @@ export class SegmentInputs extends SegmentMailReader {
         } = await sql`select b.sealed_writer_id,b.content::jsonb->>'fencingToken' as epoch
           from messages b where b.tenant_id=${tenant}::uuid and b.flow_id=${window.flow_id}::uuid and b.sealed_writer_id is not null
           and b.content::jsonb->>'sessionId'=${session} and b.content::jsonb->>'outcome'='worker_lost'
-          and b.source_offset>coalesce((select max(p.output_seal_offset) from turns p join turns t on t.id=${turn}::uuid
-          where p.flow_id=t.flow_id and p.tenant_id=t.tenant_id and p.mailbox_position<t.mailbox_position),-1)
+          and b.source_offset>${target.floor}::bigint
           order by b.source_offset desc limit 1`.execute(tx);
         if (!fault) throw new InputConflict("Missing fault boundary for stopped work");
         writerId = fault.sealed_writer_id;
@@ -191,13 +213,10 @@ export class SegmentInputs extends SegmentMailReader {
         terminal: { type: "turn.cancelled", payload: { reason: "user_request", forced: true } },
       };
       const request = {
-        key,
-        scheduleId,
         fact,
         mailThrough: cut.position,
         receipt: {
           controlRequestId: id,
-          turnId: turn,
           sessionId: session,
           state: "pending",
           acceptedAt: at,
@@ -216,7 +235,7 @@ export class SegmentInputs extends SegmentMailReader {
       } catch {
         throw new ControlPlaneStoreError(
           "input_delivery_unavailable",
-          "Stop publication is unconfirmed. Retry with the same request key.",
+          "Stop publication is unconfirmed. Retry with the same Session position.",
         );
       }
     }

@@ -13,6 +13,7 @@ export function segmentSchedules(database, inputs) {
     mailbox: {
       table: schema + ".user_or_agent_messages",
       turnTable: schema + ".turns",
+      stopWindowTable: schema + ".session_stop_windows",
       async deliver(tx, scope, text, origin, key, behavior) {
         const {
           rows: [settings],
