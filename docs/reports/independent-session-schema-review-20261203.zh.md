@@ -41,7 +41,7 @@ v42 的变更见 [托管执行决策](../adr/0393-managed-execution-only.md)。�
 
 信箱已有按 Session 和到达编号降序的索引，可复用来取得退信上界。本次没有测量 Stop 吞吐。Stop 回执的 `targetRunId` 与 `turnId` 当前取同一个值。`gracePeriodMs` 在独立入口保存并参与同 key 重试校验，所审路径中的故障接手由租约到期触发；不能用该字段推断 Guest 已经停止。
 
-实施顺序应先确立同一 Session 分区内的 Stop 事实和稳定命令身份，再将控制侧的生效判断和信箱结算接入已有的范围观察。分别验收 Stop 在正常结束前后、故障交接前后、同命令在不同 offset 重现、Stop 后迟到的普通输出，以及原工具的精确取消。用户可见输出截止使用有效 Stop 的 Kafka 位置，退信范围使用 `mailThrough`。旧的 `--terminal-order --with-stop` 脚本还引用 v39 之前的列名，并期待迟到的 Stop 覆盖已先进入 Kafka 的正常结束，不能作为新语义的通过依据。
+实施顺序应先确立同一 Session 分区内的 Stop 事实和稳定命令身份，再将控制侧的生效判断和信箱结算接入已有的范围观察。分别验收 Stop 在正常结束前后、故障交接前后、同命令在不同 offset 重现、Stop 后迟到的普通输出，以及聊天 Stop 后已放行的沙箱进程可以继续运行。原工具的显式取消单独验收。[12 月 4 日实施方案](independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收)取代 v42 的聊天自动取消期望。用户可见输出截止使用有效 Stop 的 Kafka 位置，退信范围使用 `mailThrough`。旧的 `--terminal-order --with-stop` 脚本还引用 v39 之前的列名，并期待迟到的 Stop 覆盖已先进入 Kafka 的正常结束，不能作为新语义的通过依据。
 
 ## 优先评审的发现
 
