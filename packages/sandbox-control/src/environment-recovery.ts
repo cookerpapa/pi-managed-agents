@@ -16,6 +16,7 @@ export class EnvironmentRecovery {
   constructor(
     readonly options: {
       database: Kysely<Database>;
+      independentGrants?: boolean;
       environments: Pick<ToolEnvironmentCoordinator, "ensure">;
       owner(sessionId: string): (() => boolean) | undefined;
       probe(binding: SandboxBinding): Promise<void>;
@@ -47,7 +48,10 @@ export class EnvironmentRecovery {
         left join development_environments d on d.tenant_id=w.tenant_id and d.workspace_id=w.id
         where e.tenant_id=${a.tenantId}::uuid and e.pi_session_id=${environment.piSessionId}
           and e.lease_id=${identity.leaseId}::uuid and e.fencing_token=${identity.fencingToken}
-          and e.run_id=${identity.runId}::uuid`.execute(this.options.database);
+          and e.turn_id=${a.turnId}::uuid
+          and ${this.options.independentGrants ? sql.ref("e.turn_id") : sql.ref("e.run_id")}=${identity.runId}::uuid`.execute(
+        this.options.database,
+      );
       if (!row?.alive || !current())
         throw new SandboxControlError(
           "environment_recovery_revoked",

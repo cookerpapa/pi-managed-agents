@@ -305,7 +305,12 @@ export class SegmentWorker {
     this.workerId = workerId;
     this.bootId = bootId;
     this.capacity = capacity;
-    this.#coordinator = new SessionLeaseCoordinator({ database, workerId, leaseDurationMs });
+    this.#coordinator = new SessionLeaseCoordinator({
+      database,
+      workerId,
+      leaseDurationMs,
+      independentSession: true,
+    });
     this.#observer = new PostgresSessionLeaseObserver({ database });
   }
   #quarantined = false;

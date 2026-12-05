@@ -137,6 +137,8 @@ try {
   const pictureCheck = process.argv.includes("--workspace-image-reply");
   let picture, imageFixture, imageKey;
   const sightings = [];
+  const retryText = process.argv.includes("--model-stream-retry") ? "今天是个好" : undefined;
+  const retryInputs = [];
   const skillHandoff = process.argv.includes("--skill-proposal-handoff");
   const skillCheck = process.argv.includes("--skill-read") || skillHandoff;
   if (pictureCheck || skillCheck || process.argv.includes("--scoped-directories")) {
@@ -174,10 +176,15 @@ try {
               sawOriginalMcp: JSON.stringify(body.input).includes("RECOVER_ORIGINAL_MCP"),
             });
           }
-        : pictureCheck
-          ? (body) => sightings.push(JSON.stringify(body.input).includes(picture))
-          : undefined,
-      { rejectFirstRequest: process.argv.includes("--after-failed-turn") },
+        : retryText
+          ? (body) => retryInputs.push({ input: body.input, previous: body.previous_response_id })
+          : pictureCheck
+            ? (body) => sightings.push(JSON.stringify(body.input).includes(picture))
+            : undefined,
+      {
+        rejectFirstRequest: process.argv.includes("--after-failed-turn"),
+        interruptFirstText: retryText,
+      },
     );
     clean.push(() => fake.close());
     provider = fake.url;
@@ -347,7 +354,45 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 46 && process.argv.includes("--mailbox-upgrade")) {
+      if (before === 47 && process.argv.includes("--mailbox-upgrade")) {
+        assert.equal(
+          (
+            await c.query(
+              "select to_regclass('public.subagent_supervisor_requests') is not null present",
+            )
+          ).rows[0].present,
+          true,
+        );
+        await c.query("select run_id,turn_id from public.active_execution_scopes limit 0");
+        await c.query(
+          "create role scope_column_reader; grant select(turn_id,run_id) on public.active_execution_scopes to scope_column_reader with grant option",
+        );
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(docker(["wait", role("undrained-v47", "migrate", {}, [])]).trim(), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, 47);
+        await c.query("select run_id from public.active_execution_scopes limit 0");
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.equal(docker(["wait", role("scope-upgrade", "migrate", {}, [])]).trim(), "0");
+        assert.equal(
+          (await c.query("select version from installation")).rows[0].version,
+          installationVersion,
+        );
+        assert.deepEqual(
+          (
+            await c.query(
+              "select has_column_privilege('scope_column_reader','public.active_execution_scopes','turn_id','select with grant option') allowed,has_column_privilege('scope_column_reader','public.active_execution_scopes','lease_id','select') overbroad",
+            )
+          ).rows,
+          [{ allowed: true, overbroad: false }],
+        );
+        console.log("drained_v47_scope_upgrade_passed");
+      } else if (before === 46 && process.argv.includes("--mailbox-upgrade")) {
         await c.query(
           "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
           [owner],
@@ -865,6 +910,27 @@ try {
       where table_schema='pma_segments' and (table_name,column_name) in (('turns','projection_tools'),('messages','run_id'))`);
     assert.deepEqual(obsolete.rows, [], "Session history still depends on retired columns");
     await pool.query("select last_event_seq from public.active_execution_scopes limit 1");
+  }
+  if (
+    Number((await pool.query("select version from pma_segments.installation")).rows[0].version) >=
+    48
+  ) {
+    assert.equal(
+      (
+        await pool.query(
+          "select to_regclass('public.subagent_supervisor_requests') is null as retired",
+        )
+      ).rows[0].retired,
+      true,
+    );
+    assert.deepEqual(
+      (
+        await pool.query(
+          "select column_name from information_schema.columns where table_schema='public' and table_name='active_execution_scopes' and column_name in ('run_id','turn_id')",
+        )
+      ).rows,
+      [{ column_name: "turn_id" }],
+    );
   }
   if (process.argv.includes("--audit-handoff")) {
     assert.equal(
@@ -1823,6 +1889,20 @@ try {
       ).rowCount,
       1,
     );
+  } else if (load && retryText) {
+    const { checkModelStreamRetry } =
+      await import("./experiments/minimal-session-storage/check-model-stream-retry.mjs");
+    await checkModelStreamRetry({
+      api,
+      session,
+      pool,
+      db,
+      fake,
+      until,
+      startWorker,
+      retryText,
+      retryInputs,
+    });
   } else if (load && process.argv.includes("--command-releases")) {
     const { checkCommandReleases } =
       await import("./experiments/minimal-session-storage/check-command-releases.mjs");
@@ -3199,6 +3279,13 @@ try {
       }),
     );
   }
+  assert.equal(
+    await pgFix.missingRelationErrors([
+      "subagent_supervisor_requests",
+      "public.subagent_supervisor_requests",
+    ]),
+    0,
+  );
   if (process.argv.includes("--audit-turns")) {
     const missing = await pgFix.missingRelationErrors([
       "runs",

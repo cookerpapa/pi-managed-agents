@@ -25,6 +25,7 @@ export type SessionLeaseCoordinatorOptions = {
   idGenerator?: () => string;
   leaseDurationMs?: number;
   renewalDatabase?: Kysely<Database>;
+  independentSession?: boolean;
 };
 
 export type SupervisorHeartbeatIdentity = {
@@ -85,9 +86,11 @@ export class SessionLeaseCoordinator implements TurnExecutionAuthority {
   readonly #idGenerator: () => string;
   readonly #leaseDurationMs: number;
   readonly #heartbeatConnectionId: string;
+  readonly #workColumn: "turn_id" | "run_id";
 
   constructor(options: SessionLeaseCoordinatorOptions) {
     this.#database = options.database;
+    this.#workColumn = options.independentSession ? "turn_id" : "run_id";
     this.#renewalDatabase = options.renewalDatabase ?? options.database;
     this.#workerId = options.workerId;
     this.#clock = options.clock ?? (() => new Date());
@@ -468,7 +471,16 @@ export class SessionLeaseCoordinator implements TurnExecutionAuthority {
 
       const grant = await transaction
         .selectFrom("active_execution_scopes")
-        .selectAll()
+        .select([
+          "tenant_id",
+          "project_id",
+          "workspace_id",
+          "worker_id",
+          "lease_id",
+          "fencing_token",
+          "turn_id",
+        ])
+        .where(this.#workColumn, "=", request.runId)
         .where("session_id", "=", request.sessionId)
         .where("valid_until", ">", sql<Date>`clock_timestamp()`)
         .executeTakeFirst();
@@ -482,9 +494,7 @@ export class SessionLeaseCoordinator implements TurnExecutionAuthority {
         grant.tenant_id !== request.tenantId ||
         grant.project_id !== request.projectId ||
         grant.workspace_id !== request.workspaceId ||
-        grant.run_id !== request.runId ||
-        grant.turn_id !== request.turnId ||
-        grant.run_id !== request.runId
+        grant.turn_id !== request.turnId
       ) {
         throw new SessionLeaseCoordinatorError(
           "stale_session_lease",
@@ -493,7 +503,7 @@ export class SessionLeaseCoordinator implements TurnExecutionAuthority {
         );
       }
       return {
-        executionReference: createExecutionReference(grant.lease_id, grant.run_id, generation),
+        executionReference: createExecutionReference(grant.lease_id, request.runId, generation),
       };
     });
   }
@@ -537,7 +547,16 @@ export class SessionLeaseCoordinator implements TurnExecutionAuthority {
       .executeTakeFirst();
     const grant = await transaction
       .selectFrom("active_execution_scopes")
-      .selectAll()
+      .select([
+        "tenant_id",
+        "project_id",
+        "workspace_id",
+        "worker_id",
+        "lease_id",
+        "fencing_token",
+        "turn_id",
+      ])
+      .where(this.#workColumn, "=", request.runId)
       .where("session_id", "=", request.sessionId)
       .where("lease_id", "=", identity.leaseId)
       .where("fencing_token", "=", String(identity.fencingToken))
@@ -548,9 +567,7 @@ export class SessionLeaseCoordinator implements TurnExecutionAuthority {
       grant.tenant_id !== request.tenantId ||
       grant.project_id !== request.projectId ||
       grant.workspace_id !== request.workspaceId ||
-      grant.run_id !== request.runId ||
       grant.turn_id !== request.turnId ||
-      grant.run_id !== request.runId ||
       grant.worker_id !== this.#workerId
     ) {
       throw new SessionLeaseCoordinatorError(

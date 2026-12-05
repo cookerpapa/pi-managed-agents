@@ -39,3 +39,7 @@ An independent Session's work is identified by its Turn throughout the in-proces
 ### Skill reads at the original request
 
 The assistant proposal preserves the arguments returned by the model. Before Pi commits a Skill read intent, the Worker resolves its name against the Skills shown at that generation's request cutoff. An explicit version must also occur in that selection. A replacement Worker uses the same native history and cutoff. The executor checks the named version's tenant and publication when reading its package. Subsequent model requests render the current installation directory. These rules use existing Pi history and require no Turn snapshot.
+
+## v48 independent execution scopes
+
+The independent installation exposes one work identity, `turn_id`, in `public.active_execution_scopes`. Shared readers select the identity of the configured installation. The family installation still has separate Run and Turn identities. Both retain tenant, Session, physical writer, fencing and workspace checks. Drain writers for the matched view change and retire the disabled `public.subagent_supervisor_requests` table with RESTRICT. The independent Session command service owns child registration and delivery.

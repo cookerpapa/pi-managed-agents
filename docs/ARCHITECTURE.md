@@ -1,5 +1,7 @@
 # Architecture
 
+The v48 independent installation exposes a single Turn identity on the active execution scope and removes the retired supervisor request table. A model-stream retry within a live Worker can retain an error Entry while retrying the original model input. [Schema and retry checks](reports/independent-session-schema-review-20261203.zh.md#v48-执行视图和模型断流).
+
 The v47 independent timeline carries position-addressed entries and observed Agent inputs. Control fixes a management subtree and admits its actions in one synchronous transaction. A Worker whose cancelled execution stalls drains healthy slots and exits under a bounded deadline. [Contracts and isolation](reports/independent-session-cutover-plan-20261128.zh.md#v47-历史agent-已读管理子树及-worker-回收).
 
 The #52 Session client submits the applied position of the writable Flow when the user presses Stop. A snapshot pairs the running state and the Session source offset. Control resolves the work under the Session lock, coalesces its Stop and publishes one logical command in the Session partition. The observer settles mail and work independently of Worker cleanup. [Position and recovery contract](adr/0391-session-mail-adoption-and-work-scoped-stop.md#停止当前工作).

@@ -416,6 +416,7 @@ export async function createSandboxSessionRuntime(options: {
     };
     const recovery = new EnvironmentRecovery({
       database,
+      independentGrants: !!dispatchToken,
       environments,
       owner: (id) => bindingView.owner(id),
       probe: async (binding) => {
@@ -528,14 +529,13 @@ export async function createSandboxSessionRuntime(options: {
             "e.pi_session_id",
             "e.session_id",
             "e.turn_id",
-            "e.run_id",
             "e.writer_id",
             "e.fencing_token",
             "w.boot_id",
           ])
           .where("e.tenant_id", "=", change.scope.tenantId)
           .where("e.pi_session_id", "=", change.scope.piSessionId)
-          .where("e.run_id", "=", change.runId)
+          .where(dispatchToken ? "e.turn_id" : "e.run_id", "=", change.runId)
           .where("e.accepting_effects", "=", true)
           .where("e.valid_until", ">", sql<Date>`clock_timestamp()`)
           .executeTakeFirst();
@@ -549,7 +549,7 @@ export async function createSandboxSessionRuntime(options: {
               piSessionId: owner.pi_session_id,
               sessionId: owner.session_id,
               turnId: owner.turn_id,
-              runId: owner.run_id,
+              ...(dispatchToken ? {} : { runId: change.runId }),
               writerId: owner.writer_id,
               fencingToken: Number(owner.fencing_token),
             },

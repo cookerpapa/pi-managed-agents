@@ -106,7 +106,8 @@ it.each(["openai-codex", "deepseek"] as const)(
       setTimeout(() => stream.fail(), 30);
       return stream.response;
     });
-    const { harness, root } = await f.harness();
+    const store = new JournalStorage();
+    const { harness, root } = await f.harness(store);
     try {
       const input = await root.submit(
         { type: "input", content: "retry fixture" },
@@ -117,6 +118,22 @@ it.each(["openai-codex", "deepseek"] as const)(
       const messages = assistantMessages(
         (await root.entries({}, 100, undefined, BACKGROUND_CONTEXT)).items,
       );
+      // The failed sampling is an addressable native history Entry. The next
+      // provider request uses the original prompt and does not continue its draft.
+      expect(f.payloads[1]!.input).toEqual(f.payloads[0]!.input);
+      expect(JSON.stringify(f.payloads[1]!.input)).toContain("retry fixture");
+      expect(JSON.stringify(f.payloads[1]!.input)).not.toContain("Partial text");
+      expect(f.payloads[1]!.previous_response_id).toBeUndefined();
+      const locations = store.journal.flatMap((batch, seq) =>
+        batch.flatMap((w, ordinal) =>
+          w.type === "entry" && w.value.kind === "pi.assistant"
+            ? [{ seq, ordinal, id: w.value.id }]
+            : [],
+        ),
+      );
+      expect(locations).toHaveLength(2);
+      expect(locations[1]!.seq).toBeGreaterThan(locations[0]!.seq);
+      expect(locations[1]!.id).not.toBe(locations[0]!.id);
       expect(
         messages.some(
           (m) =>

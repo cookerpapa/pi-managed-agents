@@ -12,6 +12,12 @@ v42 的变更见 [托管执行决策](../adr/0393-managed-execution-only.md)。�
 
 本次候选安装的三个 schema 同属一个数据库。历史写入连接先搜索 `pma_segments`，会话 API 的读取连接先搜索 `pma_session_reads`、再搜索 `pma_segments`，最后都能解析到 `public`。例如 `pma_session_reads.sessions` 展开的是 `public.sessions`，而写入连接下的 `sessions` 是另一张实表。排查 SQL 时要先核对它用哪条连接。[连接配置](../../scripts/serving/independent-session/config.mjs)
 
+## v48 执行视图和模型断流
+
+独立安装中 `public.active_execution_scopes` 只公开 `turn_id` 这一项工作身份，`public.subagent_supervisor_requests` 已移除。新装及排空升级使用 RESTRICT，保留活动范围的 Session、租户、工作区、租约、代际和资源授权检查。独立 Worker、共享的退役检查器和资源执行适配器按受信的安装布局读取身份。family 布局原有的两种不同身份继续分别校验。v47 升级验收先让旧 Worker 在线并确认拒绝升级，再排空并确认保留列的列级读取授权。子 Agent 的创建、回信、目录换版和接手通过原命令执行器验收。[视图](../../scripts/serving/independent-session/execution-scopes.sql) · [安装与升级](../../scripts/serving/independent-session/migrate.mjs)
+
+在同一个仍然存活的 Worker 上，测试模型先发出「今天是个好」。网页订阅确实看到文字后，只断开上游响应流。模型收到两次请求，第二次的 input 与第一次相同，开头的半句话没有回送给模型，也没有用 previous_response_id 续接那段输出。PG 中这次运行的第 8 批第 0 项是 stopReason=error 的助手条目，第 11 批第 0 项是 stopReason=stop 的另一条助手回答。二者分别使用原生 ID 10、11；整轮一份租约、一个 completed 封口。刷新页面也能看到错误条目中的半句话。这里的原生 stopReason=stop 是模型成功结束此次输出。批号是该次实验的观测值。在原生 Harness 的 openai-codex、deepseek 两条适配路径也分别核对了重试请求及两个助手条目的身份。[网络中断验收](../../scripts/experiments/minimal-session-storage/check-model-stream-retry.mjs) · [原生请求对照](../../packages/sandbox-supervisor/test/model-response-harness.test.ts)
+
 ## 12 月 5 日 v47 隔离复核
 
 用提交 `9cc35bf5` 的服务镜像、新建 PG 和三副本 Kafka 验证了以下三项。模型使用测试上游。

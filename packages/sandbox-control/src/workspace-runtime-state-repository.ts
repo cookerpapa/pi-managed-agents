@@ -781,6 +781,14 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
   async reserve(input: WorkspaceRuntimeReservation): Promise<WorkspaceRuntimeReservationResult> {
     const now = validDate(this.#clock);
     const execution = executionIdentity(input.assignment);
+    if (
+      execution.runId !== executionWorkId(input.assignment) ||
+      (this.#independentGrants && execution.runId !== input.assignment.turnId)
+    )
+      throw new WorkspaceRuntimeStateRepositoryError(
+        "ownership_lost",
+        "Tool binding identity does not match its execution reference",
+      );
     return this.#ownedTransaction(async (transaction) => {
       const workspace = await transaction
         .selectFrom("workspaces")
@@ -863,10 +871,9 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
               tenant_id: string;
               project_id: string;
               workspace_id: string;
-              run_id: string;
               worker_id: string;
             }>`
-        select t.tenant_id,w.project_id,w.id as workspace_id,t.id as run_id,l.worker_id
+        select t.tenant_id,w.project_id,w.id as workspace_id,l.worker_id
         from pma_segments.turns t join public.workspaces w on w.tenant_id=t.tenant_id and w.id=(t.workspace_grant->>'workspaceId')::uuid
         join public.session_leases l on l.tenant_id=t.tenant_id and l.lease_id=${execution.leaseId}::uuid and l.pi_session_id=${input.assignment.sessionId}
         where t.id=${input.assignment.turnId}::uuid and t.tenant_id=${input.assignment.tenantId}::uuid and w.deleted_at is null
@@ -881,7 +888,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
               "project_id",
               "workspace_id",
               "session_id",
-              "run_id",
               "turn_id",
               "worker_id",
             ])
@@ -908,7 +914,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         authority.tenant_id !== input.assignment.tenantId ||
         authority.project_id !== input.assignment.projectId ||
         authority.workspace_id !== input.assignment.workspaceId ||
-        authority.run_id !== executionWorkId(input.assignment) ||
         authority.worker_id !== input.assignment.sandboxId
       ) {
         throw new WorkspaceRuntimeStateRepositoryError(

@@ -7,10 +7,15 @@ import {
   FakeResponsesServer,
   benchmarkPrompt,
 } from "../../../packages/fake-model-server/src/responses-server.ts";
-export async function servingLoadFixture(key, observe, { rejectFirstRequest = false } = {}) {
+export async function servingLoadFixture(
+  key,
+  observe,
+  { rejectFirstRequest = false, interruptFirstText } = {},
+) {
   const model = "pma-benchmark-serving-text",
     provider = new FakeResponsesServer({ model, apiKey: key });
   await provider.start();
+  const cut = Promise.withResolvers();
   const diagnostics = { requests: 0, errors: {} };
   const gateway = createServer(async (req, res) => {
     if (
@@ -35,6 +40,23 @@ export async function servingLoadFixture(key, observe, { rejectFirstRequest = fa
         ).toString(),
       );
       observe?.(body);
+      if (interruptFirstText && diagnostics.requests === 1) {
+        // Keep the connection open until the public SSE subscriber has actually
+        // seen this text. Then reset only this model connection.
+        const { frames, created, added, textItem, delta } =
+          await import("../../../packages/sandbox-supervisor/test/fixtures/model-http.ts");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          frames(
+            created,
+            added(textItem("interrupted", "final_answer"), 0),
+            delta(0, interruptFirstText),
+          ),
+        );
+        await cut.promise;
+        res.destroy();
+        return;
+      }
       if (rejectFirstRequest && diagnostics.requests === 1) {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(
@@ -66,10 +88,12 @@ export async function servingLoadFixture(key, observe, { rejectFirstRequest = fa
   return {
     url: "http://127.0.0.1:" + gateway.address().port,
     upstreamUrl: provider.origin,
+    interruptResponse: () => cut.resolve(),
     prompt: (id, options = {}) =>
       benchmarkPrompt({ id, kind: "text", outputBytes: 256, chunkBytes: 64, ...options }),
     metrics: () => ({ ...provider.metrics(), diagnostics }),
     async close() {
+      cut.resolve();
       gateway.closeAllConnections();
       await new Promise((r) => gateway.close(r));
       await provider.stop();

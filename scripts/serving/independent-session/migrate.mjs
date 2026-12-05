@@ -106,9 +106,42 @@ async function migrateForkSourcePositions(db) {
     after = rows.at(-1).id;
   }
 }
+async function replaceExecutionScopes(db, beforeFlowRename = false) {
+  // Removing a view column requires a new relation. Preserve the owner and
+  // effective relation/column grants, including grants to PUBLIC. Discard
+  // privileges on the retired column only.
+  const {
+    rows: [access],
+  } = await db.query(`with v as (
+    select * from pg_class where oid='public.active_execution_scopes'::regclass
+  ), permissions as (
+    select null::name as col,p.* from v cross join lateral aclexplode(coalesce(v.relacl,acldefault('r',v.relowner))) p
+    union all
+    select a.attname,p.* from v join pg_attribute a on a.attrelid=v.oid
+      cross join lateral aclexplode(a.attacl) p where a.attnum>0 and not a.attisdropped and a.attname<>'run_id'
+  ) select format('alter view public.active_execution_scopes owner to %I',pg_get_userbyid(v.relowner)) as owner,
+    (select array_agg(format('alter view public.active_execution_scopes set (%I = %L)',option_name,option_value))
+      from pg_options_to_table(v.reloptions)) as options,
+    (select array_agg(format('grant %s%s on public.active_execution_scopes to %s%s',privilege_type,
+      case when col is null then '' else format(' (%I)',col) end,
+      case when grantee=0 then 'PUBLIC' else quote_ident(pg_get_userbyid(grantee)) end,
+      case when is_grantable then ' with grant option' else '' end)) from permissions) as grants from v`);
+  const ddl = await readFile(new URL("./execution-scopes.sql", import.meta.url), "utf8");
+  await db.query(beforeFlowRename ? ddl.replaceAll("t.flow_id", "t.session_id") : ddl);
+  await db.query(access.owner);
+  for (const option of access.options ?? []) await db.query(option);
+  // A newer installation may have different ALTER DEFAULT PRIVILEGES.
+  const { rows: fresh } =
+    await db.query(`select distinct format('revoke all on public.active_execution_scopes from %s',
+    case when p.grantee=0 then 'PUBLIC' else quote_ident(pg_get_userbyid(p.grantee)) end) as revoke
+    from pg_class v cross join lateral aclexplode(coalesce(v.relacl,acldefault('r',v.relowner))) p
+    where v.oid='public.active_execution_scopes'::regclass`);
+  for (const row of fresh) await db.query(row.revoke);
+  for (const grant of access.grants ?? []) await db.query(grant);
+}
 async function installExecutionScopes(db) {
   await installFlowDisplayCoverage(db);
-  await db.query(await readFile(new URL("./execution-scopes.sql", import.meta.url), "utf8"));
+  await replaceExecutionScopes(db, true);
 }
 const turnReferences = () => readFile(new URL("./turn-references.sql", import.meta.url), "utf8");
 import { createDatabase, runMigrations } from "@pi-cloud/database";
@@ -340,11 +373,13 @@ async function retireFamilyRelations(c) {
     drop view public.pi_history_live_turns restrict;
     drop view public.conversation_turns restrict;
     drop view public.subagent_executions restrict;
-    alter table public.subagent_supervisor_requests add constraint retired_family_request check(false);
-    drop trigger subagent_supervisor_change on public.subagent_supervisor_requests;
+    lock table public.subagent_supervisor_requests in access exclusive mode;
+    do $$ begin
+      if exists(select from public.subagent_supervisor_requests) then raise exception 'Unretired family supervisor requests'; end if;
+    end $$;
+    drop table public.subagent_supervisor_requests restrict;
     drop function public.pi_cloud_subagent_supervisor_change() restrict;
     drop function public.pi_cloud_subagent_change(uuid,uuid,text,uuid,bigint) restrict;
-    alter table public.subagent_supervisor_requests drop constraint subagent_supervisor_requests_tenant_id_execution_id_fkey;
     drop table public.turn_control_requests, public.session_terminal_events, public.run_transitions,
       public.subagent_conversations, public.runs restrict`);
 }
@@ -958,6 +993,14 @@ export async function migrate(config) {
         await lockDrainedWriters(c);
         await installSessionControlActions(c);
         await c.query("update installation set version=47");
+        await c.query("commit");
+      }
+      if (row.version < 48) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await replaceExecutionScopes(c);
+        await c.query("drop table if exists public.subagent_supervisor_requests restrict");
+        await c.query("update installation set version=48");
         await c.query("commit");
       }
       return;

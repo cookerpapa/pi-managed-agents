@@ -209,7 +209,8 @@ export class AssignmentReconciler {
   async #loadDurableAssignments(): Promise<DurableAssignment[]> {
     const grants = await this.#database
       .selectFrom("active_execution_scopes")
-      .select(["session_id", "lease_id", "run_id", "fencing_token", "turn_id"])
+      .select(["session_id", "lease_id", "fencing_token", "turn_id"])
+      .select(this.#independentSessionExpiry ? "turn_id as workId" : "run_id as workId")
       .where("worker_id", "=", this.#workerId)
       .orderBy("valid_until", "asc")
       .execute();
@@ -217,10 +218,10 @@ export class AssignmentReconciler {
       sessionId: grant.session_id,
       executionReference: createExecutionReference(
         grant.lease_id,
-        grant.run_id,
+        grant.workId,
         safeInteger(grant.fencing_token, "fencing token"),
       ),
-      runId: grant.run_id,
+      runId: grant.workId,
       turnId: grant.turn_id,
     }));
   }
