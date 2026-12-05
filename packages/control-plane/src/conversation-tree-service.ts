@@ -259,6 +259,13 @@ function conversationLeaves(
 /** The matched message store installs history and pins inside the public Fork transaction. */
 export type MessageHistoryMutations = {
   readonly placedInputNavigation?: boolean;
+  orderedPrune?(
+    tenant: string,
+    session: string,
+    key: string,
+    request: CreateConversationPruneRequest,
+    digest: string,
+  ): Promise<ConversationPruneResource>;
   readonly schema: string;
   fork(
     tx: Transaction<Database>,
@@ -1035,6 +1042,14 @@ export class ConversationTreeService {
         "Message positions require a Flow history",
       );
     const requestSha256 = sha256(request);
+    if (this.#messageHistory?.orderedPrune)
+      return this.#messageHistory.orderedPrune(
+        tenantId,
+        sessionId,
+        idempotencyKey,
+        request,
+        requestSha256,
+      );
     try {
       return await this.#database.transaction().execute(async (transaction) => {
         if (position)

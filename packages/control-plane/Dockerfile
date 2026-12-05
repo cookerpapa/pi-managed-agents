@@ -172,6 +172,7 @@ COPY scripts/serving/independent-session/execution-scopes.sql \
   scripts/serving/independent-session/session-default-reads.sql \
   scripts/serving/independent-session/elastic-turn-retirement.sql \
   scripts/serving/independent-session/physical-turn-binding.sql \
+  scripts/serving/independent-session/ordered-prune.sql \
   scripts/serving/independent-session/granted-resource-binding.sql \
   scripts/serving/independent-session/workspace-compute-grants.sql \
   scripts/serving/independent-session/legacy-retirement.mjs \
@@ -179,6 +180,7 @@ COPY scripts/serving/independent-session/execution-scopes.sql \
   scripts/serving/independent-session/api.mjs \
   scripts/serving/independent-session/config.mjs \
   scripts/serving/independent-session/control-settlement.mjs \
+  scripts/serving/independent-session/ordered-prune.mjs \
   scripts/serving/independent-session/history-collection.mjs \
   scripts/serving/independent-session/migrate.mjs \
   scripts/serving/independent-session/process.mjs \

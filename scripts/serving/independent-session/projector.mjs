@@ -307,6 +307,7 @@ export async function startIndependentProjector() {
       ...config,
       replicas: integer("PI_CLOUD_KAFKA_REPLICAS", 3),
     });
+    rt.sourceIdentity = rt.draftLog.sourceId;
     hosted = await rt.connectToolHost({
       url: required("PI_CLOUD_TOOL_HOST_URL"),
       dispatchToken: await resourceDispatchToken(token),

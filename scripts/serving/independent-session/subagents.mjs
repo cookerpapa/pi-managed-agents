@@ -48,7 +48,7 @@ export async function startIndependentDelegations() {
       },
     );
     settlement = await startControlSettlement(config, store, token);
-    collection = startHistoryCollection(store.pool);
+    collection = startHistoryCollection(store.pool, settlement.source);
     timer.start();
     return { close, failed: settlement.failed };
   } catch (error) {

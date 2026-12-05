@@ -255,6 +255,7 @@ try {
     "migrate",
     priorImage &&
       !process.argv.includes("--resource-upgrade") &&
+      !process.argv.includes("--prune-upgrade") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
       !process.argv.includes("--receipt-upgrade") &&
@@ -361,7 +362,94 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 48 && process.argv.includes("--resource-upgrade")) {
+      if (before === 49 && process.argv.includes("--prune-upgrade")) {
+        const { ExecutionLogTopic } =
+          await import("../packages/runtime-core/src/execution-log-topic.ts");
+        const { KafkaWorkerProducer } = await import("@pi-cloud/event-log");
+        const { kafkaProducerLane } = await import("@pi-cloud/runtime-core/kafka-accepted-fact");
+        const { encodeWorkspaceFact } =
+          await import("./experiments/minimal-session-storage/workspace-operations.mjs");
+        const source = new ExecutionLogTopic(
+          {
+            brokers: kafka.brokers,
+            topic,
+            partitions,
+            replicas: 3,
+            independentSessionLog: true,
+            clientId: "legacy-prune-fixture",
+          },
+          7 * 24 * 60 * 60 * 1000,
+        );
+        const producer = new KafkaWorkerProducer({
+          brokers: kafka.brokers,
+          topic,
+          independentSessionLog: true,
+          clientId: "legacy-finished-fixture",
+        });
+        const part = kafkaProducerLane(logical, partitions);
+        try {
+          await source.start();
+          await producer.start();
+          const scope = {
+            tenantId: identity.tenantId,
+            sessionId: logical,
+            piSessionId: logical,
+            turnId: first,
+            writerId: owner,
+            fencingToken: 1,
+          };
+          const fact = {
+            kind: "work_finished",
+            scope,
+            factId: randomUUID(),
+            agentId: "root",
+            occurredAt: new Date().toISOString(),
+            baseSequence: 0,
+            nativeSequence: 0,
+            terminal: { type: "turn.completed", payload: { stopReason: "stop" } },
+          };
+          await producer.append(part, {
+            sessionId: logical,
+            factId: fact.factId,
+            value: encodeWorkspaceFact(fact),
+          });
+          await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+            identity.tenantId,
+            logical,
+          ]);
+          await c.query("insert into fork_gc(tenant_id,flow_id) values($1,$2)", [
+            identity.tenantId,
+            logical,
+          ]);
+          await c.query(
+            "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+            [owner],
+          );
+          assert.notEqual(docker(["wait", role("undrained-v49", "migrate", {}, [])]).trim(), "0");
+          assert.equal((await c.query("select version from installation")).rows[0].version, 49);
+          await c.query(
+            "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+            [owner],
+          );
+          const upgraded = role("drained-v49", "migrate", {}, []);
+          assert.equal(docker(["wait", upgraded]).trim(), "0", docker(["logs", upgraded]));
+          const { rows } = await c.query(
+            "select source_id,partition,through_offset from prune_gc_bounds where flow_id=$1",
+            [logical],
+          );
+          assert.deepEqual(rows, [
+            { source_id: await source.identity(), partition: part, through_offset: "0" },
+          ]);
+          assert.equal(
+            (await c.query("select version from installation")).rows[0].version,
+            installationVersion,
+          );
+          console.log("v49 prune upgrade preserved outstanding GC and required writer drain");
+        } finally {
+          await producer.close();
+          await source.close();
+        }
+      } else if (before === 48 && process.argv.includes("--resource-upgrade")) {
         await c.query(
           "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
           [owner],
@@ -1551,6 +1639,19 @@ try {
     const { checkVisiblePositions } =
       await import("./experiments/minimal-session-storage/check-visible-positions.mjs");
     await checkVisiblePositions({
+      partitions,
+      brokers: kafka.brokers,
+      topic,
+      admin,
+      restartCollector,
+      restartProjector: async () => {
+        docker(["restart", "-t", "3", projectorRole]);
+        await until(
+          "cold Projector owns the Session partition",
+          () => health(projectorPort),
+          45000,
+        );
+      },
       api,
       pool,
       identity,

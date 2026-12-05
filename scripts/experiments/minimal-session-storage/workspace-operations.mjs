@@ -115,6 +115,37 @@ export function encodeWorkspaceFact(fact) {
 }
 export function decodeWorkspaceFact(bytes) {
   const value = JSON.parse(bytes.toString());
+  if (value.kind === "history_prune") {
+    fields(value, [
+      "kind",
+      "factId",
+      "tenantId",
+      "sessionId",
+      "fencingToken",
+      "oldFlow",
+      "newFlow",
+    ]);
+    assert(
+      uuid.test(value.oldFlow) &&
+        uuid.test(value.newFlow) &&
+        value.oldFlow !== value.newFlow &&
+        uuid.test(value.factId) &&
+        uuid.test(value.tenantId) &&
+        uuid.test(value.sessionId) &&
+        Number.isSafeInteger(value.fencingToken) &&
+        value.fencingToken > 0,
+    );
+    const { tenantId, sessionId, fencingToken } = value;
+    return {
+      fact: {
+        kind: value.kind,
+        factId: value.factId,
+        oldFlow: value.oldFlow,
+        newFlow: value.newFlow,
+        scope: { tenantId, sessionId, piSessionId: sessionId, fencingToken },
+      },
+    };
+  }
   const { workspaceOperations = [], catalogSelection, ...wire } = value;
   assert(
     (wire.tools ?? []).every(logicalControlReference) &&

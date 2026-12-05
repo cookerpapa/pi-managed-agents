@@ -107,6 +107,8 @@ export class SessionHistoryProjector {
          (select min(m.source_first_offset) from messages m
           where m.source_topic=$1 and m.source_partition=p and m.source_writer_id is not null
             and m.source_first_offset < bounds.lo
+            and exists(select from sessions w where w.tenant_id=m.tenant_id and w.id=m.source_session_id
+              and w.flow_id=m.flow_id and w.retired_flow_fence<m.source_generation)
             and not exists(select from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id and b.sealed_writer_id=m.source_writer_id)) as opening
        from unnest($2::int[], $3::bigint[]) bounds(p,lo)`,
       [this.topic, bounds.map((b) => b.partition), bounds.map((b) => String(b.low))],
@@ -563,6 +565,7 @@ export class SessionHistoryProjector {
   }
   #closedFence(key, epoch, partition) {
     // Closed entries are only a bounded accelerator. History is the cold source.
+    epoch = Math.max(epoch, this.#closedFences.get(key)?.epoch ?? 0);
     this.#closedFences.delete(key);
     this.#closedFences.set(key, { epoch, partition });
     if (this.#closedFences.size > 4096)
@@ -590,7 +593,7 @@ export class SessionHistoryProjector {
       union all
       (select flow_id,(content::jsonb->>'fencingToken')::bigint,sealed_writer_id,null::bigint,source_offset,true
         from messages where tenant_id=${s.tenantId}::uuid and content::jsonb->>'sessionId'=${s.sessionId}
-          and source_topic=${this.topic} and source_partition=${partition} and sealed_writer_id is not null
+          and source_topic=${this.topic} and source_partition=${partition} and (sealed_writer_id is not null or role='pma.history-prune')
         order by source_offset desc limit 1)
       ) history order by epoch desc,closed desc,source_offset desc limit 1`.execute(this.store.db);
     if (!current()) return;
@@ -726,6 +729,55 @@ export class SessionHistoryProjector {
       s.sessionId !== s.piSessionId
     )
       throw Error("Invalid independent Session record");
+    if (fact.kind === "history_prune") {
+      const identity = this.sourceIdentity;
+      if (!identity) throw Error("Missing Session log incarnation for prune");
+      const {
+        rows: [marker],
+      } = await this.store.db.transaction().execute(async (tx) => {
+        await sql`set local synchronous_commit=off`.execute(tx);
+        await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset)
+          select tenant_id,old_flow,'pma.history-prune',jsonb_build_object('operationId',operation_id,'sessionId',session_id,'fencingToken',generation,'newFlow',new_flow,'sourceId',${identity}::text)::text,
+            ${topic},${partition},${String(offset)}::bigint from history_prune_requests
+          where operation_id=${fact.factId}::uuid and tenant_id=${s.tenantId}::uuid and session_id=${s.sessionId}::uuid
+            and old_flow=${fact.oldFlow}::uuid and new_flow=${fact.newFlow}::uuid and generation=${s.fencingToken}::bigint and settled_at is null on conflict do nothing`.execute(
+          tx,
+        );
+        return sql`select source_offset from messages where tenant_id=${s.tenantId}::uuid and role='pma.history-prune'
+          and content::jsonb->>'operationId'=${fact.factId} and content::jsonb->>'sessionId'=${s.sessionId}
+          and flow_id=${fact.oldFlow}::uuid and content::jsonb->>'newFlow'=${fact.newFlow} and content::jsonb->>'sourceId'=${identity}
+          and (content::jsonb->>'fencingToken')::bigint=${s.fencingToken} and source_topic=${topic} and source_partition=${partition}`.execute(
+          tx,
+        );
+      });
+      if (!current()) throw Error("Session partition revoked");
+      if (marker) {
+        const key = s.tenantId + "/" + s.sessionId;
+        const owner = this.#owners.get(key);
+        if (owner && owner.epoch <= s.fencingToken) {
+          draftEdits?.push({ kind: "close", owner });
+          this.projection.nativeStore.projection.releaseSettled(
+            historyScope(
+              {
+                tenantId: owner.tenant,
+                sessionId: owner.session,
+                turnId: owner.turn,
+                writerId: owner.writer,
+                fencingToken: owner.epoch,
+              },
+              owner.flow_id,
+            ),
+          );
+          this.#owners.delete(key);
+        }
+        this.#closedFence(key, s.fencingToken, partition);
+        this.#noteControlEvidence(this.#assignments.get(partition), BigInt(marker.source_offset));
+        if (draftEdits && offset > BigInt(marker.source_offset))
+          draftEdits.duplicateOf = BigInt(marker.source_offset);
+      }
+      this.projection.nativeStore.controlProjected(record);
+      return !!marker;
+    }
     const boundary = fact.kind === "execution_seal" || fact.kind === "work_finished";
     const term = boundary && this.#assignments.get(partition);
     const owner = await this.#admitted(s, partition, offset, current);

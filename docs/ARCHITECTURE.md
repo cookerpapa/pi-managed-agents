@@ -1,5 +1,7 @@
 # Architecture
 
+In the #52 v50 candidate a prune reserves one maintenance generation on the logical Session. Its Kafka fact names the old and new Flows. The Projector closes that generation and the range observer switches the visible history. A restarted Projector reads the Session’s retained fence even after GC has removed the old writer’s rows. [History retirement](adr/0380-session-history-retirement.md#accepted-52-amendment-for-pruning).
+
 The independent Session target for mutable settings, managed routes and resource cleanup is [ADR-0394](adr/0394-observed-compute-and-session-defaults.md).
 
 The v48 independent installation exposes a single Turn identity on the active execution scope and removes the retired supervisor request table. A model-stream retry within a live Worker can retain an error Entry while retrying the original model input. [Schema and retry checks](reports/independent-session-schema-review-20261203.zh.md#v48-执行视图和模型断流).

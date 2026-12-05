@@ -2,6 +2,7 @@ import {
   retryStopPublications,
   stopPublisher,
 } from "../../experiments/minimal-session-storage/stop-publication.mjs";
+import { retryPrunes } from "./ordered-prune.mjs";
 import { randomUUID } from "node:crypto";
 import { KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
@@ -47,7 +48,10 @@ export async function startControlSettlement(config, store, token) {
     await writer.start();
     const expiry = new SessionLeaseExpiry(store.db, config.topic, config.partitions);
     reconcile = expiry.reconcile({
-      retryStops: () => retryStopPublications(store.db, stopPublisher(writer, config.partitions)),
+      retryStops: async () => {
+        await retryStopPublications(store.db, stopPublisher(writer, config.partitions));
+        await retryPrunes(store.db, writer, config.partitions);
+      },
       signal: abort.signal,
       publish: (partition, fact) =>
         writer.append(partition, {
@@ -108,7 +112,7 @@ export async function startControlSettlement(config, store, token) {
         return { topic: config.topic, databaseStart: db.started, partitions };
       },
     });
-    return { close, failed: reconcile };
+    return { close, failed: reconcile, source: log };
   } catch (error) {
     await close();
     throw error;

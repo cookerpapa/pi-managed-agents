@@ -12,4 +12,4 @@ A personal MCP endpoint change invalidates earlier calls and is visible in the t
 
 1. Final enforcement and acknowledgement of binding and workspace revocation with cached dispatch, including executor restart. Guest operation cancellation keeps its current identity.
 2. Ownership and retirement of remaining Session metadata (title, public state, counters and parent Turn anchors); physical merging of the two tables is undecided.
-3. History GC verification against the actual Kafka low watermark and the separate eligibility and reference rules for retired Skill versions.
+3. Retired Skill versions still need their eligibility and reference rules reviewed. The v50 candidate implements the separate history GC rule in [ADR-0380](0380-session-history-retirement.md#accepted-52-amendment-for-pruning).

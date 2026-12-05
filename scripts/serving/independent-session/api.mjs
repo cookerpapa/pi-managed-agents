@@ -1,3 +1,4 @@
+import { orderedPrunes } from "./ordered-prune.mjs";
 import { Admin } from "@platformatic/kafka";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { acceptSessionCompact, withdrawUnclaimedCompact } from "./compact-admission.mjs";
@@ -116,7 +117,10 @@ export async function startIndependentSessionApi() {
             await store.registerIn(tx, tenant, [id]);
             await sql`select set_config('search_path',${old.path},true)`.execute(tx);
           },
-          messageHistoryMutations: segmentHistoryTransactions(schema, true),
+          messageHistoryMutations: {
+            ...segmentHistoryTransactions(schema, true),
+            orderedPrune: orderedPrunes(store.db, producer, config.partitions),
+          },
           mountSessionInputs(server) {
             server.addHook("preHandler", async (req, res) => {
               const route = req.routeOptions.url?.replaceAll(/:[A-Za-z][A-Za-z0-9]*/g, ":id");

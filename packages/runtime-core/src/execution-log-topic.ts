@@ -158,6 +158,34 @@ export class ExecutionLogTopic {
     return JSON.stringify([meta.id, info.id]);
   }
 
+  async partitionOffsets(
+    partitions: number[],
+    boundary: "earliest" | "latest",
+  ): Promise<Record<string, Record<string, string>>> {
+    const identity = await this.identity();
+    const [topic] = await this.#admin.listOffsets({
+      topics: [
+        {
+          name: this.#topic,
+          partitions: partitions.map((partitionIndex) => ({
+            partitionIndex,
+            timestamp: boundary === "earliest" ? -2n : -1n,
+          })),
+        },
+      ],
+    });
+    if (topic?.name !== this.#topic || (await this.identity()) !== identity)
+      throw Error("Session log changed during retention check");
+    const offsets: Record<string, string> = {};
+    for (const p of topic.partitions) {
+      if (partitions.includes(p.partitionIndex) && p.offset >= 0n)
+        offsets[String(p.partitionIndex)] = p.offset.toString();
+    }
+    if (Object.keys(offsets).length !== partitions.length)
+      throw Error("Incomplete Session partition offsets");
+    return { [identity]: offsets };
+  }
+
   async checkHealth(): Promise<void> {
     if (!this.#started || !(await this.#admin.listTopics()).includes(this.#topic))
       throw new Error("Execution log topic is unavailable");

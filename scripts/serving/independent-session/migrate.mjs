@@ -46,6 +46,85 @@ async function installProjectionPrivileges(db) {
     grant insert,update on pma_segments.messages,pma_segments.conversation_worlds to pma_history_projector;
     grant update(native_inbox_id,native_inbox_created,native_inbox_seq,native_inbox_ordinal) on pma_segments.flows to pma_history_projector`);
 }
+async function installOrderedPrune(c) {
+  await c.query(await readFile(new URL("./ordered-prune.sql", import.meta.url), "utf8"));
+  async function revise(signature, replacements) {
+    const {
+      rows: [row],
+    } = await c.query("select pg_get_functiondef($1::regprocedure) as definition", [signature]);
+    let ddl = row.definition;
+    for (const [before, after] of replacements) {
+      if (!ddl.includes(before))
+        throw Error("Unexpected history function while upgrading " + signature);
+      ddl = ddl.replaceAll(before, after);
+    }
+    await c.query(ddl);
+  }
+  await revise("open_next_session_turn(uuid,uuid)", [
+    ["declare physical uuid;", "declare maintenance uuid; physical uuid;"],
+    [
+      "select flow_id,agent_mail_paused into physical,paused",
+      "select flow_id,agent_mail_paused,pending_prune into physical,paused,maintenance",
+    ],
+    [
+      "if not found or exists(select from turns",
+      "if not found or maintenance is not null or exists(select from turns",
+    ],
+  ]);
+  await revise("settle_session_seals(text,integer,bigint,bigint,text,integer)", [
+    [
+      "and (sealed_writer_id is not null or (role='pma.late-seal'",
+      "and (role='pma.history-prune' or sealed_writer_id is not null or (role='pma.late-seal'",
+    ],
+    [
+      "for b in select tenant_id,flow_id,sealed_writer_id",
+      "for b in select role,tenant_id,flow_id,sealed_writer_id",
+    ],
+    [
+      "result:=b.seal->>'outcome';",
+      `if b.role='pma.history-prune' then
+       perform observe_history_prune(b.tenant_id,(b.seal->>'operationId')::uuid,b.seal->>'sourceId',part,b.source_offset);
+       cutoff:=b.source_offset; continue; end if;
+     result:=b.seal->>'outcome';`,
+    ],
+  ]);
+  await revise("collect_flow_batch(uuid)", [
+    [
+      "m.role in ('pma.writer-seal','pma.late-seal'",
+      "m.role in ('pma.history-prune','pma.writer-seal','pma.late-seal'",
+    ],
+  ]);
+}
+// v49 did not publish prune facts. Its pending GC jobs can conservatively use the
+// drained Kafka end in each partition. No retroactive changes to visible history.
+async function protectLegacyGc(c, config) {
+  if (!(await c.query("select from fork_gc limit 1")).rowCount) return;
+  const source = new ExecutionLogTopic(
+    {
+      ...config,
+      clientId: "pma-prune-upgrade",
+      manageTopic: false,
+      independentSessionLog: true,
+      replicas: Number(process.env.PI_CLOUD_KAFKA_REPLICAS ?? 3),
+    },
+    7 * 24 * 60 * 60 * 1000,
+  );
+  try {
+    await source.start();
+    const positions = await source.partitionOffsets(
+      Array.from({ length: config.partitions }, (_, i) => i),
+      "latest",
+    );
+    await c.query(
+      `insert into prune_gc_bounds(tenant_id,flow_id,source_id,partition,through_offset)
+      select q.tenant_id,q.flow_id,i.key,p.key::int,p.value::bigint-1 from fork_gc q
+      cross join jsonb_each($1::jsonb) i cross join lateral jsonb_each_text(i.value) p where p.value::bigint>0`,
+      [JSON.stringify(positions)],
+    );
+  } finally {
+    await source.close();
+  }
+}
 async function installObservedResources(c) {
   await c.query(
     "lock table public.workspace_runtimes,public.sandbox_tool_bindings in share row exclusive mode",
@@ -1028,6 +1107,14 @@ export async function migrate(config) {
         await c.query("update installation set version=49");
         await c.query("commit");
       }
+      if (row.version < 50) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installOrderedPrune(c);
+        await protectLegacyGc(c, config);
+        await c.query("update installation set version=50");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -1078,6 +1165,7 @@ export async function migrate(config) {
       await installSessionStopPosition(c);
       await installSessionControlActions(c);
       await installObservedResources(c);
+      await installOrderedPrune(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,
