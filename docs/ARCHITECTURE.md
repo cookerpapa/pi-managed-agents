@@ -1,5 +1,7 @@
 # Architecture
 
+In the v53 independent Session installation, the Session API joins committed history to live display events using coverage from the writable Flow's messages. Inbox rows supply letter positions. Control admission orders Turns within a Flow. [Session counter audit](reports/independent-session-schema-review-20261203.zh.md#公开-session-的两个计数).
+
 The v52 independent Session installation pins history by original Flow and Kafka topic, partition, offset and row slot. The Worker resolves a branch delegation at the model request’s original Pi cutoff entry. The segment directory has no stored upper Entry ID. Managed child Sessions record the founding call’s Flow and block. Manual Forks own their continuation without a product source link. The public Session owns the display title. [Matched field retirement](reports/independent-session-schema-review-20261203.zh.md#v52-已完成的字段清理).
 
 In #52 v51 a prune reserves the destination Flow and its retained prefix at intake. The Projector records the cut on that Flow. Control observes the ordered fact, changes the Session’s writable Flow, retires the reserved descendants and releases queued Agent mail. A cold Projector reads the closed maintenance generation from current Flow history. Whole-Session deletion requires quiescence and withdraws the Session address. The collector visits queued Flows and checks surviving references. [History retirement](adr/0380-session-history-retirement.md#destination-history-and-intake-during-pruning).

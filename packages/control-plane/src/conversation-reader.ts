@@ -371,6 +371,7 @@ export class ConversationReader {
         )
         .select([
           "session_row.conversation_parent_session_id as parentSessionId",
+          "session_row.next_event_seq as nextEventSequence",
           "fork_source.title as forkSourceTitle",
           "session_row.conversation_fork_turn_id as forkTurnId",
           "session_row.conversation_fork_entry_id as forkEntryId",
@@ -404,7 +405,6 @@ export class ConversationReader {
         "project.created_at as projectCreatedAt",
         "workspace.deleted_at as workspaceDeletedAt",
         "workspace.seed_kind as workspaceSeedKind",
-        "session_row.next_event_seq as nextEventSequence",
         (this.flowRootHistory
           ? sql<string>`coalesce((select f.flow_id::text from ${this.placedInputHistory ? sql`chat_history_windows` : sql`flow_session_tips`} f where f.tenant_id=session_row.tenant_id and f.id=session_row.id),session_row.pi_session_id)`
           : sql<string>`session_row.pi_session_id`
@@ -438,13 +438,7 @@ export class ConversationReader {
           filters,
         )
       : await this.#historyDirectoryPage(sessionId, query, filters, conversation);
-    const { history } = page;
-    const turns: ConversationDetailResource["turns"] = page.turns;
-    const canonicalThroughSequence = Math.max(
-      page.coverage,
-      nonNegativeSafeInteger(conversation.nextEventSequence, "Conversation next event sequence") -
-        1,
-    );
+    const { history, turns, coverage: canonicalThroughSequence } = page;
     const environment = await this.#loadActiveProjectEnvironment(conversation.projectId);
     const inheritedContext =
       conversation.sessionKind === "subagent" &&
@@ -512,9 +506,14 @@ export class ConversationReader {
       piSessionId: string;
       parentSessionId?: string | null;
       emptyHistory: boolean;
-      nextEventSequence: string | number | bigint;
+      nextEventSequence?: string | number | bigint;
     },
   ) {
+    if (conversation.nextEventSequence === undefined)
+      throw new ControlPlaneStoreError(
+        "control_plane_misconfigured",
+        "Missing legacy display sequence",
+      );
     const childMessages = this.rootMessageHistory && conversation.sessionKind === "subagent";
     const flows =
       this.flowRootHistory &&

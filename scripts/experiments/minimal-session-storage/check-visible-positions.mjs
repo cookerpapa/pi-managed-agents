@@ -8,6 +8,7 @@ export async function checkVisiblePositions({
   identity,
   session,
   startWorker,
+  killWorker,
   claimedInput,
   fake,
   until,
@@ -19,7 +20,7 @@ export async function checkVisiblePositions({
   restartProjector,
   partitions,
 }) {
-  await startWorker(0);
+  const originalWorker = await startWorker(0);
   const send = async (id, label) => {
     const accepted = await claimedInput(id, fake.prompt(label), randomUUID());
     await until(
@@ -345,6 +346,9 @@ export async function checkVisiblePositions({
   const { checkPreparedPruneFamily } = await import("./check-prepared-prune-family.mjs");
   const familyAnchor = text(await api.getConversation(empty), "position_one").historyCursor;
   await checkPreparedPruneFamily({
+    handoff: killWorker
+      ? { stop: () => killWorker(originalWorker), start: () => startWorker(1) }
+      : undefined,
     api,
     pool,
     identity,

@@ -8,8 +8,12 @@ The synchronous control observer schedules elastic cleanup thirty minutes after 
 
 A personal MCP endpoint change invalidates earlier calls and is visible in the tools supplied to the model. Surface the changed service destination without disclosing the URL or credential. Unchanged tools remain available across a tool-only catalog edit.
 
+## Public Session counters in #52
+
+The independent Session API takes committed display coverage from visible messages on the current writable Flow. Frozen ancestor ranges supply historical content while the destination Flow starts its own display stream. The Session inbox assigns letter positions and the control admission transaction orders Turns on their Flow. Retire the public Session's two sequence counters together with the prune reset. The range observer, Stop mail cutoff and SSE replay cursor keep their existing positions.
+
 ## Deferred review
 
 1. Final enforcement and acknowledgement of binding and workspace revocation with cached dispatch, including executor restart. Guest operation cancellation keeps its current identity.
-2. Ownership and retirement of remaining Session metadata (title, public state, counters and parent Turn anchors); physical merging of the two tables is undecided.
+2. Ownership and retirement of remaining Session metadata (including public state, row version and timestamps); physical merging of the two tables is undecided.
 3. Retired Skill versions still need their eligibility and reference rules reviewed. The v50 candidate implements the separate history GC rule in [ADR-0380](0380-session-history-retirement.md#accepted-52-amendment-for-pruning).

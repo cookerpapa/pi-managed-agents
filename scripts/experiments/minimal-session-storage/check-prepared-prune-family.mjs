@@ -14,6 +14,7 @@ export async function checkPreparedPruneFamily({
   identity,
   session,
   anchor,
+  handoff,
   topic,
   partitions,
   claimedInput,
@@ -157,8 +158,15 @@ export async function checkPreparedPruneFamily({
       accepted.push(id);
     }
     assert.equal(await state(queued), "queued");
+    handoff?.stop();
     await lock.query("commit");
-    assert.equal((await prune).prunedSessionCount, 1);
+    const receipt = await prune.catch((error) => {
+      // The deliberately held observer may outlive the original HTTP acknowledgement.
+      if (!handoff || error.code !== "input_delivery_unavailable") throw error;
+      return api.pruneAtPosition(session, anchor, key);
+    });
+    assert.equal(receipt.prunedSessionCount, 1);
+    if (handoff) await handoff.start();
     assert.equal(await state(queued), "cancelled");
     await until(
       "both letters adopted on destination",

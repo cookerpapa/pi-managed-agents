@@ -1,5 +1,29 @@
 # #52 数据库与职责审查
 
+## v53 公开 Session 的展示与信箱计数
+
+批准后，v53 从 `public.sessions` 和 `pma_session_reads.sessions` 移除 `next_event_seq`、`next_mailbox_position`。公开实表从 28 列减至 26 列。会话读取器取当前 Flow 的正文展示覆盖值，裁剪观察器免去旧计数的重置。信件位置、Stop 的信件截止位置、每个 Flow 内的轮次序号和浏览器的重连游标继续各由原读写者维护。[迁移](../../scripts/serving/independent-session/reviewed-history.mjs) · [会话读取器](../../packages/control-plane/src/conversation-reader.ts)
+
+通过 v52 配套镜像设置非默认值，并授予测试角色标题与旧计数的列级读取权。活跃 Worker 阻止升级，排空后同一安装成功，标题值和保留列的授权都通过核对。新装 v53 的服务在同一 Kafka 分区交错输出时重启 Projector，新开页面从共享草稿追回当前回答。升级验收还覆盖 Fork、裁剪、重放、GC 和向新 Flow 投信。复现分别使用 `--load --stream-replay` 和 `--load --prune-upgrade --flow-history`，升级用 `PI_CLOUD_CHECK_QUEUE_UPGRADE_FROM` 指定 v52 镜像。[服务验收](../../scripts/run-independent-session-serving-check.mjs)
+
+首次综合验收中，唯一的 Worker 退出，裁剪期间收到的两封信仍在同一 Session 的信箱里等待采用。日志仅记录了通用错误，原始退出原因未确定。单独重跑同一升级通过。追加 `--prune-worker-loss` 后，在控制观察器放行前主动终止 A，裁剪完成后启动 B，实测 B 采用了两封信，手动 Fork 保留原历史。若刻意阻塞观察超过 HTTP 等待期限，客户端可用原请求键取回已有裁剪的结果。
+
+### 下一组的审查结论
+
+下表取自同一个 v53 会话。通过网页 API 投信、领取和输出，第二轮在输出期间锁住控制观察器的分区进度行，使封口投影与控制结算之间的窗口可以稳定复现。
+
+| 观察时刻 | 列表和详情的 Session `state` | 工作状态接口的 `phase` | 控制侧 Turn |
+| --- | --- | --- | --- |
+| 空会话 | cold | idle | 尚未创建 |
+| 首信已接收，Worker 尚未领取 | cold | waiting | queued |
+| Pi 正在输出 | cold | running | running |
+| 封口已进正文，观察器仍被阻塞 | cold | settling | running |
+| 观察器完成结算 | cold | closed | completed |
+
+**`public.sessions.state` 建议在迁移公开读者后删除。** 列表和详情直接返回这个字段，网页输入框还用它判断能否排队。Stop 按钮在收到工作状态时使用 `work.phase`。把隔离库中的旧字段设为 `failed`，列表和详情都显示 `failed`，但实际投信仍可开启并完成下一轮。裁剪观察函数会把这个字段写为 `idle`。建议网页通过已有工作状态展示运行阶段，投信是否受理仍由控制面按信箱、Stop 和裁剪规则判定。列表若要显示运行状态，只对当页 Session 批量读取。结束原因仍可从该次封口读取。[公开读取](../../packages/control-plane/src/conversation-reader.ts) · [工作状态的 PG 视图](../../scripts/experiments/minimal-session-storage/session-stop-position.sql) · [输入框](../../packages/web-ui/src/ChatApp.tsx)
+
+**`public.sessions.row_version` 建议连同旧信箱通知依赖一起清理。** 首信等候领取期间，将公开行版本从 1 改成 777，重新请求用户信箱，`viewVersion` 仍是 2，分页用的 `revision` 也相同。数据库却真的多了一条 `input_queue` outbox 通知。Pi 采用信件后，信箱自己的版本继续增长，公开行版本一直是 777。#52 按租户、Session、发件人从 `session_input_queue_versions` 读取队列版本。旧触发器 `input_queue_session_change` 同时响应整行删除和 `pruned_at` 更新；退役时需一起核对这两种通知的消费者，再移除读取视图和列。本次保留 `state`、`row_version` 和该触发器。[新版信箱](../../scripts/experiments/minimal-session-storage/segment-input-api.mjs) · [信箱版本](../../scripts/experiments/minimal-session-storage/session-inputs.sql) · [旧触发器](../../packages/database/src/migrations/161_input_queue_changes.ts)
+
 ## v52 已完成的字段清理
 
 此次配套升级物理删除 13 列，并以 `parent_call_flow_id` 记录子 Agent 创建调用的原始 Flow。v52 的 `public.sessions` 有 28 列，`pma_segments.sessions` 有 19 列。来源 Topic、分区、offset 和同一条记录内的 slot 用于网页游标，游标仍校验租户可见范围、逻辑 Session 和当前可写 Flow。原生 Entry 的 slot 是原始 ordinal，中断正文使用保留的 2147483647。点中一批的第 0 项时，同批第 1 项留在分支之外。
@@ -36,7 +60,7 @@
 
 Fork 对照中，父会话的展示覆盖值为 78，子会话可以读到继承的回答，自身 Flow 的覆盖值为 0。建议独立 Session 的网页只从当前 Flow 的正文读取展示覆盖值，保留订阅、重连游标和重复片段过滤。移除读取视图和物理列应安排在改好读取器之后。
 
-下一组审查公开 Session 的 `state` 和 `row_version`，随后核对 `pruned_at`、三个时间字段、配置与身份。下面的 v51 和 v38 章节保留各自版本的盘点。
+v53 已复核公开 Session 的 `state` 和 `row_version`。后续字段包括 `pruned_at`、`created_at`、`updated_at` 和 `last_active_at`，再往后是配置与身份。下面的 v51 和 v38 章节保留各自版本的盘点。
 
 ## v51 后的 Session 字段复审
 

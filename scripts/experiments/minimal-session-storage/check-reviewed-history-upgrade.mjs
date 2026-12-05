@@ -318,3 +318,43 @@ export async function checkReviewedHistoryUpgrade({ client: c, db, identity, own
     "v51 upgrade: 13 columns retired; original source and within-record cutoff preserved",
   );
 }
+
+export async function checkPublicCounterUpgrade({ c, db, identity, owner, migrate }) {
+  const product = new ControlPlaneStore({ database: db, ...identity });
+  const project = await product.createProject({ name: "Counters", source: { kind: "empty" } });
+  const { sessionId } = await product.createSession(
+    project.projectId,
+    project.workspaceId,
+    "Before upgrade",
+    "elastic",
+    { ownerUserId: identity.ownerUserId },
+  );
+  await c.query(
+    "update public.sessions set next_event_seq=100000,next_mailbox_position=777 where id=$1",
+    [sessionId],
+  );
+  await c.query(
+    "create role counter_upgrade_reader; grant select(title,next_event_seq) on pma_session_reads.sessions to counter_upgrade_reader",
+  );
+  await c.query(
+    "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.notEqual(await migrate("undrained-v52"), "0");
+  assert.equal((await c.query("select version from installation")).rows[0].version, 52);
+  await c.query(
+    "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.equal(await migrate("drained-v52"), "0");
+  assert.deepEqual(
+    (
+      await c.query(
+        `select title,has_column_privilege('counter_upgrade_reader','pma_session_reads.sessions','title','select') as readable,
+    has_column_privilege('counter_upgrade_reader','pma_session_reads.sessions','state','select') as broader from public.sessions where id=$1`,
+        [sessionId],
+      )
+    ).rows,
+    [{ title: "Before upgrade", readable: true, broader: false }],
+  );
+}

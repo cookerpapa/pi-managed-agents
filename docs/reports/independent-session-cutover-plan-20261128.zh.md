@@ -1,5 +1,7 @@
 # #52 独立 Session 上线实施方案
 
+v53 物理删除公开 Session 上的展示和信箱计数，网页以当前可写 Flow 的正文进度拼接草稿。状态和行版本的审查已分别验证了封口观察窗口与旧信箱通知。[升级与审查记录](independent-session-schema-review-20261203.zh.md#v53-公开-session-的展示与信箱计数)
+
 v51 将裁剪事实保存在目标 Flow。v50 把“删除后继”接入 Session Kafka 分区和控制观察器，回收已裁历史前核对 Kafka 的实际保留边界。资源撤销、Session 其余字段和 Skill 版本回收的评审另列。[设计决定](../adr/0394-observed-compute-and-session-defaults.md)
 
 2026-11-28 · #52 候选实施中，目标存储尚待整体验收 · 分支 `integrate/independent-session-runtime` · [GitHub #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)。早期运行基线为 `fcae7dee`。11 月 29 日修订了分区恢复、封口与流式输出的实施顺序，以及第 5 节的个人目录规则。

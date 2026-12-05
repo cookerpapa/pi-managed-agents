@@ -2,7 +2,9 @@
 
 ## Minimal Session storage feasibility
 
-- [ ] Review removal of the two public Session counters. The v52 acceptance traced mailbox ordering through a prune and reproduced a missing streamed draft when the old display counter leads PG history. [Session counter audit](reports/independent-session-schema-review-20261203.zh.md#公开-session-的两个计数).
+- [ ] Review replacing the public Session state in list, detail and composer reads, and retiring the public row-version trigger's queue notifications on update and deletion. [v53 findings](reports/independent-session-schema-review-20261203.zh.md#下一组的审查结论).
+
+- [x] Retire the two public Session counters in the independent installation. Preserve Flow-local display coverage, SSE resume, mailbox ordering and prune observation through the matched upgrade. [v53 schema](reports/independent-session-schema-review-20261203.zh.md#v53-公开-session-的展示与信箱计数).
 
 - [x] Retire the reviewed 13 columns in the independent installation. Qualify the within-record cutoff, child origin, Stop cutoff and original receipt replay through the matched serving roles. [v52 schema](reports/independent-session-schema-review-20261203.zh.md#v52-已完成的字段清理).
 

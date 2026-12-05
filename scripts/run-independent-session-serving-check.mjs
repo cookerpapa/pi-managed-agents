@@ -362,7 +362,17 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 51 && process.argv.includes("--prune-upgrade")) {
+      if (before === 52 && process.argv.includes("--prune-upgrade")) {
+        const { checkPublicCounterUpgrade } =
+          await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
+        await checkPublicCounterUpgrade({
+          c,
+          db,
+          identity,
+          owner,
+          migrate: (label) => docker(["wait", role(label, "migrate", {}, [])]).trim(),
+        });
+      } else if (before === 51 && process.argv.includes("--prune-upgrade")) {
         const { checkReviewedHistoryUpgrade } =
           await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
         await checkReviewedHistoryUpgrade({
@@ -1044,19 +1054,21 @@ try {
       c.release();
     }
   }
-  if (
-    Number((await pool.query("select version from pma_segments.installation")).rows[0].version) >=
-    37
-  ) {
+  const installedVersion = (await pool.query("select version from pma_segments.installation"))
+    .rows[0].version;
+  if (installedVersion >= 53) {
+    const columns = await pool.query(`select attname from pg_attribute
+      where attrelid in ('public.sessions'::regclass,'pma_session_reads.sessions'::regclass)
+        and not attisdropped and attname in ('next_event_seq','next_mailbox_position')`);
+    assert.deepEqual(columns.rows, []);
+  }
+  if (installedVersion >= 37) {
     const obsolete = await pool.query(`select table_name,column_name from information_schema.columns
       where table_schema='pma_segments' and (table_name,column_name) in (('turns','projection_tools'),('messages','run_id'))`);
     assert.deepEqual(obsolete.rows, [], "Session history still depends on retired columns");
     await pool.query("select last_event_seq from public.active_execution_scopes limit 1");
   }
-  if (
-    Number((await pool.query("select version from pma_segments.installation")).rows[0].version) >=
-    48
-  ) {
+  if (installedVersion >= 48) {
     assert.equal(
       (
         await pool.query(
@@ -1668,6 +1680,9 @@ try {
     const { checkVisiblePositions } =
       await import("./experiments/minimal-session-storage/check-visible-positions.mjs");
     await checkVisiblePositions({
+      killWorker: process.argv.includes("--prune-worker-loss")
+        ? (name) => docker(["kill", name])
+        : undefined,
       project,
       partitions,
       brokers: kafka.brokers,

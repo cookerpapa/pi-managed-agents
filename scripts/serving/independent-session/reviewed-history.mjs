@@ -258,3 +258,20 @@ end $function$`;
     "drop trigger mail_arrival on user_or_agent_messages;drop function stamp_mail_arrival();alter table user_or_agent_messages drop column arrival_position restrict;create index session_mail_position on user_or_agent_messages(tenant_id,session_id,position desc)",
   );
 }
+
+export async function retirePublicSessionCounters(c) {
+  const view = "pma_session_reads.sessions";
+  const columns = ["next_event_seq", "next_mailbox_position"];
+  const {
+    rows: [{ ddl }],
+  } = await c.query("select pg_get_viewdef($1::regclass,true) as ddl", [view]);
+  let reads = ddl;
+  for (const col of columns) reads = change(reads, "p." + col + ",", "");
+  await replaceView(c, view, columns, reads);
+
+  const prune = await definition(c, "observe_history_prune");
+  await c.query(change(prune, ",next_mailbox_position=1", ""));
+  await c.query(
+    "alter table public.sessions drop column next_event_seq restrict, drop column next_mailbox_position restrict",
+  );
+}
