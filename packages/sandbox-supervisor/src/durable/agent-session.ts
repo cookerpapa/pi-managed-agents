@@ -284,9 +284,8 @@ export class DurableAgentSession {
               const run = this.#bindings.get(api.conversationId);
               if (!run) return;
               const offered = new Set(run.remoteTools());
-              // Pin publication as the prepared model view leaves the Harness. An
-              // earlier reserved Entry can commit after the newest Entry in that view.
-              // Keep it across a deferred provider response and a Worker handoff.
+              // Capture the published sequence when the prepared view leaves the Harness.
+              // A document-only commit can advance it past the request's cutoff Entry.
               if (offered.has("subagent") && this.#publishedSequence > 0) {
                 const through = this.#publishedSequence;
                 if (this.#independent) this.#request = { generation: api.taskId, through };

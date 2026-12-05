@@ -58,7 +58,9 @@ Pi Durable 1.0.0 在准备模型请求时固定 `cutoff`（Entry ID），按该�
 
 另在 v51 隔离库与原生 MemoryStorage 做了低层存储对照。预先分配 ID，依次发布 E40（offset 100）、E50（101）、E39（102），在此时读取 Entry 上限为 40 的快照，然后发布 E38（103）。Pi 存储在请求时读到 39、40，v51 子会话冷加载也读到 39、40。只按 E40 的 (100, 0) 截取会漏掉 39；只按 (102, 0) 截取会多出 50；按 (102, 0) 再限制 `entry_id <= 40` 得到正确集合。这个顺序由测试直接构造。另用原生公开的 `Session.commit` 与 `tx.appendEntry` 并发写入 66 条 Entry，后一个提交等待前一个完成，Entry ID 与追加顺序一致。[既有预留 ID 回归](../../scripts/experiments/minimal-session-storage/segment-fork.integration.spec.mjs)
 
-统一地址可表达同一来源 Flow 的发表边界。要保留上述存储行为，仍需分别表达 Pi 的 Entry 上限和请求时已发表到的位置。可在子会话登记时按原请求两项上限解析该来源段最后一条可继承记录的 Kafka 坐标，保留 `last_entry` 过滤；祖先段沿用各自已固定的范围。正常执行和故障接手若要对任意受支持历史给出同一快照，还需统一原请求发表时点的取证。此次对照验证了正文集合，未迁移缓存、GC、附件和其余原生快照读者。
+#52 的新正文经过固定版 Pi 的公开追加接口。Pi Durable 1.0.0 的 `Session.commitWith` 将整个提交回调放进该 Session 的串行队列，`tx.appendEntry` 在回调内从 `MemoryStorage.mintId()` 递增取号并将条目加入本批。Worker 等原批次发布成功再应用写入。额外对照中，第一笔提交的 Entry 2、3 在等待存储确认，第二笔回调一直等到放行才开始并分到 4。故障接手恢复原生分配进度，Fork 冷启动把继承条目装入内存并只发布本地初始化所需的非 Entry 写入。前述低层注入绕过正常追加，在本次原型中不作为保留第二个截止字段的依据。[Worker 写入和恢复](../../scripts/experiments/minimal-session-storage/open-segment-native.mjs) · [恢复编号](../../packages/pi-session-postgres/src/durable/sealed-family.ts)
+
+审查结论已修订。统一地址改造以每个来源 Flow 的一个包含式截止点为目标，将 `flow_segments.last_entry` 列入移除清单。手动 Fork 用点击的历史行；branch 委派用原模型请求的 `cutoff` 条目所在行。父请求的截止可能是内部系统条目。按这个位置截取已接纳的正文，同批顺序取自记录内序号，后来的工具提议自然落在范围之外。普通续聊和故障接手都从原请求找回同一个截止条目。v51 仍将 `last_entry` 用在冷读、热缓存裁切、裁剪和 GC 的范围判断中；这些读者要随地址切换，半句在子会话中预留的编号和 Pi 自身的对象分配进度另有用途。
 
 ### v51 两张表的完整字段清单
 
