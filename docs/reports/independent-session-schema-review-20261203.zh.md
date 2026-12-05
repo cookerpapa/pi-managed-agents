@@ -28,9 +28,31 @@ v51 子会话行记录发起 `subagent` 调用的父 Turn。孩子自身可以�
 | 改用创建调用的来源 Flow 和原始消息行 | 移除 0 个 | 移除 3 个，导航和独立 Fork 正常 |
 | 用现有调用字段在保留段中匹配实际消息 | 移除 0 个 | 移除 3 个，导航和独立 Fork 正常 |
 
-建议以 `parent_call_flow_id` 替换 `parent_turn_id`。沿用现有的来源 Flow 与 Entry 唯一索引即可读取原行的 `ordinal`，同一消息内的工具块序号仍由 `parent_call_block` 表示。零新增列的方案在本次对照也成立，但要在候选来源段中找出创建调用；本次没有测量大规模耗时。
+已同意以 `parent_call_flow_id` 替换 `parent_turn_id`，v51 仍使用旧列。沿用现有的来源 Flow 与 Entry 唯一索引即可读取原行的 `ordinal`，同一消息内的工具块序号仍由 `parent_call_block` 表示。零新增列的方案在本次对照也成立，但要在候选来源段中找出创建调用；本次没有测量大规模耗时。
 
 迁移宜先用旧 Turn 找到原 Flow，再核验并行调用的块和调用 ID。当前表允许缺少调用锚点。在同一隔离库中有意清空 C、D 的 `parent_call_entry` 并保留父 Turn 后，v51 第二次裁剪实际移除 0 个，C、D、Z 都被留下。迁移前应盘点真实数据，只回填能唯一还原的调用；这项试验没有盘点生产库。
+
+### 手动 Fork 的来源和会话标题
+
+从 A 的一条回答 B 手动 Fork 出 G，G 的 `public.sessions.conversation_parent_session_id` 保存 A，`conversation_fork_position` 保存点击 B 时的位置。新建 Fork 的 `conversation_fork_turn_id`、`conversation_fork_entry_id` 均为 NULL。G 自成一族，执行表中的 `family_id=G`，`parent_session_id` 为空。删除 A 后，G 的历史仍按自己的 Flow 和共享段读取；详情仍给出来源 A 的 ID，来源标题变为 NULL，网页可以显示「分叉来源已删除」。[登记](../../packages/control-plane/src/conversation-tree-service.ts) · [历史元数据](../../packages/control-plane/src/segment-history-transactions.ts) · [详情](../../packages/control-plane/src/conversation-reader.ts)
+
+v51 的隔离 PG 对照从两条回答 B、D 分别建了手动 Fork，然后让 A 裁回 B。两条原始来源位置都带旧窗口标识，访问 A 均返回 404。保留消息的物理来源和坐标，只替换为 A 当前窗口再走正式可见性检查，B 返回 200 并定位到原回答，D 仍返回 404。当前网页在原锚点返回 404 时打开来源会话的默认页面。建议让「返回分叉点」在点击时按当前可见范围解析，以便保留的回答仍能精确跳转。普通分页仍应校验窗口版本。此对照使用公开历史 API、测试驱动的有序投影和人工构造的 Pi 正文。[位置检查](../../packages/control-plane/src/visible-message-page.ts) · [网页来源跳转](../../packages/web-ui/src/ChatApp.tsx)
+
+建议保留历史来源 Session ID 和消息位置，登记旧版时无法还原的来源另做盘点。现有升级只转换能匹配的原 Turn 和原消息。旧坐标两列可以列入移除清单，但详情 SQL 仍 SELECT 它们。在隔离库中，单独从读取视图隐藏两列后，读取新建 Fork 的详情也返回 HTTP 500。实施时需一起调整读取视图、详情及 Fork 查询、两套坐标的校验约束和旧记录迁移。[现有迁移](../../scripts/serving/independent-session/migrate.mjs)
+
+两张表的标题也做了对照。在同一 Fork 两行中写入不同标题后，公开详情和导航分支均显示 `public.sessions.title`。建议保留该列，清理 `pma_segments.sessions.title` 及 `flow_session_tips` 的相应投影。`agent_name` 仍供 Agent 寻址及子节点显示。子表的 `parent_call_seq`、`parent_call_entry`、`parent_call_block` 参与子节点分页，`parent_input_entry` 决定孩子挂在哪封已采用输入下。本次在候选服务中查到 `parent_call_id` 的登记写入，未找到按该列读取的正常业务路径；回填已同意的来源 Flow 时仍可用它核验原调用。[导航分页](../../packages/control-plane/src/placed-input-navigation.ts) · [Agent 寻址](../../scripts/experiments/minimal-session-storage/segment-inputs.mjs)
+
+### v51 两张表的完整字段清单
+
+下表来自隔离新装库。清理建议限于上述已核对路径，其余组留作后续审查。
+
+| 分工 | `public.sessions`（32 列） | `pma_segments.sessions`（20 列） |
+| --- | --- | --- |
+| 身份、项目与历史 | `id`、`tenant_id`、`project_id`、`session_kind`、`pi_session_id`、`pi_conversation_id`、`created_by_user_id`、`agent_revision_id` | `id`、`tenant_id`、`flow_id`、`owner_user_id` |
+| 手动 Fork 和子 Agent | `conversation_parent_session_id`、`conversation_fork_position`、`conversation_fork_turn_id`、`conversation_fork_entry_id` | `family_id`、`parent_session_id`、`agent_name`、`creation_hash`、`context_mode`、`parent_turn_id`、`parent_call_entry`、`parent_call_seq`、`parent_call_block`、`parent_call_id`、`parent_input_entry` |
+| 展示名称 | `title` | `title` |
+| 状态、计数与时间 | `state`、`next_event_seq`、`row_version`、`next_mailbox_position`、`pruned_at`、`created_at`、`updated_at`、`last_active_at` | `agent_mail_paused`、`pending_prune` |
+| 配置与工作区 | `workspace_id`、`desired_model_profile_id`、`desired_thinking_level`、`desired_service_tier`、`execution_mode`、`working_directory`、`sandbox_profile_key`、`development_environment_id`、`compute_session_id`、`tool_capabilities`、`workspace_directory_missing` | `desired_model`、`desired_workspace` |
 
 ## v38 安装快照
 
