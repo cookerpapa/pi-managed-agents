@@ -42,6 +42,24 @@ v51 的隔离 PG 对照从两条回答 B、D 分别建了手动 Fork，然后让
 
 两张表的标题也做了对照。在同一 Fork 两行中写入不同标题后，公开详情和导航分支均显示 `public.sessions.title`。建议保留该列，清理 `pma_segments.sessions.title` 及 `flow_session_tips` 的相应投影。`agent_name` 仍供 Agent 寻址及子节点显示。子表的 `parent_call_seq`、`parent_call_entry`、`parent_call_block` 参与子节点分页，`parent_input_entry` 决定孩子挂在哪封已采用输入下。本次在候选服务中查到 `parent_call_id` 的登记写入，未找到按该列读取的正常业务路径；回填已同意的来源 Flow 时仍可用它核验原调用。[导航分页](../../packages/control-plane/src/placed-input-navigation.ts) · [Agent 寻址](../../scripts/experiments/minimal-session-storage/segment-inputs.mjs)
 
+### branch 子 Agent 的继承截止位置
+
+Pi Durable 1.0.0 在准备模型请求时固定 `cutoff`（Entry ID），按该上限组装模型对话。#52 的 `beforeRequest` 另取这时已发布的 Pi 提交号；模型给出 `subagent` 调用后，Worker 按调用 ID 将这两个数带入意图。创建孩子时，`pin_request_prefix` 在父会话的可见段中查原条目，将 Entry 上限与发表上限写进继承段。父 Worker 在提议与执行意图之间崩溃时，接手者按原提议所属的 generation task 找到 PG 中的原请求 checkpoint，用其 `cutoff` 和所在提交号恢复两个数。[请求钩子](../../packages/sandbox-supervisor/src/durable/agent-session.ts) · [接手查询](../../scripts/experiments/minimal-session-storage/open-segment-native.mjs) · [固定继承段](../../scripts/experiments/minimal-session-storage/message-positions.sql)
+
+在隔离的三副本 Kafka、PostgreSQL 和 v51 服务镜像中，用真实 Worker/Pi 和模拟模型核对了原始 Kafka 记录、PG 继承段、父请求和子请求的输入。下表的位置为各自父会话分区的 `(offset, 批内序号)`，只列请求锚点的源坐标。各次测试使用独立的数据库和 Topic。
+
+| 场景 | 请求锚点 | 当前继承段的 `through_seq` | 创建孩子的助手提议 offset | 获准意图 offset |
+| --- | --- | ---: | ---: | ---: |
+| 第一轮正常派生 | E9，系统条目，(4, 0) | 6 | 6 | 8 |
+| 第一轮提议已落库、意图未发时终止 Worker，换机派生 | E9，系统条目，(4, 0) | 5 | 6 | 9 |
+| 父会话已有一轮历史，下一轮正常派生 | E12，用户输入，(9, 0) | 12 | 13 | 15 |
+
+三例按锚点源坐标截取的 Entry 集合都与现行继承段一致。子模型收到了父输入和自己的任务，创建自己的工具调用未进入请求。第一例的第 6 批只有文档状态变化；第二例恢复出的原请求 checkpoint 位于第 5 批。因此相同正文不代表正常和接手两条路径取到的发表上限总是相等。现行 branch 在这些例子里得到的 `cut_offset` 均为空，登记时可从已投影的来源行解析坐标。系统条目可以是内部请求锚点，网页手动 Fork 仍须检查可见性和所选回答资格。[子任务意图](../../scripts/experiments/minimal-session-storage/segment-worker-tools.mjs) · [现有真实接手验收](../../scripts/experiments/minimal-session-storage/check-command-releases.mjs)
+
+另在 v51 隔离库与原生 MemoryStorage 做了低层存储对照。预先分配 ID，依次发布 E40（offset 100）、E50（101）、E39（102），在此时读取 Entry 上限为 40 的快照，然后发布 E38（103）。Pi 存储在请求时读到 39、40，v51 子会话冷加载也读到 39、40。只按 E40 的 (100, 0) 截取会漏掉 39；只按 (102, 0) 截取会多出 50；按 (102, 0) 再限制 `entry_id <= 40` 得到正确集合。这个顺序由测试直接构造。另用原生公开的 `Session.commit` 与 `tx.appendEntry` 并发写入 66 条 Entry，后一个提交等待前一个完成，Entry ID 与追加顺序一致。[既有预留 ID 回归](../../scripts/experiments/minimal-session-storage/segment-fork.integration.spec.mjs)
+
+统一地址可表达同一来源 Flow 的发表边界。要保留上述存储行为，仍需分别表达 Pi 的 Entry 上限和请求时已发表到的位置。可在子会话登记时按原请求两项上限解析该来源段最后一条可继承记录的 Kafka 坐标，保留 `last_entry` 过滤；祖先段沿用各自已固定的范围。正常执行和故障接手若要对任意受支持历史给出同一快照，还需统一原请求发表时点的取证。此次对照验证了正文集合，未迁移缓存、GC、附件和其余原生快照读者。
+
 ### v51 两张表的完整字段清单
 
 下表来自隔离新装库。清理建议限于上述已核对路径，其余组留作后续审查。
