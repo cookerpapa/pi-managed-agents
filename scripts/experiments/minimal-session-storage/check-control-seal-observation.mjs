@@ -158,7 +158,7 @@ export async function checkLiveReadReceipt({
       onSnapshot() {
         connected = true;
       },
-      onInputPlaced(p) {
+      onObservedInput(p) {
         receipts.push(p.inputId);
       },
     })

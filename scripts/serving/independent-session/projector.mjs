@@ -1,3 +1,4 @@
+import { encodeFlowPosition } from "@pi-cloud/runtime-core/flow-history-position";
 import { readSessionWorkStatus } from "../../../packages/control-plane/src/session-work-status.ts";
 import { KafkaDraftLog } from "../../experiments/minimal-session-storage/kafka-draft-log.mjs";
 import { serveSegmentScheduler } from "../../experiments/minimal-session-storage/segment-wake.mjs";
@@ -156,8 +157,32 @@ export async function startIndependentProjector() {
     const assignment = rt.partitionAssignment(kafkaProducerLane(session, config.partitions));
     if (assignment) compacts.notify(tenant, session, () => !assignment.aborted);
   };
+  // Look up the adopted opening once per active writer. No control table or
+  // lease is consulted; replay uses the source position, not the current head.
+  const displayOpenings = new WeakMap();
+  async function openingAt(tenant, flow, at) {
+    const {
+      rows: [opening],
+    } =
+      await sql`select coalesce(m.source_input_id,m.compact_request_id::text) as id from messages m
+       where m.tenant_id=${tenant}::uuid and m.flow_id=${flow}::uuid and m.input_display ? 'initial'
+         and m.source_topic=${at.topic} and m.source_partition=${at.partition} and m.source_offset<=${at.offset}::bigint
+         and m.source_offset>coalesce((select max(b.source_offset) from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id
+           and b.source_offset<${at.offset}::bigint and (b.sealed_writer_id is not null or b.role='pma.late-seal')
+           and b.content::jsonb->>'outcome' in ('completed','cancelled','failed','timed_out')),-1)
+       order by m.commit_seq desc,m.ordinal desc limit 1`.execute(browserReads);
+    return opening?.id ?? null;
+  }
   rt.browser = {
-    accept: (t, e, flow, at) => live.accept(t, e, flow, at),
+    async accept(t, event, flow, at, owner, current) {
+      let opening = displayOpenings.get(owner);
+      if (!opening) {
+        opening = await openingAt(t, flow, at);
+        if (!current()) return;
+        if (opening) displayOpenings.set(owner, opening);
+      }
+      live.accept(t, { ...event, turnId: opening ?? null }, flow, at);
+    },
     cover: (t, s, n, flow) => live.cover(t, s, n, flow),
     reset: () => {
       compacts.reset();
@@ -181,11 +206,12 @@ export async function startIndependentProjector() {
       if (!live.eventHub.hasSubscribers(tenant, session)) return;
       try {
         const { rows } =
-          await sql`select u.turn_id,m.flow_id,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
+          await sql`select h.input_id as opening_id,m.input_display->>'source' as source,m.flow_id,m.source_offset,m.ordinal,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
           from user_or_agent_messages u join sessions s on s.id=u.session_id and s.tenant_id=u.tenant_id
           join messages m on m.tenant_id=u.tenant_id and m.flow_id=s.flow_id and m.source_input_id=u.id::text
+          cross join lateral history_opening(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
           where u.tenant_id=${tenant}::uuid and u.session_id=${session}::uuid and u.id=${id}::uuid and u.state='placed'
-            and m.conversation_id=1 and m.input_display->>'source' in ('user','schedule')`.execute(
+            and m.conversation_id=1 and m.input_display->>'source' in ('user','schedule','agent')`.execute(
             rt.store.db,
           );
         for (const r of rows)
@@ -194,7 +220,18 @@ export async function startIndependentProjector() {
             {
               type: "input.placed",
               sessionId: session,
-              turnId: r.turn_id,
+              turnId: r.opening_id,
+              position: { historyFlow: r.flow_id, offset: String(r.source_offset) },
+              ...(r.source === "agent" ? { source: "agent" } : {}),
+              historyCursor: encodeFlowPosition({
+                version: 3,
+                session,
+                window: r.flow_id,
+                source: r.flow_id,
+                kind: "message",
+                seq: String(r.commit_seq),
+                ordinal: r.ordinal,
+              }),
               inputId: r.id,
               entryId: Number(r.entry_id),
               sequence: Number(r.commit_seq),
@@ -309,18 +346,27 @@ export async function startIndependentProjector() {
               browserReads,
             );
           if (!r || assignment.aborted) return;
+          const opening = await openingAt(tenant, r.flow_id, {
+            topic: r.source_topic,
+            partition: r.source_partition,
+            offset: r.source_offset,
+          });
+          if (assignment.aborted) return;
           live.accept(
             tenant,
-            parsePiCloudEvent({
-              schemaVersion: 1,
-              eventId: id,
-              sessionId: session,
-              turnId: work,
-              agentId: "root",
-              seq: Number(r.display_through),
-              occurredAt: r.seal.occurredAt,
-              ...r.seal.terminal,
-            }),
+            {
+              ...parsePiCloudEvent({
+                schemaVersion: 1,
+                eventId: id,
+                sessionId: session,
+                turnId: work,
+                agentId: "root",
+                seq: Number(r.display_through),
+                occurredAt: r.seal.occurredAt,
+                ...r.seal.terminal,
+              }),
+              turnId: opening,
+            },
             r.flow_id,
             {
               topic: r.source_topic,

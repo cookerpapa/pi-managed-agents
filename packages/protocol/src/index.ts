@@ -763,3 +763,14 @@ export * from "./granted-workspace-tool.ts";
 
 export { parseSessionStopRequest, parseSessionStopReceipt } from "./control-plane-api.ts";
 export type { SessionPosition } from "./protocol-primitives.ts";
+
+export {
+  parseSessionManagementRequest,
+  parseSessionManagementReceipt,
+  type SessionManagementRequest,
+} from "./control-plane-api.ts";
+
+export { packSessionTimeline, displaySections } from "./session-timeline.ts";
+export type { SessionTimeline } from "./control-plane-api.ts";
+
+export { conversationOnWire, type ConversationDetailWire } from "./control-plane-api.ts";

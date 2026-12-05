@@ -387,9 +387,17 @@ export async function checkScheduledSteer({
       "scheduled opener running",
       async () => {
         const value = await api.getSchedule(ownedSession, ownedSchedule);
-        return value.lastRun?.state === "running" && value.lastRun;
+        return value.lastRun?.state === "running" && value.lastRun.position && value.lastRun;
       },
       30000,
+    );
+    const atOccurrence = await api.getConversation(ownedSession, { at: running.position });
+    assert(
+      atOccurrence.timeline.records.some(
+        (r) =>
+          r.item.historyCursor === running.position &&
+          r.item.scheduledOrigin?.scheduleId === ownedSchedule,
+      ),
     );
     const deleted = await api.deleteSchedule(ownedSession, ownedSchedule, plan.revision);
     assert.equal(deleted.activeRun?.turnId, running.turnId);

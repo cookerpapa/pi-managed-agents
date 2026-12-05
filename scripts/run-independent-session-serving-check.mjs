@@ -347,7 +347,31 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 45 && process.argv.includes("--mailbox-upgrade")) {
+      if (before === 46 && process.argv.includes("--mailbox-upgrade")) {
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(docker(["wait", role("undrained-v46", "migrate", {}, [])]).trim(), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, 46);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.equal(docker(["wait", role("management-upgrade", "migrate", {}, [])]).trim(), "0");
+        assert.equal(
+          (await c.query("select version from installation")).rows[0].version,
+          installationVersion,
+        );
+        assert(
+          (
+            await c.query(
+              "select 1 from pg_constraint where conrelid='public.outbox'::regclass and conname='outbox_session_management'",
+            )
+          ).rowCount,
+        );
+        console.log("drained_v46_session_management_upgrade_passed");
+      } else if (before === 45 && process.argv.includes("--mailbox-upgrade")) {
         await c.query(
           "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
           [owner],
@@ -1297,9 +1321,13 @@ try {
     process.argv.includes("--followup-" + at),
   );
   const startWorker = async (i) => {
-    const finishProbe = "scripts/experiments/minimal-session-storage/hold-finished-worker.mjs";
+    const wedge = i === 0 && process.argv.includes("--wedged-worker");
+    const finishProbe =
+      "scripts/experiments/minimal-session-storage/" +
+      (wedge ? "wedged-worker-fixture.mjs" : "hold-finished-worker.mjs");
     const holdFinish =
-      (immutableOpener ||
+      (wedge ||
+        immutableOpener ||
         finishTakeover ||
         followupCut ||
         process.argv.includes("--compact-mail-handoff") ||
@@ -1315,6 +1343,13 @@ try {
       {
         ...mgEnv,
         ...enEnv,
+        ...(process.argv.includes("--wedged-worker")
+          ? {
+              PI_CLOUD_SEGMENT_LEASE_MS: "3000",
+              PI_CLOUD_WORKER_ABORT_GRACE_MS: "300",
+              PI_CLOUD_WORKER_DRAIN_MS: process.argv.includes("--hard-drain") ? "1600" : "25000",
+            }
+          : {}),
         ...(followupCut && i === 0 ? { PMA_FIXTURE_FOLLOWUP_CUT: followupCut } : {}),
         ...(observeWait ? { PMA_FIXTURE_OBSERVE_WAITER: "1" } : {}),
         HOST: "127.0.0.1",
@@ -1816,6 +1851,44 @@ try {
       executor: url(executorPort),
       host: url(toolPort),
       activate: () => selectCommands(second),
+    });
+  } else if (load && process.argv.includes("--wedged-worker")) {
+    const { checkWedgedWorker } =
+      await import("./experiments/minimal-session-storage/check-wedged-worker.mjs");
+    await checkWedgedWorker({
+      api,
+      pool,
+      project,
+      session,
+      fake,
+      startWorker,
+      docker,
+      until,
+      health,
+      hostPort: hostPorts[0],
+      deadline: process.argv.includes("--hard-drain"),
+    });
+  } else if (load && process.argv.includes("--session-management")) {
+    const { checkSessionManagement } =
+      await import("./experiments/minimal-session-storage/check-session-management.mjs");
+    await checkSessionManagement({
+      api,
+      apiUrl,
+      pgUrl: pgFix.url,
+      pool,
+      project,
+      identity,
+      session,
+      until,
+      fake,
+      startWorker,
+      outsiderToken: operator.credential.token,
+      pausePublisher: () => docker(["pause", commandRole]),
+      resumePublisher: () => docker(["unpause", commandRole]),
+      restartApi: async () => {
+        docker(["restart", "-t", "3", apiRole]);
+        await until("restarted Session API", () => health(apiPort), 45000);
+      },
     });
   } else if (load && process.argv.includes("--browser-stop")) {
     const web = await startWeb();
@@ -2915,7 +2988,7 @@ try {
         async () =>
           (
             await pool.query(
-              "select id,state,output_seal_id from pma_segments.turns where session_id=$1 and mailbox_position=$2 and output_seal_id is not null",
+              "select m.id,t.state,t.output_seal_id from pma_segments.turns t join pma_segments.user_or_agent_messages m on m.turn_id=t.id and m.tenant_id=t.tenant_id and m.starts_turn where m.session_id=$1 and t.mailbox_position=$2 and t.output_seal_id is not null",
               [session, number],
             )
           ).rows[0],
@@ -2935,10 +3008,10 @@ try {
       signal: observe.signal,
       onStatus() {},
       onSnapshot: () => snapshot.resolve(),
-      onInputPlaced: (p) => placements.add(p.turnId),
-      onEvent: (e) => {
-        if (e.type === "turn.completed") seenTerminals.add(e.turnId);
-        if (e.type === "assistant.text.delta") seenDeltas.add(e.turnId);
+      onObservedInput: (p) => placements.add(p.openingInputId),
+      onOutput: (e) => {
+        if (e.type === "turn.completed") seenTerminals.add(e.openingInputId);
+        if (e.type === "assistant.text.delta") seenDeltas.add(e.openingInputId);
       },
     });
     observing.catch((e) => snapshot.reject(e));
@@ -3043,9 +3116,35 @@ try {
         await page.navigate(link);
         await page.waitFor(hasCount(2));
         await page.waitFor(
-          "document.querySelectorAll('[data-receipt=read]').length===1 && document.querySelector('[data-receipt=read]').closest('[data-conversation-turn-id]').dataset.conversationTurnId===" +
+          "document.querySelectorAll('[data-receipt=read]').length===1 && document.querySelector('[data-receipt=read]').closest('[data-opening-input-id]').dataset.openingInputId===" +
             JSON.stringify(t2),
         );
+        if (browserFixture && process.argv.includes("--sidebar-management")) {
+          const menu =
+            "document.querySelector('.product-conversation-row.active .session-management-actions')";
+          await page.waitFor(menu);
+          await send(fake.prompt("sidebar_command", { firstByteMs: 30000 }));
+          await page.waitFor("document.querySelector('.product-stop-button')");
+          await page.evaluate(menu + ".open=true");
+          await page.evaluate(menu + ".querySelectorAll('div > button')[1].click()");
+          await page.waitFor(menu + ".querySelector('[role=status]')?.textContent.includes('1')");
+          await until(
+            "sidebar subtree Stop committed",
+            async () => (await api.getSessionWorkStatus(session)).phase === "closed",
+          );
+          await page.evaluate(menu + ".querySelectorAll('div > button')[0].click()");
+          await until(
+            "sidebar explicit resume",
+            async () =>
+              (
+                await pool.query(
+                  "select not agent_mail_paused ok from pma_segments.sessions where id=$1",
+                  [session],
+                )
+              ).rows[0]?.ok,
+          );
+          console.log("chrome_sidebar_stop_resume_passed");
+        }
       });
       await until(
         "two live terminal events",
@@ -3067,7 +3166,12 @@ try {
       });
     }
     for (const turnId of [t1, t2]) {
-      const detail = await api.getConversation(session, { turnId });
+      const latest = await api.getConversation(session);
+      const position = latest.timeline.records.find(
+        (r) => r.section === turnId && r.item.kind === "text" && r.item.text.includes(token),
+      )?.item.historyCursor;
+      assert(position);
+      const detail = await api.getConversation(session, { at: position });
       assert(
         JSON.stringify(
           detail.turns.flatMap((t) => t.transcript?.items.filter((i) => i.kind === "text") ?? []),

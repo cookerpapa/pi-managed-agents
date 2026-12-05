@@ -112,6 +112,7 @@ export const SessionScheduleSchema = Type.Object(
           turnId: UuidSchema,
           state: Type.String(),
           stopPosition: Type.Optional(SessionPositionSchema),
+          position: Type.Optional(Type.String({ maxLength: 2048 })),
           scheduledAt: UtcTimestampSchema,
           admittedAt: UtcTimestampSchema,
         },

@@ -1,4 +1,5 @@
-import { readSessionWorkStatus } from "./session-work-status.ts";
+import { packSessionTimeline } from "@pi-cloud/protocol";
+import { readSessionWorkView } from "./session-work-status.ts";
 import { visibleMessagePage } from "./visible-message-page.ts";
 import { readSessionCompaction } from "./session-compaction-read.ts";
 import {
@@ -215,6 +216,9 @@ export class ConversationReader {
         });
     return {
       conversations: visibleRows.map((row) => ({
+        ...(this.placedInputHistory && this.flowRootHistory
+          ? { managementActions: true as const }
+          : {}),
         sessionId: row.sessionId,
         title: row.title,
         projectId: row.projectId,
@@ -269,6 +273,7 @@ export class ConversationReader {
   ): Promise<{
     conversation: ConversationDetailResource;
     canonicalThroughSequence: number;
+    requiresPlacementSnapshot?: boolean;
     historyFlow?: string;
     compact?: import("@pi-cloud/protocol").ConversationCompactResource | null;
     work?: import("@pi-cloud/protocol").SessionWorkStatus;
@@ -294,7 +299,7 @@ export class ConversationReader {
         return {
           ...canonical,
           ...(filters.includeWork
-            ? { work: await readSessionWorkStatus(transaction, this.#tenantId, sessionId) }
+            ? await readSessionWorkView(transaction, this.#tenantId, sessionId, true)
             : {}),
           compact: await readSessionCompaction(transaction, this.#tenantId, sessionId),
         };
@@ -336,6 +341,7 @@ export class ConversationReader {
   ): Promise<{
     conversation: ConversationDetailResource;
     canonicalThroughSequence: number;
+    requiresPlacementSnapshot?: boolean;
     historyFlow?: string;
   }> {
     const conversation = await this.#database
@@ -432,24 +438,6 @@ export class ConversationReader {
       : await this.#historyDirectoryPage(sessionId, query, filters, conversation);
     const { history } = page;
     const turns: ConversationDetailResource["turns"] = page.turns;
-    // A live cancellation/stream uses the claim ID. Message pagination and
-    // inherited groups remain addressable when the source mailbox is gone.
-    const activeOpeners = independent
-      ? turns.flatMap((g) => (g.openingInputId && g.state === "running" ? [g.openingInputId] : []))
-      : [];
-    if (activeOpeners.length) {
-      const { rows } = await sql<{
-        id: string;
-        turn_id: string;
-      }>`select id,turn_id from user_or_agent_messages
-        where tenant_id=${this.#tenantId}::uuid and session_id=${sessionId}::uuid and starts_turn and turn_id is not null
-        and id=any(${activeOpeners}::uuid[])`.execute(this.#database);
-      const work = new Map(rows.map((r) => [r.id, r.turn_id]));
-      for (const group of turns) {
-        const id = work.get(group.openingInputId!);
-        if (id) group.turnId = id;
-      }
-    }
     const canonicalThroughSequence = Math.max(
       page.coverage,
       nonNegativeSafeInteger(conversation.nextEventSequence, "Conversation next event sequence") -
@@ -509,7 +497,7 @@ export class ConversationReader {
               }),
         },
         ...inheritedContext,
-        turns,
+        ...(independent ? { turns: [], timeline: packSessionTimeline(turns) } : { turns }),
         history,
       },
     };

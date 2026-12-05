@@ -59,10 +59,10 @@ export async function checkStreamHandoff({
     onSnapshot: () => {
       connected = true;
     },
-    onEvent(event, position) {
+    onOutput(event, position) {
       if (event.type === "assistant.text.delta") {
         lastTextPosition = position;
-        turn = event.turnId;
+
         positions.add(event.seq);
         visible = event.payload.replace ? event.payload.text : visible + event.payload.text;
       }
@@ -71,7 +71,7 @@ export async function checkStreamHandoff({
   });
   try {
     await until("subscribed before the Turn", () => connected, 15000);
-    await api.acceptTurn(
+    const initial = await api.acceptTurn(
       session,
       fake.prompt("handoff_text", {
         outputBytes: 640,
@@ -80,6 +80,7 @@ export async function checkStreamHandoff({
       }),
       "turn:" + randomUUID(),
     );
+    turn = initial.turnId;
     await until(
       "original Worker emitted multiple visible partials",
       () => positions.size >= 2 && (!stopAfterLoss || visible.includes("PMA_DONE handoff_text")),
@@ -225,7 +226,11 @@ export async function checkStreamHandoff({
       assert.equal(r.interrupted, 1);
     }
     if (!stopAfterLoss) await startWorker(1);
-    await until("ordered terminal reached the viewing tab", () => terminal?.turnId === turn, 45000);
+    await until(
+      "ordered terminal reached the viewing tab",
+      () => terminal?.openingInputId === initial.inputId,
+      45000,
+    );
     assert(terminal.seq > published);
     if (stopAfterLoss) {
       assert.equal(terminal.type, "turn.cancelled");
@@ -410,9 +415,10 @@ export async function checkStreamReplay({
   let connected = false,
     prefix = "",
     completed = false,
-    turnId;
+    turnId,
+    openingId;
   const currentText = (s) =>
-    (s?.conversation.turns.find((t) => t.turnId === turnId)?.transcript?.items ?? [])
+    (s?.conversation.turns.find((t) => t.openingInputId === openingId)?.transcript?.items ?? [])
       .filter((i) => i.kind === "text")
       .map((i) => i.text)
       .join("");
@@ -424,7 +430,7 @@ export async function checkStreamReplay({
       connected = true;
       if (turnId) prefix = currentText(s);
     },
-    onEvent(e) {
+    onOutput(e) {
       if (e.type === "assistant.text.delta")
         prefix = e.payload.replace ? e.payload.text : prefix + e.payload.text;
       if (e.type === "turn.completed") completed = true;
@@ -438,6 +444,7 @@ export async function checkStreamReplay({
       fake.prompt("replay_prefix", { outputBytes: 2048, chunkBytes: 16, chunkMs: 180 }),
       "turn:" + randomUUID(),
     );
+    openingId = slow.inputId;
     await until("first text", () => prefix.length >= 48, 20000);
     const before = prefix;
     turnId = (
@@ -466,9 +473,10 @@ export async function checkStreamReplay({
     paused = true;
     assert.equal(
       (
-        await pool.query("select from pma_segments.messages where run_id=$1 and role='assistant'", [
-          turnId,
-        ])
+        await pool.query(
+          "select from pma_segments.messages m join pma_segments.turns t on t.flow_id=m.flow_id and t.tenant_id=m.tenant_id where t.id=$1 and m.role='assistant' ",
+          [turnId],
+        )
       ).rowCount,
       0,
     );

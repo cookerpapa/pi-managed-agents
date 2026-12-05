@@ -3,9 +3,9 @@
 ## Minimal Session storage feasibility
 
 - [x] Publish single-work Stop into the Session partition and settle it by observation. Qualify a Stop before adoption, a preceding normal finish, a preceding fault with no replacement Worker and interruption text in the next model request. [Candidate gate](reports/independent-session-cutover-plan-20261128.zh.md#v45-单会话有序-stop).
-- [ ] Qualify fixed subtree Stop/resume targets and partial batch retries before matched release.
-- [ ] Qualify adopted-only Agent mail with both the live stream and refresh while the control observer is delayed.
-- [ ] Remove Turn-based presentation grouping and the active-opener lookup from the independent timeline after the rendering and stream consumers agree on message positions.
+- [x] Qualify fixed subtree Stop/resume targets and partial batch retries before matched release.
+- [x] Qualify adopted-only Agent mail with both the live stream and refresh while the control observer is delayed.
+- [x] Remove Turn-based presentation grouping and the active-opener lookup from the independent timeline after the rendering and stream consumers agree on message positions.
 
 - [x] Move Turn creation and metadata freezing into control admission, settlement and mail resume. Retire Worker mailbox claims and their database fields. Exercise concurrent intake, stopped unread openers, lease-only claims, immutable settings and handoff. [v44 cutover](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
 
@@ -22,11 +22,11 @@
 - [x] Settle adopted inputs and seals in partition ranges with the control cursor in the same synchronous transaction. Expose read receipts after the control commit and reconcile after PG restart. [v34 checks](reports/independent-session-cutover-plan-20261128.zh.md#v34-控制侧结算已读).
 - [x] Address independent Stop by the applied Session history position, including the seal before new work and the empty-flow origin. Preserve unread mail on repeated opening and cross-worker recovery.
 - [x] Migrate v42 held rows to pending under the Session pause flag in v43. Apply the same eligibility to claim, hot reads and notifications; retain user draft returns and the attachment pins. Qualify normal closure after a Stop request, user continuation ahead of paused Agent mail and upgrade rollback. [Candidate evidence](reports/independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收).
-- [ ] Qualify both mail/resume lock orders through the explicit resume API with the range-based Stop contract.
-- [ ] Implement sidebar subtree Stop and resume using fixed, authorized management descendants. Verify empty-mailbox resume, independent Forks, partial retries and a later user pause. [Product contract](adr/0391-session-mail-adoption-and-work-scoped-stop.md#侧栏操作的范围).
+- [x] Qualify both mail/resume lock orders through the explicit resume API with the range-based Stop contract.
+- [x] Implement sidebar subtree Stop and resume using fixed, authorized management descendants. Verify empty-mailbox resume, independent Forks, partial retries and a later user pause. [Product contract](adr/0391-session-mail-adoption-and-work-scoped-stop.md#侧栏操作的范围).
 - [x] Clear the node-tar high-severity finding. Install the digest-pinned Confluent release module with the fixed extractor on the host and in both Kafka runtime images. Keep the audit gate active.
 - [x] Coalesce two authorized clients stopping the same work. Verify both clients' retries preserve the original receipt and leave a newer Turn unchanged.
-- [ ] Exercise lost abort notifications and a wedged Worker alongside healthy sibling Sessions. Verify local slot release across process supervision. [Acceptance matrix](reports/independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收).
+- [x] Exercise lost abort notifications and a wedged Worker alongside healthy sibling Sessions. Verify local slot release across process supervision. [Acceptance matrix](reports/independent-session-cutover-plan-20261128.zh.md#12-月-4-日-stop-实施与验收).
 - [x] Protect prepared objects while their physical Turn is unfinished and give matched Session timers and attachment collection one owner each.
 - [x] Retain the closed epoch on the logical Session across a Flow change and GC. Reject a late old publication under a cold reader denied Turn, lease and edit-audit access.
 - [ ] Order prune in the Session partition and gate physical collection on the actual broker floor. Exercise the equality boundary, cold takeover, late old writers and a surviving Fork. [Accepted design](adr/0380-session-history-retirement.md#accepted-52-amendment-for-pruning).

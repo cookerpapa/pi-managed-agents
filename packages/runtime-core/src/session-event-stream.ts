@@ -1,3 +1,4 @@
+import { conversationOnWire, displaySections, packSessionTimeline } from "@pi-cloud/protocol";
 import { compareSessionCursors } from "./session-source-tail.ts";
 import type {
   ConversationCompactResource,
@@ -47,6 +48,7 @@ export interface LiveSessionTailSource {
 }
 
 export type CanonicalSessionView = Readonly<{
+  requiresPlacementSnapshot?: boolean;
   historyFlow?: string;
   work?: import("@pi-cloud/protocol").SessionWorkStatus;
   compact?: ConversationCompactResource | null;
@@ -84,6 +86,7 @@ async function writeChunk(
 }
 
 export class OpenSessionEventStream {
+  readonly #positioned: boolean;
   readonly #subscription: SessionEventSubscription;
   readonly #release: (() => void) | undefined;
   readonly #prefix: SessionEventWake[];
@@ -118,6 +121,7 @@ export class OpenSessionEventStream {
     this.#snapshotCursor = options.snapshotCursor;
     this.#resumeCursor = options.resumeCursor;
     this.#snapshot = options.snapshot;
+    this.#positioned = !!options.snapshot.conversation.timeline;
     this.#progress = new ToolProgressView(options.snapshot.conversation);
     this.#observations = new RunObservationView(options.snapshot.conversation);
     this.#highWaterMark = options.highWaterMark;
@@ -142,7 +146,13 @@ export class OpenSessionEventStream {
   async #sendSnapshot(response: ServerResponse) {
     const snapshot = this.#snapshot;
     this.#snapshot = undefined;
-    return this.#sendValue(response, snapshot, "snapshot", undefined, this.#snapshotCursor);
+    return this.#sendValue(
+      response,
+      { ...snapshot, conversation: conversationOnWire(snapshot!.conversation) },
+      "snapshot",
+      undefined,
+      this.#snapshotCursor,
+    );
   }
 
   async pipe(response: ServerResponse): Promise<void> {
@@ -233,7 +243,16 @@ export class OpenSessionEventStream {
           continue;
         }
         if (item.placement) {
-          if (!(await this.#sendValue(response, item.placement, "event", "input.placed"))) return;
+          const { turnId, ...placement } = item.placement;
+          if (
+            !(await this.#sendValue(
+              response,
+              this.#positioned ? { ...placement, openingInputId: turnId } : item.placement,
+              "event",
+              this.#positioned ? "session.input.placed" : "input.placed",
+            ))
+          )
+            return;
           continue;
         }
         if (item.inputQueue) {
@@ -291,7 +310,17 @@ export class OpenSessionEventStream {
         if (event.seq !== lastSentSequence + 1) return;
         this.#progress.event(event);
         this.#observations.event(event);
-        if (!(await this.#sendValue(response, event, "event", event.type, item.cursor))) return;
+        const { turnId, ...output } = event;
+        if (
+          !(await this.#sendValue(
+            response,
+            this.#positioned ? { openingInputId: turnId, event: output } : event,
+            "event",
+            this.#positioned ? "session.output" : event.type,
+            item.cursor,
+          ))
+        )
+          return;
         lastSentSequence = event.seq;
         deliveredCursor = item.cursor;
       }
@@ -380,11 +409,25 @@ export class SessionEventStream {
       if (sameHistory && Number.isSafeInteger(last) && through < last)
         throw Error("Session projection is catching up");
       const replay =
+        !canonical.requiresPlacementSnapshot &&
         sameHistory &&
         captured.historyFlow === canonical.historyFlow &&
         captured.highWaterMark === through
           ? lease?.replay
           : undefined;
+      const sections = displaySections(canonical.conversation).map((turn) => {
+        const events = liveEvents.filter(
+          (event) =>
+            event.turnId === (turn.turnId ?? turn.openingInputId) &&
+            event.seq > (turn.transcript?.throughSequence ?? 0),
+        );
+        return events.length
+          ? {
+              ...turn,
+              transcript: projectConversationTurnTranscript(events, turn.transcript),
+            }
+          : turn;
+      });
       return new OpenSessionEventStream({
         ...(release ? { release } : {}),
         ...(replay && options.after ? { replay, resumeCursor: options.after } : {}),
@@ -399,19 +442,9 @@ export class SessionEventStream {
           ...(canonical.compact === undefined ? {} : { compact: canonical.compact }),
           conversation: {
             ...canonical.conversation,
-            turns: canonical.conversation.turns.map((turn) => {
-              const events = liveEvents.filter(
-                (event) =>
-                  event.turnId === turn.turnId &&
-                  event.seq > (turn.transcript?.throughSequence ?? 0),
-              );
-              return events.length
-                ? {
-                    ...turn,
-                    transcript: projectConversationTurnTranscript(events, turn.transcript),
-                  }
-                : turn;
-            }),
+            ...(canonical.conversation.timeline
+              ? { turns: [], timeline: packSessionTimeline(sections) }
+              : { turns: sections }),
           },
         },
         highWaterMark: replay ? last : through,

@@ -115,7 +115,11 @@ export function historyBeforeQuery(page: HistoryPage): ConversationHistoryQuery 
   const first = page.turns[0];
   return (
     first?.items.map((item) => itemHistoryQuery(first, item)).find(Boolean) ??
-    (first ? { turnId: first.turnId } : undefined)
+    (first?.historyCursor
+      ? { at: first.historyCursor }
+      : first && !first.mailboxInputId
+        ? { turnId: first.turnId }
+        : undefined)
   );
 }
 

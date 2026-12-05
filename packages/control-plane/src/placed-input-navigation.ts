@@ -60,7 +60,7 @@ export async function placedInputNavigation(
         left(coalesce(nullif(coalesce(m.input_display->>'text',m.navigation_caption),''),m.input_display#>>'{uploads,0,name}',''),240) as preview,m.created_at
       from ${sql.id(schema, "messages")} m cross join lateral ${sql.id(schema, "history_opening")}(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
       where m.tenant_id=${tenant}::uuid and m.flow_id=f.physical and m.conversation_id=f.source_lane
-        and m.input_display is not null
+        and m.input_display is not null and ${sql.id(schema, "observed_agent_input")}(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.input_display,m.source_input_id)
         and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
         and m.entry_id between greatest(coalesce(f.entry_lo,1),${after ?? 0}::bigint+1)
             and least(coalesce(f.entry_hi,9007199254740991),${before ?? "9007199254740992"}::bigint-1)

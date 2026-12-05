@@ -16,13 +16,13 @@ function compact(value: string, maximum = 76, emptyMessage = "（空消息）"):
     : text || emptyMessage;
 }
 
-function turnElements(scroller: HTMLElement): ReadonlyMap<string, HTMLElement> {
-  const elements = new Map<string, HTMLElement>();
-  for (const element of scroller.querySelectorAll<HTMLElement>("[data-conversation-turn-id]")) {
-    const turnId = element.dataset.conversationTurnId;
-    if (turnId !== undefined) elements.set(turnId, element);
-  }
-  return elements;
+function positionElements(scroller: HTMLElement): ReadonlyMap<string, HTMLElement> {
+  return new Map(
+    Array.from(scroller.querySelectorAll<HTMLElement>("[data-history-position]"), (el) => [
+      el.dataset.historyPosition!,
+      el,
+    ]),
+  );
 }
 
 function entryElements(scroller: HTMLElement): ReadonlyMap<string, HTMLElement> {
@@ -36,10 +36,10 @@ function entryElements(scroller: HTMLElement): ReadonlyMap<string, HTMLElement> 
 
 export function selectConversationNavigationTarget<T>(
   entries: ReadonlyMap<string, T>,
-  _turns: ReadonlyMap<string, T>,
-  target: { turnId?: string; entryId: string },
+  positions: ReadonlyMap<string, T>,
+  target: { turnId?: string; entryId: string; position?: string },
 ): T | undefined {
-  return entries.get(target.entryId);
+  return target.position ? positions.get(target.position) : entries.get(target.entryId);
 }
 
 function branchChildren(tree: ConversationTreeResource) {
@@ -160,6 +160,7 @@ type NavigatorProps = {
   loading: boolean;
   scrollerRef: RefObject<HTMLElement | null>;
   loadChildren?: LoadChildren | undefined;
+  managementActions?: ((sessionId: string) => import("react").ReactNode) | undefined;
   onDeleteChild?: ((sessionId: string, title: string) => void) | undefined;
   onNavigate: (
     sessionId: string,
@@ -171,7 +172,7 @@ type NavigatorProps = {
 
 function viewportPosition(scroller: HTMLElement) {
   const rows = scroller.querySelectorAll<HTMLElement>(
-    "[data-history-row-key][data-conversation-turn-id]",
+    "[data-history-row-key][data-opening-input-id],[data-history-row-key][data-conversation-turn-id]",
   );
   const anchors = rows.length
     ? rows
@@ -312,8 +313,12 @@ export function ConversationTreeNavigator(props: NavigatorProps) {
     const scroller = scrollerRef.current;
     const el =
       scroller &&
-      selectConversationNavigationTarget(entryElements(scroller), turnElements(scroller), entry);
-    if (!el || el.dataset.conversationTurnId !== entry.turnId)
+      selectConversationNavigationTarget(
+        entryElements(scroller),
+        positionElements(scroller),
+        entry,
+      );
+    if (!el || (!entry.position && el.dataset.conversationTurnId !== entry.turnId))
       onNavigate(
         branch.sessionId,
         entry.position
@@ -365,6 +370,7 @@ export function ConversationTreeNavigator(props: NavigatorProps) {
           {child.title}
         </button>
       ))}
+      {branch.parentSessionId && props.managementActions?.(branch.sessionId)}
       {branch.parentSessionId && onDeleteChild && (
         <button
           className="product-tree-entry"

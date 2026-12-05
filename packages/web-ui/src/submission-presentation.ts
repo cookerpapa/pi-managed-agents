@@ -1,4 +1,4 @@
-import { queuedOpeningTurnId } from "@pi-cloud/protocol";
+import { queuedOpeningKey } from "@pi-cloud/protocol";
 import type { InputQueueResource } from "@pi-cloud/protocol";
 import type { ComposerPlacement, ComposerSubmissionView } from "@pi-cloud/session-client";
 import type { SessionViewState, TurnView } from "@pi-cloud/session-client";
@@ -53,8 +53,8 @@ export function withLocalSubmission(
   view: ComposerSubmissionView | null,
   queue?: InputQueueResource | null,
 ): readonly TurnView[] {
-  const head = queue?.items.find((i) => queuedOpeningTurnId(i));
-  const openingId = head && queuedOpeningTurnId(head);
+  const head = queue?.items.find((i) => queuedOpeningKey(i));
+  const openingId = head && queuedOpeningKey(head);
   if (
     head &&
     openingId &&

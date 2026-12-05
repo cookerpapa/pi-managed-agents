@@ -48,6 +48,11 @@ export async function searchConversationPage(
       snippet: body.slice(Math.max(0, at - 100), at + 200),
     });
   };
+  if (page.timeline) {
+    for (const { item } of [...page.timeline.records].reverse())
+      add(undefined, item.historyCursor, item.kind, searchable(item));
+    return { sessionId, results, nextCursor: page.history.hasBefore ? page.history.before : null };
+  }
   for (const turn of [...page.turns].reverse()) {
     for (const item of [...(turn.transcript?.items ?? [])].reverse())
       add(turn.turnId, item.historyCursor, item.kind, searchable(item));

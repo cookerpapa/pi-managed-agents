@@ -1,3 +1,4 @@
+import { conversationOnWire, type ConversationDetailWire } from "@pi-cloud/protocol";
 import { abortableHistoryRead } from "./abortable-history-read.ts";
 import { SessionScheduleService } from "./session-schedule-service.ts";
 import { parseScheduleChange, parseDeleteSchedule } from "@pi-cloud/protocol";
@@ -52,7 +53,6 @@ import {
   parseReplaceCubeProxyConfigurationRequest,
   parseUuidPathParameter,
   type AuthSessionResource,
-  type ConversationDetailResource,
   type ConversationListResource,
   type ConversationTreeResource,
   type ConversationForkResource,
@@ -566,13 +566,16 @@ export class ControlPlaneController {
     @Req() request: FastifyRequest,
     @Param("sessionId") sessionIdValue: unknown,
     @Query() historyQuery: unknown,
-  ): Promise<ConversationDetailResource> {
+  ): Promise<ConversationDetailWire> {
     const sessionId = parseUuidPathParameter(sessionIdValue, "sessionId");
     const identity = this.tenantRequestContext.resolve(request);
     const query = validateHistoryQuery(historyQuery);
     return abortableHistoryRead(request, (signal) =>
       withDatabaseReadSignal(signal, () =>
-        this.controlPlaneStores.forIdentity(identity).getConversation(sessionId, query),
+        this.controlPlaneStores
+          .forIdentity(identity)
+          .getConversation(sessionId, query)
+          .then(conversationOnWire),
       ),
     );
   }

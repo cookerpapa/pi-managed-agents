@@ -1,3 +1,4 @@
+import { WorkerDrain } from "./worker-drain.mjs";
 import { CompactRequestDocument } from "../../../packages/sandbox-supervisor/src/durable/manual-compaction.ts";
 import { connectSessionCompaction } from "../../experiments/minimal-session-storage/segment-compact-worker.mjs";
 import { SessionDirectories } from "./directories.mjs";
@@ -126,6 +127,20 @@ export async function startIndependentWorker() {
   const images = await configuredImageAttachments(store.db);
   const inputs = new SegmentMailReader(store.db);
   const directories = new SessionDirectories(store.pool, worker);
+  const drain = new WorkerDrain({
+    abortGraceMs: integer("PI_CLOUD_WORKER_ABORT_GRACE_MS", 30000, 100, 3600000),
+    drainMs: integer("PI_CLOUD_WORKER_DRAIN_MS", 60000, 100, 3600000),
+    quarantine() {
+      worker.quarantine();
+      ready = false;
+      stopClaims.abort();
+      console.warn("session.worker.draining");
+    },
+    terminate() {
+      console.error("session.worker.retired_after_stalled_abort");
+      process.exit(1);
+    },
+  });
   async function execute(job) {
     const scope = job.scope,
       executionReference = createExecutionReference(
@@ -542,7 +557,17 @@ export async function startIndependentWorker() {
         batch: integer("PI_CLOUD_SEGMENT_CLAIM_BATCH", defaultSessionClaimBatch, 1, 32),
       },
       signal: stopClaims.signal,
-      execute,
+      execute: async (job) => {
+        const finished = drain.track(
+          job.scope.writerId,
+          AbortSignal.any([job.stopSignal, job.authority.signal]),
+        );
+        try {
+          await execute(job);
+        } finally {
+          finished();
+        }
+      },
       onError: (e) => {
         ready = false;
         stop.abort();

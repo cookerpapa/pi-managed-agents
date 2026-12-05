@@ -430,7 +430,8 @@ export function ConversationTurn({
     return (
       <section
         className="product-turn product-turn-command"
-        data-conversation-turn-id={turn.turnId}
+        data-opening-input-id={turn.mailboxInputId}
+        data-conversation-turn-id={turn.mailboxInputId ? undefined : turn.turnId}
         id={`turn-${turn.turnId}`}
       >
         <CompactStatus
@@ -453,7 +454,8 @@ export function ConversationTurn({
       >
         <section
           className={`product-turn ${fragment ? "product-turn-fragment" : ""}`}
-          data-conversation-turn-id={turn.turnId}
+          data-opening-input-id={turn.mailboxInputId}
+          data-conversation-turn-id={turn.mailboxInputId ? undefined : turn.turnId}
           id={fragment ? undefined : `turn-${turn.turnId}`}
         >
           {!showHeader || turn.continuesBefore || turn.prompt === null ? null : (
@@ -481,6 +483,11 @@ export function ConversationTurn({
                       key={row.key}
                     >
                       <div className="product-user-message-body">
+                        {row.item.source === "agent" && (
+                          <small data-source="agent" data-agent-receipt="read">
+                            {t("chat.agentMessage")}
+                          </small>
+                        )}
                         {row.item.scheduledOrigin && (
                           <div
                             className="product-scheduled-origin"
@@ -499,7 +506,8 @@ export function ConversationTurn({
                         ) : null}
                         {latestRead &&
                         !latestRead.initial &&
-                        latestRead.turnId === turn.turnId &&
+                        (latestRead.openingInputId ?? latestRead.turnId) ===
+                          (turn.mailboxInputId ?? turn.turnId) &&
                         latestRead.inputId === row.item.inputId ? (
                           <small data-receipt="read" className="input-delivery-receipt">
                             {t("queue.read")}

@@ -1,4 +1,4 @@
-import { projectFixtureBoundary } from "./seal-observation-fixture.mjs";
+import { observeFixtureSeal, projectFixtureBoundary } from "./seal-observation-fixture.mjs";
 import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -143,11 +143,25 @@ it.skipIf(!endpoint)(
         );
         assert(mail);
         const id = await entry(job, "user", mail.body, { input: mail.id });
-        await pool.query("select segment_input_receipts($1,$2,$3)", [
-          tenant,
-          job.id,
-          JSON.stringify([{ id: mail.id, state: "placed", native_id: id }]),
-        ]);
+        const receipt = {
+          ordinal: 1,
+          write: {
+            type: "submission",
+            value: {
+              id: id + 100000,
+              requestId: mail.id,
+              type: "input",
+              status: "placed",
+              entry: id,
+            },
+          },
+        };
+        await pool.query(
+          `insert into messages(tenant_id,flow_id,commit_seq,ordinal,role,content,source_topic,source_partition,source_offset)
+          values($1,$2,$3,-1,'pi.native',$4,'nav',0,$3)`,
+          [tenant, job.flow_id, id, JSON.stringify({ writes: [receipt] })],
+        );
+        await observeFixtureSeal(rt.store.db, { topic: "nav", partition: 0, offset: BigInt(id) });
         return id;
       }
       function proposal(name, mode) {

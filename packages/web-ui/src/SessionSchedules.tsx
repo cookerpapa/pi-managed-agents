@@ -74,7 +74,7 @@ export function SessionSchedules({
   sessionId: string;
   canMutate: boolean;
   onClose(): void;
-  onOpenRun?(turnId: string): void;
+  onOpenRun?(target: { turnId: string } | { position: string }): void;
 }) {
   const { t, language } = useI18n();
   const [rows, setRows] = useState<SessionScheduleSummary[]>([]),
@@ -375,8 +375,19 @@ export function SessionSchedules({
                     {row.lastRun ? (
                       <p>
                         {t("schedule.last")} {status(row.lastRun.state)}
-                        {onOpenRun && row.lastRun.state !== "queued" ? (
-                          <button type="button" onClick={() => onOpenRun(row.lastRun!.turnId)}>
+                        {onOpenRun &&
+                        (row.lastRun.position || row.lastRun.runId) &&
+                        row.lastRun.state !== "queued" ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenRun(
+                                row.lastRun!.position
+                                  ? { position: row.lastRun!.position }
+                                  : { turnId: row.lastRun!.turnId },
+                              )
+                            }
+                          >
                             {t("schedule.view")}
                           </button>
                         ) : null}

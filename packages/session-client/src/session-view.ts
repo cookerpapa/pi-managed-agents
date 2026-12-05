@@ -1,4 +1,4 @@
-import { queuedOpeningTurnId } from "@pi-cloud/protocol";
+import { queuedOpeningKey } from "@pi-cloud/protocol";
 import {
   emptyConversationHistory,
   HISTORY_LIVE_ITEMS,
@@ -26,6 +26,7 @@ export type TurnViewStatus =
 export type TranscriptItem = { historyCursor?: string; pageKey?: string } & (
   | {
       kind: "user";
+      source?: "agent";
       scheduledOrigin?: import("@pi-cloud/protocol").ScheduledOrigin;
       key: string;
       messageId: string;
@@ -111,6 +112,7 @@ export type TurnView = {
   /** Browser-only identity connecting a provisional bubble to its actual receipt. */
   presentationKey?: string;
   mailboxInputId?: string;
+  openingSource?: "agent";
   historyOnly?: true;
   localSubmission?: import("./composer-submission.ts").ComposerSubmissionView;
   scheduledOrigin?: import("@pi-cloud/protocol").ScheduledOrigin;
@@ -185,6 +187,7 @@ export type ConnectionView =
 export type SessionViewStatus = "none" | SessionState;
 
 export type SessionViewState = {
+  positioned?: true;
   project: ProjectResource | null;
   session: SessionResource | ConversationSessionResource | null;
   sessionState: SessionViewStatus;
@@ -377,6 +380,8 @@ function applyEvent(state: SessionViewState, event: PiCloudEvent): SessionViewSt
   if (event.turnId === null) return state;
 
   const turns = updateTurn(state.turns, event.turnId, (turn) => {
+    if (state.positioned && !turn.mailboxInputId && event.turnId)
+      turn = { ...turn, mailboxInputId: event.turnId };
     if (event.type === "turn.started") {
       return {
         ...turn,
@@ -789,6 +794,8 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
           return {
             ...turn,
             mailboxInputId: p.inputId,
+            ...(p.source ? { openingSource: p.source } : {}),
+            ...(p.historyCursor ? { historyCursor: p.historyCursor } : {}),
             prompt: p.text,
             uploads: p.uploads,
             ...(p.scheduledOrigin ? { scheduledOrigin: p.scheduledOrigin } : {}),
@@ -804,6 +811,8 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
               key: "user:" + p.inputId,
               messageId: "entry:" + p.entryId,
               inputId: p.inputId,
+              ...(p.source ? { source: p.source } : {}),
+              ...(p.historyCursor ? { historyCursor: p.historyCursor } : {}),
               text: p.text,
               uploads: p.uploads,
               ...(p.scheduledOrigin ? { scheduledOrigin: p.scheduledOrigin } : {}),
@@ -843,6 +852,7 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
   }
   if (action.type === "conversation.loaded") {
     const loaded: SessionViewState = {
+      ...(action.conversation.timeline ? { positioned: true as const } : {}),
       ...createInitialSessionView(),
       project: action.conversation.project,
       session: action.conversation.session,
@@ -886,6 +896,7 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
         ...(turn.openingInputId
           ? {
               mailboxInputId: turn.openingInputId,
+              ...(turn.openingSource ? { openingSource: turn.openingSource } : {}),
               ...(turn.turnId ? {} : { historyOnly: true as const }),
             }
           : {}),
@@ -976,7 +987,7 @@ function reduceSessionView(state: SessionViewState, action: SessionViewAction): 
     let turns = state.turns;
     for (const item of action.queue.items) {
       if (item.runMailboxPosition === undefined) continue;
-      const initialId = queuedOpeningTurnId(item) ?? item.inputId;
+      const initialId = queuedOpeningKey(item) ?? item.inputId;
       const previous = turns.find((turn) => turn.turnId === initialId);
       if (previous && (previous.status !== "queued" || previous.operation)) continue;
       const position = item.runMailboxPosition ?? previous?.mailboxPosition ?? null;
@@ -1086,6 +1097,7 @@ export function itemHistoryQuery(
   item: TranscriptItem,
 ): ConversationHistoryQuery | undefined {
   if (item.historyCursor) return { at: item.historyCursor };
+  if (turn.mailboxInputId && !turn.runId) return undefined;
   if ((item.kind === "text" || item.kind === "user") && item.messageId) {
     const id = /^entry:([1-9][0-9]*)(?::|$)/.exec(item.messageId)?.[1];
     if (id) return { turnId: turn.turnId, entryId: id };
@@ -1150,20 +1162,17 @@ export function retainLiveWindow(state: SessionViewState): SessionViewState {
   if (!removed) return state;
   const oldest = turns[0];
   const firstQuery = oldest?.items.map((item) => itemHistoryQuery(oldest, item)).find(Boolean);
+  const fallback = oldest?.historyCursor
+    ? { at: oldest.historyCursor }
+    : oldest && !oldest.mailboxInputId
+      ? { turnId: oldest.turnId }
+      : undefined;
+  const historyAnchor = firstQuery ?? lastRemoved ?? state.historyAnchor ?? fallback;
   return {
     ...state,
     turns,
     history: { ...state.history, hasBefore: true },
-    ...((firstQuery ??
-    lastRemoved ??
-    state.historyAnchor ??
-    (oldest ? { turnId: oldest.turnId } : undefined))
-      ? {
-          historyAnchor: firstQuery ??
-            lastRemoved ??
-            state.historyAnchor ?? { turnId: oldest!.turnId },
-        }
-      : {}),
+    ...(historyAnchor ? { historyAnchor } : {}),
   };
 }
 export function sessionViewReducer(

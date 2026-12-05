@@ -1,3 +1,4 @@
+import { displaySections } from "@pi-cloud/protocol";
 import { parseDelegatedAgentDirectory, parseDelegatedAgentHistory } from "@pi-cloud/protocol";
 import {
   type ConversationHistoryQuery,
@@ -21,6 +22,8 @@ import {
   type ReturnedInputsResource,
   parseAcceptedTurnCancellationResource,
   parseSessionStopReceipt,
+  parseSessionManagementReceipt,
+  type SessionManagementRequest,
   type SessionPosition,
   parseSessionWorkStatus,
   parseAcceptedConversationInputResource,
@@ -246,7 +249,7 @@ export class SessionApi {
     query: ConversationHistoryQuery = {},
     signal?: AbortSignal,
   ): Promise<ConversationDetailResource> {
-    return parseConversationDetailResource(
+    const page = parseConversationDetailResource(
       await request(
         this.#fetch,
         `/v1/conversations/${encodeURIComponent(sessionId)}?${new URLSearchParams(Object.entries(query).filter((pair): pair is [string, string] => typeof pair[1] === "string"))}`,
@@ -254,6 +257,7 @@ export class SessionApi {
         this.#authorizationToken,
       ),
     );
+    return page.timeline ? { ...page, turns: displaySections(page) } : page;
   }
   async searchConversation(
     sessionId: string,
@@ -519,6 +523,16 @@ export class SessionApi {
         this.#fetch,
         `/v1/sessions/${encodeURIComponent(sessionId)}/work-status`,
         {},
+        this.#authorizationToken,
+      ),
+    );
+  }
+  async manageSessions(sessionId: string, command: SessionManagementRequest) {
+    return parseSessionManagementReceipt(
+      await request(
+        this.#fetch,
+        `/v1/sessions/${encodeURIComponent(sessionId)}/management-actions`,
+        jsonRequest(command),
         this.#authorizationToken,
       ),
     );

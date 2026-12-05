@@ -431,6 +431,7 @@ export const ConversationSummaryResourceSchema = Type.Object(
     executionMode: ExecutionModeSchema,
     sandboxProfileKey: DevelopmentEnvironmentProfileKeySchema,
     workingDirectory: Type.String({ minLength: 1, maxLength: 4_096, pattern: "^/" }),
+    managementActions: Type.Optional(Type.Literal(true)),
     turnCount: NonNegativeSafeIntegerSchema,
     createdAt: UtcTimestampSchema,
     updatedAt: UtcTimestampSchema,
@@ -677,6 +678,7 @@ export const ConversationTranscriptItemResourceSchema = Type.Union([
     {
       historyCursor: Type.Optional(HistoryCursorSchema),
       kind: Type.Literal("user"),
+      source: Type.Optional(Type.Literal("agent")),
       scheduledOrigin: Type.Optional(ScheduledOriginSchema),
       messageId: OpaqueIdSchema,
       inputId: Type.String({ minLength: 1, maxLength: 128 }),
@@ -881,6 +883,7 @@ export const ConversationTurnTranscriptResourceSchema = Type.Object(
 export const ConversationTurnResourceSchema = Type.Object(
   {
     openingInputId: Type.Optional(UuidSchema),
+    openingSource: Type.Optional(Type.Literal("agent")),
     operation: Type.Optional(
       Type.Object(
         {
@@ -909,7 +912,43 @@ export const ConversationTurnResourceSchema = Type.Object(
   { additionalProperties: false },
 );
 
-export const ConversationDetailResourceSchema = Type.Object(
+// Independent history has one ordered stream of entries. Headers describe visual
+// sections on this page; their identities are adopted input IDs.
+const SessionTimelineSchema = Type.Object(
+  {
+    sections: Type.Array(
+      Type.Object(
+        {
+          inputId: UuidSchema,
+          ...Type.Omit(ConversationTurnResourceSchema, [
+            "turnId",
+            "runId",
+            "openingInputId",
+            "prompt",
+            "uploads",
+            "scheduledOrigin",
+            "transcript",
+          ]).properties,
+          metadata: Type.Omit(ConversationTurnTranscriptResourceSchema, ["items"]),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+    records: Type.Array(
+      Type.Object(
+        {
+          section: UuidSchema,
+          opening: Type.Optional(Type.Literal(true)),
+          item: ConversationTranscriptItemResourceSchema,
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+export type SessionTimeline = Static<typeof SessionTimelineSchema>;
+const ConversationDetails = Type.Object(
   {
     project: ProjectResourceSchema,
     session: ConversationSessionResourceSchema,
@@ -937,12 +976,75 @@ export const ConversationDetailResourceSchema = Type.Object(
       ),
     ),
     inheritedMessagesTruncated: Type.Optional(Type.Literal(true)),
+    timeline: Type.Optional(SessionTimelineSchema),
     turns: Type.Array(ConversationTurnResourceSchema, { maxItems: 200 }),
     history: ConversationHistoryBoundarySchema,
   },
   { additionalProperties: false },
 );
 
+export const ConversationDetailResourceSchema = Type.Union([
+  Type.Omit(ConversationDetails, ["timeline"]),
+  Type.Object(
+    {
+      ...Type.Omit(ConversationDetails, ["turns", "timeline"]).properties,
+      timeline: SessionTimelineSchema,
+    },
+    { additionalProperties: false },
+  ),
+]);
+export type ConversationDetailWire = Static<typeof ConversationDetailResourceSchema>;
+export function conversationOnWire(detail: ConversationDetailResource): ConversationDetailWire {
+  if (detail.timeline) {
+    const { turns: _displaySections, timeline, ...rest } = detail;
+    return { ...rest, timeline };
+  }
+  const { timeline: _positions, ...family } = detail;
+  return family;
+}
+function decodedConversation(detail: ConversationDetailWire): ConversationDetailResource {
+  return "timeline" in detail ? { ...detail, turns: [] } : detail;
+}
+const SessionManagementRequestSchema = Type.Object(
+  {
+    operationId: UuidSchema,
+    action: Type.Union([Type.Literal("stop"), Type.Literal("resume")]),
+    scope: Type.Union([Type.Literal("session"), Type.Literal("subtree")]),
+  },
+  { additionalProperties: false },
+);
+export type SessionManagementRequest = Static<typeof SessionManagementRequestSchema>;
+export const parseSessionManagementRequest = (value: unknown) => {
+  const command = parseSchema(SessionManagementRequestSchema, value, "Session management request");
+  if (command.action === "stop" && command.scope === "session")
+    throw new ControlPlaneApiValidationError(
+      "Use the observed Session position for an individual Stop",
+    );
+  return command;
+};
+const SessionManagementReceiptSchema = Type.Object(
+  {
+    ...SessionManagementRequestSchema.properties,
+    sessionId: UuidSchema,
+    targets: Type.Array(
+      Type.Object(
+        {
+          sessionId: UuidSchema,
+          result: Type.Union([
+            Type.Literal("accepted"),
+            Type.Literal("resumed"),
+            Type.Literal("finished"),
+          ]),
+          commandId: Type.Optional(UuidSchema),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+  { additionalProperties: false },
+);
+export const parseSessionManagementReceipt = (value: unknown) =>
+  parseSchema(SessionManagementReceiptSchema, value, "Session management receipt");
 export const SessionStopRequestSchema = Type.Object(
   {
     position: SessionPositionSchema,
@@ -1368,8 +1470,11 @@ export type ConversationTurnTranscriptResource = Static<
   typeof ConversationTurnTranscriptResourceSchema
 >;
 export type ConversationTurnResource = Static<typeof ConversationTurnResourceSchema>;
-export type ConversationDetailResource = Static<typeof ConversationDetailResourceSchema>;
-export type SessionViewSnapshotResource = Static<typeof SessionViewSnapshotResourceSchema>;
+export type ConversationDetailResource = Static<typeof ConversationDetails>;
+export type SessionViewSnapshotResource = Omit<
+  Static<typeof SessionViewSnapshotResourceSchema>,
+  "conversation"
+> & { conversation: ConversationDetailResource };
 export type ConversationTreeView = Static<typeof ConversationTreeViewSchema>;
 export type ConversationTreeEntryResource = Static<typeof ConversationTreeEntryResourceSchema>;
 export type ConversationTreeBranchResource = Static<typeof ConversationTreeBranchResourceSchema>;
@@ -1684,7 +1789,9 @@ export function parseConversationListResource(value: unknown): ConversationListR
 }
 
 export function parseConversationDetailResource(value: unknown): ConversationDetailResource {
-  return parseSchema(ConversationDetailResourceSchema, value, "conversation detail resource");
+  return decodedConversation(
+    parseSchema(ConversationDetailResourceSchema, value, "conversation detail resource"),
+  );
 }
 
 export function parseConversationTreeView(value: unknown): ConversationTreeView {
@@ -1730,7 +1837,8 @@ export function parseConversationPruneResource(value: unknown): ConversationPrun
 }
 
 export function parseSessionViewSnapshotResource(value: unknown): SessionViewSnapshotResource {
-  return parseSchema(SessionViewSnapshotResourceSchema, value, "Session view snapshot resource");
+  const s = parseSchema(SessionViewSnapshotResourceSchema, value, "Session view snapshot resource");
+  return { ...s, conversation: decodedConversation(s.conversation) };
 }
 
 export function parseConversationTurnTranscriptResource(

@@ -1,3 +1,4 @@
+import { displaySections } from "@pi-cloud/protocol";
 import type {
   ConversationDetailResource,
   ConversationTurnResource,
@@ -101,7 +102,7 @@ export async function* conversationMarkdown(
       yield conversationMarkdownHeader(page, at);
       opened = true;
     }
-    for (const turn of page.turns) {
+    for (const turn of displaySections(page)) {
       if (!["completed", "failed", "cancelled"].includes(turn.state)) continue;
       if (lastTurn !== turn.turnId) {
         if (!turn.operation) index++;

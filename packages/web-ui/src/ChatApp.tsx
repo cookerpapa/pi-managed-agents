@@ -1,4 +1,5 @@
-import { queuedOpeningTurnId } from "@pi-cloud/protocol";
+import { SessionManagementActions } from "./SessionManagementActions.tsx";
+import { queuedOpeningKey } from "@pi-cloud/protocol";
 import { McpConnections } from "./McpConnections.tsx";
 import { UsageBilling } from "./UsageBilling.tsx";
 import { SkillMarket } from "./SkillMarket.tsx";
@@ -861,7 +862,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           (turn.status === "queued" &&
             (queue.hasMore ||
               queue.items.some(
-                (item) => (queuedOpeningTurnId(item) ?? item.inputId) === turn.turnId,
+                (item) => (queuedOpeningKey(item) ?? item.inputId) === turn.turnId,
               ))) ||
           reconcilingRuns.has(turn.runId)
         )
@@ -905,6 +906,89 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           );
       }, 100);
     };
+    const onDisplayEvent = (
+      event: import("@pi-cloud/protocol").PiCloudEvent,
+      position?: import("@pi-cloud/protocol").SessionPosition,
+      positioned = false,
+    ) => {
+      if (controller.signal.aborted || currentStreamSession.current !== sessionId) return;
+      if (
+        position &&
+        appliedPosition.current?.historyFlow === position.historyFlow &&
+        BigInt(appliedPosition.current.offset) <= BigInt(position.offset)
+      ) {
+        appliedPosition.current = position;
+        if (["turn.completed", "turn.cancelled", "turn.failed"].includes(event.type)) {
+          setWorkStatus((prior) =>
+            prior?.historyFlow === position.historyFlow &&
+            prior.phase === "running" &&
+            BigInt(prior.position) < BigInt(position.offset)
+              ? { ...prior, position: position.offset, phase: "settling" }
+              : prior,
+          );
+        }
+      }
+      if (
+        event.type === "tool.completed" &&
+        renderedState.current.turns.some(
+          (turn) =>
+            turn.turnId === event.turnId &&
+            turn.items.some(
+              (item) =>
+                item.kind === "tool" &&
+                item.toolCallId === event.payload.toolCallId &&
+                ["subagent", "subagent_control", "subagent_supervisor", "workflow"].includes(
+                  item.toolName,
+                ),
+            ),
+        )
+      )
+        refreshTreeSoon();
+      if (event.type === "user.input" || event.type === "turn.started") refreshTreeSoon();
+      timelineControl.current?.event(event);
+      update({ type: "stream.event", event });
+      commandEvents.current(event.type);
+      if (
+        !positioned &&
+        event.type === "turn.started" &&
+        !renderedState.current.turns.some(
+          (turn) => turn.turnId === event.turnId && turn.mailboxPosition !== null,
+        )
+      ) {
+        void api
+          .getConversation(sessionId)
+          .then((conversation) => {
+            const turn = conversation.turns.find((turn) => turn.turnId === event.turnId);
+            if (turn && !controller.signal.aborted)
+              update({ type: "turn.discovered", sessionId, turn });
+          })
+          .catch((error) => {
+            if (!controller.signal.aborted)
+              update({
+                type: "api.error",
+                message: errorMessage(error, streamPresentation.current.t),
+              });
+          });
+      }
+      if (
+        event.type === "turn.completed" ||
+        event.type === "turn.failed" ||
+        event.type === "turn.cancelled"
+      ) {
+        setInspectorRefreshSignal((value) => value + 1);
+        setQueueRefreshGeneration((value) => value + 1);
+        void refreshConversations().catch(() => undefined);
+        void refreshConversationTree(sessionId, streamPresentation.current.treeView).catch(
+          () => undefined,
+        );
+      }
+    };
+    function onDisplayPlacement(placement: import("@pi-cloud/protocol").InputPlaced) {
+      if (controller.signal.aborted || currentStreamSession.current !== sessionId) return;
+      update({ type: "input.placed", placement });
+      setQueueRefreshGeneration((n) => n + 1);
+      refreshTreeSoon();
+    }
     void api
       .streamSession({
         sessionId,
@@ -946,77 +1030,10 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             setWorkspaceRebindOpen(true);
           }
         },
-        onEvent(event, position) {
-          if (controller.signal.aborted || currentStreamSession.current !== sessionId) return;
-          if (
-            position &&
-            appliedPosition.current?.historyFlow === position.historyFlow &&
-            BigInt(appliedPosition.current.offset) <= BigInt(position.offset)
-          ) {
-            appliedPosition.current = position;
-            if (["turn.completed", "turn.cancelled", "turn.failed"].includes(event.type)) {
-              setWorkStatus((prior) =>
-                prior?.historyFlow === position.historyFlow &&
-                prior.phase === "running" &&
-                BigInt(prior.position) < BigInt(position.offset)
-                  ? { ...prior, position: position.offset, phase: "settling" }
-                  : prior,
-              );
-            }
-          }
-          if (
-            event.type === "tool.completed" &&
-            renderedState.current.turns.some(
-              (turn) =>
-                turn.turnId === event.turnId &&
-                turn.items.some(
-                  (item) =>
-                    item.kind === "tool" &&
-                    item.toolCallId === event.payload.toolCallId &&
-                    ["subagent", "subagent_control", "subagent_supervisor", "workflow"].includes(
-                      item.toolName,
-                    ),
-                ),
-            )
-          )
-            refreshTreeSoon();
-          if (event.type === "user.input" || event.type === "turn.started") refreshTreeSoon();
-          timelineControl.current?.event(event);
-          update({ type: "stream.event", event });
-          commandEvents.current(event.type);
-          if (
-            event.type === "turn.started" &&
-            !renderedState.current.turns.some(
-              (turn) => turn.turnId === event.turnId && turn.mailboxPosition !== null,
-            )
-          ) {
-            void api
-              .getConversation(sessionId)
-              .then((conversation) => {
-                const turn = conversation.turns.find((turn) => turn.turnId === event.turnId);
-                if (turn && !controller.signal.aborted)
-                  update({ type: "turn.discovered", sessionId, turn });
-              })
-              .catch((error) => {
-                if (!controller.signal.aborted)
-                  update({
-                    type: "api.error",
-                    message: errorMessage(error, streamPresentation.current.t),
-                  });
-              });
-          }
-          if (
-            event.type === "turn.completed" ||
-            event.type === "turn.failed" ||
-            event.type === "turn.cancelled"
-          ) {
-            setInspectorRefreshSignal((value) => value + 1);
-            setQueueRefreshGeneration((value) => value + 1);
-            void refreshConversations().catch(() => undefined);
-            void refreshConversationTree(sessionId, streamPresentation.current.treeView).catch(
-              () => undefined,
-            );
-          }
+        onEvent: onDisplayEvent,
+        onOutput({ openingInputId, ...event }, position) {
+          if (!openingInputId) return;
+          onDisplayEvent({ ...event, turnId: openingInputId }, position, true);
         },
         onToolProgress(progress) {
           if (!controller.signal.aborted && currentStreamSession.current === sessionId) {
@@ -1040,11 +1057,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           if (!controller.signal.aborted && currentStreamSession.current === sessionId)
             commands.acceptedCompact(command);
         },
-        onInputPlaced(placement) {
-          if (controller.signal.aborted || currentStreamSession.current !== sessionId) return;
-          update({ type: "input.placed", placement });
-          setQueueRefreshGeneration((n) => n + 1);
-          refreshTreeSoon();
+        onInputPlaced: onDisplayPlacement,
+        onObservedInput({ openingInputId, ...input }) {
+          onDisplayPlacement({ ...input, turnId: openingInputId });
         },
         onWork(next) {
           if (controller.signal.aborted || currentStreamSession.current !== next.sessionId) return;
@@ -1959,6 +1974,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
               {conversation.workspaceName} · {relativeTime(conversation.lastActiveAt, language, t)}
             </small>
           </button>
+          {canMutate && conversation.managementActions && (
+            <SessionManagementActions api={api} sessionId={conversation.sessionId} />
+          )}
           {hasChildren ? (
             <button
               className="product-conversation-toggle"
@@ -2228,6 +2246,11 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
       </aside>
 
       <ConversationTreeNavigator
+        managementActions={
+          canMutate && conversationTree?.inputPath
+            ? (id) => <SessionManagementActions api={api} sessionId={id} />
+            : undefined
+        }
         onDeleteChild={
           canMutate && !operation
             ? (sessionId, title) => void deleteConversation({ sessionId, title })
@@ -2444,9 +2467,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             sessionId={state.session.sessionId}
             canMutate={canMutate}
             onClose={() => setSchedulesOpen(false)}
-            onOpenRun={(turnId) => {
+            onOpenRun={(target) => {
               setSchedulesOpen(false);
-              void openConversationSession(state.session!.sessionId, { turnId }, false, null);
+              void openConversationSession(state.session!.sessionId, target, false, null);
             }}
           />
         ) : null}

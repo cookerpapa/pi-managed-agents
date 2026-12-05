@@ -295,6 +295,77 @@ it("carries applied Kafka offsets including a terminal, independently of paginat
   expect(seen).toEqual(["99", "100", "101"]);
 });
 
+it("delivers positioned output and observed Agent mail without an execution Turn on the public SDK", async () => {
+  const controller = new AbortController(),
+    outputs: unknown[] = [],
+    placements: unknown[] = [],
+    family = vi.fn();
+  const opening = "20000000-0000-4000-8000-000000000002";
+  const base = snapshot();
+  const { turns: ignored, ...metadata } = base.conversation;
+  expect(ignored).toEqual([]);
+  const initial = {
+    ...base,
+    conversation: { ...metadata, timeline: { sections: [], records: [] } },
+    work: {
+      sessionId: SESSION_ID,
+      historyFlow: SESSION_ID,
+      revision: "1",
+      position: "1",
+      phase: "running",
+    },
+  };
+  const { turnId: ignoredTurn, ...output } = event(2, "text");
+  expect(ignoredTurn).toBe(TURN_ID);
+  const body = [
+    ...sessionJsonFrames(initial, "snapshot"),
+    frame("session.input.placed", {
+      type: "input.placed",
+      sessionId: SESSION_ID,
+      openingInputId: opening,
+      inputId: opening,
+      entryId: 1,
+      sequence: 1,
+      initial: true,
+      source: "agent",
+      uploads: [],
+      text: "hello",
+      position: { historyFlow: SESSION_ID, offset: "2" },
+    }),
+    frame("session.output", { openingInputId: opening, event: output }),
+    frame("session.output", {
+      openingInputId: null,
+      event: {
+        ...output,
+        seq: 3,
+        type: "turn.cancelled",
+        payload: { reason: "user_request", forced: true },
+      },
+    }),
+  ].join("");
+  await streamSessionEvents({
+    sessionId: SESSION_ID,
+    signal: controller.signal,
+    onStatus() {},
+    onSnapshot(s) {
+      expect(s.conversation.timeline?.records).toEqual([]);
+    },
+    onEvent: family,
+    onOutput(e) {
+      outputs.push(e);
+      if (e.type === "turn.cancelled") controller.abort();
+    },
+    onObservedInput(p) {
+      placements.push(p);
+    },
+    fetchImplementation: async () => eventStream(body),
+  });
+  expect(outputs).toHaveLength(2);
+  expect(placements).toHaveLength(1);
+  expect(family).not.toHaveBeenCalled();
+  for (const obj of [...outputs, ...placements]) expect(obj).not.toHaveProperty("turnId");
+  expect(outputs[1]).toHaveProperty("openingInputId", null);
+});
 function snapshot(liveEvents: PiCloudEvent[] = []): SessionViewSnapshotResource {
   return {
     schemaVersion: 3,

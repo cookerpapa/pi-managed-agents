@@ -12,7 +12,16 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const bigint = (v: unknown) =>
   typeof v === "string" && /^(0|[1-9][0-9]{0,18})$/.test(v) && BigInt(v) <= 9223372036854775807n;
 export function encodeFlowPosition(position: FlowHistoryPosition): string {
-  return Buffer.from(JSON.stringify(position)).toString("base64url");
+  // The same row can be found through a schedule, a Fork or a history page.
+  // PostgreSQL JSONB does not preserve the JS property insertion order.
+  const { version, session, window, source, kind } = position;
+  const point =
+    kind === "message"
+      ? { seq: position.seq, ordinal: position.ordinal }
+      : { topic: position.topic, partition: position.partition, offset: position.offset };
+  return Buffer.from(JSON.stringify({ version, session, window, source, kind, ...point })).toString(
+    "base64url",
+  );
 }
 export function decodeFlowPosition(token: string, session: string): FlowHistoryPosition {
   if (!/^[A-Za-z0-9_-]{1,2048}$/.test(token)) throw Error("Invalid message position");

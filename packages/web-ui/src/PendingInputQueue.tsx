@@ -1,4 +1,4 @@
-import { queuedOpeningTurnId } from "@pi-cloud/protocol";
+import { queuedOpeningKey } from "@pi-cloud/protocol";
 import { restoreReturnedInputs, type InputReturnRecovery } from "./returned-inputs.ts";
 import { UploadCards, ComposerUploadCards } from "./UploadCards.tsx";
 import { useComposerUploads, type ComposerUpload } from "./useComposerUploads.ts";
@@ -446,9 +446,7 @@ function PendingInputEditor() {
   const busy = preparing ? "attachments" : model.busy;
   const editingItem = editing && queue?.items.find((item) => item.inputId === editing.inputId);
   const editable =
-    editingItem &&
-    !queuedOpeningTurnId(editingItem) &&
-    editingItem.runMailboxPosition === undefined;
+    editingItem && !queuedOpeningKey(editingItem) && editingItem.runMailboxPosition === undefined;
   const editor = editing ? (
     <form
       className="pending-input-editor"
@@ -577,7 +575,7 @@ export function PendingInputQueue() {
   } = model;
   const nativeItems =
     queue?.items.filter(
-      (item) => item.runMailboxPosition === undefined && !queuedOpeningTurnId(item),
+      (item) => item.runMailboxPosition === undefined && !queuedOpeningKey(item),
     ) ?? [];
   const editingItem = editing && nativeItems.find((item) => item.inputId === editing.inputId);
   const showAll = expanded || editing !== null;

@@ -385,7 +385,7 @@ export function ConversationTimeline({
           disclosures?: Record<string, boolean>;
         } | null;
         if (saved?.disclosures) setDisclosures(saved.disclosures);
-        if (saved?.query)
+        if (saved?.query && (!liveRef.current.positioned || saved.query.at))
           void load(
             saved.query,
             "replace",
@@ -602,7 +602,7 @@ export function ConversationTimeline({
       const row = saved ? rowsRef.current[anchorIndex(rowsRef.current, saved)] : undefined;
       const query = row?.cursor
         ? { at: row.cursor }
-        : row?.entryId
+        : row?.entryId && !liveRef.current.positioned
           ? { turnId: row.turn.turnId, entryId: row.entryId }
           : undefined;
       if (query)
@@ -861,7 +861,9 @@ export function ConversationTimeline({
                   data-history-row-key={row?.key ?? "inherited"}
                   data-navigation-entry={row?.navigationEntryId}
                   data-virtual-selection-key={row?.key ?? "inherited"}
-                  {...(row ? { "data-conversation-turn-id": row.turn.turnId } : {})}
+                  {...(row && !row.turn.mailboxInputId
+                    ? { "data-conversation-turn-id": row.turn.turnId }
+                    : {})}
                   {...(row?.turn.mailboxInputId
                     ? { "data-opening-input-id": row.turn.mailboxInputId }
                     : {})}

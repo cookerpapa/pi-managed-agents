@@ -1,3 +1,4 @@
+import { manageSessions } from "./session-management.mjs";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -5,6 +6,7 @@ import {
   parseUuidPathParameter,
   parseAcceptTurnRequest,
   parseSessionStopRequest,
+  parseSessionManagementRequest,
   parseUpdateSessionModelRequest,
   parseRebindConversationWorkspaceRequest,
   parseQueuedInputAction,
@@ -133,8 +135,9 @@ export function installSegmentInputApi(app, inputs, authorize) {
         const {
           rows: [latest],
         } =
-          await sql`select m.source_input_id as "inputId",u.turn_id as "turnId",m.input_display ? 'initial' as initial
+          await sql`select m.source_input_id as "inputId",h.input_id as "openingInputId",m.input_display ? 'initial' as initial
           from sessions s join messages m on m.tenant_id=s.tenant_id and m.flow_id=s.flow_id and m.conversation_id=1
+          cross join lateral history_opening(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
           join user_or_agent_messages u on u.tenant_id=s.tenant_id and u.session_id=s.id and u.id::text=m.source_input_id
           where s.tenant_id=${a.tenant}::uuid and s.id=${a.session}::uuid and u.sender_id=${a.sender}::uuid and u.source='user'
           and u.state='placed' and m.input_display is not null order by m.entry_id desc limit 1`.execute(
@@ -144,7 +147,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
         return {
           sessionId: a.session,
           revision,
-          activeTurnId: rows[0]?.active_turn ?? null,
+          activeTurnId: null,
           takeBackToEdit: true,
           latestRead: latest ?? null,
           hasReturnedInputs: Boolean(await returns(a, undefined, tx)),
@@ -153,7 +156,6 @@ export function installSegmentInputApi(app, inputs, authorize) {
           hasMore: page.length > INPUT_QUEUE_PAGE_SIZE,
           items: page.slice(0, INPUT_QUEUE_PAGE_SIZE).map((r) => ({
             inputId: r.id,
-            turnId: r.turn_id,
             ...(r.starts_turn ? { startsTurn: true } : {}),
             ...(r.initial_position ? { runMailboxPosition: Number(r.initial_position) } : {}),
             text: r.body,
@@ -182,6 +184,10 @@ export function installSegmentInputApi(app, inputs, authorize) {
       where tenant_id=${a.tenant}::uuid and session_id=${a.session}::uuid and id=${id}::uuid
         and sender_id=${a.sender}::uuid and source='user'`.execute(inputs.db);
     return { status: receipt.rows.length ? "accepted" : "unconfirmed" };
+  });
+  route("POST", "/management-actions", async (req, a, res) => {
+    const result = await manageSessions(inputs, a, parseSessionManagementRequest(req.body));
+    return res.code(result.action === "stop" ? 202 : 200).send(result);
   });
   route("GET", "/work-status", (_req, a) => inputs.workStatus(a));
   route("POST", "/stop", async (req, a, res) => {

@@ -67,7 +67,12 @@ export async function installIndependentSessionLeases(db, { deferFlowNames = fal
     await installControlTurnAdmission(db);
     await installOrderedStop(db);
     await installSessionStopPosition(db);
+    await installSessionControlActions(db);
   }
+}
+
+export async function installSessionControlActions(db) {
+  await db.query(await readFile(new URL("session-control-actions.sql", import.meta.url), "utf8"));
 }
 
 export async function installSessionStopPosition(db) {
@@ -303,13 +308,17 @@ export class SegmentWorker {
     this.#coordinator = new SessionLeaseCoordinator({ database, workerId, leaseDurationMs });
     this.#observer = new PostgresSessionLeaseObserver({ database });
   }
+  #quarantined = false;
+  quarantine() {
+    this.#quarantined = true;
+  }
   async claimNext(hint) {
     return (await this.claimBatch(1, hint))[0];
   }
   async claimBatch(limit, hint) {
     if (!Number.isSafeInteger(limit) || limit < 1) throw Error("Invalid claim limit");
     const reserved = Math.min(limit, this.capacity - this.#pending - this.#active.size);
-    if (this.#closed || reserved <= 0) return [];
+    if (this.#closed || this.#quarantined || reserved <= 0) return [];
     this.#pending += reserved;
     try {
       const jobs = await this.db.transaction().execute(async (tx) => {

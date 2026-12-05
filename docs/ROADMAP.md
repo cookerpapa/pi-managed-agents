@@ -2,7 +2,7 @@
 
 Under [ADR-0393](adr/0393-managed-execution-only.md), only Cube and BoxLite are execution providers. Earlier Android and local-device milestones below are historical.
 
-The v46 candidate resolves a single-session Stop from the applied history position. Public subtree control, observed Agent-mail visibility and the independent timeline reader remain separate gates. [December 4–5 review](reports/independent-session-cutover-plan-20261128.zh.md#v46-会话位置与单会话-stop).
+The v46 candidate resolves a single-session Stop from the applied history position. The v47 candidate adds subtree control, observed Agent mail, position-addressed timeline delivery and bounded Worker retirement. [December 4–5 review](reports/independent-session-cutover-plan-20261128.zh.md#v46-会话位置与单会话-stop).
 
 In v44 the control transaction opens the sole eligible Turn and freezes settings before a Worker can claim it. [Admission and upgrade](reports/independent-session-cutover-plan-20261128.zh.md#v44-控制面建轮与配置冻结).
 

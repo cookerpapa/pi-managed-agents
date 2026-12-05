@@ -1,3 +1,4 @@
+import { displaySections } from "@pi-cloud/protocol";
 import {
   parsePiCloudEvent,
   parseSessionViewSnapshotResource,
@@ -105,12 +106,19 @@ function parseFrame(raw: string): SseFrame | undefined {
 
 type FetchImplementation = typeof fetch;
 
+type OutputWithoutTurn<E> = E extends PiCloudEvent
+  ? Omit<E, "turnId"> & { openingInputId: string | null }
+  : never;
+export type SessionOutput = OutputWithoutTurn<PiCloudEvent>;
+export type ObservedSessionInput = Omit<InputPlaced, "turnId"> & { openingInputId: string };
 export type StreamSessionEventsOptions = {
   sessionId: string;
   signal: AbortSignal;
   onSnapshot(snapshot: SessionViewSnapshotResource): void;
   onWork?(work: SessionWorkStatus): void;
-  onEvent(event: PiCloudEvent, position?: SessionPosition): void;
+  onEvent?(event: PiCloudEvent, position?: SessionPosition): void;
+  onOutput?(event: SessionOutput, position?: SessionPosition): void;
+  onObservedInput?(input: ObservedSessionInput): void;
   onToolProgress?(progress: ToolProgress): void;
   onRunObservation?(observation: RunObservation): void;
   onCompact?(command: ConversationCompactResource): void;
@@ -161,6 +169,7 @@ async function consumeResponse(
   const reader = response.body.getReader();
   let serverRetryMs: number | undefined;
   let snapshotReceived = false;
+  let coveredPosition: SessionPosition | undefined;
   async function* readFrames() {
     while (!options.signal.aborted) {
       const chunk = await reader.read();
@@ -235,6 +244,11 @@ async function consumeResponse(
           BigInt(snapshot.work.position) < BigInt(at.offset)
         )
           snapshot.work.position = at.offset;
+        if (snapshot.conversation.timeline)
+          snapshot.conversation.turns = displaySections(snapshot.conversation);
+        coveredPosition = snapshot.work
+          ? { historyFlow: snapshot.work.historyFlow, offset: snapshot.work.position }
+          : at;
         options.onSnapshot(snapshot);
         applied.cursor = id;
         snapshotReceived = true;
@@ -266,7 +280,9 @@ async function consumeResponse(
       }
       if (
         frame.event === "input.placed" ||
-        (framed && (value as { type?: unknown })?.type === "input.placed")
+        (framed &&
+          (value as { type?: unknown })?.type === "input.placed" &&
+          !("openingInputId" in (value as object)))
       ) {
         const p = parseInputPlaced(value);
         if (p.sessionId !== options.sessionId)
@@ -303,11 +319,66 @@ async function consumeResponse(
         options.onRunObservation?.(observation);
         continue;
       }
-      const event = parsePiCloudEvent(value);
-      if (event.sessionId !== options.sessionId || (!framed && frame.event !== event.type)) {
-        throw new SessionStreamError("SSE event identity is invalid", false);
+      if (
+        frame.event === "session.input.placed" ||
+        (framed &&
+          (value as { openingInputId?: unknown; type?: string }).openingInputId &&
+          (value as { type?: string }).type === "input.placed")
+      ) {
+        const { openingInputId, ...entry } = value as { openingInputId: string };
+        const placement = parseInputPlaced({ ...entry, turnId: openingInputId });
+        if (placement.sessionId !== options.sessionId)
+          throw new SessionStreamError("Wrong placement Session", false);
+        const { turnId: sectionId, ...letter } = placement;
+        options.onObservedInput?.({ ...letter, openingInputId: sectionId });
+        // An independently settled Agent letter may precede output already on
+        // screen. Resubscribe before fetching its ordered canonical page.
+        if (
+          placement.source === "agent" &&
+          (!placement.position ||
+            !coveredPosition ||
+            coveredPosition.historyFlow !== placement.position.historyFlow ||
+            BigInt(coveredPosition.offset) >= BigInt(placement.position.offset))
+        ) {
+          applied.cursor = undefined;
+          return { retryMs: 0 };
+        }
+        if (placement.position) coveredPosition = placement.position;
+        continue;
       }
-      options.onEvent(event, sourcePosition(id, options.sessionId));
+      const positioned =
+        frame.event === "session.output" ||
+        (framed &&
+          typeof value === "object" &&
+          value !== null &&
+          "openingInputId" in value &&
+          "event" in value);
+      const position = sourcePosition(id, options.sessionId);
+      if (positioned) {
+        const o = value as { event: Record<string, unknown>; openingInputId: string | null };
+        if (
+          !o.event ||
+          typeof o.event !== "object" ||
+          "turnId" in o.event ||
+          (o.openingInputId !== null &&
+            (typeof o.openingInputId !== "string" ||
+              !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(o.openingInputId)))
+        )
+          throw new SessionStreamError("Invalid positioned output", false);
+        const { turnId: _validationKey, ...body } = parsePiCloudEvent({
+          ...o.event,
+          turnId: o.openingInputId ?? options.sessionId,
+        });
+        if (body.sessionId !== options.sessionId)
+          throw new SessionStreamError("Wrong output Session", false);
+        options.onOutput?.({ ...body, openingInputId: o.openingInputId }, position);
+      } else {
+        const event = parsePiCloudEvent(value);
+        if (event.sessionId !== options.sessionId || (!framed && frame.event !== event.type))
+          throw new SessionStreamError("SSE event identity is invalid", false);
+        options.onEvent?.(event, position);
+      }
+      if (position) coveredPosition = position;
       applied.cursor = id;
     }
   } finally {

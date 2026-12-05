@@ -1,3 +1,4 @@
+import { SessionPositionSchema } from "./protocol-primitives.ts";
 import { ScheduledOriginSchema } from "./scheduled-origin.ts";
 import { MAX_AGENT_INPUT_CHARACTERS } from "./agent-input-budget.ts";
 import { Type, type Static, type TSchema } from "typebox";
@@ -66,8 +67,8 @@ export const QueuedInputResourceSchema = Type.Union([
   Type.Object(
     {
       ...queueItemFields,
-      turnId: Type.Union([UuidSchema, Type.Null()]),
       runId: Type.Optional(Type.Never()),
+      turnId: Type.Optional(Type.Never()),
     },
     options,
   ),
@@ -87,7 +88,26 @@ export const InputQueueResourceSchema = Type.Object(
     latestRead: Type.Optional(
       Type.Union([
         Type.Null(),
-        Type.Object({ inputId: UuidSchema, turnId: UuidSchema, initial: Type.Boolean() }, options),
+        Type.Union([
+          Type.Object(
+            {
+              inputId: UuidSchema,
+              openingInputId: UuidSchema,
+              initial: Type.Boolean(),
+              turnId: Type.Optional(Type.Never()),
+            },
+            options,
+          ),
+          Type.Object(
+            {
+              inputId: UuidSchema,
+              turnId: UuidSchema,
+              initial: Type.Boolean(),
+              openingInputId: Type.Optional(Type.Never()),
+            },
+            options,
+          ),
+        ]),
       ]),
     ),
     activeTurnId: Type.Union([UuidSchema, Type.Null()]),
@@ -110,14 +130,17 @@ export const QueuedInputActionResultSchema = Type.Object(
 );
 export type QueuedInputAction = Static<typeof QueuedInputActionSchema>;
 export type QueuedInputResource = Static<typeof QueuedInputResourceSchema>;
-export function queuedOpeningTurnId(item: QueuedInputResource) {
-  return item.startsTurn ? (item.turnId ?? undefined) : item.initialTurnId;
+export function queuedOpeningKey(item: QueuedInputResource) {
+  return item.startsTurn ? item.inputId : item.initialTurnId;
 }
 export type InputQueueResource = Static<typeof InputQueueResourceSchema>;
 export const InputPlacedSchema = Type.Object(
   {
     type: Type.Literal("input.placed"),
     sessionId: UuidSchema,
+    source: Type.Optional(Type.Literal("agent")),
+    position: Type.Optional(SessionPositionSchema),
+    historyCursor: Type.Optional(Type.String({ maxLength: 2048 })),
     turnId: UuidSchema,
     inputId: UuidSchema,
     initial: Type.Boolean(),

@@ -169,64 +169,7 @@ export class SegmentInputs extends SegmentMailReader {
         order by t.mailbox_position desc limit 1 for no key update of t`.execute(tx);
       if (!target || (scheduleId && target.scheduled_origin?.scheduleId !== scheduleId))
         throw new InputConflict("This Session position cannot be stopped");
-      if (target.stop_request?.fact) return { request: target.stop_request, replayed: true };
-      if (target.end_offset !== null || !["running", "queued", "settling"].includes(target.state))
-        throw new InputConflict("This work has already finished");
-      const turn = target.id;
-      let writerId = target.lease_id,
-        epoch = target.fencing_token;
-      if (!writerId) {
-        const {
-          rows: [fault],
-        } = await sql`select b.sealed_writer_id,b.content::jsonb->>'fencingToken' as epoch
-          from messages b where b.tenant_id=${tenant}::uuid and b.flow_id=${window.flow_id}::uuid and b.sealed_writer_id is not null
-          and b.content::jsonb->>'sessionId'=${session} and b.content::jsonb->>'outcome'='worker_lost'
-          and b.source_offset>${target.floor}::bigint
-          order by b.source_offset desc limit 1`.execute(tx);
-        if (!fault) throw new InputConflict("Missing fault boundary for stopped work");
-        writerId = fault.sealed_writer_id;
-        epoch = fault.epoch;
-      }
-      const {
-        rows: [cut],
-      } = await sql`select coalesce(max(arrival_position),0)::text as position
-        from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid`.execute(
-        tx,
-      );
-      const id = randomUUID(),
-        at = new Date().toISOString();
-      const fact = {
-        kind: "execution_seal",
-        scope: {
-          tenantId: tenant,
-          sessionId: session,
-          piSessionId: session,
-          turnId: turn,
-          writerId,
-          fencingToken: Number(epoch),
-        },
-        recover: false,
-        agentId: "root",
-        baseSequence: 0,
-        factId: id,
-        occurredAt: at,
-        terminal: { type: "turn.cancelled", payload: { reason: "user_request", forced: true } },
-      };
-      const request = {
-        fact,
-        mailThrough: cut.position,
-        receipt: {
-          controlRequestId: id,
-          sessionId: session,
-          state: "pending",
-          acceptedAt: at,
-          replayed: false,
-        },
-      };
-      await sql`update turns set stop_request=${JSON.stringify(request)}::jsonb where id=${turn}::uuid`.execute(
-        tx,
-      );
-      return { request, replayed: false };
+      return this.admitStopIn(tx, tenant, session, window.flow_id, target);
     });
     const { request, replayed } = accepted;
     if (request.fact && !request.published) {
@@ -240,6 +183,67 @@ export class SegmentInputs extends SegmentMailReader {
       }
     }
     return { ...request.receipt, replayed };
+  }
+
+  async admitStopIn(tx, tenant, session, flow, target) {
+    if (target.stop_request?.fact) return { request: target.stop_request, replayed: true };
+    if (target.end_offset !== null || !["running", "queued", "settling"].includes(target.state))
+      throw new InputConflict("This work has already finished");
+    const turn = target.id;
+    let writerId = target.lease_id,
+      epoch = target.fencing_token;
+    if (!writerId) {
+      const {
+        rows: [fault],
+      } = await sql`select b.sealed_writer_id,b.content::jsonb->>'fencingToken' as epoch
+          from messages b where b.tenant_id=${tenant}::uuid and b.flow_id=${flow}::uuid and b.sealed_writer_id is not null
+          and b.content::jsonb->>'sessionId'=${session} and b.content::jsonb->>'outcome'='worker_lost'
+          and b.source_offset>${target.floor}::bigint
+          order by b.source_offset desc limit 1`.execute(tx);
+      if (!fault) throw new InputConflict("Missing fault boundary for stopped work");
+      writerId = fault.sealed_writer_id;
+      epoch = fault.epoch;
+    }
+    const {
+      rows: [cut],
+    } = await sql`select coalesce(max(arrival_position),0)::text as position
+        from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid`.execute(
+      tx,
+    );
+    const id = randomUUID(),
+      at = new Date().toISOString();
+    const fact = {
+      kind: "execution_seal",
+      scope: {
+        tenantId: tenant,
+        sessionId: session,
+        piSessionId: session,
+        turnId: turn,
+        writerId,
+        fencingToken: Number(epoch),
+      },
+      recover: false,
+      agentId: "root",
+      baseSequence: 0,
+      factId: id,
+      occurredAt: at,
+      terminal: { type: "turn.cancelled", payload: { reason: "user_request", forced: true } },
+    };
+    const request = {
+      fact,
+      mailThrough: cut.position,
+      receipt: {
+        controlRequestId: id,
+        sessionId: session,
+        state: "pending",
+        acceptedAt: at,
+        replayed: false,
+      },
+    };
+    await sql`update turns set stop_request=${JSON.stringify(request)}::jsonb where id=${turn}::uuid`.execute(
+      tx,
+    );
+    return { request, replayed: false };
   }
 
   async sendAgent(o) {

@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { selectConversationNavigationTarget } from "../src/ConversationTreeNavigator.tsx";
 
 describe("conversation tree navigation targets", () => {
+  it("matches a positioned entry only within its visible Flow", () => {
+    const old = { row: "other flow" },
+      right = { row: "selected flow" };
+    const entries = new Map([["7", old]]),
+      target = { entryId: "7", position: "window/source/7" };
+    expect(
+      selectConversationNavigationTarget(entries, new Map([[target.position, right]]), target),
+    ).toBe(right);
+    expect(selectConversationNavigationTarget(entries, new Map(), target)).toBeUndefined();
+  });
   it("prefers an inherited Pi entry anchor over the Child Turn fallback", () => {
     const inherited = { kind: "inherited" };
     const childTurn = { kind: "turn" };

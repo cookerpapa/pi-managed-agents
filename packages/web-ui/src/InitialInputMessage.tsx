@@ -1,4 +1,4 @@
-import { queuedOpeningTurnId } from "@pi-cloud/protocol";
+import { queuedOpeningKey } from "@pi-cloud/protocol";
 import type { PiCloudApi } from "./api.ts";
 import type { TurnView } from "@pi-cloud/session-client";
 import { useInputQueue } from "./PendingInputQueue.tsx";
@@ -24,18 +24,25 @@ export function InitialInputMessage({
   const pending = snapshot?.items.find(
     (i) =>
       i.inputId === turn.mailboxInputId ||
-      queuedOpeningTurnId(i) === turn.turnId ||
+      queuedOpeningKey(i) === turn.turnId ||
       (i.inputId === turn.turnId && i.runMailboxPosition !== undefined),
   );
   const inputId = pending?.inputId ?? turn.mailboxInputId ?? turn.turnId;
   const receipt =
-    snapshot?.latestRead?.initial && snapshot.latestRead.turnId === turn.turnId
+    snapshot?.latestRead?.initial &&
+    (snapshot.latestRead.openingInputId ?? snapshot.latestRead.turnId) ===
+      (turn.mailboxInputId ?? turn.turnId)
       ? "read"
       : pending && snapshot?.latestRead !== undefined && pending.status !== "withdrawing"
         ? "delivered"
         : null;
   return (
     <div className="product-user-message-body initial-input-message" data-input-id={inputId}>
+      {turn.openingSource === "agent" && (
+        <small data-source="agent" data-agent-receipt="read">
+          {t("chat.agentMessage")}
+        </small>
+      )}
       {turn.scheduledOrigin ? (
         <div
           className="product-scheduled-origin"

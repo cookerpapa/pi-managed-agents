@@ -35,6 +35,7 @@ const supportedWrites = new Set([
   "/v1/projects/:id/sessions",
   "/v1/sessions/:id/turns",
   "/v1/sessions/:id/stop",
+  "/v1/sessions/:id/management-actions",
   "/v1/sessions/:id/queued-inputs/:id/actions",
   "/v1/sessions/:id/returned-inputs/acknowledgements",
   "/v1/sessions/:id/model",
@@ -134,7 +135,11 @@ export async function startIndependentSessionApi() {
               if (!identity || (req.method !== "GET" && identity.role === "viewer")) return;
               const canAddressChild =
                 req.method === "GET" ||
-                (req.method === "POST" && req.routeOptions.url === "/v1/sessions/:session/stop");
+                (req.method === "POST" &&
+                  [
+                    "/v1/sessions/:session/stop",
+                    "/v1/sessions/:session/management-actions",
+                  ].includes(req.routeOptions.url));
               const {
                 rows: [s],
               } =

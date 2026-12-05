@@ -849,12 +849,19 @@ export class SessionHistoryProjector {
         return false;
       }
       if (terminalEvent)
-        this.browser.accept(s.tenantId, terminalEvent, owner.flow_id, {
-          topic,
-          partition,
-          offset: String(offset),
-          ordinal: 0,
-        });
+        await this.browser.accept(
+          s.tenantId,
+          terminalEvent,
+          owner.flow_id,
+          {
+            topic,
+            partition,
+            offset: String(offset),
+            ordinal: 0,
+          },
+          owner,
+          current,
+        );
       await this.hostTools?.consume(record, current);
       if (!current()) return false;
       this.#noteEffectiveSeal(term, partition, offset, current);
@@ -911,12 +918,19 @@ export class SessionHistoryProjector {
       await this.browser.observeCompact?.(s, fact.commit);
       if (!current()) return false;
       for (const [ordinal, event] of result.events.entries())
-        this.browser.accept(s.tenantId, event, owner.flow_id, {
-          topic,
-          partition,
-          offset: String(offset),
-          ordinal,
-        });
+        await this.browser.accept(
+          s.tenantId,
+          event,
+          owner.flow_id,
+          {
+            topic,
+            partition,
+            offset: String(offset),
+            ordinal,
+          },
+          owner,
+          current,
+        );
       for (const cover of result.covers)
         this.browser.cover(s.tenantId, s.sessionId, cover.through, owner.flow_id);
     }

@@ -5065,3 +5065,31 @@ body.product-panel-resizing {
     width: 24px;
   }
 }
+
+.session-management-actions {
+  position: relative;
+  flex: none;
+}
+.session-management-actions summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 3px 6px;
+}
+.session-management-actions[open] > div {
+  position: absolute;
+  z-index: 8;
+  inset-inline-end: 0;
+  min-width: 13rem;
+  background: Canvas;
+  color: CanvasText;
+  border: 1px solid GrayText;
+  border-radius: 6px;
+  padding: 4px;
+}
+.session-management-actions[open] > div > button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  padding: 5px;
+  white-space: normal;
+}

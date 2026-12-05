@@ -41,6 +41,7 @@ const sqlAssets = [
   "control-turn-admission",
   "ordered-stop",
   "session-stop-position",
+  "session-control-actions",
 ].map((n) => segment + n + ".sql");
 export const independentSessionImages = [
   [
