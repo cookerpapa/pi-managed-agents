@@ -8,10 +8,31 @@
 
 | 下一组 | 现存字段和读者 | 待核对 |
 | --- | --- | --- |
-| 手动 Fork 和子 Agent 的来源 | `public.sessions.conversation_parent_session_id`、`conversation_fork_position` 是手动 Fork 的来源；同表仍有 `conversation_fork_turn_id`、`conversation_fork_entry_id`。子表中的 `parent_session_id`、`parent_call_entry`、`parent_call_seq`、`parent_call_block`、`parent_input_entry`、`parent_call_id` 供委派、导航或原调用定位。目前裁剪受理仍借 `parent_turn_id` 找创建调用的来源 Flow。 | 优先核对一次并行调用、父 Session 再次裁剪和半句锚点，确定保留的调用坐标，再移除依赖。 |
+| 手动 Fork 和子 Agent 的来源 | `public.sessions.conversation_parent_session_id`、`conversation_fork_position` 是手动 Fork 的来源；同表仍有 `conversation_fork_turn_id`、`conversation_fork_entry_id`。子表中的 `parent_session_id`、`parent_call_entry`、`parent_call_seq`、`parent_call_block`、`parent_input_entry`、`parent_call_id` 供委派、导航或原调用定位。目前裁剪受理仍借 `parent_turn_id` 找创建调用的来源 Flow。 | 已核对并行调用、父会话换 Flow 和半句锚点。替换方案见下节，字段仍在 v51 中。 |
 | 标题、状态、时间及计数 | 两表都有 `title`；`public.sessions` 保有 `state`、`next_event_seq`、`row_version`、`next_mailbox_position`、`created_at`、`updated_at`、`last_active_at`、`pruned_at`。导航会读公开标题和 Agent 名字。 | 分别列出设置、列表、删除、信箱和旧调用方，验证同一动作只有一个权威写入处。 |
 | 默认配置和身份 | 产品表中的模型、工作区、目录及创建人字段，与 `pma_segments.sessions.desired_model`、`desired_workspace`、`owner_user_id` 一起存在。`flow_id` 负责当前可写历史；`family_id`、`agent_name`、`context_mode` 描述 Agent；`agent_mail_paused` 控制来信唤醒。 | v49 已使展示和开轮使用统一的默认设置，接着区分仍有物理外键或授权用途的列与旧副本。 |
 
+
+### 子会话的 parent_turn_id
+
+v51 子会话行记录发起 `subagent` 调用的父 Turn。孩子自身可以经历多轮执行。`parent_session_id` 给出父会话；`parent_call_entry` 指向含创建调用的助手条目，`parent_call_block` 和 `parent_call_id` 区分该条目里的并行调用。`parent_input_entry` 则指向网页挂载孩子的已采用输入。正式委派入口为 `branch` 和 `fresh` 都校验创建调用，并在登记事务里已读到其来源 Flow 和消息行。[登记](../../scripts/experiments/minimal-session-storage/fork-storage.mjs) · [导航](../../packages/control-plane/src/placed-input-navigation.ts)
+
+最重要的读取发生在裁剪受理时。`prepare_history_prune` 用父 Turn 取得来源 Flow 和轮次位置，再比对调用条目与保留段的范围及批内截止位置。整会话删除使用父子关系递归枚举子树。网页导航分支响应也从此列填充 `forkedFromTurnId`；返回父输入已优先使用 `parentPosition`，组件还有按 Turn 和 Entry 跳转的回退。安装库的 `flow_session_tips` 视图投出了该列，`detach_message_window` 仍有旧分支引用它。移除时还需改正按父 Turn 查孩子的目录发布验收。[裁剪](../../scripts/serving/independent-session/prepared-history-prune.sql) · [导航响应](../../packages/control-plane/src/conversation-tree-service.ts) · [网页](../../packages/web-ui/src/ConversationTreeNavigator.tsx)
+
+对照使用 `16b6bfe9` 的隔离 PostgreSQL 安装、人工构造的 Pi 历史、实际裁剪投影与观察函数和公开历史读取器；分区顺序由测试驱动。父会话 A 先创建 Keep，随后在另一 Turn 中途故障接手，在此前保存的半句之后，一条助手消息并行创建 C（branch）和 D（fresh）。C 再创建 Z，从 Z 手动 Fork 出 G。第一次保留到父亲的完整回答，第二次从新的可写 Flow 裁回原 Flow 的半句。两次之间运行了测试库的 GC 批处理。
+
+| 子会话来源和裁剪查询 | 第一次应保留所有孩子 | 第二次应移除 C、D、Z |
+| --- | --- | --- |
+| v51 原样 | 移除 0 个 | 移除 3 个，A、Keep、G 存在 |
+| 只把父 Turn 置空，沿用 v51 查询 | 误删 4 个受管子孙 | 未继续 |
+| 改用创建调用的来源 Flow 和原始消息行 | 移除 0 个 | 移除 3 个，导航和独立 Fork 正常 |
+| 用现有调用字段在保留段中匹配实际消息 | 移除 0 个 | 移除 3 个，导航和独立 Fork 正常 |
+
+建议以 `parent_call_flow_id` 替换 `parent_turn_id`。沿用现有的来源 Flow 与 Entry 唯一索引即可读取原行的 `ordinal`，同一消息内的工具块序号仍由 `parent_call_block` 表示。零新增列的方案在本次对照也成立，但要在候选来源段中找出创建调用；本次没有测量大规模耗时。
+
+迁移宜先用旧 Turn 找到原 Flow，再核验并行调用的块和调用 ID。当前表允许缺少调用锚点。在同一隔离库中有意清空 C、D 的 `parent_call_entry` 并保留父 Turn 后，v51 第二次裁剪实际移除 0 个，C、D、Z 都被留下。迁移前应盘点真实数据，只回填能唯一还原的调用；这项试验没有盘点生产库。
+
+## v38 安装快照
 
 v42 的变更见 [托管执行决策](../adr/0393-managed-execution-only.md)。原计划改名的 execution_target_bindings 随设备执行一同移除。以下是一份 v38 安装快照。后续 v39 在同一分支实施了 Session/Flow 字段改名及网页消息位置、导航、Fork 和裁剪；当前入口与验收命令见[切换计划](independent-session-cutover-plan-20261128.zh.md#v39-的消息位置与分支)。下表保留审查时的实际列名。
 
