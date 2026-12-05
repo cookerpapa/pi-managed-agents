@@ -12,7 +12,7 @@ import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
-import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
+import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 
@@ -72,7 +72,7 @@ it.skipIf(!endpoint)(
       await installPagingProjection(pool);
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
-      await installIndependentSessionLeases(pool);
+      await installIndependentFixture(pool);
       const sessions = Array.from({ length: 20 }, () => randomUUID());
       await runtime.store.register(t, sessions);
       async function enqueue(s, position = 1, client = pool) {

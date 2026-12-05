@@ -47,7 +47,14 @@ type ResourceRow = Pick<
 > & {
   lastId: string | null;
   lastTurnId: string | null;
-  historyPoint: { window: string; source: string; seq: string; ordinal: number } | null;
+  historyPoint: {
+    window: string;
+    source: string;
+    topic: string;
+    partition: number;
+    offset: string;
+    slot: number;
+  } | null;
   stopPosition: import("@pi-cloud/protocol").SessionPosition | null;
   lastState: string | null;
   lastSeal: string | null;
@@ -117,7 +124,9 @@ export class SessionScheduleService {
     );
   }
   async #root(tx: Transaction<Database>, scope: Scope, skipLocked = false) {
-    let q = tx
+    // The independent read facade includes optional workspace joins. Lock
+    // the product row whose lifetime gates this schedule mutation.
+    let q = (this.options.mailbox ? tx.withSchema("public") : tx)
       .selectFrom("sessions")
       .select(["id", "desired_model_profile_id"])
       .where("tenant_id", "=", scope.tenantId)
@@ -186,7 +195,7 @@ export class SessionScheduleService {
         this.options.mailbox
           ? sql<
               ResourceRow["historyPoint"]
-            >`(select jsonb_build_object('window',w.flow_id,'source',m.flow_id,'seq',m.commit_seq::text,'ordinal',m.ordinal)
+            >`(select jsonb_build_object('window',w.flow_id,'source',m.flow_id,'topic',m.source_topic,'partition',m.source_partition,'offset',m.source_offset::text,'slot',m.ordinal)
           from pma_segments.sessions w cross join lateral pma_segments.web_history_ranges(w.tenant_id,w.id) f
           join pma_segments.messages m on m.tenant_id=p.tenant_id and m.flow_id=f.physical and m.conversation_id=f.source_lane
             and m.entry_id between f.entry_lo and f.entry_hi and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
@@ -241,8 +250,7 @@ export class SessionScheduleService {
               ...(row.historyPoint
                 ? {
                     position: encodeFlowPosition({
-                      version: 3,
-                      kind: "message",
+                      version: 4,
                       session: row.session_id,
                       ...row.historyPoint,
                     }),

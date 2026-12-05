@@ -34,7 +34,7 @@ import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
 import { PiCloudApi } from "../../../packages/web-ui/src/api.ts";
 import { IndependentSessionRuntime, openSegmentNative } from "./independent-session-runtime.mjs";
-import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
+import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installPositionTestMetadata, installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installWorkspaceRoutes } from "./workspace-route-spans.mjs";
@@ -121,7 +121,7 @@ it.skipIf(!endpoint)(
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
       await installWorkspaceRoutes(pool);
-      await installIndependentSessionLeases(pool);
+      await installIndependentFixture(pool);
       await installPositionTestMetadata(pool, web);
       await rt.store.register(tenant, [session]);
       await rt.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);
@@ -915,15 +915,11 @@ it.skipIf(!endpoint)(
         await assert.rejects(
           api.acceptTurn(session, "strict while stopping", "turn:" + randomUUID()),
         );
-        const newer = await api.acceptTurn(
-          session,
-          "next instruction",
-          "turn:" + randomUUID(),
-          undefined,
-          undefined,
-          "follow_up",
+        const nextKey = "turn:" + randomUUID();
+        await assert.rejects(
+          api.acceptTurn(session, "next instruction", nextKey, undefined, undefined, "follow_up"),
+          (e) => e.status === 409,
         );
-        assert.equal(newer.turnId, null);
         // This lease-only claimant has no native harness or model.
         assert(
           await projectFixtureBoundary(
@@ -944,6 +940,14 @@ it.skipIf(!endpoint)(
             ])
           ).rows,
           [{ turn_id: null, state: "pending" }],
+        );
+        const newer = await api.acceptTurn(
+          session,
+          "next instruction",
+          nextKey,
+          undefined,
+          undefined,
+          "follow_up",
         );
         const [successor] = (
           await pool.query(

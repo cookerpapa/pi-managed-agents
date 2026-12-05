@@ -4,7 +4,7 @@ import { testPostgres } from "../../lib/test-postgres.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installWorkspaceRoutes } from "./workspace-route-spans.mjs";
-import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
+import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
 import pg from "pg";
 import assert from "node:assert/strict";
@@ -21,7 +21,7 @@ try {
   await installForkTables(pool);
   await setForkLayout(pool, true, false);
   await installWorkspaceRoutes(pool);
-  await installIndependentSessionLeases(pool);
+  await installIndependentFixture(pool);
   const tenant = "00000000-0000-4000-8000-000000000001";
   await pool.query(
     "insert into flows(tenant_id,flow_id) select $1,md5(i::text)::uuid from generate_series(1,100000) i",

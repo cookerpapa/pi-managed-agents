@@ -1,5 +1,27 @@
 # #52 数据库与职责审查
 
+## v52 已完成的字段清理
+
+此次配套升级物理删除 13 列，并以 `parent_call_flow_id` 记录子 Agent 创建调用的原始 Flow。v52 的 `public.sessions` 有 28 列，`pma_segments.sessions` 有 19 列。来源 Topic、分区、offset 和同一条记录内的 slot 用于网页游标，游标仍校验租户可见范围、逻辑 Session 和当前可写 Flow。原生 Entry 的 slot 是原始 ordinal，中断正文使用保留的 2147483647。点中一批的第 0 项时，同批第 1 项留在分支之外。
+
+| 表 | 已移除的列 | 当前读写方式 |
+| --- | --- | --- |
+| `public.sessions` | `conversation_parent_session_id`、`conversation_fork_position`、`conversation_fork_turn_id`、`conversation_fork_entry_id` | 手动 Fork 自成一族，读取固定的继承段，网页取消来源标签和跳转。 |
+| `pma_segments.sessions` | `title`、`parent_turn_id` | 展示标题取公开 Session。受管孩子用创建调用的来源 Flow、Entry 及工具块定位；来源含糊的旧记录会使升级回滚。 |
+| `public.conversation_fork_operations` | `source_turn_id`、`source_entry_id` | 操作身份和结果继续保留，位置用 `source_position`。 |
+| `public.conversation_prune_operations` | `anchor_turn_id`、`anchor_entry_id` | 使用 `anchor_position`；升级对有唯一来源证据的旧回执转换位置。 |
+| `pma_segments.flow_segments` | `last_entry` | 网页 Fork 固定所选行；branch 固定原请求 cutoff 的源行。`cut_topic`、`cut_partition`、`cut_offset` 和 `through_ordinal` 构成包含式上界，需要原生 ID 的读者由源行解析。 |
+| `pma_segments.history_prune_requests` | `address` | 保存一份编码锚点，受理时把解码值传给准备函数。已受理的旧请求可用原键与原载荷重试。 |
+| `pma_segments.user_or_agent_messages` | `arrival_position` | Stop 在 Session 锁内从 `position` 取得 `mailThrough`。受理到观察结算之间暂停新的用户投信和调序，Agent 来信仍可排队。 |
+
+升级按旧区间与源坐标核验已有共享 Entry 的可见集合，保留标题、历史、幂等键、操作回执和信箱成员。没有来源证据时不编造坐标。冷加载中断半句时，由子会话的预留编号装入一次。已有的原生编号分配、压缩点和任务恢复信息继续供 Pi 使用。
+
+复现命令为 `run-independent-session-serving-check.mjs <v52-tag> --load --prune-upgrade --flow-history --browser-positions`，通过 `PI_CLOUD_CHECK_QUEUE_UPGRADE_FROM` 指定 v51 镜像。分支故障接手另用 `--load --command-releases --branch-proposal-handoff`，中断正文续聊用 `--load --stream-handoff --stop-after-loss --fork-at-stop`。隔离验收使用真实 PostgreSQL、三副本 Kafka 和 Pi，模型由测试服务提供。
+
+隔离升级中，两个 Entry 同属 offset 101。分支选第 0 项后，查询第 1 项不可见；回收失去引用的来源范围后，第 0 项保留、第 1 项已被删除。活跃 Worker 与无法核实的创建调用分别使迁移回滚到 v51。已发布的旧裁剪在升级后结算一次。真实 Worker 在子任务提议后换机时，孩子继承到原请求 E9；创建孩子的提议 E10 被排除。另一次在原会话删除并回收后，子模型的下一次请求包含一次中断正文。定时发生记录与网页可以定位到同一条已采用输入，计划页的 Stop 只作用于它开启的工作。
+
+接下来审查公开 Session 的 `state`、`next_event_seq`、`row_version`、`next_mailbox_position`、`pruned_at` 及时间字段。配置与身份随后逐项核对，优先检查仍有读者或外键的列。下面的 v51 和 v38 章节保留各自版本的盘点。
+
 ## v51 后的 Session 字段复审
 
 已在 v51 新装库核对两张物理表。此次移除 `pma_segments.sessions.retired_flow_fence`。`pending_prune` 只在裁剪受理到控制观察之间指认操作，裁剪成功后清空；已关闭代际在新 Flow 的内部记录中保留。整会话删除移除 Session 行，七天回收队列持有 Flow 标识。

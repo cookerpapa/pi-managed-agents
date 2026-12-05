@@ -12,7 +12,7 @@ import {
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
 import { PiCloudApi } from "../../../packages/web-ui/src/api.ts";
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
-import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
+import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installPositionTestMetadata, installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { openPageApi } from "./flow-page-api.mjs";
@@ -61,7 +61,7 @@ it.skipIf(!endpoint)(
       await installPagingProjection(pool);
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
-      await installIndependentSessionLeases(pool);
+      await installIndependentFixture(pool);
       await installPositionTestMetadata(pool, schema + "_web");
       await rt.store.register(tenant, [root]);
       const wid = randomUUID();

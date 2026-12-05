@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+The #52 v52 candidate integrates the reviewed Fork, origin, receipt and mailbox field retirements across history, control, Worker and Web. The next Session review covers status, counters and timestamps. [Current schema review](reports/independent-session-schema-review-20261203.zh.md#v52-已完成的字段清理).
+
 The #52 v49 candidate schedules managed elastic reclamation from observed terminal history and uses one logical route per Turn across writer changes. Review the final revocation boundary before removing the execution-side binding read. [Accepted scope](adr/0394-observed-compute-and-session-defaults.md).
 
 Under [ADR-0393](adr/0393-managed-execution-only.md), only Cube and BoxLite are execution providers. Earlier Android and local-device milestones below are historical.

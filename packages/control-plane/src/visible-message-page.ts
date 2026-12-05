@@ -110,7 +110,11 @@ export async function visibleMessagePage(
             and z.tool_task_id=m.tool_task_id and z.role='toolResult' limit 1) is null))`;
     const frozen = sql`(m.role='pma.interrupted-text' and (${r.cut_offset}::bigint is null or (m.source_topic=${r.cut_topic} and m.source_partition=${r.cut_partition} and m.source_offset<=${r.cut_offset}::bigint)) and (m.commit_seq<${r.cut_seq}::bigint or ${r.tail_coverage}::bigint is null or m.display_through<=${r.tail_coverage}::bigint) and jsonb_array_length(chat_frozen_text(m.tenant_id,m.flow_id,m.commit_seq,${r.entry_lo}::bigint,${r.entry_hi}::bigint,${r.cut_seq}::bigint,m.content)::jsonb->'blocks')>0)`;
     const eligible = stream === "frozen" ? frozen : ordinary;
-    return sql`m.tenant_id=${tenant}::uuid and m.flow_id=${r.physical}::uuid and m.conversation_id=${r.source_lane}::bigint and (m.commit_seq,m.ordinal)<=(${r.cut_seq}::bigint,${r.cut_ordinal}) and ${eligible} and observed_agent_input(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.input_display,m.source_input_id)`;
+    const included =
+      r.cut_offset == null
+        ? sql`true`
+        : sql`m.source_topic=${r.cut_topic} and m.source_partition=${r.cut_partition} and (m.source_offset,m.ordinal)<=(${r.cut_offset}::bigint,${r.cut_ordinal})`;
+    return sql`m.tenant_id=${tenant}::uuid and m.flow_id=${r.physical}::uuid and m.conversation_id=${r.source_lane}::bigint and ${included} and ${eligible} and observed_agent_input(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.input_display,m.source_input_id)`;
   }
   async function locate(position: FlowHistoryPosition): Promise<Mark> {
     const {
@@ -304,18 +308,14 @@ async function renderVisibleMessages(
     };
     if (p.range.physical === flow) coverage = Math.max(coverage, meta.throughSequence);
     const pos = encodeFlowPosition({
-      version: 3,
+      version: 4,
       session,
       window: flow,
       source: p.range.physical,
-      ...(p.role === "pma.interrupted-text"
-        ? {
-            kind: "interrupted",
-            topic: p.source_topic,
-            partition: p.source_partition,
-            offset: p.source_offset,
-          }
-        : { kind: "message", seq: p.seq, ordinal: p.ordinal }),
+      topic: p.source_topic,
+      partition: p.source_partition,
+      offset: p.source_offset,
+      slot: p.ordinal,
     });
     positions.push(pos);
     const state = clipped

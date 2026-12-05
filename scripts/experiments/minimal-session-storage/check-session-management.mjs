@@ -39,7 +39,7 @@ export async function checkSessionManagement({
     });
   const attach = (c, p, n) =>
     pool.query(
-      "update pma_segments.sessions set parent_session_id=$1,family_id=$2,agent_name=$3,context_mode='fresh' where tenant_id=$4 and id=$5",
+      "update pma_segments.sessions set parent_call_flow_id=(select flow_id from pma_segments.sessions where tenant_id=$4 and id=$1),parent_session_id=$1,family_id=$2,agent_name=$3,context_mode='fresh' where tenant_id=$4 and id=$5",
       [p, root, n, tenant, c],
     );
   const abort = new AbortController();

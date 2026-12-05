@@ -4,7 +4,7 @@ v51 将裁剪事实保存在目标 Flow。v50 把“删除后继”接入 Sessio
 
 2026-11-28 · #52 候选实施中，目标存储尚待整体验收 · 分支 `integrate/independent-session-runtime` · [GitHub #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)。早期运行基线为 `fcae7dee`。11 月 29 日修订了分区恢复、封口与流式输出的实施顺序，以及第 5 节的个人目录规则。
 
-统一 Fork 地址的待实施目标是每个来源 Flow 使用一个截止位置，随冷读、缓存及 GC 切换移除 `flow_segments.last_entry`。网页点击和原模型请求均已有可定位的截止历史行。[Pi 追加顺序与分支截止审查](independent-session-schema-review-20261203.zh.md#branch-子-agent-的继承截止位置)。
+v52 已为每个来源 Flow 使用一个截止位置，冷读、缓存及 GC 已切换，`flow_segments.last_entry` 已移除。网页点击和原模型请求均定位到原始历史行。[Pi 追加顺序与分支截止审查](independent-session-schema-review-20261203.zh.md#branch-子-agent-的继承截止位置)。
 
 ## v51 裁剪记录与整会话删除
 
@@ -439,7 +439,7 @@ Fork 的内存与 SSD 缓存通过源 Flow、有效封口版本和 PG 选出的�
 
 独立角色验收中，在 A 发出最终回答后清空**测试库**里上一轮的旧表头，再让 A 故障。B 接手同一 Turn，用户补一条 follow-up 时模型一共调用 2 次；改为 Stop 时一共调用 1 次。原回答均保留一份，最终各有一次对用户生效的结束事件。此检查只消除了对**上一轮**旧表头的依赖，当前 Turn 未完成的原生任务仍有交接包使用方。[真实接手验收](../../scripts/experiments/minimal-session-storage/check-finished-takeover.mjs)
 
-网页 Fork 以选中回答所在 Turn 的有效封口作提交上界，并取可见范围内实际已提交的最大条目编号。若下一轮已有正式起始输入，使用它新分配的编号缩小索引查找范围。子 Agent 以父模型请求的原条目和提交上界截取。该历史实验在存储层构造了不同的编号顺序。例中较早提交的编号 80 可见，选中的回答编号 60 可见，晚于封口才提交的编号 42 不可见；孩子在自己的流中使用新的文档编号。保留了 25,000 条更晚的正文，再做 12 次旧位置的网页 Fork，隔离 PG 中每次仅创建分支描述；本机中位约 4.1 毫秒，未测线上容量。裁剪和删除继续拒绝未结算的工作。[双坐标与原生装载验收](../../scripts/experiments/minimal-session-storage/check-fork-seal-boundaries.mjs)
+网页 Fork 以选中回答所在 Turn 的有效封口作提交上界，并取可见范围内实际已提交的最大条目编号。若下一轮已有正式起始输入，使用它新分配的编号缩小索引查找范围。子 Agent 以父模型请求的原条目和提交上界截取。该历史实验在存储层构造了不同的编号顺序。例中较早提交的编号 80 可见，选中的回答编号 60 可见，晚于封口才提交的编号 42 不可见；孩子在自己的流中使用新的文档编号。保留了 25,000 条更晚的正文，再做 12 次旧位置的网页 Fork，隔离 PG 中每次仅创建分支描述；本机中位约 4.1 毫秒，未测线上容量。裁剪和删除继续拒绝未结算的工作。[当时的双坐标实验](https://github.com/cookerpapa/pi-managed-agents/blob/a69207b8/scripts/experiments/minimal-session-storage/check-fork-seal-boundaries.mjs)
 
 **v27 旧适配器的编号反例，v28 已拆除该文档。** 在真实 Worker 绑定之后、首次从信箱采用用户消息之前按 Stop。模型调用为 0。新会话的第 2 次 Pi 提交中，Worker 适配器创建内部 `pi-cloud.run` 文档 6，同批在 `messages` 中保留 `pi.agent`。仅用候选保留记录中显式可见的对象编号计算，得到下一编号 6；原生提交和现有旧表头均记录 7。在单独的隔离反例中让下一轮用 6 起步，真实 Worker 再次创建文档 6，保留上一轮记录的原生 Pi Storage 拒绝这次重复创建。默认实现继续使用正确的分配值。已有聊天后重做同一个 Stop，得到 25 与 26 的同类差异；空压缩、已发模型请求才 Stop、普通最终回答三组对照中两种计算一致。这个结果排除了简单的“最大 ID 加一”；没有证明必须保存完整的旧表头或整份运行文档。[分配核对](../../scripts/experiments/minimal-session-storage/check-settled-allocations.mjs)。该文档由平台适配器定义。已创建的 branch 子 Session 由自己的 Flow 分段保存可见范围；获准待创建的委派已有含原始范围的命令。是否移除适配器文档取决于它的其余读端，特别是提议已形成而工具尚未获准时的接手。这个阶段没有新增常态分配水位。
 

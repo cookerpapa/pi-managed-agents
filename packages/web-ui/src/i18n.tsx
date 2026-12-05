@@ -340,8 +340,6 @@ const zhCN = {
   "chat.selectExclusiveError": "请选择一台可用的云端开发机。",
   "chat.selectWorkspaceError": "请选择一个 Workspace。",
   "chat.deleteConfirm": "永久删除对话“{title}”及其子 Agent 历史？独立分叉和 Workspace 文件保留。",
-  "chat.forkSource": "分叉自 {title}",
-  "chat.forkSourceDeleted": "分叉来源已删除",
   "chat.subagentDepth": "第 {depth} 层",
   "chat.state.queued": "待领取",
   "chat.state.running": "运行中",
@@ -902,8 +900,6 @@ const enUS: Record<UiTextKey, string> = {
   "chat.selectWorkspaceError": "Select a Workspace.",
   "chat.deleteConfirm":
     "Permanently delete “{title}” and its subagent history? Independent forks and Workspace files are kept.",
-  "chat.forkSource": "Forked from {title}",
-  "chat.forkSourceDeleted": "Fork source deleted",
   "chat.subagentDepth": "Level {depth}",
   "chat.state.queued": "Awaiting worker",
   "chat.state.running": "Running",

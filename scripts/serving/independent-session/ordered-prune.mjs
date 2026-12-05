@@ -44,15 +44,11 @@ export async function retryPrunes(db, producer, partitions) {
 }
 export function orderedPrunes(db, producer, partitions) {
   return async (tenant, session, key, request, digest) => {
-    let point;
-    try {
-      point = decodeFlowPosition(request.position, session);
-    } catch {
+    if (typeof request.position !== "string")
       throw new ControlPlaneStoreError(
         "invalid_request",
         "Prune requires a visible message position",
       );
-    }
     const result = async (replayed) => {
       const {
         rows: [r],
@@ -77,6 +73,28 @@ export function orderedPrunes(db, producer, partitions) {
     };
     const prior = await result(true);
     if (prior) return prior;
+    let point;
+    try {
+      point = decodeFlowPosition(request.position, session);
+    } catch {
+      // An admitted request keeps its exact original key/bytes through an upgrade.
+      const {
+        rows: [pending],
+      } =
+        await sql`select fingerprint from history_prune_requests where tenant_id=${tenant}::uuid and session_id=${session}::uuid and request_key=${key}`.execute(
+          db,
+        );
+      if (pending && pending.fingerprint !== digest) reject("PZ006");
+      if (!pending) {
+        const completed = await result(true);
+        if (completed) return completed;
+        throw new ControlPlaneStoreError(
+          "invalid_request",
+          "Prune requires a visible message position",
+        );
+      }
+      point = null;
+    }
     const proposedId = randomUUID();
     let row;
     try {

@@ -25,6 +25,7 @@ export class SegmentHistoryReader {
   ) {
     assert(Number.isSafeInteger(limit) && limit > 0, "Invalid page size");
     if (cursor) assert(cursor.flow === s.flow_id, "History cursor is obsolete");
+    const independent = this.independent || this.inputs;
     const local = 2147483647;
     const rows = [];
     let segment = cursor?.segment ?? local;
@@ -35,23 +36,34 @@ export class SegmentHistoryReader {
               source_flow: s.flow_id,
               conversation_id: 1,
               first_entry: 1,
-              last_entry: Number.MAX_SAFE_INTEGER,
+              entry_hi: Number.MAX_SAFE_INTEGER,
               through_seq: Number.MAX_SAFE_INTEGER,
               segment_no: local,
             }
           : (
-              await sql`select * from flow_segments where tenant_id=${t}::uuid and destination_flow=${s.flow_id}::uuid
+              await sql`select * ${independent ? sql`` : sql`,last_entry as entry_hi`} from flow_segments where tenant_id=${t}::uuid and destination_flow=${s.flow_id}::uuid
              and segment_no<=${segment} order by segment_no desc limit 1`.execute(tx)
             ).rows[0];
       if (!range) break;
       onRange?.(range);
       const before = cursor?.segment === range.segment_no ? cursor.entry : null;
+      // Native Stop can expose a virtual Pi entry in this view. A Fork at the
+      // interrupted text imports its own reserved ID below. Keep earlier virtual
+      // entries only when they were already inside the inherited native range.
+      const virtualBound =
+        modelContext && independent && range.cut_offset != null
+          ? sql`and (role<>'pma.interrupted-text-context' or
+             (entry_id<=(select entry_hi from flow_segment_ranges where tenant_id=${t}::uuid
+               and destination_flow=${s.flow_id}::uuid and segment_no=${range.segment_no})
+              and (${range.interrupted_entry_id == null} or source_offset<${String(range.cut_offset)}::bigint)))`
+          : sql``;
       const page =
         await sql`select entry_id,commit_seq,ordinal${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from ${modelContext && (this.independent || this.inputs) ? sql`model_context_entries` : sql`message_entries`}
         where tenant_id=${t}::uuid and flow_id=${range.source_flow}::uuid and conversation_id=${range.conversation_id}
         and entry_id is not null ${marker ? sql`and context_head is not null` : sql``}
-        and entry_id between ${Math.max(floor, Number(range.first_entry))} and ${range.last_entry}
-        and (commit_seq,ordinal)<=(${range.through_seq}::bigint,${range.through_ordinal ?? 2147483647}::int) ${before == null ? sql`` : sql`and entry_id<${before}`}
+        and entry_id>=${Math.max(floor, Number(range.first_entry))}
+        ${independent && range.cut_offset != null ? sql`and source_topic=${range.cut_topic} and source_partition=${range.cut_partition} and (source_offset,ordinal)<=(${String(range.cut_offset)}::bigint,${range.through_ordinal}::int)` : sql`and entry_id<=${range.entry_hi}`}
+        ${virtualBound} ${independent ? sql`` : sql`and (commit_seq,ordinal)<=(${range.through_seq}::bigint,${range.through_ordinal ?? 2147483647}::int)`} ${before == null ? sql`` : sql`and entry_id<${before}`}
         order by entry_id desc limit ${limit - rows.length}`.execute(tx);
       for (const r of page.rows)
         rows.push({
@@ -187,8 +199,8 @@ export class SegmentHistoryReader {
   }
   async cachedFork(tx, t, s, cache) {
     const { rows: ranges } =
-      await sql`select g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,g.interrupted_entry_id,g.cut_offset,h.cache_version
-      from flow_segments g left join lateral (
+      await sql`select g.source_flow,g.conversation_id,g.first_entry,g.entry_hi,g.through_seq,g.interrupted_entry_id,g.cut_offset,h.cache_version
+      from flow_segment_ranges g left join lateral (
         select segment_cache_version(r.tenant_id,r.id,r.state::text,r.output_seal_id,r.output_seal_offset) as cache_version from turns r where r.tenant_id=g.tenant_id and r.flow_id=g.source_flow
           and r.state in ('completed','cancelled') and r.output_sealed_at is not null order by r.mailbox_position desc limit 1
       ) h on true where g.tenant_id=${t}::uuid and g.destination_flow=${s.flow_id}::uuid order by g.segment_no desc`.execute(
@@ -203,10 +215,10 @@ export class SegmentHistoryReader {
       if (sources.has(range.source_flow)) continue;
       const clip = {
         first: Number(range.first_entry),
-        last: Number(range.last_entry),
+        last: Number(range.entry_hi),
         through: Number(range.through_seq),
         ancestorLast:
-          i === 0 ? ranges.slice(1).reduce((n, g) => Math.max(n, Number(g.last_entry)), 0) : 0,
+          i === 0 ? ranges.slice(1).reduce((n, g) => Math.max(n, Number(g.entry_hi)), 0) : 0,
       };
       if (!range.cache_version) return;
       const hit = await cache.sourceSnapshot(t, range.source_flow, range.cache_version, clip);
@@ -224,13 +236,13 @@ export class SegmentHistoryReader {
       );
       if (clip.ancestorLast && hit.inherited.length) {
         const { rows: ancestry } =
-          await sql`select source_flow,first_entry,last_entry,through_seq,conversation_id from flow_segments
+          await sql`select source_flow,first_entry,entry_hi,through_seq,conversation_id from flow_segment_ranges
           where tenant_id=${t}::uuid and destination_flow=${range.source_flow}::uuid`.execute(tx);
         for (const r of hit.inherited) {
           const matches = ancestry.filter(
             (a) =>
               r.entry.id >= Number(a.first_entry) &&
-              r.entry.id <= Number(a.last_entry) &&
+              r.entry.id <= Number(a.entry_hi) &&
               r.seq <= Number(a.through_seq),
           );
           if (matches.length !== 1 || Number(matches[0].conversation_id) !== 1) continue;

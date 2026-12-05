@@ -29,7 +29,7 @@ import {
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
 import { IndependentSessionRuntime, openSegmentNative } from "./independent-session-runtime.mjs";
-import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
+import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 
@@ -411,7 +411,7 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
       await installPagingProjection(pool);
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
-      await installIndependentSessionLeases(pool);
+      await installIndependentFixture(pool);
       await rt.store.register(tenant, [root, side]);
       await rt.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);
       const first = randomUUID(),
@@ -432,8 +432,8 @@ it.skipIf(!endpoint).each(["memory", "ssd", "stop-memory", "stop-ssd"])(
               : value,
           );
         await pool.query(
-          "insert into messages(tenant_id,flow_id,entry_id,conversation_id,role,content,commit_seq,ordinal) values($1,$2,$3,1,$4,$5,$3,0)",
-          [tenant, root, id, message.role, body],
+          "insert into messages(tenant_id,flow_id,entry_id,conversation_id,role,content,commit_seq,ordinal,source_topic,source_partition,source_offset) values($1,$2,$3,1,$4,$5,$3,0,$6,0,$7)",
+          [tenant, root, id, message.role, body, topic, String(offset++)],
         );
         totalBytes += Buffer.byteLength(body);
         entries++;

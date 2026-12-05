@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Retire the reviewed 13 columns in the independent installation. Qualify the within-record cutoff, child origin, Stop cutoff and original receipt replay through the matched serving roles. [v52 schema](reports/independent-session-schema-review-20261203.zh.md#v52-已完成的字段清理).
+
 - [x] Keep the closed prune generation in destination Flow history, reserve retiring descendants, and reopen Session intake after observation. Verify old-writer rejection and whole-Session retirement on the [v51 serving path](reports/independent-session-cutover-plan-20261128.zh.md#v51-裁剪记录与整会话删除).
 - [x] Qualify observed elastic reclamation and Turn-scoped bindings across takeover.
 - [ ] Decide final execution-side revocation before enabling hot route caching. Track the three deferred decisions in [ADR-0394](adr/0394-observed-compute-and-session-defaults.md#deferred-review).

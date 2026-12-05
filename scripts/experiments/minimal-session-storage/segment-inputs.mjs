@@ -11,6 +11,11 @@ const fingerprint = (value) => createHash("sha256").update(JSON.stringify(value)
 export class InputConflict extends Error {}
 const terminal = new Set(["placed", "withdrawn"]);
 
+function pendingStop(tenant, flow) {
+  return sql`exists(select from turns where tenant_id=${tenant}::uuid and flow_id=${flow}::uuid
+    and stop_request is not null and state in ('running','queued','settling','cancel_requested'))`;
+}
+
 export class SegmentInputs extends SegmentMailReader {
   constructor(db, publishStopFact, readSourceEnd) {
     super(db);
@@ -74,16 +79,18 @@ export class SegmentInputs extends SegmentMailReader {
         ? [scheduledOrigin.scheduleId, scheduledOrigin.revision, scheduledOrigin.scheduledAt]
         : []),
     ]);
+    // The Session lock is held. Read the prior receipt and Stop state in the same round trip.
     const {
-      rows: [old],
-    } =
-      await sql`select * from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid and id=${id}::uuid`.execute(
-        tx,
-      );
-    if (old) {
+      rows: [{ stopping, ...old }],
+    } = await sql`select m.*,
+      ${source === "user" ? pendingStop(tenant, s.flow_id) : sql`false`} as stopping
+      from (values(1)) one(n) left join user_or_agent_messages m on m.tenant_id=${tenant}::uuid
+        and m.session_id=${session}::uuid and m.id=${id}::uuid`.execute(tx);
+    if (old.id) {
       if (old.fingerprint !== hash) throw new InputConflict("Input identity changed");
       return { ...old, replayed: true };
     }
+    if (stopping) throw new InputConflict("The Agent is stopping");
     if (s.pending_prune) {
       if (
         source === "user" ||
@@ -217,7 +224,7 @@ export class SegmentInputs extends SegmentMailReader {
     }
     const {
       rows: [cut],
-    } = await sql`select coalesce(max(arrival_position),0)::text as position
+    } = await sql`select coalesce(max(position),0)::text as position
         from user_or_agent_messages where tenant_id=${tenant}::uuid and session_id=${session}::uuid`.execute(
       tx,
     );
@@ -375,9 +382,12 @@ export class SegmentInputs extends SegmentMailReader {
     if (!["up", "down", "steer"].includes(action)) throw new InputConflict("Invalid queue action");
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
-      await sql`select id from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
-        tx,
-      );
+      const {
+        rows: [window],
+      } =
+        await sql`select flow_id from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
+          tx,
+        );
       const {
         rows: [old],
       } =
@@ -390,6 +400,12 @@ export class SegmentInputs extends SegmentMailReader {
           throw new InputConflict("Change identity reused");
         return "applied";
       }
+      if (
+        window &&
+        (await sql`select ${pendingStop(tenant, window.flow_id)} as stopping`.execute(tx)).rows[0]
+          .stopping
+      )
+        throw new InputConflict("The Agent is stopping");
       if (version !== undefined && (await this.version(tx, tenant, session, sender)) !== version)
         throw new InputConflict("Queue changed");
       const { rows } =

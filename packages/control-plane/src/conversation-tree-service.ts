@@ -379,11 +379,11 @@ export class ConversationTreeService {
           family_id: string;
           parent_session_id: string | null;
           parent_input_entry: string | null;
-          parent_turn_id: string | null;
+          parent_call_flow_id: string | null;
           context_mode: "branch" | "fresh" | null;
           title: string;
-        }>`select s.flow_id,s.family_id,s.parent_session_id,s.parent_input_entry,
-          s.parent_turn_id,s.context_mode,coalesce(nullif(p.title,''),s.agent_name) title from ${sql.id(store.schema, "sessions")} s
+        }>`select s.flow_id,s.family_id,s.parent_session_id,s.parent_input_entry,s.parent_call_flow_id,
+          s.context_mode,coalesce(nullif(p.title,''),s.agent_name) title from ${sql.id(store.schema, "sessions")} s
           join public.sessions p on p.tenant_id=s.tenant_id and p.id=s.id and p.pruned_at is null
           where s.tenant_id=${tenantId}::uuid and s.id=${currentSessionId}::uuid`.execute(database);
         if (!session) throw new ControlPlaneStoreError("not_found", "Conversation was not found");
@@ -450,18 +450,14 @@ export class ConversationTreeService {
           openingInputId: a.group_id,
           ...(a.entry_id ? { entryId: a.entry_id } : {}),
           position: encodeFlowPosition({
-            version: 3,
+            version: 4,
             session: currentSessionId,
             window: session.flow_id,
             source: a.flow_id,
-            ...(a.role === "pma.interrupted-text"
-              ? {
-                  kind: "interrupted",
-                  topic: a.source_topic,
-                  partition: a.source_partition,
-                  offset: a.source_offset,
-                }
-              : { kind: "message", seq: a.seq, ordinal: a.ordinal }),
+            topic: a.source_topic,
+            partition: a.source_partition,
+            offset: a.source_offset,
+            slot: a.ordinal,
           }),
         }));
         let parentPosition: string | undefined;
@@ -472,23 +468,26 @@ export class ConversationTreeService {
           } = await sql<{
             window: string;
             src: string;
-            seq: string;
+            topic: string;
+            part: number;
+            pos: string;
             ordinal: number;
-          }>`select s.flow_id as window,m.flow_id as src,m.commit_seq seq,m.ordinal
+          }>`select s.flow_id as window,m.flow_id as src,m.source_topic topic,m.source_partition part,m.source_offset::text pos,m.ordinal
             from ${sql.id(store.schema, "sessions")} s cross join lateral ${sql.id(store.schema, "web_history_ranges")}(s.tenant_id,s.id) f
             join ${sql.id(store.schema, "messages")} m on m.tenant_id=s.tenant_id and m.flow_id=f.physical
-              and m.conversation_id=f.source_lane and m.entry_id=${session.parent_input_entry}::bigint and m.input_display is not null
+              and m.flow_id=${session.parent_call_flow_id}::uuid and m.conversation_id=f.source_lane and m.entry_id=${session.parent_input_entry}::bigint and m.input_display is not null
               and m.entry_id between f.entry_lo and f.entry_hi and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
             where s.tenant_id=${tenantId}::uuid and s.id=${parent}::uuid`.execute(database);
           if (input)
             parentPosition = encodeFlowPosition({
-              version: 3,
+              version: 4,
               session: parent,
               window: input.window,
               source: input.src,
-              kind: "message",
-              seq: input.seq,
-              ordinal: input.ordinal,
+              topic: input.topic,
+              partition: input.part,
+              offset: input.pos,
+              slot: input.ordinal,
             });
         }
         return {
@@ -505,7 +504,7 @@ export class ConversationTreeService {
               parentSessionId: session.parent_session_id,
               ...(session.context_mode ? { contextMode: session.context_mode } : {}),
               ...(parentPosition ? { parentPosition } : {}),
-              forkedFromTurnId: session.parent_turn_id,
+              forkedFromTurnId: null,
               forkedFromEntryId: session.parent_input_entry,
               current: true,
               flowId: session.flow_id,
@@ -1058,13 +1057,7 @@ export class ConversationTreeService {
           );
         const session = await transaction
           .selectFrom("sessions")
-          .select([
-            "id",
-            "state",
-            "session_kind as sessionKind",
-            "conversation_fork_entry_id as forkEntryId",
-            "pruned_at as prunedAt",
-          ])
+          .select(["id", "state", "session_kind as sessionKind", "pruned_at as prunedAt"])
           .where("tenant_id", "=", tenantId)
           .where("id", "=", sessionId)
           .forUpdate()
@@ -1367,6 +1360,11 @@ export class ConversationTreeService {
         "invalid_request",
         "Message positions require a Flow history",
       );
+    if (this.#messageHistory?.placedInputNavigation && !position)
+      throw new ControlPlaneStoreError(
+        "invalid_request",
+        "Fork requires a visible message position",
+      );
     const requestSha256 = sha256(request);
     try {
       return await this.#database.transaction().execute(async (transaction) => {
@@ -1392,8 +1390,6 @@ export class ConversationTreeService {
           )
           .select([
             "operation.request_sha256 as requestSha256",
-            "operation.source_turn_id as sourceTurnId",
-            "operation.source_entry_id as sourceEntryId",
             "child.id",
             "child.title",
             "workspace.deleted_at as workspaceDeletedAt",
@@ -1407,6 +1403,12 @@ export class ConversationTreeService {
             "child.created_at as createdAt",
           ])
           .where("operation.tenant_id", "=", tenantId)
+          .$if(!position, (q) =>
+            q.select([
+              "operation.source_turn_id as sourceTurnId",
+              "operation.source_entry_id as sourceEntryId",
+            ]),
+          )
           .where("operation.source_session_id", "=", sourceSessionId)
           .where("operation.idempotency_key", "=", idempotencyKey)
           .executeTakeFirst();
@@ -1464,7 +1466,6 @@ export class ConversationTreeService {
             "development_environment_id",
             "sandbox_profile_key",
             "working_directory",
-            "conversation_fork_entry_id",
             "pruned_at",
           ])
           .select((eb) =>
@@ -1558,10 +1559,10 @@ export class ConversationTreeService {
             development_environment_id: source.development_environment_id,
             sandbox_profile_key: source.sandbox_profile_key,
             working_directory: source.working_directory,
-            conversation_parent_session_id: sourceSessionId,
             ...("position" in request
-              ? { conversation_fork_position: request.position }
+              ? {}
               : {
+                  conversation_parent_session_id: sourceSessionId,
                   conversation_fork_turn_id: request.turnId,
                   conversation_fork_entry_id: request.entryId,
                 }),

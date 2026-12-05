@@ -56,6 +56,7 @@ export async function checkVisiblePositions({
   await assert.rejects(() => api.getConversation(peer, { at: a }));
   const before = await api.getConversation(peer);
   assert(text(before, "position_two"));
+  assert(!Object.hasOwn(before.session, "forkSource"));
   const copiedA = text(before, "position_one").historyCursor;
   // No peer can retain the last writer or its seal after this cut.
   await send(session, "unshared_tail");

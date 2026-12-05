@@ -263,6 +263,9 @@ export async function checkStreamHandoff({
         const marker = tree.branches[0].entries[0].position;
         assert((await api.getConversation(session, { at: marker })).turns.length);
         const key = "fork:" + randomUUID();
+        const { decodeFlowPosition, interruptedHistorySlot } =
+          await import("@pi-cloud/runtime-core/flow-history-position");
+        assert.equal(decodeFlowPosition(selected, session).slot, interruptedHistorySlot);
         const fork = await api.forkAtPosition(session, selected, "Interrupted answer", key);
         continuation = fork.session.sessionId;
         assert.equal(

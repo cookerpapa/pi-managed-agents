@@ -197,8 +197,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   const [state, setState] = useState(createInitialSessionView);
   const renderedState = useRef(state);
   renderedState.current = state;
-  const forkSource =
-    state.session && "forkSource" in state.session ? state.session.forkSource : undefined;
   const commands = useConversationCommands(
     api,
     authPhase === "authenticated" ? state.session?.sessionId : undefined,
@@ -302,7 +300,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     | "submitting"
     | "cancelling"
     | "forking"
-    | "opening-fork-source"
     | "pruning"
     | "deleting-conversation"
     | "managing-environment"
@@ -310,7 +307,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     | "switching-model"
     | null
   >(null);
-  const [unavailableForkSource, setUnavailableForkSource] = useState<string | null>(null);
   const composerPreference = useComposerEnterMode(identity);
   const composerSubmission = useRef(new ComposerSubmission());
   const latestQueue = useRef<InputQueueResource | null>(null);
@@ -1190,44 +1186,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     return openConversationSession(delegatedSession.sessionId, undefined, false, delegatedSession);
   }
 
-  async function openForkSource(): Promise<void> {
-    const session = state.session,
-      source = forkSource;
-    if (!session || !source?.title || operation !== null || conversationLoading !== null) return;
-    setOperation("opening-fork-source");
-    try {
-      const tree = await api.getConversationTree(source.sessionId, "focus");
-      let target = source.position
-        ? { position: source.position }
-        : source.turnId && source.entryId
-          ? { turnId: source.turnId, entryId: source.entryId }
-          : undefined;
-      try {
-        await api.getConversation(
-          source.sessionId,
-          target?.position ? { at: target.position } : target,
-        );
-      } catch (error) {
-        if (!(error instanceof PiCloudApiError) || error.status !== 404) throw error;
-        target = undefined; // The source survives, but its original point may have been pruned.
-      }
-      if (currentStreamSession.current !== session.sessionId) return;
-      await openConversationSession(
-        source.sessionId,
-        target,
-        true,
-        tree.delegatedSessions.find((child) => child.sessionId === source.sessionId) ?? null,
-      );
-    } catch (error) {
-      if (currentStreamSession.current !== session.sessionId) return;
-      if (error instanceof PiCloudApiError && error.status === 404)
-        setUnavailableForkSource(source.sessionId);
-      else update({ type: "api.error", message: errorMessage(error, t) });
-    } finally {
-      setOperation(null);
-    }
-  }
-
   async function createConversationFork(): Promise<void> {
     if (forkTarget === null || operation !== null) return;
     setOperation("forking");
@@ -1472,17 +1430,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
         selectedDelegatedSession?.rootSessionId === conversation.sessionId
       )
         resetConversation();
-      const source = forkSource;
-      if (
-        source &&
-        (source.sessionId === conversation.sessionId ||
-          delegatedSessions.some(
-            (child) =>
-              child.sessionId === source.sessionId &&
-              child.rootSessionId === conversation.sessionId,
-          ))
-      )
-        setUnavailableForkSource(source.sessionId);
       await Promise.all([refreshConversations(), refreshWorkspaces()]);
     } catch (error: unknown) {
       update({ type: "api.error", message: errorMessage(error, t) });
@@ -2306,23 +2253,6 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           <div className="product-topbar-title">
             <div className="product-conversation-heading">
               <strong>{state.session?.title ?? t("chat.newConversation")}</strong>
-              {forkSource ? (
-                forkSource.title === null || unavailableForkSource === forkSource.sessionId ? (
-                  <span className="product-fork-source-unavailable">
-                    {t("chat.forkSourceDeleted")}
-                  </span>
-                ) : (
-                  <button
-                    className="product-fork-source"
-                    type="button"
-                    disabled={operation !== null || conversationLoading !== null}
-                    onClick={() => void openForkSource()}
-                    title={t("chat.forkSource", { title: forkSource.title })}
-                  >
-                    {t("chat.forkSource", { title: forkSource.title })}
-                  </button>
-                )
-              ) : null}
             </div>
             {selectedDelegatedSession === null ? null : (
               <span className="product-delegated-title">

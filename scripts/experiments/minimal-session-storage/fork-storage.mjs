@@ -134,7 +134,7 @@ export class ForkStorage extends SegmentHistoryReader {
         tx,
       );
       await sql`insert into flow_segments
-          select g.tenant_id,x,g.segment_no,g.source_flow,g.conversation_id,g.first_entry,g.last_entry,g.through_seq,g.through_position,g.tail_coverage${this.inputs ? sql`,g.through_ordinal,g.cut_topic,g.cut_partition,g.cut_offset,g.interrupted_entry_id` : sql``}
+          select g.tenant_id,x,g.segment_no,g.source_flow,g.conversation_id,g.first_entry,${this.inputs ? sql`` : sql`g.last_entry,`}g.through_seq,g.through_position,g.tail_coverage${this.inputs ? sql`,g.through_ordinal,g.cut_topic,g.cut_partition,g.cut_offset,g.interrupted_entry_id` : sql``}
           from flow_segments g cross join unnest(${ids}::uuid[]) x
           where g.tenant_id=${tenant}::uuid and g.destination_flow=${templateFlow}::uuid`.execute(
         tx,
@@ -142,11 +142,11 @@ export class ForkStorage extends SegmentHistoryReader {
     }
   }
   async freeze(tx, t, s, dest, point, requestCut = false) {
-    if (this.inputs && requestCut) {
+    if (this.inputs) {
       const {
         rows: [pointRow],
       } =
-        await sql`select pin_request_prefix(${t}::uuid,${s.id}::uuid,${dest}::uuid,${point.lane}::bigint,${point.entry}::bigint,${point.through}::bigint) pinned`.execute(
+        await sql`select pin_request_prefix(${t}::uuid,${s.id}::uuid,${dest}::uuid,${point.lane}::bigint,${point.entry}::bigint,${point.through ?? null}::bigint) pinned`.execute(
           tx,
         );
       assert(pointRow?.pinned, "Missing visible model request cutoff");
@@ -402,9 +402,9 @@ export class ForkStorage extends SegmentHistoryReader {
         grant.cwd === inheritedGrant.cwd)
     )
       await this.copyWorld(tx, t, parent.flow_id, point?.lane ?? 1, target);
-    await sql`insert into sessions(tenant_id,id,flow_id,family_id,parent_session_id,agent_name,creation_hash,parent_turn_id,context_mode)
+    await sql`insert into sessions(tenant_id,id,flow_id,family_id,parent_session_id,agent_name,creation_hash,${this.inputs ? sql`parent_call_flow_id` : sql`parent_turn_id`},context_mode)
         values(${t}::uuid,${target}::uuid,${target}::uuid,${child ? parent.family_id : target}::uuid,
-          ${child ? source : null}::uuid,${child?.name ?? "root"},${creation},${child?.caller.run ?? null}::uuid,${child ? (point ? "branch" : "fresh") : null})`.execute(
+          ${child ? source : null}::uuid,${child?.name ?? "root"},${creation},${child ? (this.inputs ? parent.flow_id : child.caller.run) : null}::uuid,${child ? (point ? "branch" : "fresh") : null})`.execute(
       tx,
     );
     if (this.inputs && child?.origin) {
@@ -514,8 +514,14 @@ export class ForkStorage extends SegmentHistoryReader {
     const fresh = point ? randomUUID() : null;
     await this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
+      if (this.inputs && point) {
+        const src = await this.session(tx, t, id);
+        await this.freeze(tx, t, src, fresh, point);
+      }
       await sql`select * from detach_message_window(${t}::uuid,${id}::uuid,${fresh}::uuid,${point?.run ?? null}::uuid,
-        ${point?.lane ?? 1}::bigint,${point?.entry ?? null}::bigint,'entry')`.execute(tx);
+        ${point?.lane ?? 1}::bigint,${point?.entry ?? null}::bigint,${this.inputs ? "visible" : "entry"})`.execute(
+        tx,
+      );
     });
     return fresh ?? undefined;
   }

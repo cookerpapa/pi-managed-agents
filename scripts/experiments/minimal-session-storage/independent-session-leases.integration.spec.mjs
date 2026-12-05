@@ -24,10 +24,8 @@ import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
-import {
-  SessionLeaseExpiry,
-  installIndependentSessionLeases,
-} from "./independent-session-leases.mjs";
+import { SessionLeaseExpiry } from "./independent-session-leases.mjs";
+import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 const endpoint = process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL;
 
 async function actor(db, url, capacity = 1, transport = {}) {
@@ -130,7 +128,7 @@ it.skipIf(!endpoint)(
       await installPagingProjection(pool);
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
-      await installIndependentSessionLeases(pool);
+      await installIndependentFixture(pool);
       await pool.query(`create function check_seal_precedes_control() returns trigger language plpgsql as $$
         begin
           if not exists (select from turns t join session_leases l on l.lease_id=t.lease_id and l.tenant_id=t.tenant_id
@@ -161,7 +159,7 @@ it.skipIf(!endpoint)(
         model: [{ role: "user", content: "parent evidence", timestamp: 1 }],
       };
       await pool.query(
-        "insert into messages(tenant_id,flow_id,conversation_id,entry_id,role,commit_seq,ordinal,content) values($1,$2,1,10,'user',1,0,$3)",
+        "insert into messages(tenant_id,flow_id,conversation_id,entry_id,role,commit_seq,ordinal,content,source_topic,source_partition,source_offset) values($1,$2,1,10,'user',1,0,$3,'lease-fixture',0,1)",
         [t, parent, JSON.stringify(original)],
       );
       const caller = { writer: p.writerId, run: turn },
@@ -416,7 +414,7 @@ it.skipIf(!endpoint || !brokers).each(["branch", "fresh", "parent-handoff", "tur
       await installPagingProjection(pool);
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
-      await installIndependentSessionLeases(pool);
+      await installIndependentFixture(pool);
       assert.equal(
         (
           await pool.query(
@@ -1059,8 +1057,8 @@ it.skipIf(!endpoint)(
               kind: "pi.assistant",
               model: [{ role: "assistant", stopReason: "stop", timestamp: 0, content: [] }],
             };
-            await sql`insert into messages(tenant_id,flow_id,conversation_id,entry_id,role,commit_seq,ordinal,content)
-        values(${job.tenant_id}::uuid,${job.flow_id}::uuid,1,${entry},'assistant',1,0,${JSON.stringify(value)})`.execute(
+            await sql`insert into messages(tenant_id,flow_id,conversation_id,entry_id,role,commit_seq,ordinal,content,source_topic,source_partition,source_offset)
+        values(${job.tenant_id}::uuid,${job.flow_id}::uuid,1,${entry},'assistant',1,0,${JSON.stringify(value)},'slots',0,${String(offset - 1n)}::bigint)`.execute(
               tx,
             );
             return { version: fact.factId, seq: 1, nextId: entry + 1 };
@@ -1079,7 +1077,7 @@ it.skipIf(!endpoint)(
       await installPagingProjection(pool);
       await installForkTables(pool);
       await setForkLayout(pool, true, false);
-      await installIndependentSessionLeases(pool);
+      await installIndependentFixture(pool);
       await db
         .insertInto("workers")
         .values({

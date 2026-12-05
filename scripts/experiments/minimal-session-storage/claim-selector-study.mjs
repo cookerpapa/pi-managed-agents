@@ -11,11 +11,8 @@ import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
-import {
-  createUnsettledTurnIndex,
-  installIndependentSessionLeases,
-  SegmentWorker,
-} from "./independent-session-leases.mjs";
+import { createUnsettledTurnIndex, SegmentWorker } from "./independent-session-leases.mjs";
+import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 const fixture = await testPostgres({}),
@@ -56,7 +53,7 @@ try {
   await installPagingProjection(pool);
   await installForkTables(pool);
   await setForkLayout(pool, true, false);
-  await installIndependentSessionLeases(pool);
+  await installIndependentFixture(pool);
   const head = randomUUID(),
     hot = Array.from({ length: 8 }, () => randomUUID()),
     first = randomUUID(),

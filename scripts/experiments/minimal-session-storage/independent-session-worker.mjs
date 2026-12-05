@@ -32,7 +32,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { once } from "node:events";
 
 const [cfg] = await once(process, "message");
-const storage = new ForkStorage(new pg.Pool({ connectionString: cfg.url, max: 4 }));
+const storage = new ForkStorage(new pg.Pool({ connectionString: cfg.url, max: 4 }), true);
 const worker = new SegmentWorker({ database: storage.db, ...cfg });
 let job, native, root, history, systemPrompt, finishGate, inputPump, runtime, replies;
 const producer = cfg.brokers

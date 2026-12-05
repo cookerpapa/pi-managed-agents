@@ -16,9 +16,13 @@ During cold assignment, a retained source suffix and the shared draft log must c
 
 For the independent schema, `session_id` denotes the logical Session used by the client and the mailbox. `flow_id` denotes the physical history branch. Keep `user_or_agent_messages.session_id`. Rename the existing `turns.session_id` and `messages.pi_session_id` columns to `flow_id` when migrating their readers and writers together. The former records the Flow bound at claim. The latter identifies where the record was written. The decision preserves the existing foreign-key targets and requires no additional Session column on each Turn or message. Native Pi and wire identifiers require their own consumer review. The v39 matched installation applies both physical column renames.
 
+## Continuation-only forks and source record positions
+
+The matched Session API addresses a visible row by source Flow, Kafka topic, partition, offset and a deterministic slot within the record. Bind a browser cursor to the logical Session and current writable Flow. Native visible entries use their original ordinal. Frozen interrupted text uses a reserved slot at its effective seal. A manual Fork inherits up to the clicked row; a managed branch inherits up to the original Pi request cutoff entry. Ranges pin these positions and copy references to ancestor segments. Pi object IDs used during reconstruction remain native. Managed children retain their originating call Flow, entry and tool block. Manual Forks are independent roots. Their history, receipt idempotency and lifetime survive removal of the product source link. Retain one title on the public Session, one encoded position on a pending prune, and the existing operation receipts. Stop closes user admission until observation; Session locking serializes delivery order changes with its mail cutoff.
+
 ## Web history positions
 
-Web history positions bind the logical Session and its current writable Flow to a record on a visible source Flow. Native records use their commit sequence and ordinal. Frozen interrupted text uses its seal's source topic, partition and offset. Manual Fork checks quiescence at mutation time and pins the visible prefix, including a selected interrupted reply, independently of scheduling identifiers. Stop and fault seals retain uncovered text under the existing rules.
+The historical v39–v51 positions bind the logical Session and its current writable Flow to a record on a visible source Flow. Native records use their commit sequence and ordinal. Frozen interrupted text uses its seal's source topic, partition and offset. Manual Fork checks quiescence at mutation time and pins the visible prefix, including a selected interrupted reply, independently of scheduling identifiers. Stop and fault seals retain uncovered text under the existing rules.
 
 ## Elastic compute and tool completion
 

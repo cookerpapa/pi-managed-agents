@@ -172,6 +172,8 @@ COPY scripts/serving/independent-session/execution-scopes.sql \
   scripts/serving/independent-session/session-default-reads.sql \
   scripts/serving/independent-session/elastic-turn-retirement.sql \
   scripts/serving/independent-session/physical-turn-binding.sql \
+  scripts/serving/independent-session/reviewed-history.sql \
+  scripts/serving/independent-session/reviewed-history.mjs \
   scripts/serving/independent-session/prepared-history-prune.sql \
   scripts/serving/independent-session/ordered-prune.sql \
   scripts/serving/independent-session/granted-resource-binding.sql \

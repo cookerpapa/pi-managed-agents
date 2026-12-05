@@ -28,7 +28,7 @@ import { registerTestWorker } from "../../../packages/control-plane/test/fixture
 import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
-import { installIndependentSessionLeases } from "./independent-session-leases.mjs";
+import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 
 if (process.argv[2] === "host") {
@@ -179,7 +179,7 @@ async function run() {
     await installPagingProjection(pool);
     await installForkTables(pool);
     await setForkLayout(pool, true, false);
-    await installIndependentSessionLeases(pool);
+    await installIndependentFixture(pool);
     await rt.store.register(t, [s]);
     const admin = new nativeKafka.KafkaJS.Kafka({
       kafkaJS: { brokers, logLevel: nativeKafka.KafkaJS.logLevel.NOTHING },

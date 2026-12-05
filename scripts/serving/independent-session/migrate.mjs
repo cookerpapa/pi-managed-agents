@@ -1,5 +1,6 @@
+import { installReviewedHistory } from "./reviewed-history.mjs";
 import { installFlowIdentities } from "../../experiments/minimal-session-storage/flow-identities.mjs";
-import { encodeFlowPosition } from "@pi-cloud/runtime-core/flow-history-position";
+
 import { Admin } from "@platformatic/kafka";
 import { setTimeout as delay } from "node:timers/promises";
 import { KafkaDraftLog } from "../../experiments/minimal-session-storage/kafka-draft-log.mjs";
@@ -224,15 +225,17 @@ async function migrateForkSourcePositions(db) {
     );
     if (!rows.length) return;
     const positions = rows.map((r) =>
-      encodeFlowPosition({
-        version: 3,
-        session: r.parent,
-        window: r.window,
-        source: r.source,
-        kind: "message",
-        seq: r.seq,
-        ordinal: r.ordinal,
-      }),
+      Buffer.from(
+        JSON.stringify({
+          version: 3,
+          session: r.parent,
+          window: r.window,
+          source: r.source,
+          kind: "message",
+          seq: r.seq,
+          ordinal: r.ordinal,
+        }),
+      ).toString("base64url"),
     );
     await db.query(
       `update public.sessions c set conversation_fork_position=p.token,
@@ -1161,6 +1164,13 @@ export async function migrate(config) {
         await c.query("update installation set version=51");
         await c.query("commit");
       }
+      if (row.version < 52) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installReviewedHistory(c);
+        await c.query("update installation set version=52");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -1213,6 +1223,7 @@ export async function migrate(config) {
       await installObservedResources(c);
       await installOrderedPrune(c);
       await installPreparedPrune(c);
+      await installReviewedHistory(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

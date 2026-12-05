@@ -47,6 +47,9 @@ export async function placedInputNavigation(
       entry_id: string;
       opening_id: string;
       flow: string;
+      topic: string;
+      part: number;
+      pos: string;
       seq: string;
       ordinal: number;
       source: "user" | "agent" | "schedule";
@@ -56,7 +59,7 @@ export async function placedInputNavigation(
     with ranges as (select * from ${sql.id(schema, "web_history_ranges")}(${tenant}::uuid,${session}::uuid))
     select f.segment_no,page.* from ranges f
     cross join lateral (
-      select m.entry_id, h.input_id as opening_id, m.flow_id as flow,m.commit_seq as seq,m.ordinal, m.input_display->>'source' as source,
+      select m.entry_id, h.input_id as opening_id, m.flow_id as flow,m.source_topic topic,m.source_partition part,m.source_offset::text pos,m.commit_seq as seq,m.ordinal, m.input_display->>'source' as source,
         left(coalesce(nullif(coalesce(m.input_display->>'text',m.navigation_caption),''),m.input_display#>>'{uploads,0,name}',''),240) as preview,m.created_at
       from ${sql.id(schema, "messages")} m cross join lateral ${sql.id(schema, "history_opening")}(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
       where m.tenant_id=${tenant}::uuid and m.flow_id=f.physical and m.conversation_id=f.source_lane
@@ -94,13 +97,14 @@ export async function placedInputNavigation(
     parentEntryId: n ? String(all[n - 1]!.entry_id) : null,
     openingInputId: r.opening_id,
     position: encodeFlowPosition({
-      version: 3,
+      version: 4,
       session,
       window,
       source: r.flow,
-      kind: "message",
-      seq: r.seq,
-      ordinal: r.ordinal,
+      topic: r.topic,
+      partition: r.part,
+      offset: r.pos,
+      slot: r.ordinal,
     }),
     role: "user",
     source: r.source,

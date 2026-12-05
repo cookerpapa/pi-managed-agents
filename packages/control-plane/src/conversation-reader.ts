@@ -344,7 +344,12 @@ export class ConversationReader {
     requiresPlacementSnapshot?: boolean;
     historyFlow?: string;
   }> {
-    const conversation = await this.#database
+    const independent = !!(
+      this.rootMessageHistory &&
+      this.placedInputHistory &&
+      this.flowRootHistory
+    );
+    const base = this.#database
       .selectFrom("sessions as session_row")
       .innerJoin("projects as project", (join) =>
         join
@@ -355,17 +360,26 @@ export class ConversationReader {
         join
           .onRef("workspace.tenant_id", "=", "session_row.tenant_id")
           .onRef("workspace.id", "=", "session_row.workspace_id"),
-      )
-      .leftJoin("sessions as fork_source", (join) =>
-        join
-          .onRef("fork_source.tenant_id", "=", "session_row.tenant_id")
-          .onRef("fork_source.id", "=", "session_row.conversation_parent_session_id")
-          .on("fork_source.pruned_at", "is", null),
-      )
+      );
+    const metadata = base.$if(!independent, (q) =>
+      q
+        .leftJoin("sessions as fork_source", (join) =>
+          join
+            .onRef("fork_source.tenant_id", "=", "session_row.tenant_id")
+            .onRef("fork_source.id", "=", "session_row.conversation_parent_session_id")
+            .on("fork_source.pruned_at", "is", null),
+        )
+        .select([
+          "session_row.conversation_parent_session_id as parentSessionId",
+          "fork_source.title as forkSourceTitle",
+          "session_row.conversation_fork_turn_id as forkTurnId",
+          "session_row.conversation_fork_entry_id as forkEntryId",
+        ]),
+    );
+    const conversation = await metadata
       .select([
         "session_row.id as sessionId",
         "session_row.session_kind as sessionKind",
-        "fork_source.title as forkSourceTitle",
         "session_row.title as sessionTitle",
         "session_row.project_id as projectId",
         "session_row.workspace_id as workspaceId",
@@ -386,14 +400,7 @@ export class ConversationReader {
         "session_row.created_at as sessionCreatedAt",
         "session_row.updated_at as sessionUpdatedAt",
         "session_row.last_active_at as lastActiveAt",
-        "session_row.conversation_parent_session_id as parentSessionId",
         "project.name as projectName",
-        "session_row.conversation_fork_turn_id as forkTurnId",
-        "session_row.conversation_fork_entry_id as forkEntryId",
-        (this.placedInputHistory
-          ? sql<string | null>`session_row.conversation_fork_position`
-          : sql<null>`null`
-        ).as("forkPosition"),
         "project.created_at as projectCreatedAt",
         "workspace.deleted_at as workspaceDeletedAt",
         "workspace.seed_kind as workspaceSeedKind",
@@ -421,11 +428,6 @@ export class ConversationReader {
       throw new ControlPlaneStoreError("not_found", "Conversation was not found");
     }
 
-    const independent = !!(
-      this.rootMessageHistory &&
-      this.placedInputHistory &&
-      this.flowRootHistory
-    );
     const page = independent
       ? await visibleMessagePage(
           this.#database,
@@ -482,17 +484,14 @@ export class ConversationReader {
           createdAt: isoTimestamp(conversation.sessionCreatedAt),
           updatedAt: isoTimestamp(conversation.sessionUpdatedAt),
           lastActiveAt: isoTimestamp(conversation.lastActiveAt),
-          ...(conversation.parentSessionId === null
+          ...(conversation.parentSessionId == null
             ? {}
             : {
                 forkSource: {
                   sessionId: conversation.parentSessionId,
-                  ...(conversation.forkPosition
-                    ? { position: conversation.forkPosition }
-                    : independent
-                      ? {}
-                      : { turnId: conversation.forkTurnId!, entryId: conversation.forkEntryId! }),
-                  title: conversation.forkSourceTitle,
+                  turnId: conversation.forkTurnId!,
+                  entryId: conversation.forkEntryId!,
+                  title: conversation.forkSourceTitle ?? null,
                 },
               }),
         },
@@ -511,7 +510,7 @@ export class ConversationReader {
       sessionKind: string;
       sessionState: SessionState;
       piSessionId: string;
-      parentSessionId: string | null;
+      parentSessionId?: string | null;
       emptyHistory: boolean;
       nextEventSequence: string | number | bigint;
     },
@@ -524,7 +523,7 @@ export class ConversationReader {
     const rootMessages =
       this.rootMessageHistory &&
       (flows ||
-        (conversation.sessionKind === "conversation" && conversation.parentSessionId === null));
+        (conversation.sessionKind === "conversation" && conversation.parentSessionId == null));
     const messages = rootMessages || childMessages;
     let childState = "unknown";
     if (childMessages) {

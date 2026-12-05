@@ -206,7 +206,7 @@ export async function startIndependentProjector() {
       if (!live.eventHub.hasSubscribers(tenant, session)) return;
       try {
         const { rows } =
-          await sql`select h.input_id as opening_id,m.input_display->>'source' as source,m.flow_id,m.source_offset,m.ordinal,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
+          await sql`select h.input_id as opening_id,m.input_display->>'source' as source,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.ordinal,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
           from user_or_agent_messages u join sessions s on s.id=u.session_id and s.tenant_id=u.tenant_id
           join messages m on m.tenant_id=u.tenant_id and m.flow_id=s.flow_id and m.source_input_id=u.id::text
           cross join lateral history_opening(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
@@ -224,13 +224,14 @@ export async function startIndependentProjector() {
               position: { historyFlow: r.flow_id, offset: String(r.source_offset) },
               ...(r.source === "agent" ? { source: "agent" } : {}),
               historyCursor: encodeFlowPosition({
-                version: 3,
+                version: 4,
                 session,
                 window: r.flow_id,
                 source: r.flow_id,
-                kind: "message",
-                seq: String(r.commit_seq),
-                ordinal: r.ordinal,
+                topic: r.source_topic,
+                partition: r.source_partition,
+                offset: String(r.source_offset),
+                slot: r.ordinal,
               }),
               inputId: r.id,
               entryId: Number(r.entry_id),

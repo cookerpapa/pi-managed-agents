@@ -82,8 +82,11 @@ export async function checkCommandReleases({
         0,
       );
       assert.equal(
-        (await pool.query("select from pma_segments.sessions where parent_turn_id=$1", [turn]))
-          .rowCount,
+        (
+          await pool.query("select from pma_segments.sessions where parent_session_id=$1", [
+            session,
+          ])
+        ).rowCount,
         0,
       );
     }
@@ -97,7 +100,7 @@ export async function checkCommandReleases({
         const { rows } = await pool.query(
           `select s.id from pma_segments.sessions s
         join pma_segments.user_or_agent_messages m on m.sender_id=s.id and m.source='agent' and m.session_id=$1 and m.body='report delivered'
-        where s.parent_session_id=$1 and s.parent_turn_id=$2`,
+        where s.parent_session_id=$1 and s.parent_call_flow_id=(select flow_id from pma_segments.turns where id=$2)`,
           [session, turn],
         );
         return rows.length > 0 && rows;
@@ -132,14 +135,15 @@ export async function checkCommandReleases({
     if (afterProposal) {
       assert.equal(original.intent.arguments.context, "branch");
       const { rows: ranges } = await pool.query(
-        `select g.last_entry,g.through_seq from pma_segments.sessions c
+        `select a.entry_id as request_entry,g.through_seq from pma_segments.sessions c
         join pma_segments.flow_segments g on g.tenant_id=c.tenant_id and g.destination_flow=c.flow_id
+        join pma_segments.messages a on a.tenant_id=g.tenant_id and a.flow_id=g.source_flow and (a.source_topic,a.source_partition,a.source_offset,a.ordinal)=(g.cut_topic,g.cut_partition,g.cut_offset,g.through_ordinal)
         where c.id=$1`,
         [children[0].id],
       );
       assert.equal(ranges.length, 1);
-      assert.equal(Number(ranges[0].last_entry), original.intent.requestEntry);
-      assert.equal(Number(ranges[0].through_seq), original.intent.contextThrough);
+      assert.equal(Number(ranges[0].request_entry), original.intent.requestEntry);
+      assert(Number(ranges[0].through_seq) <= original.intent.contextThrough);
       assert(original.intent.requestEntry < original.intent.assistantEntry);
     }
     assert(

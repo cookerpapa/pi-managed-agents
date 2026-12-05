@@ -362,7 +362,22 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 50 && process.argv.includes("--prune-upgrade")) {
+      if (before === 51 && process.argv.includes("--prune-upgrade")) {
+        const { checkReviewedHistoryUpgrade } =
+          await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
+        await checkReviewedHistoryUpgrade({
+          client: c,
+          db,
+          identity,
+          owner,
+          migrate: (label) => {
+            const name = role(label, "migrate", {}, []),
+              status = docker(["wait", name]).trim();
+            if (label === "drained-v51" && status !== "0") console.error(docker(["logs", name]));
+            return status;
+          },
+        });
+      } else if (before === 50 && process.argv.includes("--prune-upgrade")) {
         const { checkPruneFloorUpgrade } =
           await import("./experiments/minimal-session-storage/check-prune-floor-upgrade.mjs");
         await checkPruneFloorUpgrade({
@@ -705,7 +720,7 @@ try {
         const read = async () =>
           (
             await c.query(
-              "select id,position,arrival_position,body,request_key,state from user_or_agent_messages where id=$1",
+              "select id,position,body,request_key,state from user_or_agent_messages where id=$1",
               [input],
             )
           ).rows[0];
