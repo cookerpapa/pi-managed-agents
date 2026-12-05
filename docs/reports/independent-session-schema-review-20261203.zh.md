@@ -24,6 +24,26 @@
 
 **`public.sessions.row_version` 建议连同旧信箱通知依赖一起清理。** 首信等候领取期间，将公开行版本从 1 改成 777，重新请求用户信箱，`viewVersion` 仍是 2，分页用的 `revision` 也相同。数据库却真的多了一条 `input_queue` outbox 通知。Pi 采用信件后，信箱自己的版本继续增长，公开行版本一直是 777。#52 按租户、Session、发件人从 `session_input_queue_versions` 读取队列版本。旧触发器 `input_queue_session_change` 同时响应整行删除和 `pruned_at` 更新；退役时需一起核对这两种通知的消费者，再移除读取视图和列。本次保留 `state`、`row_version` 和该触发器。[新版信箱](../../scripts/experiments/minimal-session-storage/segment-input-api.mjs) · [信箱版本](../../scripts/experiments/minimal-session-storage/session-inputs.sql) · [旧触发器](../../packages/database/src/migrations/161_input_queue_changes.ts)
 
+### v53 的创建、修改、活动与裁剪时间
+
+四列都在 `public.sessions`。在 `c8f1faae` 的隔离 v53 安装上，用真实 Session API、Worker、Projector 和控制观察器走了一遍；模型使用测试服务。在公开行上临时记录每次 UPDATE 和 DELETE，以便发现两次 API 请求之间的写入。
+
+| 对会话 A 的操作 | `created_at` | `updated_at` 和 `last_active_at` | `pruned_at` | A 与后来新建的空会话 B 的侧栏顺序 |
+| --- | --- | --- | --- | --- |
+| 创建 A，再创建 B | A 的创建时间 | A 的创建时间 | NULL | B、A |
+| 给 A 投信，Worker 领取、输出、正常结束，再聊完第二轮 | 原值 | 原值 | NULL | B、A |
+| 从 A 手动 Fork，随后给 A 换模型、重绑工作区 | 原值；Fork 有自己的创建时间 | 原值，两项设置已生效 | NULL | B、A |
+| 裁剪 A，命令已投影，控制观察器暂被锁住 | 原值 | 原值 | NULL | B、A |
+| 放行观察器，A 换到新 Flow | 原值 | 两列一起变为裁剪结算时间 | NULL | A、B |
+| 删除整个 A | 两张 Session 表中 A 的行均已删除 | — | 删除前仍为 NULL | A 消失，手动 Fork 仍可读到原回答 |
+
+- **保留 `created_at`。** 它表示这个逻辑会话何时创建，列表和详情都返回它。继承正文的 Fork 有自己的创建时间，原会话裁剪换 Flow 时沿用原时间。[创建入口](../../packages/control-plane/src/control-plane-store.ts) · [网页读取](../../packages/control-plane/src/conversation-reader.ts)
+- **建议退役 `updated_at`。** 实测中换模型和工作区修改的是独立 Session 的有效配置，两项操作都未更新公开行。当前列表和详情协议要求返回 `updatedAt`，网页侧栏用的是 `lastActiveAt`。可以在同一次配套变更中移除公开协议字段、读写依赖和实表列。[协议](../../packages/protocol/src/control-plane-api.ts) · [配置写入](../../scripts/experiments/minimal-session-storage/session-defaults.mjs)
+- **保留 `last_active_at` 的排序用途，明确哪些操作让会话置顶。** 列表以租户、活动时间倒序、Session ID 倒序走索引并翻页，侧栏直接用它显示相对时间。建议在控制面成功接收一封新的用户聊天输入时更新一次，包括 steer 和 follow-up；相同请求重试沿用原结果。后台 Agent 或计划的来信、输出片段和工具回包可沿用原排序。裁剪是否置顶是独立的产品选择。这是待审方案，当前聊天行为见上表。[分页索引](../../packages/database/src/migrations/182_conversation_activity_page.ts) · [侧栏](../../packages/web-ui/src/ChatApp.tsx)
+- **建议迁移可见性判断后退役 `pruned_at`。** 给隔离库的 B 人工填入该字段，B 的两张 Session 行仍存在，但立即从列表消失，读详情返回 404，投信返回 403。正常裁剪由 `pending_prune`、有序历史和控制观察切换 Flow；整会话删除直接移除会话行。历史宽限看 `fork_gc.not_before`，共享引用与适用的 Kafka 保留边界另行核对。退役前应盘点旧库非空行，避免重新暴露隐藏会话；同步迁移导航、投信、工作区等入口的存在性与租户检查，并重建列表的部分索引、处理上一组发现的信箱触发器。[可见性](../../scripts/serving/independent-session/api.mjs) · [整会话删除](../../packages/control-plane/src/conversation-deletion-service.ts) · [历史回收](../../scripts/serving/independent-session/history-collection.mjs)
+
+**与下一组工作区字段的交叉依赖。** 工作区列表也用 Session 的 `last_active_at` 算最近活动。在第二套 v53 实例上，把唯一的会话从工作区 X 迁到原本为空的 Y，详情立即显示 Y，工作区列表却仍报 X 有 1 个会话、Y 有 0 个。该查询按 `public.sessions.workspace_id` 分组，重绑改的是 `pma_segments.sessions.desired_workspace`。因此活动时间也被归到了 X。后续应让工作区列表的计数和最近活动都按同一个有效工作区聚合。[工作区列表](../../packages/control-plane/src/control-plane-store.ts) · [重绑事务](../../scripts/experiments/minimal-session-storage/session-defaults.mjs)
+
 ## v52 已完成的字段清理
 
 此次配套升级物理删除 13 列，并以 `parent_call_flow_id` 记录子 Agent 创建调用的原始 Flow。v52 的 `public.sessions` 有 28 列，`pma_segments.sessions` 有 19 列。来源 Topic、分区、offset 和同一条记录内的 slot 用于网页游标，游标仍校验租户可见范围、逻辑 Session 和当前可写 Flow。原生 Entry 的 slot 是原始 ordinal，中断正文使用保留的 2147483647。点中一批的第 0 项时，同批第 1 项留在分支之外。
