@@ -20,7 +20,23 @@
 
 隔离升级中，两个 Entry 同属 offset 101。分支选第 0 项后，查询第 1 项不可见；回收失去引用的来源范围后，第 0 项保留、第 1 项已被删除。活跃 Worker 与无法核实的创建调用分别使迁移回滚到 v51。已发布的旧裁剪在升级后结算一次。真实 Worker 在子任务提议后换机时，孩子继承到原请求 E9；创建孩子的提议 E10 被排除。另一次在原会话删除并回收后，子模型的下一次请求包含一次中断正文。定时发生记录与网页可以定位到同一条已采用输入，计划页的 Stop 只作用于它开启的工作。
 
-接下来审查公开 Session 的 `state`、`next_event_seq`、`row_version`、`next_mailbox_position`、`pruned_at` 及时间字段。配置与身份随后逐项核对，优先检查仍有读者或外键的列。下面的 v51 和 v38 章节保留各自版本的盘点。
+### 公开 Session 的两个计数
+
+审查版本为 `48c7784a`。以下通过 v52 配套服务、隔离 PG 和三副本 Kafka 复现，模型使用测试服务。两列都建议删除，需先调整各自的调用方。
+
+**`public.sessions.next_mailbox_position`**。在第一封信到达前把这个字段从 1 改为 777，通过公开 API 连续发两封信，各自开轮并正常封口。两封信的 `user_or_agent_messages.position` 分别是 1、2，两轮的 `turns.mailbox_position` 也是 1、2，公开 Session 上仍是 777。随后从第一条回答裁剪，控制观察函数把它写回 1。再投信时，信的位置是 3，新 Flow 中这一轮的位置是 1。
+
+投信的 INSERT 由信箱表的 identity 分配位置，Stop 在 Session 锁内取该收件箱的最大 `position` 作为 `mailThrough`。开轮时控制面在同一把 Session 锁内，取当前 Flow 最大的轮次位置加一。清理应移除裁剪观察函数中重置为 1 的赋值、读取视图中的旧列，再删除物理列。[投信与 Stop](../../scripts/experiments/minimal-session-storage/segment-inputs.mjs) · [开轮](../../scripts/experiments/minimal-session-storage/control-turn-admission.sql) · [裁剪观察](../../scripts/serving/independent-session/prepared-history-prune.sql)
+
+**`public.sessions.next_event_seq`**。网页打开流时，API 先订阅，再读 PG。在 #52 的读取器里，PG 已覆盖的展示序号取当前 Flow 正文的覆盖值与 `next_event_seq - 1` 中较大的一个。API 会过滤掉它认为已包含在 PG 快照里的流式事件。这个展示序号与网页定位正文的 Kafka 位置分别用于两件事。[正文覆盖范围](../../packages/control-plane/src/visible-message-page.ts) · [会话读取](../../packages/control-plane/src/conversation-reader.ts) · [SSE 拼接](../../packages/runtime-core/src/session-event-stream.ts)
+
+同一条回答仍在流式生成时，PG 正文已覆盖到展示序号 2，打开页面能看到 224 字节的当前草稿。只把隔离库的旧字段设为 100000，API 就把覆盖值算成 99999，新开页面仍显示运行中，当前草稿却消失了。把旧字段复原，新开页面立即看到 416 字节的同一条草稿。原来已经打开的连接持续收到片段，最终完整回答正常落库。100000 是为验证依赖而人为写入的值。
+
+另一次使用网页实际收到的同一个 `Last-Event-ID` 连续重连。旧字段为 1 时服务返回 `stream.resume`，设为 100000 后改发整份快照。保持物理列为 100000，只在隔离库的读取视图中把这一项固定为 1，使比较结果只取正文覆盖值，重连恢复为 `stream.resume`。实验随后还原视图。
+
+Fork 对照中，父会话的展示覆盖值为 78，子会话可以读到继承的回答，自身 Flow 的覆盖值为 0。建议独立 Session 的网页只从当前 Flow 的正文读取展示覆盖值，保留订阅、重连游标和重复片段过滤。移除读取视图和物理列应安排在改好读取器之后。
+
+下一组审查公开 Session 的 `state` 和 `row_version`，随后核对 `pruned_at`、三个时间字段、配置与身份。下面的 v51 和 v38 章节保留各自版本的盘点。
 
 ## v51 后的 Session 字段复审
 

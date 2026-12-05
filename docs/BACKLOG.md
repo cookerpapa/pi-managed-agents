@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [ ] Review removal of the two public Session counters. The v52 acceptance traced mailbox ordering through a prune and reproduced a missing streamed draft when the old display counter leads PG history. [Session counter audit](reports/independent-session-schema-review-20261203.zh.md#公开-session-的两个计数).
+
 - [x] Retire the reviewed 13 columns in the independent installation. Qualify the within-record cutoff, child origin, Stop cutoff and original receipt replay through the matched serving roles. [v52 schema](reports/independent-session-schema-review-20261203.zh.md#v52-已完成的字段清理).
 
 - [x] Keep the closed prune generation in destination Flow history, reserve retiring descendants, and reopen Session intake after observation. Verify old-writer rejection and whole-Session retirement on the [v51 serving path](reports/independent-session-cutover-plan-20261128.zh.md#v51-裁剪记录与整会话删除).
