@@ -2,6 +2,10 @@
 
 [ADR-0387](0387-compaction-history-and-audit-only-history-edits.md) supersedes the physical collection evidence requirement for Projector recovery below. The administrative record, shared references and collection grace period remain part of the accepted design.
 
+## Destination history and intake during pruning
+
+The current writable Flow keeps its logical Session's latest successful prune as internal history. The fact records the operation, Session, old Flow, inclusive visible position, closed maintenance generation and original Kafka position. Reserve the destination and pin the prefix before publication. Fence the source and affected child Sessions against new work. A running child prevents admission. Preserve manual forks. The range observer switches the writable Flow, retires the reserved descendants, queues physical collection and reopens intake in one synchronous transaction. Agent and scheduled mail to the surviving Session may queue for the new window. New user input waits until settlement. Retiring children cannot acquire a new writer. This supersedes the separate Session fence column below. Import a surviving legacy lower bound as history on the current Flow when the original Kafka fact is unavailable. Give the import no synthetic Kafka offset. Whole-Session deletion requires quiescence and removes the Session address in the retirement transaction. Record the old Flow for collection with a null destination. Existing writer seals and the missing Session on cold admission fence late output. Empty live Sessions keep their writable Flow.
+
 ## Accepted #52 amendment for pruning
 
 Order an idle Session's prune command in its own Session Kafka partition. Use one operation ID across retries. Reserve its maintenance generation against concurrent claims. The Projector projects the ordered fact and closes that generation. The control observer applies the visible history change once, preserves the logical Session's closed generation and queues the retired Flow in the same synchronous transaction. The client can see the new history after this transaction. The maintenance generation consumes no Worker slot.

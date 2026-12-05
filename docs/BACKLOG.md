@@ -2,6 +2,7 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Keep the closed prune generation in destination Flow history, reserve retiring descendants, and reopen Session intake after observation. Verify old-writer rejection and whole-Session retirement on the [v51 serving path](reports/independent-session-cutover-plan-20261128.zh.md#v51-裁剪记录与整会话删除).
 - [x] Qualify observed elastic reclamation and Turn-scoped bindings across takeover.
 - [ ] Decide final execution-side revocation before enabling hot route caching. Track the three deferred decisions in [ADR-0394](adr/0394-observed-compute-and-session-defaults.md#deferred-review).
 

@@ -1370,6 +1370,10 @@ export class ConversationTreeService {
     const requestSha256 = sha256(request);
     try {
       return await this.#database.transaction().execute(async (transaction) => {
+        if (this.#messageHistory)
+          await sql`select pg_advisory_xact_lock_shared(hashtextextended(${tenantId}::text,17))`.execute(
+            transaction,
+          );
         if (position)
           await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([tenantId, sourceSessionId, idempotencyKey])},23))`.execute(
             transaction,

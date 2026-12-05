@@ -108,7 +108,7 @@ export class SessionHistoryProjector {
           where m.source_topic=$1 and m.source_partition=p and m.source_writer_id is not null
             and m.source_first_offset < bounds.lo
             and exists(select from sessions w where w.tenant_id=m.tenant_id and w.id=m.source_session_id
-              and w.flow_id=m.flow_id and w.retired_flow_fence<m.source_generation)
+              and w.flow_id=m.flow_id and flow_prune_floor(w.tenant_id,w.id,w.flow_id)<m.source_generation)
             and not exists(select from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id and b.sealed_writer_id=m.source_writer_id)) as opening
        from unnest($2::int[], $3::bigint[]) bounds(p,lo)`,
       [this.topic, bounds.map((b) => b.partition), bounds.map((b) => String(b.low))],
@@ -176,7 +176,7 @@ export class SessionHistoryProjector {
               const { rowCount } = await this.store.pool.query(
                 `select from jsonb_to_recordset($1::jsonb) x(tenant uuid,session uuid,flow uuid,epoch bigint,writer uuid)
                 join sessions s on s.tenant_id=x.tenant and s.id=x.session and s.flow_id=x.flow
-                where s.retired_flow_fence<x.epoch
+                where flow_prune_floor(s.tenant_id,s.id,s.flow_id)<x.epoch
                   and not exists(select from messages b where b.tenant_id=x.tenant and b.flow_id=x.flow and b.sealed_writer_id=x.writer) limit 1`,
                 [JSON.stringify(missing)],
               );
@@ -607,7 +607,7 @@ export class SessionHistoryProjector {
     const {
       rows: [meta],
     } =
-      await sql`select flow_id,retired_flow_fence,(select (z.content::jsonb->>'nativeSequence')::bigint from messages z
+      await sql`select flow_id,flow_prune_floor(s.tenant_id,s.id,s.flow_id) as closed_floor,(select (z.content::jsonb->>'nativeSequence')::bigint from messages z
         where z.tenant_id=s.tenant_id and z.flow_id=s.flow_id and z.sealed_writer_id is not null and z.source_topic=${this.topic}
           and z.source_partition=${partition} and z.content::jsonb->>'fencingToken'=${String(s.fencingToken - 1)}
           and z.content::jsonb->>'outcome'='worker_lost' limit 1) as predecessor_cutoff,
@@ -616,7 +616,7 @@ export class SessionHistoryProjector {
         this.store.db,
       );
     if (!meta || !current()) return;
-    const floor = Number(meta.retired_flow_fence);
+    const floor = Number(meta.closed_floor);
     if (s.fencingToken <= floor) {
       this.#closedFence(key, floor, partition);
       return;
@@ -678,7 +678,7 @@ export class SessionHistoryProjector {
       const {
         rows: [boundary],
       } = await sql`select m.flow_id,m.source_offset,m.display_through,m.content::jsonb as seal,
-          exists(select from sessions s where s.tenant_id=m.tenant_id and s.id=${s.sessionId}::uuid and s.flow_id=m.flow_id and s.retired_flow_fence<${s.fencingToken}::bigint) as live_window
+          exists(select from sessions s where s.tenant_id=m.tenant_id and s.id=${s.sessionId}::uuid and s.flow_id=m.flow_id and flow_prune_floor(s.tenant_id,s.id,s.flow_id)<${s.fencingToken}::bigint) as live_window
         from messages m where sealed_writer_id=${s.writerId}::uuid and tenant_id=${s.tenantId}::uuid
           and content::jsonb->>'sessionId'=${s.sessionId} and content::jsonb->>'fencingToken'=${String(s.fencingToken)}
           and source_topic=${topic} and source_partition=${partition} and source_offset<=${String(offset)}::bigint`.execute(
@@ -737,7 +737,7 @@ export class SessionHistoryProjector {
       } = await this.store.db.transaction().execute(async (tx) => {
         await sql`set local synchronous_commit=off`.execute(tx);
         await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset)
-          select tenant_id,old_flow,'pma.history-prune',jsonb_build_object('operationId',operation_id,'sessionId',session_id,'fencingToken',generation,'newFlow',new_flow,'sourceId',${identity}::text)::text,
+          select tenant_id,new_flow,'pma.history-prune',jsonb_build_object('operationId',operation_id,'sessionId',session_id,'fencingToken',generation,'oldFlow',old_flow,'newFlow',new_flow,'keepThrough',anchor,'sourceId',${identity}::text)::text,
             ${topic},${partition},${String(offset)}::bigint from history_prune_requests
           where operation_id=${fact.factId}::uuid and tenant_id=${s.tenantId}::uuid and session_id=${s.sessionId}::uuid
             and old_flow=${fact.oldFlow}::uuid and new_flow=${fact.newFlow}::uuid and generation=${s.fencingToken}::bigint and settled_at is null on conflict do nothing`.execute(
@@ -745,7 +745,7 @@ export class SessionHistoryProjector {
         );
         return sql`select source_offset from messages where tenant_id=${s.tenantId}::uuid and role='pma.history-prune'
           and content::jsonb->>'operationId'=${fact.factId} and content::jsonb->>'sessionId'=${s.sessionId}
-          and flow_id=${fact.oldFlow}::uuid and content::jsonb->>'newFlow'=${fact.newFlow} and content::jsonb->>'sourceId'=${identity}
+          and content::jsonb->>'oldFlow'=${fact.oldFlow} and content::jsonb->>'newFlow'=${fact.newFlow} and content::jsonb->>'sourceId'=${identity}
           and (content::jsonb->>'fencingToken')::bigint=${s.fencingToken} and source_topic=${topic} and source_partition=${partition}`.execute(
           tx,
         );

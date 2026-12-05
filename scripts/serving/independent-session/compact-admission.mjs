@@ -6,7 +6,7 @@ async function lockWindow(tx, tenant, session) {
   const {
     rows: [owner],
   } =
-    await sql`select s.flow_id from sessions s join public.sessions p on p.tenant_id=s.tenant_id and p.id=s.id
+    await sql`select s.flow_id,s.pending_prune from sessions s join public.sessions p on p.tenant_id=s.tenant_id and p.id=s.id
         where s.tenant_id=${tenant}::uuid and s.id=${session}::uuid and s.parent_session_id is null and p.pruned_at is null for no key update of s`.execute(
       tx,
     );
@@ -47,6 +47,8 @@ export async function acceptSessionCompact(db, tenant, session, sender, id, key,
         if (!previous) throw Error("Missing accepted native compact command");
         return { ...previous, replayed: true };
       }
+      if (owner.pending_prune)
+        throw new ControlPlaneStoreError("conflict", "Conversation history is being pruned");
       const prior = await readSessionCompaction(tx, tenant, session);
       if (prior && ["queued", "summarizing", "awaiting_placement"].includes(prior.state))
         throw new ControlPlaneStoreError("conflict", "A compaction is already in progress");

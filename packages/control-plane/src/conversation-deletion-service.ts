@@ -39,6 +39,10 @@ export class ConversationDeletionService {
 
   /** Also used by the drained matched migration, in its installation transaction. */
   async deleteIn(transaction: Transaction<Database>, tenantId: string, sessionId: string) {
+    if (this.options.messageHistoryMutations)
+      await sql`select pg_advisory_xact_lock(hashtextextended(${tenantId}::text,17))`.execute(
+        transaction,
+      );
     const root = await transaction
       .selectFrom("sessions")
       .select(["id", "session_kind"])

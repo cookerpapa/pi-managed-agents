@@ -7,6 +7,7 @@ import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-
 import {
   installSealSettlement,
   installRetiredFlowFence,
+  installFlowPruneFloor,
   installFlowMessages,
   installSessionMailBoundaries,
   installSessionMailPause,
@@ -46,21 +47,21 @@ async function installProjectionPrivileges(db) {
     grant insert,update on pma_segments.messages,pma_segments.conversation_worlds to pma_history_projector;
     grant update(native_inbox_id,native_inbox_created,native_inbox_seq,native_inbox_ordinal) on pma_segments.flows to pma_history_projector`);
 }
+async function reviseFunction(c, signature, replacements) {
+  const {
+    rows: [row],
+  } = await c.query("select pg_get_functiondef($1::regprocedure) as definition", [signature]);
+  let ddl = row.definition;
+  for (const [before, after] of replacements) {
+    if (!ddl.includes(before))
+      throw Error("Unexpected history function while upgrading " + signature);
+    ddl = ddl.replaceAll(before, after);
+  }
+  await c.query(ddl);
+}
 async function installOrderedPrune(c) {
   await c.query(await readFile(new URL("./ordered-prune.sql", import.meta.url), "utf8"));
-  async function revise(signature, replacements) {
-    const {
-      rows: [row],
-    } = await c.query("select pg_get_functiondef($1::regprocedure) as definition", [signature]);
-    let ddl = row.definition;
-    for (const [before, after] of replacements) {
-      if (!ddl.includes(before))
-        throw Error("Unexpected history function while upgrading " + signature);
-      ddl = ddl.replaceAll(before, after);
-    }
-    await c.query(ddl);
-  }
-  await revise("open_next_session_turn(uuid,uuid)", [
+  await reviseFunction(c, "open_next_session_turn(uuid,uuid)", [
     ["declare physical uuid;", "declare maintenance uuid; physical uuid;"],
     [
       "select flow_id,agent_mail_paused into physical,paused",
@@ -71,7 +72,7 @@ async function installOrderedPrune(c) {
       "if not found or maintenance is not null or exists(select from turns",
     ],
   ]);
-  await revise("settle_session_seals(text,integer,bigint,bigint,text,integer)", [
+  await reviseFunction(c, "settle_session_seals(text,integer,bigint,bigint,text,integer)", [
     [
       "and (sealed_writer_id is not null or (role='pma.late-seal'",
       "and (role='pma.history-prune' or sealed_writer_id is not null or (role='pma.late-seal'",
@@ -88,10 +89,48 @@ async function installOrderedPrune(c) {
      result:=b.seal->>'outcome';`,
     ],
   ]);
-  await revise("collect_flow_batch(uuid)", [
+  await reviseFunction(c, "collect_flow_batch(uuid)", [
     [
       "m.role in ('pma.writer-seal','pma.late-seal'",
       "m.role in ('pma.history-prune','pma.writer-seal','pma.late-seal'",
+    ],
+  ]);
+}
+async function installPreparedPrune(c) {
+  await c.query(await readFile(new URL("./prepared-history-prune.sql", import.meta.url), "utf8"));
+  await installFlowPruneFloor(c);
+  await reviseFunction(c, "reserve_history_prune(uuid,uuid,text,text,text,jsonb,uuid)", [
+    [
+      "  perform from public.sessions",
+      "  perform pg_advisory_xact_lock(hashtextextended(t::text,17));\n  perform from public.sessions",
+    ],
+    [
+      "  update sessions set pending_prune=request.operation_id",
+      "  perform prepare_history_prune(request);\n  update sessions set pending_prune=request.operation_id",
+    ],
+  ]);
+  await reviseFunction(c, "detach_message_window(uuid,uuid,uuid,uuid,bigint,bigint,text,text)", [
+    [
+      "if dest is not null and to_regclass",
+      "if policy<>'prepared' and dest is not null and to_regclass",
+    ],
+    ["if policy='visible' then", "if policy in ('visible','prepared') then"],
+    [
+      "  with recursive tree(id,flow_id) as (",
+      `  if policy='prepared' then
+       if own.pending_prune is null or own.pending_prune::text is distinct from current_setting('pma.observed_prune',true) then
+         raise exception 'Missing prune reservation'; end if;
+       select coalesce(array_agg(id),'{}'),coalesce(array_agg(flow_id),'{}') into members,streams from sessions
+         where tenant_id=t and pending_prune=own.pending_prune and id<>window_id;
+     else
+       with recursive tree(id,flow_id) as (`,
+    ],
+    ["into members,streams from tree;", "into members,streams from tree; end if;"],
+  ]);
+  await reviseFunction(c, "collect_flow_batch(uuid)", [
+    [
+      "and not exists(select from flow_segments g where g.tenant_id=t and g.source_flow=work.flow_id and (",
+      "and not exists(select from flow_segments g where m.role<>'pma.history-prune' and g.tenant_id=t and g.source_flow=work.flow_id and (",
     ],
   ]);
 }
@@ -1115,6 +1154,13 @@ export async function migrate(config) {
         await c.query("update installation set version=50");
         await c.query("commit");
       }
+      if (row.version < 51) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installPreparedPrune(c);
+        await c.query("update installation set version=51");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -1166,6 +1212,7 @@ export async function migrate(config) {
       await installSessionControlActions(c);
       await installObservedResources(c);
       await installOrderedPrune(c);
+      await installPreparedPrune(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

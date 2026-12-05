@@ -58,7 +58,7 @@ export class SegmentInputs extends SegmentMailReader {
     const {
       rows: [s],
     } =
-      await sql`select flow_id from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
+      await sql`select flow_id,pending_prune from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
         tx,
       );
     if (!s) throw new InputConflict("Unknown Session");
@@ -83,6 +83,17 @@ export class SegmentInputs extends SegmentMailReader {
     if (old) {
       if (old.fingerprint !== hash) throw new InputConflict("Input identity changed");
       return { ...old, replayed: true };
+    }
+    if (s.pending_prune) {
+      if (
+        source === "user" ||
+        !(
+          await sql`select 1 from history_prune_requests where operation_id=${s.pending_prune}::uuid and tenant_id=${tenant}::uuid and session_id=${session}::uuid`.execute(
+            tx,
+          )
+        ).rows.length
+      )
+        throw new InputConflict("Conversation history is being pruned");
     }
     // The Session lock serializes classification with another admission and with claim.
     // Keep the requested mode in the fingerprint; an idempotent retry returns the stored mode.

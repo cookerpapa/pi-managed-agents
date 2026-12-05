@@ -59,7 +59,7 @@ export async function projectWriterSeal(
         select ${s.tenantId}::uuid,w.flow_id,'pma.writer-seal',${JSON.stringify(seal)},${s.writerId}::uuid,
           ${topic},${partition},${String(offset)}::bigint,${through}::bigint
         from sessions w where w.tenant_id=${s.tenantId}::uuid and w.id=${s.sessionId}::uuid
-          and w.retired_flow_fence<${s.fencingToken}::bigint
+          and flow_prune_floor(w.tenant_id,w.id,w.flow_id)<${s.fencingToken}::bigint
         on conflict do nothing returning flow_id`.execute(tx);
     if (!won) return false;
     const head = await projectHistory(tx, won, terminal, outcome, through);

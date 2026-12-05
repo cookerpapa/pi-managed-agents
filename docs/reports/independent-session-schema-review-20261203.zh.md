@@ -1,5 +1,18 @@
 # #52 数据库与职责审查
 
+## v51 后的 Session 字段复审
+
+已在 v51 新装库核对两张物理表。此次移除 `pma_segments.sessions.retired_flow_fence`。`pending_prune` 只在裁剪受理到控制观察之间指认操作，裁剪成功后清空；已关闭代际在新 Flow 的内部记录中保留。整会话删除移除 Session 行，七天回收队列持有 Flow 标识。
+
+本次也核对了信箱序号：Stop 受理仍从不可变的 `arrival_position` 取得 `mailThrough`，展示次序 `position` 可以调整。两者都属于信箱；按已议的简化方案去掉单独到达序号时，还要一起验证 Stop 受理、投信与调整次序之间的竞态。
+
+| 下一组 | 现存字段和读者 | 待核对 |
+| --- | --- | --- |
+| 手动 Fork 和子 Agent 的来源 | `public.sessions.conversation_parent_session_id`、`conversation_fork_position` 是手动 Fork 的来源；同表仍有 `conversation_fork_turn_id`、`conversation_fork_entry_id`。子表中的 `parent_session_id`、`parent_call_entry`、`parent_call_seq`、`parent_call_block`、`parent_input_entry`、`parent_call_id` 供委派、导航或原调用定位。目前裁剪受理仍借 `parent_turn_id` 找创建调用的来源 Flow。 | 优先核对一次并行调用、父 Session 再次裁剪和半句锚点，确定保留的调用坐标，再移除依赖。 |
+| 标题、状态、时间及计数 | 两表都有 `title`；`public.sessions` 保有 `state`、`next_event_seq`、`row_version`、`next_mailbox_position`、`created_at`、`updated_at`、`last_active_at`、`pruned_at`。导航会读公开标题和 Agent 名字。 | 分别列出设置、列表、删除、信箱和旧调用方，验证同一动作只有一个权威写入处。 |
+| 默认配置和身份 | 产品表中的模型、工作区、目录及创建人字段，与 `pma_segments.sessions.desired_model`、`desired_workspace`、`owner_user_id` 一起存在。`flow_id` 负责当前可写历史；`family_id`、`agent_name`、`context_mode` 描述 Agent；`agent_mail_paused` 控制来信唤醒。 | v49 已使展示和开轮使用统一的默认设置，接着区分仍有物理外键或授权用途的列与旧副本。 |
+
+
 v42 的变更见 [托管执行决策](../adr/0393-managed-execution-only.md)。原计划改名的 execution_target_bindings 随设备执行一同移除。以下是一份 v38 安装快照。后续 v39 在同一分支实施了 Session/Flow 字段改名及网页消息位置、导航、Fork 和裁剪；当前入口与验收命令见[切换计划](independent-session-cutover-plan-20261128.zh.md#v39-的消息位置与分支)。下表保留审查时的实际列名。
 
 审查基线为集成分支 `6470651f`。在两套独立的空 PostgreSQL 上运行正式 v38 安装器，读取安装后的系统目录、函数体、外键、触发器和角色权限，并调用候选版网页读取器与正文追加函数。以下结果针对新装候选库；生产实例与生产数据未参与。本次审查没有修改运行代码、DDL 或发布配置。[安装入口](../../scripts/serving/independent-session/migrate.mjs) · [集成计划](independent-session-cutover-plan-20261128.zh.md) · [Issue #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)

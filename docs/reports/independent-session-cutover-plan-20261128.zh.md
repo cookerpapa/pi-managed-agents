@@ -1,8 +1,20 @@
 # #52 独立 Session 上线实施方案
 
-v50 把“删除后继”接入 Session Kafka 分区和控制观察器，回收已裁历史前核对 Kafka 的实际保留边界。资源撤销、Session 其余字段和 Skill 版本回收的评审另列。[设计决定](../adr/0394-observed-compute-and-session-defaults.md)
+v51 将裁剪事实保存在目标 Flow。v50 把“删除后继”接入 Session Kafka 分区和控制观察器，回收已裁历史前核对 Kafka 的实际保留边界。资源撤销、Session 其余字段和 Skill 版本回收的评审另列。[设计决定](../adr/0394-observed-compute-and-session-defaults.md)
 
 2026-11-28 · #52 候选实施中，目标存储尚待整体验收 · 分支 `integrate/independent-session-runtime` · [GitHub #52](https://github.com/cookerpapa/pi-managed-agents/issues/52)。早期运行基线为 `fcae7dee`。11 月 29 日修订了分区恢复、封口与流式输出的实施顺序，以及第 5 节的个人目录规则。
+
+## v51 裁剪记录与整会话删除
+
+裁剪受理时，控制面验证用户选中的完整位置，准备目标 Flow 的共享前缀，预留源 Session 和将被删除的受管子树。用户重复提交已受理的信仍可读回原回执，新用户输入和手动压缩在裁剪期间返回冲突。Agent 和计划给保留会话的来信可以先入信箱，观察结算后才在新 Flow 开工。已运行的孩子使本次裁剪在发布前返回冲突。未领取的孩子在预留期不能被 Worker 领取。手动 Fork 可以继续持有旧历史。
+
+Projector 在 F2 追加内部裁剪行，记原 Flow、逻辑 Session、含锚点的保留位置、已关闭代际、操作 ID 和原 Kafka 坐标。分区观察器以同步事务切换可见 Flow、删除已预留的子树、登记 GC 并解除输入限制。冷准入、草稿恢复及封口使用当前 Flow 的裁剪记录，表中移除了 `retired_flow_fence`。排空升级时，有原始裁剪行的当前分支沿用原记录与来源坐标；只剩旧下限时写一条明确标注导入的内部记录，来源 offset 留空。旧版仍待结算的请求在升级事务中准备新分支，已投影的位置保持不变。
+
+整会话删除通过控制面的同步事务移除逻辑和公开 Session 行，同时登记旧 Flow 的回收工作。已启动的执行必须先封口，独立 Fork 保留自己的引用。GC 只领取已登记且到期的 Flow。用户新建但从未说过话的 Session 和它的可写 Flow 可以一直存在。删除后的地址不接受普通 Kafka 消息，即使旧 Worker 在新的 Kafka 位置发来一个新操作。历史正文保留期间，网页已经不能打开该地址。[契约](../adr/0380-session-history-retirement.md#destination-history-and-intake-during-pruning)。
+
+对应的镜像验收入口为 `--load --flow-history` 或 `--load --cursor-gc`。配上 `--prune-upgrade` 和 v50 镜像可验证排空升级，`--browser-positions` 验证网页位置。测试用的是隔离 PG、三副本 Kafka、真实服务进程和模拟模型；GC 的七天宽限通过调整测试库到期时间推进。
+
+验收中，观察器暂停后 F2 已有裁剪行，网页仍显示 F1，另一个页面发来的用户信返回 409，信箱没有新增这封信。观察器恢复后，原先排队的 Agent 信和定时信都在 F2 被采用。运行中的孩子阻止整笔裁剪，随后重试只删除被裁的孩子，保留从它手动 Fork 出来的会话。整会话删除还覆盖了三个真实地址：从未写过正文且保留的空会话、刚删除的空会话、已完成过一轮再删除的会话。GC 清理后，冷 Projector 拒绝最后一个地址上在 Kafka 新位置出现的 Bash 意图。该项检查未切换生产流量。
 
 ## v50 有序裁剪
 

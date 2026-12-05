@@ -362,7 +362,17 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 49 && process.argv.includes("--prune-upgrade")) {
+      if (before === 50 && process.argv.includes("--prune-upgrade")) {
+        const { checkPruneFloorUpgrade } =
+          await import("./experiments/minimal-session-storage/check-prune-floor-upgrade.mjs");
+        await checkPruneFloorUpgrade({
+          client: c,
+          db,
+          identity,
+          owner,
+          migrate: (label) => docker(["wait", role(label, "migrate", {}, [])]).trim(),
+        });
+      } else if (before === 49 && process.argv.includes("--prune-upgrade")) {
         const { ExecutionLogTopic } =
           await import("../packages/runtime-core/src/execution-log-topic.ts");
         const { KafkaWorkerProducer } = await import("@pi-cloud/event-log");
@@ -753,8 +763,12 @@ try {
         );
         assert.equal(docker(["wait", role("prune-fence-upgrade", "migrate", {}, [])]).trim(), "0");
         assert.equal(
-          (await c.query("select retired_flow_fence from sessions where id=$1", [logical])).rows[0]
-            .retired_flow_fence,
+          (
+            await c.query(
+              "select flow_prune_floor(tenant_id,id,flow_id) as floor from sessions where id=$1",
+              [logical],
+            )
+          ).rows[0].floor,
           "9",
         );
         console.log(
@@ -1635,10 +1649,11 @@ try {
     docker(["restart", "-t", "3", commandRole]);
     await until("command executor restarted", () => health(executorPort), 30000);
   };
-  if (load && process.argv.includes("--flow-history")) {
+  if (load && (process.argv.includes("--flow-history") || process.argv.includes("--cursor-gc"))) {
     const { checkVisiblePositions } =
       await import("./experiments/minimal-session-storage/check-visible-positions.mjs");
     await checkVisiblePositions({
+      project,
       partitions,
       brokers: kafka.brokers,
       topic,
@@ -2190,24 +2205,6 @@ try {
       startWorker,
       until,
       stop: process.argv.includes("--with-stop"),
-    });
-  } else if (load && process.argv.includes("--cursor-gc")) {
-    const { checkCursorGc } =
-      await import("./experiments/minimal-session-storage/check-derived-projection-position.mjs");
-    await checkCursorGc({
-      api,
-      pool,
-      session,
-      project,
-      identity,
-      fake,
-      startWorker,
-      until,
-      admin,
-      topic,
-      brokers: kafka.brokers,
-      partitions,
-      restartCollector,
     });
   } else if (load && process.argv.includes("--large-answer")) {
     await startWorker(0);

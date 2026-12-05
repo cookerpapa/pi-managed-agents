@@ -58,7 +58,7 @@ export async function installIndependentSessionLeases(db, { deferFlowNames = fal
   await db.query("alter table turns drop column native_work_handoff");
   await installSealSettlement(db);
   await installSessionMailBoundaries(db);
-  await installRetiredFlowFence(db);
+  if (deferFlowNames) await installRetiredFlowFence(db);
   await installFlowMessages(db);
   if (!deferFlowNames) {
     await installFlowIdentities(db);
@@ -68,6 +68,8 @@ export async function installIndependentSessionLeases(db, { deferFlowNames = fal
     await installOrderedStop(db);
     await installSessionStopPosition(db);
     await installSessionControlActions(db);
+    await db.query("alter table sessions add column pending_prune uuid");
+    await installFlowPruneFloor(db);
   }
 }
 
@@ -125,9 +127,8 @@ export async function installFlowMessages(db) {
     await db.query(await readFile(new URL(file, import.meta.url), "utf8"));
 }
 
-// The controller already locks a quiescent Session when it changes its writable Flow.
-// All epochs issued up to this cut have closed. Keep that fact with the logical
-// Session, including when a Fork is the last owner of the old message rows.
+// Historical v36–v50 schema step. The v51 migration imports any surviving
+// lower bound into the writable Flow before dropping this trigger and column.
 export async function installRetiredFlowFence(db) {
   await db.query(`alter table sessions add column if not exists retired_flow_fence bigint not null default 0 check(retired_flow_fence>=0);
     create or replace function preserve_retired_flow_fence() returns trigger language plpgsql set search_path from current as $$
@@ -142,6 +143,13 @@ export async function installRetiredFlowFence(db) {
     end $$;
     create or replace trigger preserve_retired_flow_fence before update of flow_id on sessions
       for each row when (old.flow_id is distinct from new.flow_id) execute function preserve_retired_flow_fence();`);
+}
+
+export async function installFlowPruneFloor(db) {
+  await db.query(`create function flow_prune_floor(t uuid,logical uuid,physical uuid) returns bigint language sql stable set search_path from current as $$
+    select coalesce(max((m.content::jsonb->>'fencingToken')::bigint),0) from messages m where m.tenant_id=t and m.flow_id=physical
+      and m.role='pma.history-prune' and m.content::jsonb->>'sessionId'=logical::text and m.content::jsonb->>'newFlow'=physical::text
+  $$`);
 }
 
 export async function installSessionMailBoundaries(db) {
@@ -343,7 +351,7 @@ export class SegmentWorker {
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs
           from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
           left join lateral previous_execution(r.tenant_id,r.flow_id,r.mailbox_position) prev on true
-          where ${eligible} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.stop_request is null and r.lease_id is null and r.output_seal_id is null
+          where s.pending_prune is null and ${eligible} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.stop_request is null and r.lease_id is null and r.output_seal_id is null
             and not exists(select from session_leases l where l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.released_at is null)
             order by r.created_at,r.id limit ${count} for update of r,s skip locked`.execute(tx);
         };

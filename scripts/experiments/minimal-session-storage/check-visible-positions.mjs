@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 
 export async function checkVisiblePositions({
   api,
+  project,
   pool,
   identity,
   session,
@@ -90,7 +91,7 @@ export async function checkVisiblePositions({
       async () =>
         (
           await pool.query(
-            `select m.source_offset,m.content::jsonb as fact,s.flow_id,r.operation_id,r.generation from pma_segments.history_prune_requests r
+            `select m.source_offset,m.flow_id as fact_flow,m.content::jsonb as fact,s.flow_id,r.operation_id,r.generation from pma_segments.history_prune_requests r
        join pma_segments.sessions s on s.tenant_id=r.tenant_id and s.id=r.session_id
        join pma_segments.messages m on m.tenant_id=r.tenant_id and m.role='pma.history-prune' and m.content::jsonb->>'operationId'=r.operation_id::text
        where r.request_key=$1 and r.published_at is not null`,
@@ -102,6 +103,23 @@ export async function checkVisiblePositions({
     concurrentRetry = api.pruneAtPosition(session, a, key);
     concurrentRetry.catch(() => {});
     assert.equal(marker.flow_id, session);
+    assert.equal(marker.fact_flow, marker.fact.newFlow);
+    assert.equal(marker.fact.oldFlow, session);
+    assert.equal(marker.fact.keepThrough, a);
+    const inputKey = randomUUID();
+    await assert.rejects(
+      api.acceptTurn(session, "during prune", inputKey),
+      (e) => e.status === 409,
+    );
+    assert.equal(
+      (
+        await pool.query(
+          "select from pma_segments.user_or_agent_messages where tenant_id=$1 and request_key=$2",
+          [identity.tenantId, inputKey],
+        )
+      ).rowCount,
+      0,
+    );
     assert.equal(answered, false);
     assert.equal(Number(marker.generation), last.seal.fencingToken + 1);
     assert(text(await api.getConversation(session), "position_two"));
@@ -179,13 +197,27 @@ export async function checkVisiblePositions({
   const oldWriter = decodeWorkspaceFact(stale.value).fact.scope;
   const oldEvidence = await pool.query(
     `select from pma_segments.messages where tenant_id=$1 and
-    (sealed_writer_id=$2 or source_writer_id=$2 or (role='pma.history-prune' and content::jsonb->>'operationId'=$3))`,
-    [identity.tenantId, oldWriter.writerId, marker.operation_id],
+    (sealed_writer_id=$2 or source_writer_id=$2)`,
+    [identity.tenantId, oldWriter.writerId],
+  );
+  assert.equal(oldEvidence.rowCount, 0, "Old writer should be physically collected");
+  assert.equal(
+    (
+      await pool.query(
+        "select from pma_segments.messages where tenant_id=$1 and flow_id=$2 and role='pma.history-prune' and content::jsonb->>'operationId'=$3",
+        [identity.tenantId, marker.fact.newFlow, marker.operation_id],
+      )
+    ).rowCount,
+    1,
   );
   assert.equal(
-    oldEvidence.rowCount,
+    (
+      await pool.query(
+        "select from pma_segments.messages where tenant_id=$1 and flow_id=$2 and role<>'pma.history-prune'",
+        [identity.tenantId, marker.fact.newFlow],
+      )
+    ).rowCount,
     0,
-    "Old writer and maintenance marker should be physically collected",
   );
   await restartProjector();
   // A late writer can also publish a genuinely new operation after GC.
@@ -303,12 +335,26 @@ export async function checkVisiblePositions({
   const {
     rows: [emptyFork],
   } = await pool.query(
-    `select s.retired_flow_fence,(select count(*) from pma_segments.turns t where t.tenant_id=s.tenant_id and t.flow_id=s.flow_id) as turns
+    `select pma_segments.flow_prune_floor(s.tenant_id,s.id,s.flow_id) as closed_epoch,(select count(*) from pma_segments.turns t where t.tenant_id=s.tenant_id and t.flow_id=s.flow_id) as turns
     from pma_segments.sessions s where s.tenant_id=$1 and s.id=$2`,
     [identity.tenantId, empty],
   );
-  assert.equal(Number(emptyFork.retired_flow_fence), 1);
+  assert.equal(Number(emptyFork.closed_epoch), 1);
   assert.equal(Number(emptyFork.turns), 0);
+  const { checkPreparedPruneFamily } = await import("./check-prepared-prune-family.mjs");
+  const familyAnchor = text(await api.getConversation(empty), "position_one").historyCursor;
+  await checkPreparedPruneFamily({
+    api,
+    pool,
+    identity,
+    session: empty,
+    anchor: familyAnchor,
+    topic,
+    partitions,
+    claimedInput,
+    fake,
+    until,
+  });
   await api.deleteConversation(session);
   await pool.query("update pma_segments.fork_gc set not_before=now() where tenant_id=$1", [
     identity.tenantId,
@@ -321,6 +367,20 @@ export async function checkVisiblePositions({
   assert(text(await api.getConversation(peer), "position_two"));
   assert(!text(await api.getConversation(peer), "after_prune"));
   assert.notEqual(first.turnId, second.turnId);
+  const { checkWholeSessionGc } = await import("./check-whole-session-gc.mjs");
+  await checkWholeSessionGc({
+    api,
+    project,
+    pool,
+    identity,
+    send,
+    until,
+    topic,
+    partitions,
+    brokers,
+    admin,
+    restartCollector,
+  });
   console.log(
     JSON.stringify({
       event: "session.history.positions",
@@ -330,6 +390,9 @@ export async function checkVisiblePositions({
       realRetentionFloor: true,
       fencedAfterColdRestart: true,
       oldToolDispatchDenied: true,
+      destinationFence: true,
+      wholeDeletionWithoutDestination: true,
+      reservedChildAndMail: true,
       unclaimedForkMaintenance: true,
       recoveredPublication: true,
       changedWritableFlow: true,

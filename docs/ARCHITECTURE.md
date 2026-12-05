@@ -1,6 +1,6 @@
 # Architecture
 
-In the #52 v50 candidate a prune reserves one maintenance generation on the logical Session. Its Kafka fact names the old and new Flows. The Projector closes that generation and the range observer switches the visible history. A restarted Projector reads the Session’s retained fence even after GC has removed the old writer’s rows. [History retirement](adr/0380-session-history-retirement.md#accepted-52-amendment-for-pruning).
+In #52 v51 a prune reserves the destination Flow and its retained prefix at intake. The Projector records the cut on that Flow. Control observes the ordered fact, changes the Session’s writable Flow, retires the reserved descendants and releases queued Agent mail. A cold Projector reads the closed maintenance generation from current Flow history. Whole-Session deletion requires quiescence and withdraws the Session address. The collector visits queued Flows and checks surviving references. [History retirement](adr/0380-session-history-retirement.md#destination-history-and-intake-during-pruning).
 
 The independent Session target for mutable settings, managed routes and resource cleanup is [ADR-0394](adr/0394-observed-compute-and-session-defaults.md).
 
