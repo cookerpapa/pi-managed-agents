@@ -12,6 +12,8 @@ v48 到 v49 的隔离镜像升级在旧 Worker 在线时被拒绝，排空后通
 
 验收使用真实 PG、隔离的三副本 Kafka 和模拟模型。资源竞态测试走 Tool host 的 HTTP 入口、实际资源预留和控制观察 SQL，Guest 与物理 VM 创建使用测试替身。两个不同 Kafka 分区共用计算环境时，第一份计划到期仍保留 VM，第二次封口的宽限结束后只关闭一次。测试通过调整隔离库里的截止时间推进时钟。公开 API 的设置回归可用 `--load --session-defaults`，v48 镜像升级同时使用 `--resource-upgrade`。这一轮未切换生产。
 
+提交 `d68f6244` 的镜像另用一次性 Cube VM 运行 `--load --owned-cube-files`。真实 Guest 顺序完成 write、edit、read、bash；读取的文件包含修改后的内容。第五次 Bash 获准后按下聊天 Stop，Guest 最终成功返回，合计收到五份 HTTPS 工具回包。回收计划的三十分钟边界由前述 PG 竞态测试验证。
+
 按 [ADR-0394](../adr/0394-observed-compute-and-session-defaults.md#deferred-review) 保留三个评审点。同一 Turn 在故障接手后连续派发 100 次 ls，复用执行进程最多 256 份的完整路由缓存，未再次建机、读取完整绑定或发起续期。每次交给 Guest 前仍有一条只核对绑定版本、开放状态及工作区可见性的 PG 查询。零 PG 热派发须与最终撤销协议一同验收。
 
 ## v47 历史、Agent 已读、管理子树及 Worker 回收
