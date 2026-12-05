@@ -12,6 +12,14 @@ v42 的变更见 [托管执行决策](../adr/0393-managed-execution-only.md)。�
 
 本次候选安装的三个 schema 同属一个数据库。历史写入连接先搜索 `pma_segments`，会话 API 的读取连接先搜索 `pma_session_reads`、再搜索 `pma_segments`，最后都能解析到 `public`。例如 `pma_session_reads.sessions` 展开的是 `public.sessions`，而写入连接下的 `sessions` 是另一张实表。排查 SQL 时要先核对它用哪条连接。[连接配置](../../scripts/serving/independent-session/config.mjs)
 
+## 12 月 5 日 v47 隔离复核
+
+用提交 `9cc35bf5` 的服务镜像、新建 PG 和三副本 Kafka 验证了以下三项。模型使用测试上游。
+
+- **旧的子 Agent 监督请求表。** 新装库里 `public.subagent_supervisor_requests` 有零行，禁写约束已验证；查询系统目录得到零个外部引用该表的外键和零个依赖它的视图规则。在启动服务前实际执行 `DROP TABLE public.subagent_supervisor_requests RESTRICT`，随后复跑安装器、启动独立服务，让父 Agent 创建一个继承上下文的孩子。子 Agent 用 `send_message` 投递报告，两次工具调用各产生一份正式结果，父信箱把报告结算为 `placed`，子会话详情可读。表始终缺席，PG 日志里针对该表的缺表错误为零。此证据覆盖独立 Session 服务；共享代码中的旧监督通道仍直接读写该表。[独立服务入口](../../scripts/serving/independent-session/subagents.mjs) · [旧监督通道](../../packages/subagent-control/src/postgres-subagent-supervisor-channel.ts)
+- **正文重放。** 从该会话选取一条正式助手记录，按原租户、Flow、提交序号、批内序号和来源位置再次调用 `append_flow_entries`。逻辑行数为一，`ctid` 发生变化。保持这些坐标不变，只替换传入的回答正文，PG 返回 `PZ002`。两笔探针都在隔离事务内回滚。第二例为人为冲突，未观察到正常 Kafka 重放改变正文。[投影 SQL](../../scripts/experiments/minimal-session-storage/flow-projection.sql)
+- **会话配置已有可见分歧。** 通过公开 API 在空闲会话切换模型、将工作区从 A 重绑到 B，再投信开轮。公共会话行的模型配置 ID 和 Workspace 与独立会话行的值均不同。新 Turn 冻结了新模型和 B，模型选择接口也返回新模型；同一会话的详情接口仍返回 A。这更新了 v38 初查中“尚未观察到分歧”的结论。[默认配置写入](../../scripts/experiments/minimal-session-storage/session-defaults.mjs) · [建轮快照](../../scripts/experiments/minimal-session-storage/control-turn-admission.sql) · [详情读取](../../packages/control-plane/src/conversation-reader.ts)
+
 ## v42 复核结果
 
 正式安装迁移 238、独立会话安装版本 42。全新安装和从 v40 升级后的 PG 系统目录都确认，设备两表、Turn 的设备快照列、设备专属触发器函数、此前禁写的五张旧表以及 `prefix_finish` 已移除。隔离升级先保留一个 Android 登记，验证迁移退出时版本仍为 40，旧表及登记仍在。退役该测试登记后重试成功，已接收的 Session 输入得到保留。历史设备截图沿用会话附件，既有计量服务区间继续留作账务记录。
