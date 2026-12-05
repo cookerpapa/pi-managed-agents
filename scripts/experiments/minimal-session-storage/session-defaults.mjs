@@ -33,10 +33,18 @@ function resource(id, m) {
     fastMode: m.serviceTier === "fast",
   };
 }
-function logicalGrant(workspaceId, machineId, cwd, tools, computeSessionId) {
+function logicalGrant(
+  workspaceId,
+  machineId,
+  cwd,
+  tools,
+  computeSessionId,
+  sandboxProfileKey = "standard",
+) {
   const volumeRoot = machineId ? "/home/user" : "/workspace";
   return {
     workspaceId,
+    sandboxProfileKey,
     volumeRoot,
     cwd,
     tools: parseCloudToolCapabilitySnapshot(tools),
@@ -75,7 +83,14 @@ export async function initializeRoots(
       workingDirectory,
       true,
     );
-    workspace = logicalGrant(target.id, machine?.id, cwd, CLOUD_TOOL_NAMES);
+    workspace = logicalGrant(
+      target.id,
+      machine?.id,
+      cwd,
+      CLOUD_TOOL_NAMES,
+      undefined,
+      machine?.profile_key,
+    );
   }
   await sql`update sessions set desired_model=${JSON.stringify(fallback)}::jsonb,desired_workspace=${workspace && JSON.stringify(workspace)}::jsonb,owner_user_id=${ownerUserId}::uuid where tenant_id=${tenant}::uuid and id=any(${ids}::uuid[])`.execute(
     tx,
@@ -83,7 +98,7 @@ export async function initializeRoots(
   // Import a public window's configured defaults when attaching a pre-existing Session.
   const { rows } =
     await sql`select id,desired_model_profile_id,desired_thinking_level,desired_service_tier,created_by_user_id,workspace_id,working_directory,
-    compute_session_id,development_environment_id,tool_capabilities from public.sessions where tenant_id=${tenant}::uuid and id=any(${ids}::uuid[]) for share`.execute(
+    compute_session_id,development_environment_id,tool_capabilities,coalesce((select d.profile_key from public.development_environments d where d.tenant_id=p.tenant_id and d.id=p.development_environment_id),p.sandbox_profile_key) as sandbox_profile_key from public.sessions p where tenant_id=${tenant}::uuid and id=any(${ids}::uuid[]) for share`.execute(
       tx,
     );
   for (const s of rows) {
@@ -100,6 +115,7 @@ export async function initializeRoots(
       s.working_directory,
       s.tool_capabilities,
       s.compute_session_id,
+      s.sandbox_profile_key,
     );
     await sql`update sessions set desired_model=${JSON.stringify(m)}::jsonb,desired_workspace=${JSON.stringify(g)}::jsonb,owner_user_id=${s.created_by_user_id}::uuid
       where tenant_id=${tenant}::uuid and id=${s.id}::uuid`.execute(tx);
@@ -202,6 +218,8 @@ export class SessionDefaults {
         machine?.id,
         cwd,
         s.desired_workspace?.tools ?? CLOUD_TOOL_NAMES,
+        undefined,
+        machine?.profile_key ?? s.desired_workspace?.sandboxProfileKey,
       );
       const receipt = {
         operationId: randomUUID(),

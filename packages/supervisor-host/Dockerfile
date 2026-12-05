@@ -106,7 +106,6 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/fork-sql.mjs \
   scripts/experiments/minimal-session-storage/independent-session-leases.mjs \
   scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \
-  scripts/experiments/minimal-session-storage/mailbox-claims.mjs \
   scripts/experiments/minimal-session-storage/moving-checkpoint.mjs \
   scripts/experiments/minimal-session-storage/native-recovery.mjs \
   scripts/experiments/minimal-session-storage/independent-workspace-projection.mjs \
@@ -131,6 +130,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/wake-channel.mjs \
   scripts/experiments/minimal-session-storage/workspace-operations.mjs scripts/experiments/minimal-session-storage/
 COPY scripts/serving/independent-session/directories.mjs \
+  scripts/serving/independent-session/worker-drain.mjs \
   scripts/serving/independent-session/config.mjs \
   scripts/serving/independent-session/process.mjs \
   scripts/serving/independent-session/worker.mjs scripts/serving/independent-session/

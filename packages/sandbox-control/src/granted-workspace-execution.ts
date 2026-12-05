@@ -7,7 +7,6 @@ import type {
 import {
   executionWorkId,
   readSessionTurnScope,
-  parseExecutionReference,
   parseToolSandboxOperationRequest,
 } from "@pi-cloud/protocol";
 import type { SandboxExecutionTarget } from "./sandbox-execution.ts";
@@ -18,15 +17,7 @@ import type { SandboxToolExecutor } from "./tool-executor.ts";
 // to a physical allocation; a cancel can reconstruct it without touching create.
 export function workspaceToolBindingId(scope: AcceptedToolCommand["scope"]) {
   const bytes = createHash("sha256")
-    .update(
-      JSON.stringify([
-        "pma.workspace-tool",
-        scope.tenantId,
-        scope.sessionId,
-        scope.turnId,
-        scope.writerId,
-      ]),
-    )
+    .update(JSON.stringify(["pma.workspace-tool", scope.tenantId, scope.turnId]))
     .digest();
   bytes[6] = (bytes[6]! & 15) | 128;
   bytes[8] = (bytes[8]! & 63) | 128;
@@ -124,8 +115,7 @@ export class GrantedWorkspaceExecution {
     const current = () =>
       !this.#closed && !abort.signal.aborted && Date.now() < op.reply.deadlineAt;
     this.#bytes += bytes;
-    const writerKey = JSON.stringify([op.scope.tenantId, op.scope.turnId, op.scope.writerId]);
-    const previous = this.#tails.get(writerKey);
+    const previous = this.#tails.get(id);
     const done = (async () => {
       let submittedTo: SandboxBinding | undefined;
       try {
@@ -182,11 +172,11 @@ export class GrantedWorkspaceExecution {
     })()
       .catch(() => console.warn("workspace_tool.handoff_unconfirmed"))
       .finally(() => {
-        if (this.#tails.get(writerKey) === done) this.#tails.delete(writerKey);
+        if (this.#tails.get(id) === done) this.#tails.delete(id);
         this.#work.delete(key);
         this.#bytes -= bytes;
       });
-    this.#tails.set(writerKey, done);
+    this.#tails.set(id, done);
     this.#work.set(key, { abort, done });
     return true;
   }
@@ -200,16 +190,12 @@ export class GrantedWorkspaceExecution {
   }
 }
 function belongs(b: SandboxBinding, s: Scope, id: string) {
-  const a = b.snapshot.assignment,
-    x = parseExecutionReference(a.executionReference);
+  const a = b.snapshot.assignment;
   return (
     b.bindingId === id &&
     a.tenantId === s.tenantId &&
     a.sessionId === s.sessionId &&
     executionWorkId(a) === s.turnId &&
-    a.turnId === s.turnId &&
-    x.runId === s.turnId &&
-    x.leaseId === s.writerId &&
-    x.fencingToken === s.fencingToken
+    a.turnId === s.turnId
   );
 }

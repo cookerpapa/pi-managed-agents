@@ -27,7 +27,7 @@ begin
     and r.workspace_id=(target->>'workspaceId')::uuid
     and r.compute_session_id is not distinct from (target->>'computeSessionId')::uuid
     and r.sandbox_domain_id=new.sandbox_domain_id and not r.allocation_closed) then
-    new.snapshot:=new.snapshot||'{"toolDrivenRetention":true}'::jsonb;
+    null; -- The control observer schedules elastic retirement at effective settlement.
   elsif target->>'executionMode' is distinct from 'development_environment' or not exists(
     select from public.development_environments e where e.tenant_id=new.tenant_id and e.allocation_id=allocation
       and e.id=(target->>'developmentEnvironmentId')::uuid and e.workspace_id=(target->>'workspaceId')::uuid

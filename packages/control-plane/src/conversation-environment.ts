@@ -7,6 +7,7 @@ export async function readConversationEnvironment(
   database: Kysely<Database>,
   tenant: string,
   session: string,
+  independent = false,
 ): Promise<ConversationEnvironment> {
   const { rows } =
     await sql<ConversationEnvironment>`select s.id as "sessionId", s.workspace_id as "workspaceId",
@@ -19,7 +20,11 @@ export async function readConversationEnvironment(
           and o.payload->>'closed'='true') then 'closing' else 'closed' end) end as binding
     from sessions s left join lateral (
       select b.binding_id,b.snapshot,b.dispatch_closed from sandbox_tool_bindings b
-      join session_leases l on l.lease_id=b.writer_id and l.tenant_id=b.tenant_id and l.released_at is null
+      ${
+        independent
+          ? sql`join public.active_execution_scopes e on e.tenant_id=b.tenant_id and e.turn_id=b.run_id and e.session_id=s.id`
+          : sql`join session_leases l on l.lease_id=b.writer_id and l.tenant_id=b.tenant_id and l.released_at is null`
+      }
       where b.tenant_id=s.tenant_id and b.pi_session_id=s.pi_session_id
         and b.snapshot->'assignment'->>'sessionId'=s.id::text
       order by b.revision desc limit 1

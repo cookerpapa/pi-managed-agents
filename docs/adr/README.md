@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0394](0394-observed-compute-and-session-defaults.md) records the agreed #52 compute lifecycle, settings authority and deferred review.
+
 [ADR-0393](0393-managed-execution-only.md) limits execution to managed Cube and BoxLite sandboxes and supersedes the device integrations.
 
 [ADR-0392](0392-session-owned-execution-history.md) separates Flow records and Session fencing from control-side Turn settlement.

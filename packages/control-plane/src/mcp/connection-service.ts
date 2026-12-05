@@ -19,6 +19,7 @@ export type McpConnectionRow = {
   owner_user_id: string;
   name: string;
   endpoint: string;
+  endpoint_generation: string;
   visibility: "personal" | "organization";
   enabled: boolean;
   revision: string;

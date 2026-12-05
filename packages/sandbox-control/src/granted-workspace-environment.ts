@@ -36,7 +36,7 @@ export async function grantedWorkspaceEnvironment(
     environment: object;
   }>`
     select t.workspace_grant as grant,ws.project_id as project,w.id as worker,w.boot_id as boot,w.supervisor_id as supervisor,
-      ws.seed_kind as seed,coalesce(d.profile_key,config.sandbox_profile_key) as profile,
+      ws.seed_kind as seed,t.workspace_grant->>'sandboxProfileKey' as profile,
       jsonb_build_object('environmentVersionId',e.id,'versionNumber',e.version_number,'profileKey',e.profile_key,'profileVersion',e.profile_version,
         'imageRevision',e.image_revision,'specSha256',e.spec_sha256,'recipe',e.recipe,'recipeSha256',e.recipe_sha256) as environment
     from pma_segments.turns t

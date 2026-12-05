@@ -226,6 +226,35 @@ it("publishes discovered tools and checks live connection authority without read
       await runtime.execute(restored, () => true, new AbortController().signal),
     ).toHaveProperty("result.content.0.text", "MCP_OK");
     expect(server.state.calls).toEqual(["echo", "echo"]);
+    const moved = await httpMcpFixture();
+    try {
+      const current = await service.read(actor, id);
+      await service.save(actor, id, {
+        ...input,
+        endpoint: moved.url,
+        expectedRevision: current.connection.revision,
+      });
+      const pending = await runtime.execute(restored, () => true, new AbortController().signal);
+      expect(pending.result.content[0]).toMatchObject({
+        text: expect.stringContaining("service address changed"),
+      });
+      expect(pending.directoryHint?.minGeneration).toBeGreaterThan(
+        restored.implementation.generation,
+      );
+      await runtime.reconcile();
+      const rejected = await runtime.execute(restored, () => true, new AbortController().signal);
+      expect(rejected.result.content[0]).toMatchObject({
+        text: expect.stringContaining("service address changed"),
+      });
+      expect(moved.state.calls).toEqual([]);
+      const visible = view
+        .forActor({ tenantId: actor.tenantId, userId: actor.userId, root: true })
+        .read().tools;
+      expect(visible[0]?.description).toContain("service address changed");
+      expect(JSON.stringify(visible)).not.toContain(moved.url);
+    } finally {
+      await moved.close();
+    }
   } finally {
     await runtime?.close();
     await server.close();

@@ -99,3 +99,18 @@ export function parseMcpConnectionRevision(value: unknown): string {
     throw new TypeError("An MCP connection revision is required");
   return value.expectedRevision;
 }
+
+/** Model-facing destination identity without the remote URL or its credentials. */
+export function describeMcpDestination(description: string, generation: number): string {
+  if (!generation) return description;
+  const notice = `This MCP service address changed (destination revision ${generation}). Confirm the intended account and repository or other target before writing.`;
+  if (description.startsWith(notice + "\n")) return description;
+  return (
+    notice +
+    "\n" +
+    description.replace(
+      /^This MCP service address changed \(destination revision \d+\)\. Confirm the intended account and repository or other target before writing\.\n/,
+      "",
+    )
+  );
+}

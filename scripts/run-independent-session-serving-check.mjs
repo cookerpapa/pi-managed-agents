@@ -36,6 +36,7 @@ import {
 import {
   checkScheduledSteer,
   checkServingTurnReferences,
+  checkServingSessionDefaults,
 } from "./experiments/minimal-session-storage/check-serving-turn-references.mjs";
 import { servingLoadFixture } from "./serving/independent-session/load-fixture.mjs";
 import { withChromePage } from "./lib/chrome-cdp.mjs";
@@ -157,11 +158,16 @@ try {
       process.argv.includes("--scoped-directories") ||
         process.argv.includes("--stop-after-loss") ||
         process.argv.includes("--workspace-first-binding") ||
-        process.argv.includes("--mcp-inflight-handoff")
+        process.argv.includes("--mcp-inflight-handoff") ||
+        process.argv.includes("--mcp-selection")
         ? (body) => {
             // Retain only the fixture's tool names and whether its synthetic Skill was shown.
             offeredDirectories.push({
               tools: body.tools?.map((t) => t.name) ?? [],
+              changedMcp:
+                body.tools
+                  ?.filter((t) => t.description?.includes("MCP service address changed"))
+                  .map((t) => t.name) ?? [],
               skill: JSON.stringify(body).includes("SCOPED_SKILL_CHECK"),
               stoppedToolUnknown: JSON.stringify(body.input).includes(
                 "The execution result is unknown",
@@ -248,6 +254,7 @@ try {
     "migration",
     "migrate",
     priorImage &&
+      !process.argv.includes("--resource-upgrade") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
       !process.argv.includes("--receipt-upgrade") &&
@@ -354,7 +361,25 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 47 && process.argv.includes("--mailbox-upgrade")) {
+      if (before === 48 && process.argv.includes("--resource-upgrade")) {
+        await c.query(
+          "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.notEqual(docker(["wait", role("live-v48", "migrate", {}, [])]).trim(), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, 48);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        assert.equal(docker(["wait", role("drained-v48", "migrate", {}, [])]).trim(), "0");
+        assert.equal(
+          (await c.query("select version from installation")).rows[0].version,
+          installationVersion,
+        );
+        await c.query("select due_at from elastic_turn_uses limit 0");
+        console.log("drained_v48_resource_upgrade_passed");
+      } else if (before === 47 && process.argv.includes("--mailbox-upgrade")) {
         assert.equal(
           (
             await c.query(
@@ -1856,6 +1881,8 @@ try {
       );
       return r;
     });
+    const oldRequests = offeredDirectories.length;
+    assert(oldRequests > 0 && offeredDirectories.every((r) => !r.changedMcp.length));
     await startWorker(1);
     await until(
       "replacement settled interrupted tool request",
@@ -1877,18 +1904,24 @@ try {
     );
     // A had no tool intent. B issues a fresh model request with the updated catalog.
     assert.deepEqual(external.remote.state.calls, []);
+    assert(
+      offeredDirectories[oldRequests]?.changedMcp.includes(external.name),
+      "The replacement model must see the changed MCP destination",
+    );
     assert.deepEqual(to.state.calls, ["echo"]);
     assert.equal(
       (
         await pool.query(
-          `select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.session_id=m.pi_session_id
+          `select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id
           where t.id=$1 and m.role='toolResult' and m.source_offset<=t.output_seal_offset
-          and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.session_id=t.session_id and p.mailbox_position<t.mailbox_position),-1)`,
+          and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1)`,
           [submitted.turnId],
         )
       ).rowCount,
       1,
     );
+  } else if (load && process.argv.includes("--session-defaults")) {
+    await checkServingSessionDefaults({ api, apiUrl, identity, project, pool, fake });
   } else if (load && retryText) {
     const { checkModelStreamRetry } =
       await import("./experiments/minimal-session-storage/check-model-stream-retry.mjs");

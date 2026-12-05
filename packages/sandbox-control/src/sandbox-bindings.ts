@@ -60,6 +60,9 @@ export interface SandboxBindings extends SandboxBindingReader {
 
 /** Bounded immutable transport metadata, with no per-Tool lease/Run authority query. */
 export class PostgresSandboxBindings implements SandboxBindings {
+  // Only the independent granted executor uses these routes. Each handoff
+  // still validates the specific revision against PG before contacting Guest.
+  readonly #grantRoutes = new Map<string, SandboxBindingRecord>();
   constructor(
     readonly database: Kysely<Database>,
     readonly sandboxDomainId: string,
@@ -253,10 +256,35 @@ export class PostgresSandboxBindings implements SandboxBindings {
       )
       .where("binding.binding_id", "=", bindingId)
       .where("binding.tenant_id", "=", scope.tenantId!)
-      .where("binding.writer_id", "=", scope.writerId)
+      .$if(!this.independentGrants, (q) => q.where("binding.writer_id", "=", scope.writerId))
       .where("binding.run_id", "=", executionWorkId(scope))
       .executeTakeFirst()) as unknown as SandboxBindingRecord | undefined;
   }
+  async routeForGrant(scope: ToolLogFact["scope"], id: string) {
+    const cached = this.#grantRoutes.get(id);
+    if (cached && cached.tenantId === scope.tenantId && cached.runId === executionWorkId(scope))
+      return cached;
+    return this.get(scope, id, true);
+  }
+
+  async admitGrantRoute(binding: SandboxBinding): Promise<boolean> {
+    if (!("revision" in binding) || typeof binding.revision !== "string") return false;
+    const { assignment } = binding.snapshot;
+    const result = await sql`select from public.sandbox_tool_bindings b
+      join public.workspaces w on w.tenant_id=b.tenant_id and w.id=${assignment.workspaceId}::uuid and w.deleted_at is null
+      where b.binding_id=${binding.bindingId}::uuid and b.run_id=${executionWorkId(assignment)}::uuid and b.tenant_id=${assignment.tenantId}::uuid
+        and b.revision=${binding.revision}::bigint and not b.dispatch_closed`.execute(
+      this.database,
+    );
+    if (this.#grantRoutes.get(binding.bindingId)?.revision === binding.revision)
+      this.#grantRoutes.delete(binding.bindingId);
+    if (!result.rows.length) return false;
+    if (this.#grantRoutes.size >= 256)
+      this.#grantRoutes.delete(this.#grantRoutes.keys().next().value!);
+    this.#grantRoutes.set(binding.bindingId, binding as SandboxBindingRecord);
+    return true;
+  }
+
   async closeWriter(scope: ToolLogFact["scope"], cancelOutstanding = false): Promise<void> {
     if (this.independentGrants) return;
     const closed = await this.database.transaction().execute(async (tx) => {

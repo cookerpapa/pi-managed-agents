@@ -431,6 +431,7 @@ export class ForkStorage extends SegmentHistoryReader {
         child && grant
           ? {
               ...grant,
+              sandboxProfileKey: inheritedGrant.sandboxProfileKey ?? "standard",
               executionMode:
                 grant.compute === "ephemeral"
                   ? "elastic"

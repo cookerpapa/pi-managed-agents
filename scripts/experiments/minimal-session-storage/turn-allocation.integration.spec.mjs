@@ -1,4 +1,5 @@
 import Fastify from "fastify";
+import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import {
   GrantedWorkspaceExecution,
   workspaceToolBindingId,
@@ -8,7 +9,11 @@ import { installWorkspaceToolAdmission } from "../../../packages/control-plane/s
 import { ToolHostResourceClient } from "../../../packages/control-plane/src/tool-host-resource-client.ts";
 import { ToolHostClient } from "../../../packages/control-plane/src/tool-host-client.ts";
 import { nativeBashTrace, nativeBashFact } from "./native-bash-trace.mjs";
-import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
+import {
+  encodeWorkspaceFact,
+  decodeWorkspaceFact,
+  operationsFor,
+} from "./workspace-operations.mjs";
 import { SandboxBindingView } from "../../../packages/sandbox-control/src/sandbox-binding-view.ts";
 import { ToolEnvironmentCoordinator } from "../../../packages/sandbox-control/src/tool-environment-coordinator.ts";
 import { SandboxControlClient } from "../../../packages/sandbox-control/src/sandbox-control-client.ts";
@@ -20,7 +25,7 @@ import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import { createDatabase, environmentForImage } from "@pi-cloud/database";
 import { observeFixtureSeal } from "./seal-observation-fixture.mjs";
-import { createExecutionReference } from "@pi-cloud/protocol";
+import { createExecutionReference, sessionTurnScope } from "@pi-cloud/protocol";
 import { migrate } from "../../serving/independent-session/migrate.mjs";
 import { openStore, paths } from "../../serving/independent-session/config.mjs";
 import {
@@ -35,9 +40,19 @@ import { PostgresWorkspaceRuntimeStateRepository } from "../../../packages/sandb
 import { confirmElasticToolUse } from "../../../packages/sandbox-control/src/resource-idle-expiry.ts";
 
 const endpoint = process.env.PI_CLOUD_POSTGRES_INTEGRATION_URL;
-it.skipIf(!endpoint).each([false, true])(
-  "dispatches with the frozen workspace (take over before first VM creation: %s)",
-  async (late) => {
+it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
+  "dispatches and retires the frozen workspace (%s)",
+  async (mode) => {
+    const late = mode === "takeover";
+    const sealFirst = mode === "stop-before-create";
+    const partitions = sealFirst ? 2 : 1;
+    const fixtureId = (lane) => {
+      let id;
+      do {
+        id = randomUUID();
+      } while (kafkaProducerLane(id, partitions) !== lane);
+      return id;
+    };
     const name = "turn_binding_" + randomUUID().replaceAll("-", "");
     const admin = new pg.Client({ connectionString: endpoint });
     const url = new URL(endpoint);
@@ -49,18 +64,19 @@ it.skipIf(!endpoint).each([false, true])(
     await admin.connect();
     try {
       await admin.query("create database " + name);
-      await migrate({ url: url.href, topic, partitions: 1 });
-      await migrate({ url: url.href, topic, partitions: 1 });
+      await migrate({ url: url.href, topic, partitions });
+      await migrate({ url: url.href, topic, partitions });
       db = createDatabase({ connectionString: url.href });
       rt = new IndependentSessionRuntime({
         pool: new pg.Pool({ connectionString: paths(url.href).write }),
         topic,
+        partitions,
       });
       const projectionPool = await openStore(
-        { ...paths(url.href), topic, partitions: 1 },
+        { ...paths(url.href), topic, partitions },
         { historyProjection: true },
       );
-      projector = new SessionHistoryProjector({ pool: projectionPool, topic });
+      projector = new SessionHistoryProjector({ pool: projectionPool, topic, partitions });
       for (const table of ["turns", "public.session_leases"])
         for (const statement of [
           "select * from " + table + " limit 0",
@@ -87,7 +103,11 @@ it.skipIf(!endpoint).each([false, true])(
         slug: "binding-test",
         ownerDisplayName: "Test",
       });
-      const control = new ControlPlaneStore({ database: db, ...account });
+      const control = new ControlPlaneStore({
+        database: db,
+        ...account,
+        idGenerator: () => fixtureId(0),
+      });
       const { projectId, workspaceId } = await control.createProject({
         name: "binding",
         source: { kind: "empty" },
@@ -130,6 +150,31 @@ it.skipIf(!endpoint).each([false, true])(
       expect(s.turnId).toBe(job.id);
       const v1 = job.workspace_grant.environmentVersionId;
       expect(v1).toMatch(/^[0-9a-f-]{36}$/);
+      const openOther = async () => {
+        const peerControl = new ControlPlaneStore({
+          database: db,
+          ...account,
+          idGenerator: () => fixtureId(sealFirst ? 1 : 0),
+        });
+        const { sessionId: other } = await peerControl.createSession(
+          projectId,
+          workspaceId,
+          "other",
+          "elastic",
+        );
+        await rt.store.register(account.tenantId, [other]);
+        await rt.inputs.admit({
+          tenant: s.tenantId,
+          session: other,
+          sender: account.ownerUserId,
+          id: randomUUID(),
+          source: "user",
+          mode: "input",
+          text: "hello",
+        });
+        return other;
+      };
+      const earlyOther = sealFirst ? await openOther() : null;
       const published = await db.transaction().execute((tx) =>
         environmentForImage(tx, {
           tenantId: s.tenantId,
@@ -296,11 +341,14 @@ it.skipIf(!endpoint).each([false, true])(
               (t) => http.confirmToolRetention(t),
               () => 1,
             ),
+            "logical",
+            (route) => bindings.admitGrantRoute(route),
           );
       const executor = prepare();
       const failures = [];
       receiver = new GrantedWorkspaceExecution({
-        original: (scope, key) => bindings.get(scope, key),
+        original: (scope, key, executing) =>
+          executing ? bindings.routeForGrant(scope, key) : bindings.get(scope, key),
         environment: async (op, id) => {
           const selected = await grantedWorkspaceEnvironment(db, op, id);
           expect(selected.computeSessionId).toBe(reservation.computeSessionId);
@@ -333,7 +381,9 @@ it.skipIf(!endpoint).each([false, true])(
         catalog: () => undefined,
       });
       projector.workspaceHost = (grant) => hostClient.offerWorkspace(grant);
-      await projector.replayOffsets([{ partition: 0, low: 0n, high: 0n }]);
+      await projector.replayOffsets(
+        Array.from({ length: partitions }, (_, partition) => ({ partition, low: 0n, high: 0n })),
+      );
       expect(
         (
           await rt.store.pool.query(
@@ -392,25 +442,13 @@ it.skipIf(!endpoint).each([false, true])(
       expect(submitTool).toHaveBeenCalledTimes(0);
       // A different Session's native record in this same partition can project
       // while the physical environment for the first operation is still held.
-      const { sessionId: other } = await control.createSession(
-        projectId,
-        workspaceId,
-        "other",
-        "elastic",
-      );
-      await rt.store.register(account.tenantId, [other]);
-      await rt.inputs.admit({
-        tenant: s.tenantId,
-        session: other,
-        sender: account.ownerUserId,
-        id: randomUUID(),
-        source: "user",
-        mode: "input",
-        text: "hello",
-      });
+      const other = earlyOther ?? (await openOther());
       const next = await worker.claimNext();
       expect(next.scope.sessionId).toBe(other);
-      expect(next.workspace_grant.environmentVersionId).toBe(v2);
+      expect(next.workspace_grant.environmentVersionId).toBe(sealFirst ? v1 : v2);
+      let peerOffset = 0n;
+      const peerPosition = () =>
+        sealFirst ? { partition: 1, offset: peerOffset++ } : { partition: 0, offset: offset++ };
       const otherFact = decodeWorkspaceFact(
         Buffer.from(
           encodeWorkspaceFact(
@@ -420,7 +458,7 @@ it.skipIf(!endpoint).each([false, true])(
       ).fact;
       expect(
         await projector.consume(
-          { topic, partition: 0, offset: offset++, fact: otherFact },
+          { topic, ...peerPosition(), fact: otherFact },
           () => true,
           () => {
             throw Error("Unexpected dispatch");
@@ -469,8 +507,72 @@ it.skipIf(!endpoint).each([false, true])(
         );
         expect(old.environment.environmentVersionId).toBe(v1);
       }
+      const stopWork = async (id) => {
+        const identity = { tenant: s.tenantId, session: id };
+        const status = await rt.inputs.workStatus(identity);
+        let fact;
+        rt.inputs.publishStopFact = async (value) => {
+          fact = value;
+        };
+        await rt.inputs.stop(identity, {
+          historyFlow: status.historyFlow,
+          offset: status.position,
+        });
+        const record = {
+          topic,
+          ...(id === other ? peerPosition() : { partition: 0, offset: offset++ }),
+          fact,
+        };
+        await projector.consume(
+          record,
+          () => true,
+          async () => true,
+        );
+        await observeFixtureSeal(rt.store.db, record);
+        return record;
+      };
+      if (sealFirst) {
+        // The second Session has an accepted intent on the same compute, even
+        // though its Tool host has yet to reserve a physical machine.
+        const operation = randomUUID();
+        projector.workspaceHost = async () => {};
+        for (const commit of commits.slice(1)) {
+          const raw = nativeBashFact(next.scope, commit, [], operation, originalTopic);
+          await projector.consume(
+            {
+              topic,
+              ...peerPosition(),
+              fact: decodeWorkspaceFact(Buffer.from(encodeWorkspaceFact(raw))).fact,
+            },
+            () => true,
+            async () => true,
+          );
+          if (raw.workspaceOperations.length) break;
+        }
+        const seal = await stopWork(sessionId);
+        const pending = await rt.store.pool.query(
+          "select allocation_id,due_at,seal_offset from elastic_turn_uses where turn_id=$1",
+          [s.turnId],
+        );
+        expect(pending.rows[0].allocation_id).toBeNull();
+        expect(pending.rows[0].seal_offset).toBe(String(seal.offset));
+        await observeFixtureSeal(rt.store.db, seal);
+        expect(
+          (
+            await rt.store.pool.query("select due_at from elastic_turn_uses where turn_id=$1", [
+              s.turnId,
+            ])
+          ).rows[0].due_at,
+        ).toEqual(pending.rows[0].due_at);
+      }
       allowCreate.resolve();
-      await vi.waitFor(() => expect(submitTool).toHaveBeenCalledTimes(1), { timeout: 10000 });
+      await vi.waitFor(
+        () => {
+          if (failures.length) throw failures[0];
+          expect(submitTool).toHaveBeenCalledTimes(1);
+        },
+        { timeout: 10000 },
+      );
       expect(failures).toEqual([]);
       expect(submitTool.mock.calls[0][1].operationId).toBe(opId);
       const [resolved, concurrent] = await Promise.all([
@@ -483,16 +585,71 @@ it.skipIf(!endpoint).each([false, true])(
 
       const row = await bindings.get(s, binding);
       expect(row.piSessionId).toBe(sessionId);
-      expect(row.snapshot.toolDrivenRetention).toBe(true);
+      expect(row.snapshot.toolDrivenRetention).toBeUndefined();
+      expect(await repo.claimExpiredWorkspaceRuntimes(16)).toEqual([]);
       const [adopted] = await bindings.adopt(allocation);
       expect(adopted.bindingId).toBe(binding);
       expect(adopted.closed).toBe(false);
+      if (sealFirst) {
+        const expire = (id) =>
+          rt.store.pool.query(
+            "update elastic_turn_uses set due_at=clock_timestamp()-interval '1 second' where turn_id=$1",
+            [id],
+          );
+        expect(
+          (
+            await rt.store.pool.query(
+              "select allocation_id from elastic_turn_uses where turn_id=$1",
+              [s.turnId],
+            )
+          ).rows[0].allocation_id,
+        ).toBe(allocation);
+        await expire(s.turnId);
+        expect(await repo.claimExpiredWorkspaceRuntimes(16)).toEqual([]);
+        const peerSeal = await stopWork(other);
+        expect(peerSeal.partition).toBe(1);
+        expect(await repo.claimExpiredWorkspaceRuntimes(16)).toEqual([]);
+        await expire(next.scope.turnId);
+        const expired = await repo.claimExpiredWorkspaceRuntimes(16);
+        expect(expired.map((r) => r.activationId)).toEqual([allocation]);
+        expect((await bindings.get(s, binding)).dispatchClosed).toBe(true);
+        expect(await repo.claimExpiredWorkspaceRuntimes(16)).toEqual([]);
+        return;
+      }
       if (late) {
+        expect(workspaceToolBindingId(job.scope)).toBe(binding);
+        expect((await bindings.get(job.scope, binding)).bindingId).toBe(binding);
+        const nextOperation = {
+          ...operationsFor(original.fact)[0],
+          scope: sessionTurnScope(job.scope),
+          operationId: randomUUID(),
+        };
+        const readRoute = vi.spyOn(bindings, "get");
+        const checkRoute = vi.spyOn(bindings, "admitGrantRoute");
+        const send = () =>
+          receiver.offer(
+            {
+              source: { topic, partition: 0, offset: String(offset++) },
+              operation: { ...nextOperation, operationId: randomUUID(), args: { command: "ls" } },
+            },
+            100,
+          );
+        for (let i = 0; i < 100; i++) expect(send()).toBe(true);
+        await vi.waitFor(() => expect(submitTool).toHaveBeenCalledTimes(101), { timeout: 10000 });
+        expect(readRoute).not.toHaveBeenCalled();
+        expect(checkRoute).toHaveBeenCalledTimes(100);
+        expect(renew).not.toHaveBeenCalled();
+        expect(submitTool.mock.calls[1][1]).toMatchObject({
+          writerId: job.scope.writerId,
+          executionScopeId: binding,
+        });
+        expect(managerCreate).toHaveBeenCalledTimes(1);
         await bindings.closeWriter(s);
         expect((await bindings.get(s, binding)).dispatchClosed).toBe(false);
         await bindings.closeBinding(binding, snapshot.assignment);
-        expect((await bindings.get(s, binding)).dispatchClosed).toBe(true);
-        expect(submitTool).toHaveBeenCalledTimes(1);
+        expect(send()).toBe(true);
+        await vi.waitFor(() => expect(failures).toHaveLength(1));
+        expect(submitTool).toHaveBeenCalledTimes(101);
         return;
       }
 
@@ -504,9 +661,7 @@ it.skipIf(!endpoint).each([false, true])(
           )
         ).rowCount,
       ).toBe(0);
-      expect(
-        await confirmElasticToolUse(db, [domain], [{ tenantId: s.tenantId, id: allocation }]),
-      ).toHaveLength(1);
+
       const call = () => ({
         scope: s,
         replyTopic: "fixture",
@@ -522,9 +677,11 @@ it.skipIf(!endpoint).each([false, true])(
       const position = { topic, partition: 0, offset: "101" };
       await executor.submit(resolved, call(), position);
       await executor.submit(resolved, call(), position);
-      expect(renew).toHaveBeenCalledTimes(1);
+      expect(renew).not.toHaveBeenCalled();
       expect(submitTool).toHaveBeenCalledTimes(3);
-      await bindings.register(randomUUID(), {}, snapshot);
+      await expect(bindings.register(randomUUID(), descriptor, snapshot)).rejects.toMatchObject({
+        code: "23505",
+      });
 
       await expect(
         db
@@ -548,6 +705,15 @@ it.skipIf(!endpoint).each([false, true])(
       await expect(prepare().submit(resolved, call(), position)).rejects.toMatchObject({
         code: "execution_not_started",
       });
+      // A new grant after closure is rejected at the normal execution entry.
+      const closedGrant = original.fact;
+      const operation = {
+        ...operationsFor(closedGrant)[0],
+        scope: sessionTurnScope(s),
+        operationId: randomUUID(),
+      };
+      expect(receiver.offer({ source: position, operation }, 100)).toBe(true);
+      await vi.waitFor(() => expect(failures).toHaveLength(1));
       expect(submitTool).toHaveBeenCalledTimes(3);
       await bindings.releaseAfterPhysicalAbsence(allocation);
       expect(await bindings.get(s, binding)).toBeUndefined();
@@ -626,6 +792,13 @@ it.skipIf(!endpoint).each([false, true])(
         },
       );
       await observeFixtureSeal(rt.store.db, end);
+      const retirement = await rt.store.pool.query(
+        "select allocation_id,seal_offset,due_at from elastic_turn_uses where turn_id=$1",
+        [s.turnId],
+      );
+      expect(retirement.rows[0].allocation_id).toBe(replacement);
+      expect(retirement.rows[0].seal_offset).toBe(String(end.offset));
+      expect(await repo.claimExpiredWorkspaceRuntimes(16)).toEqual([]);
       await job.release();
       await rt.inputs.admit({
         tenant: s.tenantId,

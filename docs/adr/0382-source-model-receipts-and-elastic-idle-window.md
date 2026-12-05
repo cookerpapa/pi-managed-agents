@@ -6,4 +6,6 @@ CLIProxyAPI uses its existing bounded bbolt journal and upstream pgx driver to a
 
 Remove the per-conversation usage command, HTTP route and SDK method. Keep model context status and account-level source evidence. User billing query optimization and admin incremental aggregation are deferred.
 
+[ADR-0394](0394-observed-compute-and-session-defaults.md) supersedes the following tool-driven idle policy on the v49 independent installation.
+
 For ordinary managed elastic tool admission, use the configured idle window as the maximum reservation. With a 30-minute window, retain the VM for approximately 20–30 minutes after admitted activity. The reusable coverage is one third of the window capped at ten minutes. PG grants the deadline from its own clock after locking the allocation. A later call within coverage can use the executor cache. On a miss confirm against the resource owner. This spreads renewals with actual activity and requires no common minute boundary. The scanner may reclaim later. A deadline is not proof of continuous service or a charge. BYO and dedicated machines keep their lifecycle. First allocation, revocation and positive destruction evidence keep their existing authorities.

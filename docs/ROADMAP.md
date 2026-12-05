@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+The #52 v49 candidate schedules managed elastic reclamation from observed terminal history and uses one logical route per Turn across writer changes. Review the final revocation boundary before removing the execution-side binding read. [Accepted scope](adr/0394-observed-compute-and-session-defaults.md).
+
 Under [ADR-0393](adr/0393-managed-execution-only.md), only Cube and BoxLite are execution providers. Earlier Android and local-device milestones below are historical.
 
 The v46 candidate resolves a single-session Stop from the applied history position. The v47 candidate adds subtree control, observed Agent mail, position-addressed timeline delivery and bounded Worker retirement. [December 4–5 review](reports/independent-session-cutover-plan-20261128.zh.md#v46-会话位置与单会话-stop).

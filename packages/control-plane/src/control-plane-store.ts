@@ -716,7 +716,12 @@ export class ControlPlaneStore {
     return this.#sessionModelResource(this.#database, sessionId);
   }
   getConversationEnvironment(sessionId: string) {
-    return readConversationEnvironment(this.#database, this.#tenantId, sessionId);
+    return readConversationEnvironment(
+      this.#independentSessions ? this.#conversationReadDatabase : this.#database,
+      this.#tenantId,
+      sessionId,
+      this.#independentSessions,
+    );
   }
 
   async updateSessionModel(

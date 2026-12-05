@@ -260,15 +260,13 @@ export async function createSandboxSessionRuntime(options: {
       });
       cleanup.push(() => prepare.reset());
       workspaceGrants = new GrantedWorkspaceExecution({
-        original: (scope, id, executing) => bindings.get(scope, id, executing),
+        original: (scope, id, executing) =>
+          executing ? bindings.routeForGrant(scope, id) : bindings.get(scope, id),
         environment: (op, id) => grantedWorkspaceEnvironment(database, op, id),
         ensure: (scope, env, _current, signal) =>
           prepare.ensure(scope, env, () => !closing, signal),
-        executor: new FixedGuestToolExecutor(
-          client,
-          completion,
-          fixedExecutor.retention,
-          "logical",
+        executor: new FixedGuestToolExecutor(client, completion, undefined, "logical", (route) =>
+          bindings.admitGrantRoute(route),
         ),
         failed: async (op, error, submittedTo) => {
           const disposition = submittedTo ? fixedExecutor.handoffFailure(error) : undefined;

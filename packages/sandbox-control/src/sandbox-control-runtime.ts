@@ -139,8 +139,10 @@ export async function createSandboxControl(options: {
     let server: SandboxControlServer | undefined;
     if (options.listen !== false) {
       server = new SandboxControlServer({
-        confirmToolRetention: (targets) =>
-          confirmElasticToolUse(database, [config.sandboxDomainId], targets),
+        ...(!dispatchToken && {
+          confirmToolRetention: (targets) =>
+            confirmElasticToolUse(database, [config.sandboxDomainId], targets),
+        }),
         retainResources: (uses) => ownership.recordResourceUse(uses),
         host: config.host,
         port: config.port,

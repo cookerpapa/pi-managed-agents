@@ -958,7 +958,12 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         ) {
           return { status: "busy" };
         }
-        if (existing.state === "allocated")
+        if (this.#independentGrants) {
+          await sql`select pma_segments.bind_elastic_turn(${input.assignment.tenantId}::uuid,${input.assignment.turnId}::uuid,
+            ${input.assignment.workspaceId}::uuid,${input.computeSessionId}::uuid,${existing.workspace_runtime_id}::uuid)`.execute(
+            transaction,
+          );
+        } else if (existing.state === "allocated")
           await transaction
             .updateTable("workspace_runtimes")
             .set({
@@ -1033,6 +1038,12 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         .insertInto("workspace_runtimes")
         .values(activationValues)
         .executeTakeFirstOrThrow();
+      if (this.#independentGrants) {
+        await sql`select pma_segments.bind_elastic_turn(${input.assignment.tenantId}::uuid,${input.assignment.turnId}::uuid,
+          ${input.assignment.workspaceId}::uuid,${input.computeSessionId}::uuid,${input.activationId}::uuid)`.execute(
+          transaction,
+        );
+      }
       return { status: "reserved" };
     });
   }
@@ -2066,13 +2077,15 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
   async claimExpiredWorkspaceRuntimes(limit: number): Promise<readonly OrphanedWorkspaceRuntime[]> {
     const bounded = positiveInteger(limit, "idle expiry limit");
     return this.#ownedTransaction(async (tx) => {
-      const rows = await claimIdleExpiry(
-        tx,
-        this.#sandboxDomainId,
-        this.#instanceId,
-        "workspace",
-        bounded,
-      );
+      const rows = this.#independentGrants
+        ? (
+            await sql<
+              import("kysely").Selectable<Database["workspace_runtimes"]>
+            >`select * from pma_segments.claim_observed_elastic(${this.#sandboxDomainId},${this.#instanceId}::uuid,${bounded})`.execute(
+              tx,
+            )
+          ).rows
+        : await claimIdleExpiry(tx, this.#sandboxDomainId, this.#instanceId, "workspace", bounded);
       return rows.map((value) => {
         const row = value as import("kysely").Selectable<Database["workspace_runtimes"]>;
         return {
@@ -2176,7 +2189,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         .updateTable("workspace_runtimes")
         .set({
           state,
-          ...(state === "allocated"
+          ...(state === "allocated" && !this.#independentGrants
             ? {
                 idle_expires_at: sql<Date>`coalesce(idle_expires_at, clock_timestamp()+(creation_spec->>'retentionWindowMs')::bigint*interval '1 millisecond')`,
               }
@@ -2436,7 +2449,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
           this.#independentGrants
             ? sql<boolean>`not exists(select from sandbox_tool_bindings b
             where b.tenant_id=activation.tenant_id and (b.snapshot->>'physicalActivationId')::uuid=activation.workspace_runtime_id and not b.dispatch_closed)
-            and (activation.idle_expires_at is null or activation.idle_expires_at<=statement_timestamp())`
+            and not pma_segments.elastic_compute_held(activation.tenant_id,activation.workspace_id,activation.compute_session_id,activation.workspace_runtime_id)`
             : sql<boolean>`not exists (
             select 1
               from active_execution_scopes authority

@@ -197,6 +197,13 @@ export async function installedDispatchToken(
     installed: boolean;
   }>`select to_regclass('pma_segments.installation') is not null as installed`.execute(database);
   if (!layout.rows[0]?.installed) return;
+  const schema = await sql<{
+    ready: boolean;
+  }>`select exists(select from pma_segments.installation where version>=49) as ready`.execute(
+    database,
+  );
+  if (!schema.rows[0]?.ready)
+    throw Error("Upgrade the independent Session resource schema before starting this service");
   return resourceDispatchToken(...otherCredentials);
 }
 

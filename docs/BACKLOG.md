@@ -2,8 +2,11 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Qualify observed elastic reclamation and Turn-scoped bindings across takeover.
+- [ ] Decide final execution-side revocation before enabling hot route caching. Track the three deferred decisions in [ADR-0394](adr/0394-observed-compute-and-session-defaults.md#deferred-review).
+
 - [x] Remove the independent active-scope Run alias and the retired family supervisor request table. Qualify fresh/drained installation, surviving column privileges, scope checks and child delivery. [v48 evidence](reports/independent-session-schema-review-20261203.zh.md#v48-执行视图和模型断流).
-- [ ] Align the independent Session detail and settings readers on the effective model and workspace defaults. Verify the public detail, model selector and frozen next Turn after rebinding. [Observed split](reports/independent-session-schema-review-20261203.zh.md#12-月-5-日-v47-隔离复核).
+- [x] Align the independent Session list, detail and environment readers with the model selector and the next Turn after workspace rebinding. [Serving acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v49-默认设置与弹性计算回收).
 
 - [x] Publish single-work Stop into the Session partition and settle it by observation. Qualify a Stop before adoption, a preceding normal finish, a preceding fault with no replacement Worker and interruption text in the next model request. [Candidate gate](reports/independent-session-cutover-plan-20261128.zh.md#v45-单会话有序-stop).
 - [x] Qualify fixed subtree Stop/resume targets and partial batch retries before matched release.

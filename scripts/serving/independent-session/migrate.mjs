@@ -46,6 +46,24 @@ async function installProjectionPrivileges(db) {
     grant insert,update on pma_segments.messages,pma_segments.conversation_worlds to pma_history_projector;
     grant update(native_inbox_id,native_inbox_created,native_inbox_seq,native_inbox_ordinal) on pma_segments.flows to pma_history_projector`);
 }
+async function installObservedResources(c) {
+  await c.query(
+    "lock table public.workspace_runtimes,public.sandbox_tool_bindings in share row exclusive mode",
+  );
+  // A physical Guest still recognizes its original binding ID. Drain it
+  // before switching the addressing contract.
+  if (
+    (await c.query("select from public.sandbox_tool_bindings limit 1")).rowCount ||
+    (await c.query("select from public.workspace_runtimes where state<>'released' limit 1"))
+      .rowCount
+  )
+    throw Error(
+      "Retire live elastic allocations and managed bindings before the Turn binding upgrade",
+    );
+  await c.query(await readFile(new URL("./granted-resource-binding.sql", import.meta.url), "utf8"));
+  await c.query(await readFile(new URL("./session-default-reads.sql", import.meta.url), "utf8"));
+  await c.query(await readFile(new URL("./elastic-turn-retirement.sql", import.meta.url), "utf8"));
+}
 const physicalTurnBinding = () =>
   readFile(new URL("./physical-turn-binding.sql", import.meta.url), "utf8");
 const workspaceComputeGrants = () =>
@@ -1003,6 +1021,13 @@ export async function migrate(config) {
         await c.query("update installation set version=48");
         await c.query("commit");
       }
+      if (row.version < 49) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installObservedResources(c);
+        await c.query("update installation set version=49");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -1052,6 +1077,7 @@ export async function migrate(config) {
       await installOrderedStop(c);
       await installSessionStopPosition(c);
       await installSessionControlActions(c);
+      await installObservedResources(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

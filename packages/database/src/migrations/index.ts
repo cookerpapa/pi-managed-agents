@@ -1,3 +1,4 @@
+import * as mcpEndpointGeneration from "./239_mcp_endpoint_generation.ts";
 import * as managedSandboxesOnly from "./238_managed_sandboxes_only.ts";
 import * as sessionTurnAttribution from "./237_session_turn_attribution.ts";
 import * as workspaceExecutionComputeGrants from "./236_workspace_execution_compute_grants.ts";
@@ -443,6 +444,7 @@ export const migrationProvider: MigrationProvider = {
       "236_workspace_execution_compute_grants": workspaceExecutionComputeGrants,
       "237_session_turn_attribution": sessionTurnAttribution,
       "238_managed_sandboxes_only": managedSandboxesOnly,
+      "239_mcp_endpoint_generation": mcpEndpointGeneration,
     };
   },
 };

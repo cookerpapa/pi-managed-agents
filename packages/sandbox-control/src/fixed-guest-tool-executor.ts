@@ -30,6 +30,7 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
     readonly completion: Pick<ToolCompletionIssuer, "issue">,
     readonly retention?: Pick<ToolRetentionCache, "admit">,
     readonly replyScope: "physical" | "logical" = "physical",
+    readonly admitRoute?: (binding: SandboxBinding) => Promise<boolean>,
   ) {}
 
   async submit(
@@ -98,7 +99,10 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
     const guest = await this.completion.issue(grant).catch(() => {
       throw new GuestExecutionRejected("execution_endpoint_unconfigured");
     });
-    if (!current()) throw new GuestExecutionRejected("execution_not_started");
+    if (this.admitRoute && !(await this.admitRoute(binding).catch(() => false)))
+      throw new GuestExecutionRejected("execution_not_started");
+    if (!current() || grant.expiresAt <= Date.now())
+      throw new GuestExecutionRejected("execution_not_started");
     return this.client.submitTool(binding.descriptor.target, {
       source,
       operationId: command.request.operationId,

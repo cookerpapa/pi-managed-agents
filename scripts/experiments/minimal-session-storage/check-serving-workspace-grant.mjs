@@ -138,6 +138,12 @@ export async function checkServingWorkspaceGrant({
         ])
       ).rowCount,
   );
+  assert.equal(
+    (await pool.query("select from pma_segments.elastic_turn_uses where turn_id=$1", [chat.turnId]))
+      .rowCount,
+    0,
+  );
+
   assert.equal((await inspect()).source_offset, grant.source.offset);
   await peer.reply(grant);
   await until(

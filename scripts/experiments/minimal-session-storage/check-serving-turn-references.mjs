@@ -29,6 +29,56 @@ export async function readyTextUpload(pool, t, s) {
   return { upload, object };
 }
 
+export async function checkServingSessionDefaults({ api, apiUrl, identity, project, pool, fake }) {
+  const { sessionId } = await api.createSession(
+    project.projectId,
+    project.workspaceId,
+    "Rebind defaults",
+    "elastic",
+  );
+  const target = await api.createProject("Effective session destination");
+  await api.updateSessionModel(sessionId, {
+    provider: "openai-codex",
+    modelId: "gpt-6-astra",
+    thinkingLevel: "medium",
+    fastMode: true,
+  });
+  await api.rebindConversationWorkspace(
+    sessionId,
+    target.workspaceId,
+    randomUUID(),
+    "/workspace/src",
+  );
+  const detail = await api.getConversation(sessionId);
+  const listing = (await api.listConversations()).conversations.find(
+    (row) => row.sessionId === sessionId,
+  );
+  const model = await api.getSessionModel(sessionId);
+  const response = await fetch(new URL("/v1/conversations/" + sessionId + "/environment", apiUrl), {
+    headers: { authorization: "Bearer " + identity.credential.token },
+  });
+  assert.equal(response.status, 200);
+  const environment = await response.json();
+  assert.equal(environment.workspaceId, target.workspaceId);
+  assert.equal(environment.workingDirectory, "/workspace/src");
+  assert.equal(detail.session.modelProfileId, model.modelProfileId);
+  for (const row of [listing, detail.session]) {
+    assert.equal(row.workspaceId, target.workspaceId);
+    assert.equal(row.projectId, target.projectId);
+    assert.equal(row.workingDirectory, "/workspace/src");
+  }
+  const opened = await api.acceptTurn(sessionId, fake.prompt("effective_defaults"), randomUUID());
+  const {
+    rows: [turn],
+  } = await pool.query(
+    "select model_snapshot,workspace_grant from pma_segments.turns where id=$1",
+    [opened.turnId],
+  );
+  assert.equal(turn.workspace_grant.workspaceId, target.workspaceId);
+  assert.equal(turn.model_snapshot.profileId, model.modelProfileId);
+  console.log("session.defaults verified list, detail, model and next Turn");
+}
+
 export async function checkServingTurnReferences({
   api,
   apiUrl,

@@ -2,6 +2,7 @@ import { sql, type Kysely } from "kysely";
 import { PostgresNotificationWake, type Database } from "@pi-cloud/database";
 import {
   TOOL_REPLY_DELIVERY_MARGIN_MS,
+  describeMcpDestination,
   type McpConnectionTool,
   type ToolCatalogPublication,
 } from "@pi-cloud/protocol";
@@ -132,7 +133,7 @@ export class McpToolHostRuntime {
       catalog: controlToolCatalog(
         tools.map((t) => ({
           name: t.platformName,
-          description: t.description,
+          description: describeMcpDestination(t.description, Number(row.endpoint_generation)),
           parameters: t.parameters,
           environment: { kind: "none" },
           availability: "root",
@@ -239,7 +240,7 @@ export class McpToolHostRuntime {
     const { rows } = await sql<
       McpConnectionRow & { generation: string; admitted: boolean }
     >`select c.*,p.generation,
-        (c.enabled and c.deleted_at is null and c.status='ready' and c.checked_revision=c.revision
+        (p.published_generation=p.generation and c.enabled and c.deleted_at is null and c.status='ready' and c.checked_revision=c.revision
          and (p.mcp->>'revision')::bigint=c.revision and (p.mcp->>'enabled')::boolean and
          ${identity.generation}::bigint between greatest(c.admission_generation,
             coalesce((c.tool_generations->>${command.toolName})::bigint,1)) and p.generation) as admitted
@@ -253,14 +254,13 @@ export class McpToolHostRuntime {
         and s.pi_conversation_id=${command.conversationId} and s.session_kind='conversation'
         and s.created_by_user_id is not null
         and (c.visibility='organization' or c.owner_user_id=s.created_by_user_id)
-        and p.published_generation=p.generation and p.release_id=${identity.releaseId}
+        and p.release_id=${identity.releaseId}
         and p.release_id=${this.options.releaseId}`.execute(this.options.database);
     const row = rows[0];
     if (!row || !current() || signal.aborted) throw new McpInvocationRefused();
+    const minGeneration = Math.max(Number(row.generation), Number(row.endpoint_generation));
     const refresh =
-      identity.generation < Number(row.generation)
-        ? { directoryHint: { scope, minGeneration: Number(row.generation) } }
-        : {};
+      identity.generation < minGeneration ? { directoryHint: { scope, minGeneration } } : {};
     const tool = row.tools.find(
       (t) =>
         t.platformName === command.toolName &&
@@ -274,7 +274,10 @@ export class McpToolHostRuntime {
           content: [
             {
               type: "text",
-              text: "The MCP connection or tool has changed. This call was not sent. Check the current tools before deciding whether to call again.",
+              text:
+                identity.generation < Number(row.endpoint_generation)
+                  ? "The MCP service address changed. This call was not sent. Confirm the intended account and repository or other target before calling again."
+                  : "The MCP connection or tool has changed. This call was not sent. Check the current tools before deciding whether to call again.",
             },
           ],
         },

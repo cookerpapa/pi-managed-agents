@@ -81,6 +81,13 @@ COPY packages/workspace-runtime/src packages/workspace-runtime/src
 COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/bash-intent-log.mjs \
   scripts/experiments/minimal-session-storage/flow-display-coverage.sql \
+  scripts/experiments/minimal-session-storage/session-mail-pause.sql \
+  scripts/experiments/minimal-session-storage/control-turn-admission.sql \
+  scripts/experiments/minimal-session-storage/ordered-stop.sql \
+  scripts/experiments/minimal-session-storage/session-stop-position.sql \
+  scripts/experiments/minimal-session-storage/session-control-actions.sql \
+  scripts/experiments/minimal-session-storage/stop-publication.mjs \
+  scripts/experiments/minimal-session-storage/session-management.mjs \
   scripts/experiments/minimal-session-storage/flow-message-layout.sql \
   scripts/experiments/minimal-session-storage/message-positions.sql \
   scripts/experiments/minimal-session-storage/flow-projection.sql \
@@ -107,7 +114,6 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/flow-seal.mjs \
   scripts/experiments/minimal-session-storage/independent-session-runtime.mjs \
   scripts/experiments/minimal-session-storage/legacy-claim-sql.mjs \
-  scripts/experiments/minimal-session-storage/mailbox-claims.mjs \
   scripts/experiments/minimal-session-storage/session-mail-boundaries.sql \
   scripts/experiments/minimal-session-storage/compact-mail.sql \
   scripts/experiments/minimal-session-storage/mailbox-claims.sql \
@@ -163,6 +169,8 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/writer-seals.sql \
   scripts/experiments/minimal-session-storage/seal-settlement.sql scripts/experiments/minimal-session-storage/
 COPY scripts/serving/independent-session/execution-scopes.sql \
+  scripts/serving/independent-session/session-default-reads.sql \
+  scripts/serving/independent-session/elastic-turn-retirement.sql \
   scripts/serving/independent-session/physical-turn-binding.sql \
   scripts/serving/independent-session/granted-resource-binding.sql \
   scripts/serving/independent-session/workspace-compute-grants.sql \

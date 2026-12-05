@@ -345,7 +345,7 @@ export async function startIndependentWorker() {
               credentialBindingVersion: job.model_snapshot.credentialBindingVersion,
               purpose,
             });
-            const source = nativeProviderContext(request.input, model);
+            const source = nativeProviderContext(await scoped.modelContext(request.input), model);
             const release = await permits.acquire(scope.tenantId + ":" + job.family_id, signal);
             try {
               job.authority.assertActive();
