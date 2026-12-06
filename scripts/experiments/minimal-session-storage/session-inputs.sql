@@ -129,3 +129,13 @@ $$;
 alter table flows add native_inbox_id bigint, add native_inbox_created bigint,
   add native_inbox_seq bigint, add native_inbox_ordinal int;
 drop table inboxes;
+
+-- Standalone mail studies own only the logical Session. The matched installer
+-- also locks the product header before the logical row used for admission.
+create function lock_user_mail_session(t uuid,target uuid)
+returns table(flow_id uuid,pending_prune uuid,desired_workspace jsonb)
+language plpgsql set search_path from current as $$
+begin
+  return query select s.flow_id,s.pending_prune,s.desired_workspace from sessions s
+    where s.tenant_id=t and s.id=target for no key update;
+end $$;

@@ -60,12 +60,13 @@ export class SegmentInputs extends SegmentMailReader {
       throw new InputConflict("Attachment belongs to a different Session");
     if (!text.trim() && !uploads.length) throw new InputConflict("Empty input");
     await sql`set local synchronous_commit=on`.execute(tx);
+    const target =
+      source === "user"
+        ? sql`select flow_id,pending_prune from lock_user_mail_session(${tenant}::uuid,${session}::uuid)`
+        : sql`select flow_id,pending_prune from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`;
     const {
       rows: [s],
-    } =
-      await sql`select flow_id,pending_prune from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`.execute(
-        tx,
-      );
+    } = await target.execute(tx);
     if (!s) throw new InputConflict("Unknown Session");
     // The API accepts immutable, ordered ticket IDs. JSONB may reorder descriptor keys on retry.
     const hash = fingerprint([

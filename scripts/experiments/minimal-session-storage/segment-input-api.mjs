@@ -213,7 +213,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
         const {
           rows: [window],
         } =
-          await sql`select desired_workspace from sessions where tenant_id=${a.tenant}::uuid and id=${a.session}::uuid for no key update`.execute(
+          await sql`select desired_workspace from lock_user_mail_session(${a.tenant}::uuid,${a.session}::uuid)`.execute(
             tx,
           );
         if (!window) throw new InputConflict("Unknown Session");

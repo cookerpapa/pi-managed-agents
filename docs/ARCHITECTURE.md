@@ -1,5 +1,7 @@
 # Architecture
 
+In v55 the sidebar orders Sessions by the last accepted human chat input, with creation as the initial time. The existing mailbox admission transaction advances activity. Projection and history maintenance do not drive this list. [Scope and database inventory](reports/independent-session-schema-review-20261203.zh.md#v55-侧栏排序与-session-字段总览).
+
 The v54 candidate routes Session configuration to the Session management controller. Its atomic child admission references the submitted directory and enqueues the opening input. The Worker tracks Session-local Skill selections and the MCP executor checks live delegation. All file entry points resolve the effective logical workspace. Turns freeze the file and compute grant; resource management publishes releases and records the actual environment with a new physical reservation. [v54 integration](reports/independent-session-cutover-plan-20261128.zh.md#v54-会话目录工作区与沙箱选版).
 
 In the v53 independent Session installation, the Session API joins committed history to live display events using coverage from the writable Flow's messages. Inbox rows supply letter positions. Control admission orders Turns within a Flow. [Session counter audit](reports/independent-session-schema-review-20261203.zh.md#公开-session-的两个计数).

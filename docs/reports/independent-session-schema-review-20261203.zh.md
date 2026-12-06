@@ -1,5 +1,25 @@
 # #52 数据库与职责审查
 
+## v55 侧栏排序与 Session 字段总览
+
+`last_active_at` 表示最近一次成功接收新的用户聊天输入的数据库时间。新建会话以 `created_at` 起排。用户 input、steer、follow-up 在原投信事务插入信箱行时推进时间；幂等重试、冲突、回滚、Agent 或计划消息、工具与流式输出、封口、手动压缩和裁剪不推进。列表继续按活动时间与 Session ID 倒序翻页。v54 升级按仍保留的用户信件重建，取其最后受理时间与会话创建时间的较晚值；无可用用户信件时从创建时间起算。已经物理回收的投信时间无法从当前数据重建。
+
+下表逐列对照隔离 v55 安装的 `pg_attribute`：`public.sessions` 有 26 列，`pma_segments.sessions` 有 20 列。按每个物理列的主要议题只计一次。两表合计 46 列，其中 10 列适合做下一轮所有权审查，10 列已有工作区行为结论、待决定旧配置如何收尾，4 列已经审过并暂留，其余 22 列已有明确用途。这里盘点两张 Session 实表；全库表数、JSON 内的键和视图列另计。
+
+| 审查组 | `public.sessions` | `pma_segments.sessions` | 列数 | 核对重点 |
+| --- | --- | --- | ---: | --- |
+| 下一组：模型与 Agent 配置 | `desired_model_profile_id`、`desired_thinking_level`、`desired_service_tier`、`agent_revision_id` | `desired_model` | 5 | 开轮已取逻辑默认值。逐项查公开字段的初始化、设置接口及模型档案、Agent 修订外键。 |
+| 待审：创建人与所有者 | `created_by_user_id` | `owner_user_id` | 2 | 创建记录、用户目录授权、开发机所有权与改绑分别认谁？ |
+| 待审：Session 类别与 Pi 身份 | `session_kind`、`pi_session_id`、`pi_conversation_id` | — | 3 | 确认谁还依赖根或子会话分类、Pi 身份及原生会话定位；同时对照已经定了用途的逻辑 Session 和 Flow ID。 |
+| 工作区已审行为，待决定旧列收尾 | `project_id`、`workspace_id`、`execution_mode`、`working_directory`、`sandbox_profile_key`、`development_environment_id`、`compute_session_id`、`tool_capabilities`、`workspace_directory_missing` | `desired_workspace` | 10 | v54 已统一实际文件授权和执行目标。仍需核对物理外键、无工作区时的产品展示、目录缺失标记和旧配置列的最终归属。 |
+| 已审，按决定暂留 | `state`、`row_version`、`updated_at`、`pruned_at` | — | 4 | 如重启删列，分别处理公开读者、旧信箱触发器、返回协议和已有隐藏行。 |
+| 用途已确定：身份、展示、维护 | `id`、`tenant_id`、`title`、`created_at`、`last_active_at` | `tenant_id`、`id`、`flow_id`、`agent_mail_paused`、`pending_prune` | 10 | 当前可写历史、后台信暂停、裁剪保留和列表排序各有明确读写者。 |
+| 用途已审：子 Agent、创建调用与继承目录 | — | `family_id`、`parent_session_id`、`agent_name`、`creation_hash`、`parent_call_flow_id`、`parent_call_entry`、`parent_call_seq`、`parent_call_block`、`parent_call_id`、`parent_input_entry`、`context_mode`、`inherited_directory` | 12 | 会话族、命名幂等、导航和并行调用定位沿用现有合同。目录引用的生命周期见下一段。 |
+
+**目录快照有一张表和一条外键。** 子 Agent 提交创建意图时，Worker 将所用目录保存到 `pma_segments.session_directory_snapshots`。列为 `tenant_id`、`digest`、`contents`、`revision`。`contents` 是 JSONB，含当时的有效 Skill 版本 ID、用户默认选择的修订基线，以及可委派的 MCP 连接和授权来源。`digest` 是内容的 SHA-256；同一租户内容相同只保留一份。`revision` 供继承的选择做版本比较。Subagent 创建事务在孩子的 `pma_segments.sessions.inherited_directory` 里存摘要键，通过 `(tenant_id, inherited_directory)` 引用快照。安装包正文、聊天正文、工作区文件和 MCP 凭证各自另有归属。目录快照与旧 Skill 版本的 GC 仍待审；创建意图可能已经发布，孩子的行尚未登记。[快照定义和外键](../../scripts/serving/independent-session/session-directories.sql) · [Worker 保存快照](../../scripts/serving/independent-session/directories.mjs) · [孩子登记](../../scripts/experiments/minimal-session-storage/fork-storage.mjs)
+
+**两张 Session 表以外。** 同一次空库安装在 `pma_segments` 有 23 张实表、231 列，`public` 有 85 张实表、930 列；`pma_session_reads` 提供视图。这些是安装规模。与这轮架构审查直接相连、但单独核对的还有目录快照与旧 Skill 版本的 GC，沙箱绑定的 `run_id`、`writer_id` 与 `dispatch_closed`（目前注册 SQL 仍把绑定的 `run_id` 连接到 Turn 的 `id`），以及命令回执的 `operation_id`、`root_id`、`writer`、`destination`。后两项分别要保住已获准操作的实际执行目标和命令重投时的原回执。[绑定注册](../../scripts/serving/independent-session/granted-resource-binding.sql) · [会话命令回执](../../scripts/serving/independent-session/schedules.mjs)
+
 ## v54 已实施的审查结果
 
 文件服务、工作区统计与删除计数读取 `session_workspace_targets`，其来源是逻辑 Session 的文件授权。Fork 的回执与详情使用同一份有效设置。网页通过 `workspaceState=unassigned` 识别没有工作区工具权限的会话。Turn 保留工作目录和逻辑计算目标；弹性环境版本来自资源域的当前发布，实际保存在物理预留上。

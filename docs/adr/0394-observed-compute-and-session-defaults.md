@@ -20,6 +20,10 @@ In the acceptance case a Turn opens with V1 current, V2 becomes current, then th
 
 The independent Session API takes committed display coverage from visible messages on the current writable Flow. Frozen ancestor ranges supply historical content while the destination Flow starts its own display stream. The Session inbox assigns letter positions and the control admission transaction orders Turns on their Flow. Retire the public Session's two sequence counters together with the prune reset. The range observer, Stop mail cutoff and SSE replay cursor keep their existing positions.
 
+## Human chat activity in the sidebar
+
+The list orders Sessions by `public.sessions.last_active_at` and Session ID. Creation supplies the initial time. Accepting a new user input, steer or follow-up advances it to the mailbox receipt time in the same transaction. Retries reuse the receipt. The projector, control settlement, queued mail edits, background senders and history pruning leave ordering to human admission. The upgrade initializes the value from retained user mail or Session creation.
+
 ## Deferred review
 
 1. Final enforcement and acknowledgement of binding and workspace revocation with cached dispatch, including executor restart. Guest operation cancellation keeps its current identity.

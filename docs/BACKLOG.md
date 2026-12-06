@@ -12,7 +12,9 @@
 
 - [ ] Include immutable directory snapshots and their referenced Skill versions in the existing Skill retention review. A submitted delegation can still need its snapshot before a child Session references it.
 
-- [ ] Set the sidebar activity rule and review retirement of the public Session edit timestamp and the obsolete prune visibility marker. Account for existing hidden rows, public response fields and the activity index. [Timestamp audit](reports/independent-session-schema-review-20261203.zh.md#v53-的创建修改活动与裁剪时间).
+- [x] Advance sidebar activity on successful new human chat mail and preserve it through pruning. [v55 field review](reports/independent-session-schema-review-20261203.zh.md#v55-侧栏排序与-session-字段总览).
+
+- [ ] Review retirement of the public Session edit timestamp and the obsolete prune visibility marker. Account for existing hidden rows, public response fields and the activity index. [Timestamp audit](reports/independent-session-schema-review-20261203.zh.md#v53-的创建修改活动与裁剪时间).
 
 - [ ] Review replacing the public Session state in list, detail and composer reads, and retiring the public row-version trigger's queue notifications on update and deletion. [v53 findings](reports/independent-session-schema-review-20261203.zh.md#下一组的审查结论).
 

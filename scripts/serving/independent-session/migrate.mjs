@@ -62,6 +62,39 @@ async function reviseFunction(c, signature, replacements) {
   }
   await c.query(ddl);
 }
+async function installHumanChatActivity(c) {
+  await c.query(`create or replace function lock_user_mail_session(t uuid,target uuid)
+    returns table(flow_id uuid,pending_prune uuid,desired_workspace jsonb)
+    language plpgsql set search_path from current as $$
+    begin
+      -- Match prune and deletion: lock the product header before the logical Session.
+      perform from public.sessions p where p.tenant_id=t and p.id=target and p.pruned_at is null for no key update;
+      if not found then return; end if;
+      return query select s.flow_id,s.pending_prune,s.desired_workspace from sessions s
+        where s.tenant_id=t and s.id=target for no key update;
+    end $$;
+    create function record_human_chat_activity() returns trigger language plpgsql set search_path from current as $$
+    begin
+      update public.sessions set last_active_at=greatest(last_active_at,new.accepted_at)
+        where tenant_id=new.tenant_id and id=new.session_id;
+      return null;
+    end $$;
+    create trigger record_human_chat_activity after insert on user_or_agent_messages for each row
+      when (new.source='user' and new.mode in ('input','steer','follow_up'))
+      execute function record_human_chat_activity();
+    with latest as (
+      select m.tenant_id,m.session_id,max(m.accepted_at) as accepted_at from user_or_agent_messages m
+      where m.source='user' and m.mode in ('input','steer','follow_up') group by m.tenant_id,m.session_id
+    ), activity as (
+      select p.tenant_id,p.id,greatest(p.created_at,l.accepted_at) as at from public.sessions p
+      join sessions s on s.tenant_id=p.tenant_id and s.id=p.id
+      left join latest l on l.tenant_id=p.tenant_id and l.session_id=p.id
+    ) update public.sessions p set last_active_at=a.at from activity a
+      where p.tenant_id=a.tenant_id and p.id=a.id and p.last_active_at is distinct from a.at`);
+  await reviseFunction(c, "observe_history_prune(uuid,uuid,text,integer,bigint)", [
+    [",last_active_at=stamp", ""],
+  ]);
+}
 async function installBindingEnvironments(c) {
   await c.query(mcpSessionGrantDdl);
   await c.query(await readFile(new URL("./binding-environments.sql", import.meta.url), "utf8"));
@@ -1213,6 +1246,13 @@ export async function migrate(config) {
         await c.query("update installation set version=54");
         await c.query("commit");
       }
+      if (row.version < 55) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installHumanChatActivity(c);
+        await c.query("update installation set version=55");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -1270,6 +1310,7 @@ export async function migrate(config) {
       await installReviewedWorkspaceTargets(c);
       await installBindingEnvironments(c);
       await c.query(await readFile(new URL("./session-directories.sql", import.meta.url), "utf8"));
+      await installHumanChatActivity(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

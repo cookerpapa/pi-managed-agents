@@ -1,5 +1,11 @@
 # #52 独立 Session 上线实施方案
 
+## v55 用户投信与侧栏顺序
+
+在同一笔 PG 事务里，新插入的用户 input、steer 或 follow-up 用信件的 `accepted_at` 推进 `public.sessions.last_active_at`。带附件和纯文字的用户投信都先锁公开 Session，再锁逻辑 Session，和裁剪的锁顺序一致。重试复用原回执。裁剪观察仍更新 `updated_at`；活动时间只由用户投信维护。升级根据保留的用户信件及创建时间初始化已有行。
+
+隔离的 v54 → v55 配套服务验收覆盖了列表排序、并发重试、拒绝及回滚、Agent 与定时投信、有附件与无附件的并发锁顺序、正常封口、裁剪和手动压缩。复现用 `run-independent-session-serving-check.mjs <v55-tag> --load --sidebar-activity`，从旧版升级时设置 `PI_CLOUD_CHECK_QUEUE_UPGRADE_FROM=<v54-tag>`。[字段盘点与目录快照](independent-session-schema-review-20261203.zh.md#v55-侧栏排序与-session-字段总览)
+
 ## v54 会话目录、工作区与沙箱选版
 
 **会话目录。** Agent 的 Skill 安装与卸载只作用于发起调用的 Session。市场支持选择一个会话或设置用户默认。Worker 提交创建子 Agent 的工具意图时，先持久化一份按内容复用的目录快照，再在意图中携带摘要键。控制器与孩子的首信同事务登记快照引用。用户调整全部会话的默认后，未在孩子本地覆盖的包跟随变更；父 Agent 后续只改自己时，孩子沿用提交时的选择。MCP 的远端连接独立存在，用户明确允许委派的连接才随父目录传给孩子；执行端在远程调用前重新检查当前授权。

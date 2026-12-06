@@ -256,6 +256,7 @@ try {
     priorImage &&
       !process.argv.includes("--resource-upgrade") &&
       !process.argv.includes("--prune-upgrade") &&
+      !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
       !process.argv.includes("--receipt-upgrade") &&
@@ -362,7 +363,17 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 53 && process.argv.includes("--prune-upgrade")) {
+      if (before === 54 && process.argv.includes("--sidebar-activity")) {
+        const { checkActivityUpgrade } =
+          await import("./experiments/minimal-session-storage/check-sidebar-activity.mjs");
+        await checkActivityUpgrade({
+          c,
+          db,
+          identity,
+          owner,
+          migrate: (label) => docker(["wait", role(label, "migrate", {}, [])]).trim(),
+        });
+      } else if (before === 53 && process.argv.includes("--prune-upgrade")) {
         const { checkBindingTimeUpgrade } =
           await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
         await checkBindingTimeUpgrade({
@@ -1724,6 +1735,20 @@ try {
             await verifyPositionBrowser(apiUrl, identity.credential.token, id);
           }
         : undefined,
+    });
+  } else if (load && process.argv.includes("--sidebar-activity")) {
+    const { checkSidebarActivity } =
+      await import("./experiments/minimal-session-storage/check-sidebar-activity.mjs");
+    await checkSidebarActivity({
+      api,
+      pool,
+      session,
+      identity,
+      project,
+      claimedInput,
+      startWorker,
+      fake,
+      until,
     });
   } else if (load && process.argv.includes("--workspace-ownership")) {
     const { checkServingWorkspaceOwnership } =
