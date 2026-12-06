@@ -638,7 +638,8 @@ export class FakeResponsesServer {
                   : {}),
                 task: benchmarkPrompt({
                   id: `${plan.id}_c${n}`,
-                  kind: plan.reportToParent ? "mail" : "text",
+                  kind: plan.reportToParent ? "mail" : plan.toolName ? "mcp" : "text",
+                  ...(plan.toolName ? { toolName: plan.toolName } : {}),
                   rounds: 1,
                   firstByteMs: plan.firstByteMs ?? 0,
                   chunkMs: plan.chunkMs ?? 0,

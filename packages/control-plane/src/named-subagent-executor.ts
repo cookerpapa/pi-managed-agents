@@ -230,7 +230,11 @@ export class NamedSubagentExecutor {
     if (!d) return;
     if (
       d.owner !== d.writer &&
-      !(this.options.independentSessions && d.tool === "schedule" && d.kind === "fixed")
+      !(
+        this.options.independentSessions &&
+        ["schedule", "skill"].includes(d.tool) &&
+        d.kind === "fixed"
+      )
     ) {
       await sql`delete from subagent_deliveries where operation_id=${j.id}::uuid and claim=${j.token}::uuid`.execute(
         db,
@@ -424,6 +428,16 @@ export class NamedSubagentExecutor {
         toolCallId: d.call_id,
         toolName: d.tool,
         isError: failed,
+        ...(d.tool === "skill" &&
+        typeof value.sessionRevision === "number" &&
+        typeof value.sessionId === "string"
+          ? {
+              directoryHint: {
+                scope: "skill:" + value.sessionId,
+                minGeneration: value.sessionRevision,
+              },
+            }
+          : {}),
         result: text(message),
       },
     });

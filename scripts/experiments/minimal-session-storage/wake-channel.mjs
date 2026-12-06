@@ -224,7 +224,7 @@ export async function openWakeRouter(host, path, fail, port = 0, token, onSteerA
       const frame = raw.toString();
       if (frame.startsWith("watch:") || frame.startsWith("unwatch:")) {
         const [op, scope] = frame.split(":");
-        if (!/^[0-9a-f-]{36}\/(tenant|project|personal)\/[0-9a-f-]{36}$/.test(scope ?? ""))
+        if (!/^[0-9a-f-]{36}\/(tenant|project|personal|session)\/[0-9a-f-]{36}$/.test(scope ?? ""))
           return socket.close(1008);
         if (op === "watch") {
           if (!watching.has(scope) && watching.size >= 65535) return socket.close(1008);

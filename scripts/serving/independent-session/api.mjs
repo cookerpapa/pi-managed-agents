@@ -1,3 +1,4 @@
+import { directoryAdminClient } from "../../../packages/control-plane/src/session-directory-admin.ts";
 import { orderedPrunes } from "./ordered-prune.mjs";
 import { Admin } from "@platformatic/kafka";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
@@ -8,7 +9,7 @@ import { stopPublisher } from "../../experiments/minimal-session-storage/stop-pu
 import { openSessionApi } from "../../../packages/control-plane/src/session-api-main.ts";
 import { createDatabase } from "@pi-cloud/database";
 import { sql } from "kysely";
-import { installation, openStore, schema } from "./config.mjs";
+import { installation, openStore, schema, required, secret } from "./config.mjs";
 import { segmentSchedules } from "./schedules.mjs";
 import { readInputUploadsForUpdate } from "../../../packages/control-plane/src/workspace-upload-service.ts";
 import { tenantRequestIdentity } from "../../../packages/control-plane/src/tenant-identity.ts";
@@ -26,6 +27,7 @@ const supportedWrites = new Set([
   "/v1/auth/login",
   "/v1/auth/logout",
   "/v1/projects",
+  "/v1/workspaces/:id",
   "/v1/development-environments",
   "/v1/development-environments/:id/directory",
   "/v1/development-environments/:id/actions",
@@ -101,6 +103,10 @@ export async function startIndependentSessionApi() {
           ]);
         },
         layout: {
+          directoryAdmin: directoryAdminClient(
+            required("PI_CLOUD_SUBAGENT_EXECUTOR_URL"),
+            await secret("PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN"),
+          ),
           sessionCompactCommands: {
             accept: (...args) => acceptSessionCompact(store.db, ...args),
             withdraw: (...args) => withdrawUnclaimedCompact(store.db, ...args),
@@ -119,6 +125,7 @@ export async function startIndependentSessionApi() {
           },
           messageHistoryMutations: {
             ...segmentHistoryTransactions(schema, true),
+            sessionReadSchema: "pma_session_reads",
             orderedPrune: orderedPrunes(store.db, producer, config.partitions),
           },
           mountSessionInputs(server) {

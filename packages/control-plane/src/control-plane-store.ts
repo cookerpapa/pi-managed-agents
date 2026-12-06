@@ -777,7 +777,7 @@ export class ControlPlaneStore {
           .onRef("project.tenant_id", "=", "workspace.tenant_id")
           .onRef("project.id", "=", "workspace.project_id"),
       )
-      .leftJoin("sessions as session_row", (join) =>
+      .leftJoin("session_workspace_targets as session_row", (join) =>
         join
           .onRef("session_row.tenant_id", "=", "workspace.tenant_id")
           .onRef("session_row.workspace_id", "=", "workspace.id")
@@ -903,7 +903,7 @@ export class ControlPlaneStore {
             exists(select 1 from source_control_issue_jobs j
               where j.tenant_id=${this.#tenantId}::uuid and j.workspace_id=${workspaceId}::uuid
                 and j.state not in ('completed','failed','cancelled')) as issue,
-            (select count(*)::text from sessions s
+            (select count(*)::text from session_workspace_targets s
               where s.tenant_id=${this.#tenantId}::uuid and s.workspace_id=${workspaceId}::uuid
                 and s.session_kind='conversation' and s.pruned_at is null) as detached
           `.execute(transaction)

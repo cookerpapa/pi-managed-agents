@@ -11,6 +11,7 @@ import { errorMessage } from "./ui-errors.ts";
 type Draft = {
   id: string;
   original?: McpConnectionResource;
+  sessionGrants?: McpConnectionChange["sessionGrants"];
   name: string;
   endpoint: string;
   visibility: "personal" | "organization";
@@ -21,11 +22,13 @@ type Draft = {
   tools: McpConnectionTool[];
 };
 export function McpConnections({
+  sessionId,
   api,
   owner,
   canMutate,
   onClose,
 }: {
+  sessionId?: string;
   api: PiCloudApi;
   owner: boolean;
   canMutate: boolean;
@@ -99,6 +102,7 @@ export function McpConnections({
       endpoint: value.endpoint,
       visibility: value.visibility,
       enabled: value.enabled,
+      ...(value.sessionGrants !== undefined ? { sessionGrants: value.sessionGrants } : {}),
       allowedTools: value.allowedTools,
       ...(value.authentication === "none"
         ? { credential: { kind: "none" as const } }
@@ -146,6 +150,7 @@ export function McpConnections({
               setError(undefined);
               setDraft({
                 id: crypto.randomUUID(),
+                ...(sessionId ? { sessionGrants: [{ sessionId, delegate: false }] } : {}),
                 name: "",
                 endpoint: "",
                 visibility: "personal",
@@ -244,6 +249,48 @@ export function McpConnections({
               </select>
             </label>
           </div>
+          {sessionId && (
+            <label>
+              {say("会话授权", "Session access")}
+              <select
+                aria-label={say("会话授权", "Session access")}
+                value={
+                  draft.sessionGrants == null
+                    ? "all"
+                    : draft.sessionGrants.some((g) => g.sessionId === sessionId && g.delegate)
+                      ? "family"
+                      : draft.sessionGrants.some((g) => g.sessionId === sessionId)
+                        ? "session"
+                        : "other"
+                }
+                onChange={(e) => {
+                  const mode = e.target.value,
+                    others = (draft.sessionGrants ?? []).filter((g) => g.sessionId !== sessionId);
+                  change({
+                    sessionGrants:
+                      mode === "all"
+                        ? null
+                        : mode === "other"
+                          ? others
+                          : [...others, { sessionId, delegate: mode === "family" }],
+                  });
+                }}
+              >
+                <option value="session">{say("启用本会话", "Enable this Session")}</option>
+                <option value="family">
+                  {say("启用本会话并允许委派", "Enable here and allow delegation")}
+                </option>
+                {draft.sessionGrants != null && (
+                  <option value="other">
+                    {say("从所选会话中移除本会话", "Remove this Session from the selection")}
+                  </option>
+                )}
+                <option value="all">
+                  {say("所有有权使用的根会话", "All authorized root Sessions")}
+                </option>
+              </select>
+            </label>
+          )}
           {draft.visibility === "organization" && (
             <p className="mcp-hint">
               {say(
@@ -355,6 +402,7 @@ export function McpConnections({
                         setDraft({
                           id: row.id,
                           original: d.connection,
+                          sessionGrants: d.connection.sessionGrants,
                           name: d.connection.name,
                           endpoint: d.connection.endpoint,
                           visibility: d.connection.visibility,

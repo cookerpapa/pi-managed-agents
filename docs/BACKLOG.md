@@ -2,13 +2,13 @@
 
 ## Minimal Session storage feasibility
 
-- [ ] Move sandbox version selection from Turn creation to the resource owner's first allocation. Qualify new versus reused bindings across a V1/V2 rollout, concurrent tool requests, Worker replacement and seal-before-allocation reclamation. [Binding-time decision](adr/0394-observed-compute-and-session-defaults.md#environment-selection-at-binding).
+- [x] Move sandbox version selection from Turn creation to the resource owner's first allocation. Qualify new versus reused bindings across a V1/V2 rollout, concurrent tool requests, Worker replacement and seal-before-allocation reclamation. [Binding-time decision](adr/0394-observed-compute-and-session-defaults.md#environment-selection-at-binding).
 
-- [ ] Route Session configuration commands to the Session management controller. Create the child, its initial directory reference and its opening input atomically. Qualify delegated MCP access and keep remote calls and sandbox file operations on their execution endpoints. [Agreed division](reports/independent-session-cutover-plan-20261128.zh.md#会话管理控制器的分工).
+- [x] Route Session configuration commands to the Session management controller. Create the child, its initial directory reference and its opening input atomically. Qualify delegated MCP access and keep remote calls and sandbox file operations on their execution endpoints. [Agreed division](reports/independent-session-cutover-plan-20261128.zh.md#会话管理控制器的分工).
 
-- [ ] Make Agent Skill installs and uninstalls Session-local, with selected-Session and user-wide installation choices in the market. Qualify next-request refresh, Worker replacement and isolation between sibling Sessions. [Scope decision](SKILLS.md#52-session-installations).
+- [x] Make Agent Skill installs and uninstalls Session-local, with selected-Session and user-wide installation choices in the market. Qualify next-request refresh, Worker replacement and isolation between sibling Sessions. [Scope decision](SKILLS.md#52-session-installations).
 
-- [ ] Align workspace file access, Fork receipts, workspace statistics, deletion counts and execution-scope project attribution with the effective Session or frozen Turn grant. Audit remaining project foreign keys and environment-version reads before retiring the public binding columns. [Workspace ownership audit](reports/independent-session-schema-review-20261203.zh.md#v53-工作区归属).
+- [x] Align workspace file access, Fork receipts, workspace statistics, deletion counts and execution-scope project attribution with the effective Session or frozen Turn grant. The public identity columns still have foreign keys. [Workspace ownership audit](reports/independent-session-schema-review-20261203.zh.md#v53-工作区归属).
 
 - [ ] Set the sidebar activity rule and review retirement of the public Session edit timestamp and the obsolete prune visibility marker. Account for existing hidden rows, public response fields and the activity index. [Timestamp audit](reports/independent-session-schema-review-20261203.zh.md#v53-的创建修改活动与裁剪时间).
 

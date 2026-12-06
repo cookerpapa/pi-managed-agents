@@ -1,3 +1,5 @@
+import { mcpSessionGrantDdl } from "../../../packages/database/src/migrations/241_mcp_session_grants.ts";
+import { installReviewedWorkspaceTargets } from "./accepted-review.mjs";
 import { installReviewedHistory, retirePublicSessionCounters } from "./reviewed-history.mjs";
 import { installFlowIdentities } from "../../experiments/minimal-session-storage/flow-identities.mjs";
 
@@ -59,6 +61,27 @@ async function reviseFunction(c, signature, replacements) {
     ddl = ddl.replaceAll(before, after);
   }
   await c.query(ddl);
+}
+async function installBindingEnvironments(c) {
+  await c.query(mcpSessionGrantDdl);
+  await c.query(await readFile(new URL("./binding-environments.sql", import.meta.url), "utf8"));
+  await reviseFunction(c, "schedule_elastic_retirement()", [
+    ["compute_session_id,environment_version_id,seal_topic", "compute_session_id,seal_topic"],
+    ["(new.workspace_grant->>'environmentVersionId')::uuid,seal.source_topic", "seal.source_topic"],
+  ]);
+  await reviseFunction(c, "bind_elastic_turn(uuid,uuid,uuid,uuid,uuid)", [
+    ["ended timestamptz; env uuid;", "ended timestamptz;"],
+    [
+      "output_sealed_at,(workspace_grant->>'environmentVersionId')::uuid into strict ended,env",
+      "output_sealed_at into strict ended",
+    ],
+    ["compute_session_id,environment_version_id,allocation_id", "compute_session_id,allocation_id"],
+    ["values(t,work,ws,compute,env,allocation)", "values(t,work,ws,compute,allocation)"],
+  ]);
+  await reviseFunction(c, "register_turn_binding()", [
+    ["and e.environment_version_id=(target->>'environmentVersionId')::uuid", ""],
+  ]);
+  await c.query("alter table elastic_turn_uses drop column environment_version_id restrict");
 }
 async function installOrderedPrune(c) {
   await c.query(await readFile(new URL("./ordered-prune.sql", import.meta.url), "utf8"));
@@ -1178,6 +1201,18 @@ export async function migrate(config) {
         await c.query("update installation set version=53");
         await c.query("commit");
       }
+      if (row.version < 54) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installReviewedWorkspaceTargets(c);
+        await replaceExecutionScopes(c);
+        await installBindingEnvironments(c);
+        await c.query(
+          await readFile(new URL("./session-directories.sql", import.meta.url), "utf8"),
+        );
+        await c.query("update installation set version=54");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -1232,6 +1267,9 @@ export async function migrate(config) {
       await installPreparedPrune(c);
       await installReviewedHistory(c);
       await retirePublicSessionCounters(c);
+      await installReviewedWorkspaceTargets(c);
+      await installBindingEnvironments(c);
+      await c.query(await readFile(new URL("./session-directories.sql", import.meta.url), "utf8"));
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

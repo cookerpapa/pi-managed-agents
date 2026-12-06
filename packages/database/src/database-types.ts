@@ -252,6 +252,7 @@ export interface SandboxControlInstanceTable {
 }
 
 export interface SandboxControlWorkspaceRuntimeTable {
+  resource_environment: GeneratedNullable<Record<string, unknown>>;
   idle_expires_at: NullableTimestamp;
   provider_create_started_at: NullableTimestamp;
   provider_receipt: GeneratedNullable<string>;
@@ -1172,6 +1173,21 @@ export interface Database {
   credential_bindings: CredentialBindingTable;
   model_profiles: ModelProfileTable;
   sessions: SessionTable;
+  session_workspace_targets: Pick<
+    SessionTable,
+    | "id"
+    | "tenant_id"
+    | "workspace_id"
+    | "working_directory"
+    | "execution_mode"
+    | "development_environment_id"
+    | "compute_session_id"
+    | "created_by_user_id"
+    | "session_kind"
+    | "pruned_at"
+    | "pi_session_id"
+    | "last_active_at"
+  >;
   subagent_executions: SubagentExecutionTable;
   subagent_conversations: SubagentConversationTable;
   conversation_turns: ConversationTurnView;

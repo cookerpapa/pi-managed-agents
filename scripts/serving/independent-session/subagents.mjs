@@ -10,7 +10,7 @@ import { ForkStorage } from "../../experiments/minimal-session-storage/fork-stor
 import { SegmentInputs } from "../../experiments/minimal-session-storage/segment-inputs.mjs";
 import { installation, openStore, integer, secret, required } from "./config.mjs";
 
-export async function startIndependentDelegations() {
+export async function startSessionCommandController() {
   const config = await installation();
   const token = await secret("PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN");
   const store = new ForkStorage(await openStore(config));

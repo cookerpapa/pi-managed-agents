@@ -35,6 +35,7 @@ function resource(id, m) {
 }
 function logicalGrant(
   workspaceId,
+  sandboxDomainId,
   machineId,
   cwd,
   tools,
@@ -44,6 +45,7 @@ function logicalGrant(
   const volumeRoot = machineId ? "/home/user" : "/workspace";
   return {
     workspaceId,
+    sandboxDomainId,
     sandboxProfileKey,
     volumeRoot,
     cwd,
@@ -85,6 +87,7 @@ export async function initializeRoots(
     );
     workspace = logicalGrant(
       target.id,
+      target.sandboxDomainId,
       machine?.id,
       cwd,
       CLOUD_TOOL_NAMES,
@@ -98,6 +101,7 @@ export async function initializeRoots(
   // Import a public window's configured defaults when attaching a pre-existing Session.
   const { rows } =
     await sql`select id,desired_model_profile_id,desired_thinking_level,desired_service_tier,created_by_user_id,workspace_id,working_directory,
+    (select w.sandbox_domain_id from public.workspaces w where w.tenant_id=p.tenant_id and w.id=p.workspace_id) as sandbox_domain_id,
     compute_session_id,development_environment_id,tool_capabilities,coalesce((select d.profile_key from public.development_environments d where d.tenant_id=p.tenant_id and d.id=p.development_environment_id),p.sandbox_profile_key) as sandbox_profile_key from public.sessions p where tenant_id=${tenant}::uuid and id=any(${ids}::uuid[]) for share`.execute(
       tx,
     );
@@ -111,6 +115,7 @@ export async function initializeRoots(
     );
     const g = logicalGrant(
       s.workspace_id,
+      s.sandbox_domain_id,
       s.development_environment_id,
       s.working_directory,
       s.tool_capabilities,
@@ -215,6 +220,7 @@ export class SessionDefaults {
       );
       const grant = logicalGrant(
         target.id,
+        target.sandboxDomainId,
         machine?.id,
         cwd,
         s.desired_workspace?.tools ?? CLOUD_TOOL_NAMES,

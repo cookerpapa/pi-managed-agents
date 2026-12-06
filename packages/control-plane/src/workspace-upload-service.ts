@@ -137,7 +137,7 @@ export class WorkspaceUploadService {
       const db = this.options.database;
       const claimed = await db.transaction().execute(async (tx) => {
         const session = await tx
-          .selectFrom("sessions as s")
+          .selectFrom("session_workspace_targets as s")
           .innerJoin("workspaces as w", (join) =>
             join.onRef("w.tenant_id", "=", "s.tenant_id").onRef("w.id", "=", "s.workspace_id"),
           )
@@ -363,7 +363,7 @@ export class WorkspaceUploadService {
             .where("u.state", "=", "uploading")
             .where("u.lease_expires_at", ">", sql<Date>`clock_timestamp()`)
             .where(
-              sql<boolean>`exists(select 1 from sessions s join workspaces w on w.id=s.workspace_id and w.tenant_id=s.tenant_id
+              sql<boolean>`exists(select 1 from session_workspace_targets s join workspaces w on w.id=s.workspace_id and w.tenant_id=s.tenant_id
           where s.id=u.session_id and s.tenant_id=u.tenant_id and s.workspace_id=u.workspace_id
             and s.working_directory=u.working_directory and s.pruned_at is null and w.deleted_at is null)`,
             )

@@ -1,3 +1,4 @@
+import type { DirectoryAdmin } from "../session-directory-admin.ts";
 import { createHash } from "node:crypto";
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { Database } from "@pi-cloud/database";
@@ -17,6 +18,8 @@ export type McpConnectionRow = {
   id: string;
   tenant_id: string;
   owner_user_id: string;
+  restrict_sessions?: boolean;
+  session_grants?: McpConnectionChange["sessionGrants"];
   name: string;
   endpoint: string;
   endpoint_generation: string;
@@ -54,6 +57,7 @@ export class McpConnectionService {
   constructor(
     readonly database: Kysely<Database>,
     readonly vault?: McpCredentialVault,
+    readonly directoryAdmin?: DirectoryAdmin,
   ) {}
 
   resource(row: McpConnectionRow, actor: Actor): McpConnectionResource {
@@ -74,6 +78,9 @@ export class McpConnectionService {
       ownerUserId: row.owner_user_id,
       visibility: row.visibility,
       enabled: row.enabled,
+      ...(row.session_grants && row.owner_user_id === actor.userId
+        ? { sessionGrants: row.session_grants }
+        : {}),
       revision: row.revision,
       authentication: row.credential ? "bearer" : "none",
       status,
@@ -89,7 +96,8 @@ export class McpConnectionService {
   }
 
   async list(actor: Actor, after?: string) {
-    const { rows } = await sql<McpConnectionRow>`select c.*,
+    const { rows } =
+      await sql<McpConnectionRow>`select c.*,case when c.restrict_sessions then coalesce((select jsonb_agg(jsonb_build_object('sessionId',g.session_id,'delegate',g.delegate) order by g.session_id) from public.mcp_session_grants g where g.tenant_id=c.tenant_id and g.connection_id=c.id),'[]'::jsonb) end as session_grants,
       coalesce(p.generation=p.published_generation and p.release_id=a.release_id,false) as publication_ready
       from mcp_connections c left join tool_catalog_publication p on p.scope='mcp:'||c.id::text
       left join tool_catalog_publication a on a.scope='platform'
@@ -105,14 +113,15 @@ export class McpConnectionService {
   }
 
   async read(actor: Actor, id: string) {
-    const { rows } = await sql<McpConnectionRow>`select c.*,
+    const { rows } =
+      await sql<McpConnectionRow>`select c.*,case when c.restrict_sessions then coalesce((select jsonb_agg(jsonb_build_object('sessionId',g.session_id,'delegate',g.delegate) order by g.session_id) from public.mcp_session_grants g where g.tenant_id=c.tenant_id and g.connection_id=c.id),'[]'::jsonb) end as session_grants,
       coalesce(p.generation=p.published_generation and p.release_id=a.release_id,false) as publication_ready
       from mcp_connections c left join tool_catalog_publication p on p.scope='mcp:'||c.id::text
       left join tool_catalog_publication a on a.scope='platform'
       where c.tenant_id=${actor.tenantId}::uuid and c.id=${id}::uuid and c.deleted_at is null
       and (c.owner_user_id=${actor.userId}::uuid or c.visibility='organization')`.execute(
-      this.database,
-    );
+        this.database,
+      );
     const row = rows[0];
     if (!row) return notFound();
     return { connection: this.resource(row, actor), tools: row.tools };
@@ -125,7 +134,43 @@ export class McpConnectionService {
     const hash = createHash("sha256")
       .update(JSON.stringify({ actor: actor.userId, id, ...input, allowedTools: allowed }))
       .digest("hex");
+    const { credential, ...settings } = input;
+    let sealed: string | null | undefined;
+    if (credential?.kind === "bearer") {
+      if (!this.vault)
+        throw new ControlPlaneStoreError(
+          "control_plane_misconfigured",
+          "MCP credential storage is not configured",
+        );
+      sealed = this.vault.seal(
+        actor.tenantId,
+        id,
+        String(BigInt(input.expectedRevision ?? "0") + 1n),
+        credential.token,
+      );
+    } else if (credential) sealed = null;
+    if (this.directoryAdmin)
+      await this.directoryAdmin(actor, {
+        kind: "mcp.save",
+        id,
+        settings,
+        hash,
+        ...(sealed !== undefined ? { sealed } : {}),
+      });
+    else await this.applyPrepared(actor, id, settings, hash, sealed);
+    return this.read(actor, id);
+  }
+  async applyPrepared(
+    actor: Actor,
+    id: string,
+    input: Omit<McpConnectionChange, "credential">,
+    hash: string,
+    sealed?: string | null,
+  ) {
+    requireManager(actor, input.visibility);
+    const allowed = input.allowedTools === null ? null : [...input.allowedTools].sort();
     await this.database.transaction().execute(async (tx) => {
+      await sql`set local synchronous_commit=on`.execute(tx);
       // Only same-connection administration is serialized; no network I/O holds this lock.
       await sql`select pg_advisory_xact_lock(hashtextextended(${"mcp:" + id},0))`.execute(tx);
       const { rows } =
@@ -139,7 +184,7 @@ export class McpConnectionService {
       if (old?.deleted_at) return conflict();
       if (old?.last_change_hash === hash) return;
       if ((old?.revision ?? null) !== input.expectedRevision) return conflict();
-      if (old?.credential && old.endpoint !== input.endpoint && input.credential === undefined)
+      if (old?.credential && old.endpoint !== input.endpoint && sealed === undefined)
         throw new ControlPlaneStoreError(
           "invalid_request",
           "Changing the endpoint requires replacing or removing its credential",
@@ -147,42 +192,55 @@ export class McpConnectionService {
       const revision = String(BigInt(old?.revision ?? "0") + 1n);
       let credential = old?.credential ?? null,
         credentialRevision = old?.credential_revision ?? revision;
-      if (input.credential) {
+      if (sealed !== undefined) {
         credentialRevision = revision;
-        if (input.credential.kind === "none") credential = null;
-        else {
-          if (!this.vault)
-            throw new ControlPlaneStoreError(
-              "control_plane_misconfigured",
-              "MCP credential storage is not configured",
-            );
-          credential = this.vault.seal(
-            actor.tenantId,
-            id,
-            credentialRevision,
-            input.credential.token,
-          );
-        }
+        credential = sealed;
       }
-      await sql`insert into mcp_connections(id,tenant_id,owner_user_id,name,endpoint,visibility,enabled,revision,last_change_hash,allowed_tools,credential,credential_revision,status)
-        values(${id}::uuid,${actor.tenantId}::uuid,${actor.userId}::uuid,${input.name},${input.endpoint},${input.visibility},${input.enabled},${revision}::bigint,${hash},${allowed === null ? null : JSON.stringify(allowed)}::jsonb,${credential},${credentialRevision}::bigint,${input.enabled ? "pending" : "disabled"})
+      await sql`insert into mcp_connections(id,tenant_id,owner_user_id,name,endpoint,visibility,enabled,revision,last_change_hash,allowed_tools,credential,credential_revision,status,restrict_sessions)
+        values(${id}::uuid,${actor.tenantId}::uuid,${actor.userId}::uuid,${input.name},${input.endpoint},${input.visibility},${input.enabled},${revision}::bigint,${hash},${allowed === null ? null : JSON.stringify(allowed)}::jsonb,${credential},${credentialRevision}::bigint,${input.enabled ? "pending" : "disabled"},${input.sessionGrants !== undefined ? input.sessionGrants !== null : (old?.restrict_sessions ?? false)})
         on conflict(id) do update set name=excluded.name,endpoint=excluded.endpoint,visibility=excluded.visibility,
-          enabled=excluded.enabled,revision=excluded.revision,last_change_hash=excluded.last_change_hash,
+          enabled=excluded.enabled,restrict_sessions=excluded.restrict_sessions,revision=excluded.revision,last_change_hash=excluded.last_change_hash,
           allowed_tools=excluded.allowed_tools,credential=excluded.credential,credential_revision=excluded.credential_revision,
           status=excluded.status,last_error=null,next_check_at=clock_timestamp(),updated_at=clock_timestamp()`.execute(
         tx,
       );
+      if (input.sessionGrants !== undefined) {
+        const grants = input.sessionGrants ?? [];
+        if (new Set(grants.map((g) => g.sessionId)).size !== grants.length)
+          throw new ControlPlaneStoreError("invalid_request", "Duplicate Session in MCP grant");
+        if (grants.length) {
+          const allowed =
+            await sql`select id from public.sessions where tenant_id=${actor.tenantId}::uuid
+            and id=any(${grants.map((g) => g.sessionId)}::uuid[]) and pruned_at is null
+            and (created_by_user_id=${actor.userId}::uuid or (${actor.role}='owner' and ${input.visibility}='organization')) for key share`.execute(
+              tx,
+            );
+          if (allowed.rows.length !== grants.length)
+            throw new ControlPlaneStoreError("not_found", "Unknown Session for MCP grant");
+        }
+        await sql`delete from public.mcp_session_grants where tenant_id=${actor.tenantId}::uuid and connection_id=${id}::uuid`.execute(
+          tx,
+        );
+        if (grants.length)
+          await sql`insert into public.mcp_session_grants(tenant_id,connection_id,session_id,delegate)
+          select ${actor.tenantId}::uuid,${id}::uuid,g.* from unnest(${grants.map((g) => g.sessionId)}::uuid[],${grants.map((g) => g.delegate)}::boolean[]) g`.execute(
+            tx,
+          );
+      }
       await this.#notify(tx, id);
     });
-    return this.read(actor, id);
   }
 
   async refresh(actor: Actor, id: string, expectedRevision: string) {
-    await this.#change(actor, id, expectedRevision, false);
+    if (this.directoryAdmin)
+      await this.directoryAdmin(actor, { kind: "mcp.refresh", id, revision: expectedRevision });
+    else await this.#change(actor, id, expectedRevision, false);
     return this.read(actor, id);
   }
   async remove(actor: Actor, id: string, expectedRevision: string) {
-    await this.#change(actor, id, expectedRevision, true);
+    if (this.directoryAdmin)
+      await this.directoryAdmin(actor, { kind: "mcp.remove", id, revision: expectedRevision });
+    else await this.#change(actor, id, expectedRevision, true);
     return { removed: true };
   }
   async #change(actor: Actor, id: string, expectedRevision: string, remove: boolean) {
@@ -191,6 +249,7 @@ export class McpConnectionService {
       .update(JSON.stringify({ actor: actor.userId, id, expectedRevision, remove }))
       .digest("hex");
     await this.database.transaction().execute(async (tx) => {
+      await sql`set local synchronous_commit=on`.execute(tx);
       const { rows } =
         await sql<McpConnectionRow>`select * from mcp_connections where id=${id}::uuid
         and tenant_id=${actor.tenantId}::uuid and owner_user_id=${actor.userId}::uuid for update`.execute(

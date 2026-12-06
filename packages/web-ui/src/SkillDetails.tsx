@@ -22,6 +22,8 @@ export function SkillDetails({
   owner,
   canMutate,
   projectId,
+  sessionId,
+  sessionMarket,
   onClose,
   onEdit,
   onChanged,
@@ -33,6 +35,8 @@ export function SkillDetails({
   owner: boolean;
   canMutate: boolean;
   projectId?: string;
+  sessionId?: string;
+  sessionMarket?: boolean;
   onClose(): void;
   onEdit(draft: SkillDraft): void;
   onChanged(scope: SkillScope, installation: SkillInstallation | null): void;
@@ -41,8 +45,16 @@ export function SkillDetails({
   const { language, t } = useI18n(),
     say = (cn: string, en: string) => (language === "zh-CN" ? cn : en);
   const defaultInstall =
-    pack.installations.find((i) => i.scope.kind === "personal") ?? pack.installations[0];
-  const [scope, setScope] = useState<SkillScope>(defaultInstall?.scope ?? { kind: "personal" });
+    pack.sessionSelection ??
+    pack.installations.find((i) =>
+      sessionId
+        ? i.scope.kind === "session" && i.scope.sessionId === sessionId
+        : i.scope.kind === "personal",
+    ) ??
+    (sessionMarket ? undefined : pack.installations[0]);
+  const [scope, setScope] = useState<SkillScope>(
+    sessionId ? { kind: "session", sessionId } : (defaultInstall?.scope ?? { kind: "personal" }),
+  );
   const [versionId, setVersionId] = useState(
     defaultInstall?.versionId ?? pack.versions[0]!.versionId,
   );
@@ -55,7 +67,7 @@ export function SkillDetails({
     [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState<string>();
-  const allowed = canMutate && (scope.kind === "personal" || owner),
+  const allowed = canMutate && (scope.kind === "session" || scope.kind === "personal" || owner),
     content = loaded?.id === version.versionId ? loaded.content : undefined;
   useEffect(() => {
     let current = true;
@@ -117,7 +129,11 @@ export function SkillDetails({
               onChange={(event) => {
                 const kind = event.target.value as SkillScope["kind"];
                 const next: SkillScope =
-                  kind === "project" ? { kind, projectId: projectId! } : { kind };
+                  kind === "session"
+                    ? { kind, sessionId: sessionId! }
+                    : kind === "project"
+                      ? { kind, projectId: projectId! }
+                      : { kind };
                 setScope(next);
                 setFilePath("SKILL.md");
                 setVersionId(
@@ -125,8 +141,9 @@ export function SkillDetails({
                 );
               }}
             >
-              <option value="personal">{say("仅自己", "Personal")}</option>
-              <option value="tenant">{say("整个组织", "Organization")}</option>
+              {sessionId && <option value="session">{say("仅当前会话", "This Session")}</option>}
+              <option value="personal">{say("我的全部会话", "All my Sessions")}</option>
+              {!sessionMarket && <option value="tenant">{say("整个组织", "Organization")}</option>}
               {projectId ? (
                 <option value="project">{say("当前项目", "Current project")}</option>
               ) : null}

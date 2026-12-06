@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { confirmElasticToolUse } from "./resource-idle-expiry.ts";
 import { WorkspaceCapacityReconciler } from "./workspace-capacity-reconciler.ts";
 import { PostgresNotificationWake, type Database } from "@pi-cloud/database";
@@ -255,6 +256,11 @@ export async function createSandboxControl(options: {
             event: "upload.staging.cleanup_deferred",
           }),
         );
+        if (dispatchToken) {
+          await sql`select pma_segments.publish_managed_environment(${config.sandboxDomainId},${config.imageRevision})`.execute(
+            database,
+          );
+        }
         started = true;
         void controller.recoverPersistentDevelopmentEnvironments().catch(() =>
           operationalLog({

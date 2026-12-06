@@ -190,6 +190,10 @@ export class ConversationReader {
         "session_row.sandbox_profile_key as sandboxProfileKey",
         "session_row.working_directory as workingDirectory",
         "session_row.workspace_directory_missing as workingDirectoryMissing",
+        (this.placedInputHistory && this.flowRootHistory
+          ? sql<boolean>`exists(select 1 from public.session_workspace_targets grant_row where grant_row.tenant_id=session_row.tenant_id and grant_row.id=session_row.id)`
+          : sql<boolean>`true`
+        ).as("workspaceGranted"),
         "session_row.created_at as createdAt",
         "session_row.updated_at as updatedAt",
         "session_row.last_active_at as lastActiveAt",
@@ -227,7 +231,11 @@ export class ConversationReader {
           ? {}
           : { developmentEnvironmentId: row.developmentEnvironmentId }),
         workspaceName: row.workspaceName,
-        workspaceState: row.workspaceDeletedAt === null ? "attached" : "missing",
+        workspaceState: !row.workspaceGranted
+          ? "unassigned"
+          : row.workspaceDeletedAt === null
+            ? "attached"
+            : "missing",
         state: row.state,
         executionMode: row.executionMode,
         sandboxProfileKey: row.sandboxProfileKey,
@@ -398,6 +406,10 @@ export class ConversationReader {
         "session_row.sandbox_profile_key as sandboxProfileKey",
         "session_row.working_directory as workingDirectory",
         "session_row.workspace_directory_missing as workingDirectoryMissing",
+        (independent
+          ? sql<boolean>`exists(select 1 from public.session_workspace_targets grant_row where grant_row.tenant_id=session_row.tenant_id and grant_row.id=session_row.id)`
+          : sql<boolean>`true`
+        ).as("workspaceGranted"),
         "session_row.created_at as sessionCreatedAt",
         "session_row.updated_at as sessionUpdatedAt",
         "session_row.last_active_at as lastActiveAt",
@@ -466,7 +478,11 @@ export class ConversationReader {
           ...(conversation.developmentEnvironmentId === null
             ? {}
             : { developmentEnvironmentId: conversation.developmentEnvironmentId }),
-          workspaceState: conversation.workspaceDeletedAt === null ? "attached" : "missing",
+          workspaceState: !conversation.workspaceGranted
+            ? "unassigned"
+            : conversation.workspaceDeletedAt === null
+              ? "attached"
+              : "missing",
           state: conversation.sessionState,
           executionMode: conversation.executionMode,
           sandboxProfileKey: conversation.sandboxProfileKey,

@@ -107,7 +107,7 @@ const gateway = new PersistentVolumeWorkspaceVolumeGateway({
   authorizeUpload: async (input, byteLength) => {
     const result = await database.query(
       `select u.id from session_uploads u
-      join sessions s on s.id=u.session_id and s.tenant_id=u.tenant_id
+      join session_workspace_targets s on s.id=u.session_id and s.tenant_id=u.tenant_id
       join workspaces w on w.id=u.workspace_id and w.tenant_id=u.tenant_id
       where u.id=$1::uuid and u.claim_token=$2::uuid and u.tenant_id=$3::uuid
         and u.workspace_id=$4::uuid and u.session_id=$5::uuid and u.sha256=$6

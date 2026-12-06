@@ -358,3 +358,82 @@ export async function checkPublicCounterUpgrade({ c, db, identity, owner, migrat
     [{ title: "Before upgrade", readable: true, broader: false }],
   );
 }
+
+export async function checkBindingTimeUpgrade({ c, db, identity, owner, migrate }) {
+  const tenant = identity.tenantId;
+  const product = new ControlPlaneStore({ database: db, ...identity });
+  const { projectId, workspaceId } = await product.createProject({
+    name: "Binding-time upgrade",
+    source: { kind: "empty" },
+  });
+  const { sessionId } = await product.createSession(
+    projectId,
+    workspaceId,
+    "Retained opener",
+    "elastic",
+    { ownerUserId: identity.ownerUserId },
+  );
+  const turn = randomUUID(),
+    pack = randomUUID(),
+    version = randomUUID();
+  await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [tenant, sessionId]);
+  await c.query(
+    `insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model,desired_workspace)
+    values($1,$2,$2,$2,'root','{}',jsonb_build_object('workspaceId',$3::text,'executionMode','elastic','cwd','/workspace','computeSessionId',$3::text))`,
+    [tenant, sessionId, workspaceId],
+  );
+  await c.query(
+    "insert into turns(id,tenant_id,flow_id,mailbox_position,state) values($1,$2,$3,1,'queued')",
+    [turn, tenant, sessionId],
+  );
+  assert(
+    (
+      await c.query("select workspace_grant->>'environmentVersionId' as v from turns where id=$1", [
+        turn,
+      ])
+    ).rows[0].v,
+  );
+  await c.query(
+    "insert into public.skill_packages(id,tenant_id,owner_user_id,name) values($1,$2,$3,'upgrade-skill')",
+    [pack, tenant, identity.ownerUserId],
+  );
+  await c.query(
+    `insert into public.skill_versions(id,tenant_id,package_id,digest,object_key,byte_length,label,description,compatibility,requirements,source)
+    values($1,$2,$3,repeat('e',64),'fixture',10,'v1','Upgrade','','{}','{}')`,
+    [version, tenant, pack],
+  );
+  await c.query(
+    "insert into public.skill_installations(tenant_id,scope_kind,scope_id,package_id,version_id,enabled) values($1,'project',$2,$3,$4,true)",
+    [tenant, projectId, pack, version],
+  );
+  await c.query(
+    "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.notEqual(await migrate("undrained-v53"), "0");
+  assert.equal((await c.query("select version from installation")).rows[0].version, 53);
+  await c.query(
+    "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.equal(await migrate("drained-v53"), "0");
+  assert.deepEqual(
+    (
+      await c.query(
+        "select workspace_grant->>'workspaceId' as workspace, workspace_grant?'environmentVersionId' as pinned from turns where id=$1",
+        [turn],
+      )
+    ).rows,
+    [{ workspace: workspaceId, pinned: false }],
+  );
+  assert.equal(
+    (
+      await c.query("select version_id from public.effective_session_skills($1,$2)", [
+        tenant,
+        sessionId,
+      ])
+    ).rows[0].version_id,
+    version,
+  );
+  await c.query("update turns set state='cancelled',settled_at=now() where id=$1", [turn]);
+}

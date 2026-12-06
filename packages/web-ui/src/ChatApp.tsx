@@ -2035,6 +2035,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   if (mcpOpen)
     return (
       <McpConnections
+        {...(state.session && workStatus?.sessionId === state.session.sessionId
+          ? { sessionId: state.session.sessionId }
+          : {})}
         canMutate={identity.role !== "viewer"}
         api={api}
         owner={identity.role === "owner"}
@@ -2045,6 +2048,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     return (
       <SkillMarket
         api={api}
+        {...(state.session && workStatus?.sessionId === state.session.sessionId
+          ? { sessionId: state.session.sessionId }
+          : {})}
         userId={identity.userId}
         owner={identity.role === "owner"}
         canMutate={identity.role !== "viewer" && operation === null}
@@ -2264,7 +2270,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                 {t("chat.readOnly")}
               </span>
             )}
-            {state.project ? (
+            {state.session?.workspaceState === "unassigned" ? (
+              <span>{t("chat.noWorkspaceGrant")}</span>
+            ) : state.project ? (
               <span>
                 {state.session?.executionMode !== "development_environment"
                   ? `${state.session?.workingDirectory ?? "/workspace"} · ${state.project.name} · ${t("chat.elastic")}`
@@ -2311,7 +2319,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             <button
               disabled={
                 state.session === null ||
-                state.session.workspaceState === "missing" ||
+                state.session.workspaceState !== "attached" ||
                 selectedDelegatedSession !== null
               }
               onClick={() => setCodeHostConnectionsOpen(true)}
@@ -2364,7 +2372,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
               className="product-workspace-button"
               disabled={
                 state.session === null ||
-                state.session.workspaceState === "missing" ||
+                state.session.workspaceState !== "attached" ||
                 selectedDelegatedSession !== null
               }
               onClick={() => setInspectorOpen((value) => !value)}

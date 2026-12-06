@@ -1,3 +1,4 @@
+import type { DirectoryAdmin } from "./session-directory-admin.ts";
 import { readRunSkillCatalog } from "@pi-cloud/runtime-core/run-skill-catalog";
 import { createHash, randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
@@ -9,6 +10,7 @@ import {
   parseCloudToolCapabilitySnapshot,
   skillAvailability,
   type SkillImport,
+  parseSkillInstallationChange,
   type SkillInstallationChange,
   type SkillVersion,
   type SkillMarket,
@@ -66,6 +68,7 @@ export class SkillMarketService {
   constructor(
     readonly options: {
       database: Kysely<Database>;
+      directoryAdmin?: DirectoryAdmin;
       turnContexts?: Kysely<Database>;
       blobs?: SkillPackageBlobs;
       catalog?(): readonly import("@pi-cloud/protocol").ControlToolCatalogDefinition[];
@@ -187,6 +190,24 @@ export class SkillMarketService {
         "authorization_denied",
         "Skill installation requires mutation permission",
       );
+    if (scope.kind === "session") {
+      if (!this.scopedDirectory)
+        throw new ControlPlaneStoreError(
+          "invalid_request",
+          "Session Skill installations require independent Sessions",
+        );
+      const session = await this.options.database
+        .withSchema("public")
+        .selectFrom("sessions")
+        .select("id")
+        .where("tenant_id", "=", actor.tenantId)
+        .where("id", "=", scope.sessionId)
+        .where("created_by_user_id", "=", actor.userId)
+        .where("pruned_at", "is", null)
+        .executeTakeFirst();
+      if (!session) return notFound();
+      return session.id;
+    }
     if (scope.kind === "personal") return actor.userId;
     if (mutation && actor.role !== "owner")
       throw new TenantRequestContextError(
@@ -194,6 +215,11 @@ export class SkillMarketService {
         "Shared Skill installation requires an owner",
       );
     if (scope.kind === "tenant") return actor.tenantId;
+    if (this.scopedDirectory && mutation)
+      throw new ControlPlaneStoreError(
+        "invalid_request",
+        "Select a Session or your personal directory",
+      );
     const project = await this.options.database
       .selectFrom("projects")
       .select("id")
@@ -208,12 +234,18 @@ export class SkillMarketService {
     packageId: string,
     change: SkillInstallationChange,
   ): Promise<SkillInstallation> {
+    if (this.options.directoryAdmin)
+      return (await this.options.directoryAdmin(actor, {
+        kind: "skill.install",
+        id: packageId,
+        change,
+      })) as SkillInstallation;
     const scopeId = await this.#scope(actor, change.scope, true);
     const rows = await sql<{
       revision: string;
     }>`insert into skill_installations(tenant_id,package_id,version_id,scope_kind,scope_id,enabled)
       select ${actor.tenantId}::uuid,${packageId}::uuid,v.id,${change.scope.kind},${scopeId}::uuid,${change.enabled}
-      from skill_versions v where v.tenant_id=${actor.tenantId}::uuid and v.package_id=${packageId}::uuid and v.id=${change.versionId}::uuid and v.published and (${change.revision}::bigint is null or exists(select 1 from skill_installations i where i.tenant_id=v.tenant_id and i.package_id=v.package_id and i.scope_kind=${change.scope.kind} and i.scope_id=${scopeId}::uuid))
+      from skill_versions v where v.tenant_id=${actor.tenantId}::uuid and v.package_id=${packageId}::uuid and v.id=${change.versionId}::uuid and v.published and (${change.revision}::bigint is null or exists(select 1 from skill_installations i where i.tenant_id=v.tenant_id and i.package_id=v.package_id and i.scope_kind=${change.scope.kind} and i.scope_id=${scopeId}::uuid) ${change.scope.kind === "session" ? sql`or exists(select from public.effective_session_skills(${actor.tenantId}::uuid,${scopeId}::uuid) e where e.package_id=v.package_id and e.revision=${change.revision}::bigint)` : sql``})
       on conflict(tenant_id,scope_kind,scope_id,package_id) do update set version_id=excluded.version_id,enabled=excluded.enabled,revision=nextval('skill_installation_revision')
       where skill_installations.revision=${change.revision}::bigint
       returning revision`.execute(this.options.database);
@@ -234,7 +266,28 @@ export class SkillMarketService {
     scope: SkillScope,
     revision: string,
   ): Promise<{ removed: boolean; absent: true }> {
+    if (this.options.directoryAdmin)
+      return (await this.options.directoryAdmin(actor, {
+        kind: "skill.uninstall",
+        id: packageId,
+        scope,
+        revision,
+      })) as { removed: boolean; absent: true };
     const scopeId = await this.#scope(actor, scope, true);
+    if (scope.kind === "session") {
+      // A disabled local choice also masks an inherited or user-wide installation.
+      const result = await sql`with choice as (
+        select version_id, revision from public.skill_installations where tenant_id=${actor.tenantId}::uuid
+          and scope_kind='session' and scope_id=${scopeId}::uuid and package_id=${packageId}::uuid
+        union all select e.version_id,e.revision from public.effective_session_skills(${actor.tenantId}::uuid,${scopeId}::uuid) e
+          where e.package_id=${packageId}::uuid and not e.local_installation)
+        insert into public.skill_installations as i(tenant_id,package_id,version_id,scope_kind,scope_id,enabled)
+        select ${actor.tenantId}::uuid,${packageId}::uuid,version_id,'session',${scopeId}::uuid,false from choice where revision=${revision}::bigint
+        on conflict(tenant_id,scope_kind,scope_id,package_id) do update set enabled=false,revision=nextval('skill_installation_revision')
+          where i.revision=${revision}::bigint returning revision`.execute(this.options.database);
+      if (!result.rows.length) return conflict("Session Skill selection changed; inspect it again");
+      return { removed: true, absent: true };
+    }
     const rows =
       await sql`delete from skill_installations where tenant_id=${actor.tenantId}::uuid and package_id=${packageId}::uuid
       and scope_kind=${scope.kind} and scope_id=${scopeId}::uuid and revision=${revision}::bigint returning package_id`.execute(
@@ -248,6 +301,63 @@ export class SkillMarketService {
     return { removed: false, absent: true };
   }
 
+  async applySessionSkill(tenantId: string, sessionId: string, input: Record<string, unknown>) {
+    const scope = { kind: "session" as const, sessionId };
+    if (
+      typeof input.packageId !== "string" ||
+      !/^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(input.packageId)
+    )
+      throw new TypeError("A Skill package ID is required");
+    const change = parseSkillInstallationChange({
+      scope,
+      versionId: input.action === "uninstall" ? input.packageId : input.versionId,
+      revision: input.revision ?? null,
+      enabled: input.action === "install",
+    });
+    const owner = await this.options.database
+      .withSchema("public")
+      .selectFrom("sessions")
+      .select("created_by_user_id")
+      .where("tenant_id", "=", tenantId)
+      .where("id", "=", sessionId)
+      .where("pruned_at", "is", null)
+      .executeTakeFirst();
+    if (!owner?.created_by_user_id) return notFound();
+    const actor = { tenantId, userId: owner.created_by_user_id, role: "member" as const };
+    let result;
+    if (input.action === "install")
+      result = { installation: await this.install(actor, input.packageId, change) };
+    else if (input.action === "uninstall" && change.revision)
+      result = {
+        packageId: input.packageId,
+        scope: "session",
+        ...(await this.uninstall(actor, input.packageId, scope, change.revision)),
+      };
+    else throw new TypeError("Supply the observed Skill installation revision");
+    return {
+      text: JSON.stringify({ ...result, effectiveFrom: "next_model_request" }),
+      sessionId,
+      sessionRevision: await this.directoryRevision(tenantId, sessionId, "session"),
+      isError: false,
+    };
+  }
+  async sessionInstallations(tenant: string, session: string, packages: readonly string[]) {
+    if (!packages.length) return [];
+    const { rows } = await sql<{
+      packageId: string;
+      versionId: string;
+      revision: string;
+      enabled: boolean;
+    }>`
+      select i.package_id as "packageId",i.version_id as "versionId",i.revision::text,i.enabled
+        from public.skill_installations i where i.tenant_id=${tenant}::uuid and i.scope_kind='session'
+        and i.scope_id=${session}::uuid and i.package_id=any(${packages}::uuid[])
+      union all select e.package_id,e.version_id,e.revision::text,true from public.effective_session_skills(${tenant}::uuid,${session}::uuid) e
+        where not e.local_installation and e.package_id=any(${packages}::uuid[])`.execute(
+      this.options.database,
+    );
+    return rows;
+  }
   async personalInstallationsForRun(
     tenantId: string,
     runId: string,
@@ -271,7 +381,29 @@ export class SkillMarketService {
     return rows.map((row) => ({ ...row, scope: { kind: "personal" as const } }));
   }
 
-  async list(actor: Actor, projectId?: string, cursor?: string): Promise<SkillMarket> {
+  async installationTargets(actor: Actor, after?: string) {
+    if (!this.scopedDirectory) return { sessions: [], nextCursor: null };
+    const rows = await this.options.database
+      .withSchema("public")
+      .selectFrom("sessions")
+      .select(["id as sessionId", "title"])
+      .where("tenant_id", "=", actor.tenantId)
+      .where("created_by_user_id", "=", actor.userId)
+      .where("pruned_at", "is", null)
+      .$if(!!after, (q) => q.where("id", ">", after!))
+      .orderBy("id")
+      .limit(51)
+      .execute();
+    const sessions = rows.slice(0, 50);
+    return { sessions, nextCursor: rows.length > 50 ? sessions.at(-1)!.sessionId : null };
+  }
+  async list(
+    actor: Actor,
+    projectId?: string,
+    cursor?: string,
+    sessionId?: string,
+  ): Promise<SkillMarket> {
+    if (sessionId) await this.#scope(actor, { kind: "session", sessionId }, false);
     if (projectId) await this.#scope(actor, { kind: "project", projectId }, false);
     const packages = await sql<{
       id: string;
@@ -282,7 +414,12 @@ export class SkillMarketService {
       this.options.database,
     );
     const visible = packages.rows.slice(0, 30);
-    if (!visible.length) return { packages: [], nextCursor: null };
+    if (!visible.length)
+      return {
+        ...(this.scopedDirectory ? { sessionScopes: true as const } : {}),
+        packages: [],
+        nextCursor: null,
+      };
     const ids = visible.map((row) => row.id);
     const versions =
       await sql<VersionRow>`select v.*,p.name from skill_packages p cross join lateral
@@ -293,18 +430,22 @@ export class SkillMarketService {
     const installations = await sql<{
       package_id: string;
       version_id: string;
-      scope_kind: "personal" | "tenant" | "project";
+      scope_kind: SkillScope["kind"];
       scope_id: string;
       enabled: boolean;
       revision: string;
     }>`select * from skill_installations
       where tenant_id=${actor.tenantId}::uuid and package_id=any(${ids}::uuid[]) and
-      ((scope_kind='personal' and scope_id=${actor.userId}::uuid) or (scope_kind='tenant' and scope_id=${actor.tenantId}::uuid) or (scope_kind='project' and scope_id=${projectId ?? null}::uuid))`.execute(
+      ((scope_kind='session' and scope_id=${sessionId ?? null}::uuid) or (scope_kind='personal' and scope_id=${actor.userId}::uuid) or (scope_kind='tenant' and scope_id=${actor.tenantId}::uuid) or (scope_kind='project' and scope_id=${projectId ?? null}::uuid))`.execute(
       this.options.database,
     );
-    const missing = installations.rows
-      .map((row) => row.version_id)
-      .filter((id) => !versions.rows.some((v) => v.id === id));
+    const selected = sessionId
+      ? await this.sessionInstallations(actor.tenantId, sessionId, ids)
+      : [];
+    const missing = [
+      ...installations.rows.map((row) => row.version_id),
+      ...selected.map((row) => row.versionId),
+    ].filter((id) => !versions.rows.some((v) => v.id === id));
     if (missing.length) {
       const older =
         await sql<VersionRow>`select v.*,p.name from skill_versions v join skill_packages p on p.id=v.package_id
@@ -314,9 +455,23 @@ export class SkillMarketService {
       versions.rows.push(...older.rows);
     }
     return {
+      ...(this.scopedDirectory ? { sessionScopes: true as const } : {}),
       packages: visible.map((pack) => {
         const v = versions.rows.filter((row) => row.package_id === pack.id).map(version);
+        const choice = selected.find((row) => row.packageId === pack.id);
         return {
+          ...(sessionId
+            ? {
+                sessionSelection: choice
+                  ? {
+                      scope: { kind: "session" as const, sessionId },
+                      versionId: choice.versionId,
+                      revision: choice.revision,
+                      enabled: choice.enabled,
+                    }
+                  : null,
+              }
+            : {}),
           packageId: pack.id,
           ownerUserId: pack.owner_user_id,
           versions: v.map((value) => ({
@@ -338,9 +493,11 @@ export class SkillMarketService {
             .filter((row) => row.package_id === pack.id)
             .map((row) => ({
               scope:
-                row.scope_kind === "project"
-                  ? { kind: "project" as const, projectId: row.scope_id }
-                  : { kind: row.scope_kind },
+                row.scope_kind === "session"
+                  ? { kind: "session" as const, sessionId: row.scope_id }
+                  : row.scope_kind === "project"
+                    ? { kind: "project" as const, projectId: row.scope_id }
+                    : { kind: row.scope_kind },
               versionId: row.version_id,
               enabled: row.enabled,
               revision: row.revision,
@@ -401,20 +558,24 @@ export class SkillMarketService {
     if (!r) return notFound();
     return version(r);
   }
-  async directoryRevision(tenant: string, actor: string) {
+  async directoryRevision(
+    tenant: string,
+    actor: string,
+    kind: "session" | "personal" = "personal",
+  ) {
     const {
       rows: [r],
     } = await sql<{
       revision: string;
     }>`select revision::text from directory_revisions where tenant_id=${tenant}::uuid
-      and directory='skill' and scope_kind='personal' and scope_id=${actor}::uuid`.execute(
+      and directory='skill' and scope_kind=${kind} and scope_id=${actor}::uuid`.execute(
       this.options.database,
     );
     return Number(r?.revision ?? 0);
   }
   async sessionCatalog(tenantId: string, sessionId: string): Promise<SkillVersion[]> {
     const { rows } = await sql<VersionRow>`select v.*,p.name from public.sessions s
-      cross join lateral public.session_selected_skills(s.tenant_id,s.created_by_user_id,s.project_id) i
+      cross join lateral public.effective_session_skills(s.tenant_id,s.id) i
       join public.skill_versions v on v.tenant_id=s.tenant_id and v.id=i.version_id and v.published and v.requirements->>'runtime' in ('none','linux')
       join public.skill_packages p on p.tenant_id=s.tenant_id and p.id=i.package_id
       where s.tenant_id=${tenantId}::uuid and s.id=${sessionId}::uuid order by v.id`.execute(

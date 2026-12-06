@@ -2,13 +2,23 @@ import type { SkillMarket, SkillScope, SkillFile } from "@pi-cloud/protocol";
 export type SkillPackage = SkillMarket["packages"][number];
 export const sameSkillScope = (a: SkillScope, b: SkillScope) =>
   a.kind === b.kind &&
+  (a.kind !== "session" || (b.kind === "session" && a.sessionId === b.sessionId)) &&
   (a.kind !== "project" || (b.kind === "project" && a.projectId === b.projectId));
 export const skillInstallation = (pack: SkillPackage, scope: SkillScope) =>
-  pack.installations.find((value) => sameSkillScope(value.scope, scope));
+  pack.installations.find((value) => sameSkillScope(value.scope, scope)) ??
+  (pack.sessionSelection && sameSkillScope(pack.sessionSelection.scope, scope)
+    ? pack.sessionSelection
+    : undefined);
 export function matchesSkill(pack: SkillPackage, query: string, installed: boolean) {
-  if (installed && !pack.installations.length) return false;
+  const visible =
+    pack.sessionSelection === undefined
+      ? pack.installations
+      : pack.sessionSelection?.enabled
+        ? [pack.sessionSelection]
+        : [];
+  if (installed && !visible.length) return false;
   const versions = installed
-    ? pack.versions.filter((v) => pack.installations.some((i) => i.versionId === v.versionId))
+    ? pack.versions.filter((v) => visible.some((i) => i.versionId === v.versionId))
     : pack.versions.slice(0, 1);
   const words = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
   return versions.some((version) =>

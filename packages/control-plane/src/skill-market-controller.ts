@@ -36,11 +36,20 @@ export class SkillMarketController {
     @Req() request: FastifyRequest,
     @Query("projectId") projectId?: unknown,
     @Query("cursor") cursor?: unknown,
+    @Query("sessionId") sessionId?: unknown,
   ) {
     return this.skills.list(
       this.identity.resolve(request),
       projectId === undefined ? undefined : parseUuidPathParameter(projectId, "projectId"),
       cursor === undefined ? undefined : parseUuidPathParameter(cursor, "cursor"),
+      sessionId === undefined ? undefined : parseUuidPathParameter(sessionId, "sessionId"),
+    );
+  }
+  @Get("installation-targets")
+  installationTargets(@Req() request: FastifyRequest, @Query("after") after?: unknown) {
+    return this.skills.installationTargets(
+      this.identity.resolve(request),
+      after === undefined ? undefined : parseUuidPathParameter(after, "after"),
     );
   }
   @Post("imports")

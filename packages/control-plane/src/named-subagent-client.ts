@@ -37,6 +37,7 @@ const offerSchema = Type.Object(
     through: Type.Optional(integer),
     requestEntry: Type.Optional(integer),
     assistantEntry: Type.Optional(integer),
+    directoryDigest: Type.Optional(Type.String({ pattern: "^[0-9a-f]{64}$" })),
     input: Type.Union([
       Type.Object(
         {
@@ -59,12 +60,19 @@ export function parseSubagentOffer(value: unknown, independentTurn = false): Sub
     const { turnId, ...offer } = value;
     value = { ...offer, root: turnId };
   }
+  if (!Value.Check(offerSchema, value)) throw Error("Invalid Session command offer");
+  const skillMutation =
+    independentTurn &&
+    value.tool === "skill" &&
+    value.implementation &&
+    "args" in value.input &&
+    (value.input.args.action === "install" || value.input.args.action === "uninstall");
   if (
-    !Value.Check(offerSchema, value) ||
     !TOOL_REPLY_TOPIC_PATTERN.test(value.destination) ||
     (!isControlToolName(value.tool) &&
-      !(value.implementation && isSessionCommandTool(value.tool))) ||
-    (value.implementation !== undefined && !isSessionCommandTool(value.tool)) ||
+      !(value.implementation && isSessionCommandTool(value.tool)) &&
+      !skillMutation) ||
+    (value.implementation !== undefined && !isSessionCommandTool(value.tool) && !skillMutation) ||
     ("recover" in value.input && value.tool !== "subagent")
   )
     throw Error("Invalid subagent offer");
@@ -89,7 +97,7 @@ export class NamedSubagentClient {
     fact: Extract<KafkaAcceptedFactRecord["fact"], { kind: "durable_commit" }>,
     ref: DurableControlToolDispatch,
     through?: number,
-    origin?: { requestEntry: number; assistantEntry: number },
+    origin?: { requestEntry: number; assistantEntry: number; directoryDigest?: string },
     assignmentSignal?: AbortSignal,
   ) {
     if (assignmentSignal?.aborted || this.#abort.signal.aborted || this.#active.size >= 1024)

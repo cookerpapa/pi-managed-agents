@@ -766,7 +766,7 @@ export class DevelopmentEnvironmentService {
         );
       }
       const detached = await transaction
-        .selectFrom("sessions")
+        .selectFrom("session_workspace_targets")
         .select(({ fn }) => fn.countAll<string>().as("count"))
         .where("tenant_id", "=", identity.tenantId)
         .where("workspace_id", "=", environment.workspace_id)

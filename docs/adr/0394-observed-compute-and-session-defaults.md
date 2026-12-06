@@ -14,7 +14,7 @@ Accepted for the #52 target. Resource management owns the deployed sandbox versi
 
 The logical execution grant identifies the authorized compute and workspace mount. The workspace identifies persistent files and the directory where the command runs. Opening a Turn, emitting a Tool intent and pure chat require no environment catalog read. Resource version selection is independent of the workspace's project and file identity.
 
-In the acceptance case a Turn opens with V1 current, V2 becomes current, then the first Bash requires a new elastic VM. That VM uses V2. A previously running, reusable V1 VM keeps V1. The v53 installer and execution adapter still expect a Turn-pinned version. Migrate first binding, allocation reuse and idle reclamation together with Turn admission; preserve the deadline of an observed seal when allocation arrives later.
+In the acceptance case a Turn opens with V1 current, V2 becomes current, then the first Bash requires a new elastic VM. That VM uses V2. A previously running, reusable V1 VM keeps V1. v54 changes first binding, allocation reuse, Turn admission and idle reclamation together. The resource manager publishes its release for the sandbox domain when ready. An observed seal retains its original deadline when allocation arrives later.
 
 ## Public Session counters in #52
 

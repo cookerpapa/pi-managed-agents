@@ -166,7 +166,7 @@ export class WorkspaceBrowserService {
 
   async #session(tenantId: string, sessionId: string) {
     const row = await this.#database
-      .selectFrom("sessions as session_row")
+      .selectFrom("session_workspace_targets as session_row")
       .innerJoin("workspaces as workspace", (join) =>
         join
           .onRef("workspace.tenant_id", "=", "session_row.tenant_id")

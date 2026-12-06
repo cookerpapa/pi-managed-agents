@@ -542,13 +542,23 @@ export class PiCloudApi extends SessionApi {
       this.#authorizationToken,
     )) as ModelBillingSummary;
   }
+  async skillInstallationTargets(after?: string) {
+    return (await request(
+      this.#fetch,
+      "/v1/skills/installation-targets" + (after ? "?after=" + encodeURIComponent(after) : ""),
+      { method: "GET" },
+      this.#authorizationToken,
+    )) as { sessions: { sessionId: string; title: string }[]; nextCursor: string | null };
+  }
   async listSkills(
     projectId?: string,
     cursor?: string,
     signal?: AbortSignal,
+    sessionId?: string,
   ): Promise<SkillMarket> {
     const query = new URLSearchParams({
       ...(projectId ? { projectId } : {}),
+      ...(sessionId ? { sessionId } : {}),
       ...(cursor ? { cursor } : {}),
     });
     return (await request(

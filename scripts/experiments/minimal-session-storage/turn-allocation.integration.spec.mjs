@@ -23,7 +23,7 @@ import { FixedGuestToolExecutor } from "../../../packages/sandbox-control/src/fi
 import { it, expect, vi } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
-import { createDatabase, environmentForImage } from "@pi-cloud/database";
+import { createDatabase } from "@pi-cloud/database";
 import { observeFixtureSeal } from "./seal-observation-fixture.mjs";
 import { createExecutionReference, sessionTurnScope } from "@pi-cloud/protocol";
 import { migrate } from "../../serving/independent-session/migrate.mjs";
@@ -148,8 +148,17 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
       const s = job.scope;
       expect(Object.hasOwn(s, "runId")).toBe(false);
       expect(s.turnId).toBe(job.id);
-      const v1 = job.workspace_grant.environmentVersionId;
-      expect(v1).toMatch(/^[0-9a-f-]{36}$/);
+      expect(job.workspace_grant).not.toHaveProperty("environmentVersionId");
+      const publishResourceImage = async (image) => {
+        await rt.store.pool.query("select publish_managed_environment($1,$2)", [domain, image]);
+        return (
+          await rt.store.pool.query(
+            "select id from resource_environment_versions where image_revision=$1",
+            [image],
+          )
+        ).rows[0].id;
+      };
+      const v1 = await publishResourceImage("binding-v1");
       const openOther = async () => {
         const peerControl = new ControlPlaneStore({
           database: db,
@@ -175,16 +184,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
         return other;
       };
       const earlyOther = sealFirst ? await openOther() : null;
-      const published = await db.transaction().execute((tx) =>
-        environmentForImage(tx, {
-          tenantId: s.tenantId,
-          projectId,
-          imageRevision: "binding-v2",
-          id: randomUUID,
-        }),
-      );
-      expect(published.row.environmentVersionNumber).toBe(2);
-      const v2 = published.row.environmentVersionId;
+      const v2 = await publishResourceImage("binding-v2");
       expect(v2).not.toBe(v1);
       const { rowCount: obsolete } = await rt.store.pool.query(
         "select from information_schema.columns where table_schema='pma_segments' and ((table_name='turns' and column_name in ('workspace_allocation_id','projection_tools')) or (table_name='messages' and column_name='run_id'))",
@@ -199,7 +199,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
       });
       await repo.start();
       const reservation = {
-        environmentVersionId: v1,
+        environmentVersionId: v2,
         activationId: allocation,
         computeSessionId: job.workspace_grant.computeSessionId,
         assignment: {
@@ -222,7 +222,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
         repo.reserve({ ...reservation, computeSessionId: randomUUID() }),
       ).rejects.toMatchObject({ code: "ownership_lost" });
       await expect(
-        repo.reserve({ ...reservation, environmentVersionId: v2 }),
+        repo.reserve({ ...reservation, environmentVersionId: v1 }),
       ).rejects.toMatchObject({ code: "ownership_lost" });
       const bindings = new PostgresSandboxBindings(
         db,
@@ -270,7 +270,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
       await view.load([0], () => true);
       const managerCreate = vi.fn(async (request) => {
         expect(request.requestId).toBe(binding);
-        expect(request.environment.environmentVersionId).toBe(v1);
+        expect(request.environment.environmentVersionId).toBe(v2);
         await allowCreate.promise;
         await expect(
           repo.reserve({
@@ -278,6 +278,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
             assignment: request.assignment,
             computeSessionId: request.computeSessionId,
             environmentVersionId: request.environment.environmentVersionId,
+            environment: request.environment,
             turnContextSha256: request.turnContextSha256,
             executionContextSha256: request.executionContextSha256,
           }),
@@ -302,6 +303,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
         { scope: s, reply: { toolName: "bash" }, conversationId: 1 },
         binding,
       );
+      reservation.environment = env.environment;
       expect(Object.hasOwn(env.assignment, "runId")).toBe(false);
       const { sessionId: session, turnId, executionReference, ...prefix } = env.assignment;
       expect(env.executionContextSha256).toBe(
@@ -352,8 +354,8 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
         environment: async (op, id) => {
           const selected = await grantedWorkspaceEnvironment(db, op, id);
           expect(selected.computeSessionId).toBe(reservation.computeSessionId);
-          expect(selected.environment.environmentVersionId).toBe(v1);
-          expect(selected.environment.versionNumber).toBe(1);
+          expect(selected.environment.environmentVersionId).toBe(v2);
+          expect(selected.environment.versionNumber).toBe(2);
           return selected;
         },
         ensure: (scope, request, current, signal) =>
@@ -445,7 +447,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
       const other = earlyOther ?? (await openOther());
       const next = await worker.claimNext();
       expect(next.scope.sessionId).toBe(other);
-      expect(next.workspace_grant.environmentVersionId).toBe(sealFirst ? v1 : v2);
+      expect(next.workspace_grant).not.toHaveProperty("environmentVersionId");
       let peerOffset = 0n;
       const peerPosition = () =>
         sealFirst ? { partition: 1, offset: peerOffset++ } : { partition: 0, offset: offset++ };
@@ -505,7 +507,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
           { scope: s, conversationId: 1, reply: { toolName: "bash" } },
           binding,
         );
-        expect(old.environment.environmentVersionId).toBe(v1);
+        expect(old.environment.environmentVersionId).toBe(v2);
       }
       const stopWork = async (id) => {
         const identity = { tenant: s.tenantId, session: id };
@@ -811,24 +813,17 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
       });
       job = await worker.claimNext();
       expect(job.scope.sessionId).toBe(sessionId);
-      expect(job.workspace_grant.environmentVersionId).toBe(v2);
+      expect(job.workspace_grant).not.toHaveProperty("environmentVersionId");
       const replacementEnv = await grantedWorkspaceEnvironment(
         db,
         { scope: job.scope, reply: { toolName: "bash" }, conversationId: 1 },
         workspaceToolBindingId(job.scope),
       );
       expect(replacementEnv.environment.versionNumber).toBe(2);
-      // A fault changes the writer, not the frozen version of this second Turn.
-      const interrupted = job.scope,
-        anotherVersion = await db.transaction().execute((tx) =>
-          environmentForImage(tx, {
-            tenantId: s.tenantId,
-            projectId,
-            imageRevision: "binding-v3",
-            id: randomUUID,
-          }),
-        );
-      expect(anotherVersion.row.environmentVersionNumber).toBe(3);
+      // The next resource release cannot replace a retained allocation or its binding.
+      const interrupted = job.scope;
+      const v3 = await publishResourceImage("binding-v3");
+      expect(v3).not.toBe(v2);
       await rt.store.pool.query(
         "update public.session_leases set valid_until=clock_timestamp() where lease_id=$1",
         [interrupted.writerId],
@@ -871,7 +866,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
       );
       expect(Object.hasOwn(job.scope, "runId")).toBe(false);
       expect(job.scope.writerId).not.toBe(interrupted.writerId);
-      expect(job.workspace_grant.environmentVersionId).toBe(v2);
+      expect(job.workspace_grant).not.toHaveProperty("environmentVersionId");
       expect(
         (
           await grantedWorkspaceEnvironment(

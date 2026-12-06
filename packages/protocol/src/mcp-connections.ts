@@ -8,6 +8,18 @@ const ToolName = Type.String({
   maxLength: 256,
   pattern: "^[^\\u0000-\\u001f\\u007f]+$",
 });
+const SessionGrants = Type.Union([
+  Type.Null(),
+  Type.Array(
+    Type.Object(
+      {
+        sessionId: UuidSchema,
+        delegate: Type.Boolean(),
+      },
+      { additionalProperties: false },
+    ),
+  ),
+]);
 export const McpConnectionChangeSchema = Type.Object(
   {
     expectedRevision: Type.Union([Revision, Type.Null()]),
@@ -15,6 +27,7 @@ export const McpConnectionChangeSchema = Type.Object(
     endpoint: Type.String({ minLength: 8, maxLength: 2048 }),
     visibility: Type.Union([Type.Literal("personal"), Type.Literal("organization")]),
     enabled: Type.Boolean(),
+    sessionGrants: Type.Optional(SessionGrants),
     allowedTools: Type.Union([Type.Null(), Type.Array(ToolName, { uniqueItems: true })]),
     credential: Type.Optional(
       Type.Union([
@@ -45,6 +58,7 @@ export const McpConnectionResourceSchema = Type.Object(
     ownerUserId: UuidSchema,
     visibility: Type.Union([Type.Literal("personal"), Type.Literal("organization")]),
     enabled: Type.Boolean(),
+    sessionGrants: Type.Optional(SessionGrants),
     revision: Revision,
     authentication: Type.Union([Type.Literal("none"), Type.Literal("bearer")]),
     status: Type.Union([

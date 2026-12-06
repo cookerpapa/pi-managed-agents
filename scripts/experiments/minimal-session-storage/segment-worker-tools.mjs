@@ -66,7 +66,7 @@ export async function segmentWorkerTools({
             );
             merged = controlToolCatalog([
               ...(selectedDirectory
-                ? connections.flatMap((c) => c.catalog.tools)
+                ? connections.flatMap((c) => c.catalog.tools.map(({ availability, ...t }) => t))
                 : live.tools.filter((t) => t.name.startsWith("mcp_"))),
               ...(platform?.catalog.tools ?? []).filter(
                 (t) =>
@@ -153,7 +153,8 @@ export async function segmentWorkerTools({
         ({ tool }) =>
           tool.name === "send_message" ||
           (tool.name === "subagent" && !job.parent_session_id) ||
-          (tool.name.startsWith("mcp_") && !job.parent_session_id) ||
+          (tool.name.startsWith("mcp_") &&
+            (!!scoped ? scopedImplementations.has(tool.name) : !job.parent_session_id)) ||
           (!!versions &&
             (tool.name !== "subagent" || !job.parent_session_id) &&
             !!platform?.catalog.tools.some(
@@ -225,7 +226,9 @@ export async function segmentWorkerTools({
             ...prepared,
             command: {
               ...prepared.command,
-              delegationPoint: point,
+              delegationPoint: scoped?.capture
+                ? { ...point, directoryDigest: await scoped.capture(selectedDirectory) }
+                : point,
               contextAnchor: v.args.context === "branch" ? point.requestEntry : null,
             },
           }

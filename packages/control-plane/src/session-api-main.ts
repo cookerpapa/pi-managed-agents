@@ -1,3 +1,4 @@
+import type { DirectoryAdmin } from "./session-directory-admin.ts";
 import { SessionMultiplexClient } from "./session-multiplex.ts";
 import { McpConnectionService } from "./mcp/connection-service.ts";
 import { McpCredentialVault } from "./mcp/credential-vault.ts";
@@ -44,7 +45,7 @@ type HistoryLayout = Pick<
   | "rootMessageHistory"
   | "flowRootHistory"
   | "schedules"
->;
+> & { directoryAdmin?: DirectoryAdmin };
 export async function openSessionApi(
   prepareHistory?: () => Promise<{ layout: HistoryLayout; close(): Promise<void> }>,
 ) {
@@ -131,6 +132,7 @@ export async function openSessionApi(
     cleanup.push(() => dispatcher.close());
     const skills = new SkillMarketService({
       database,
+      ...(history?.layout.directoryAdmin ? { directoryAdmin: history.layout.directoryAdmin } : {}),
       ...(history ? { turnContexts: readDatabase } : {}),
       ...(images ? { blobs: images.blobs } : {}),
       catalog: () => catalog.view.read().tools,
@@ -173,6 +175,7 @@ export async function openSessionApi(
       mcp: new McpConnectionService(
         database,
         config.mcpCredentialKey ? new McpCredentialVault(config.mcpCredentialKey) : undefined,
+        history?.layout.directoryAdmin,
       ),
       conversationReadDatabase: readDatabase,
       skills,

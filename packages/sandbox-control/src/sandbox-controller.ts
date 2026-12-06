@@ -1900,8 +1900,8 @@ export class SandboxController {
         true,
       );
     this.#stateRepository.assertLocalOwnership();
-    this.#assertCreateEnvironment(request);
     return this.#serializeWorkspaceRuntimeProvisioning(request.assignment, async () => {
+      this.#assertCreateEnvironment(request);
       signal?.throwIfAborted();
       const response =
         request.executionMode === "elastic" || request.computeSessionId !== undefined
@@ -1952,11 +1952,35 @@ export class SandboxController {
   }
 
   #assertCreateEnvironment(request: ToolSandboxCreateRequest): void {
+    // A live allocation may serve its recorded image across a management release.
+    const key =
+      workspaceIdentityKey(request.assignment) +
+      (request.computeSessionId ? `:compute:${request.computeSessionId}` : "");
+    const retained =
+      this.#warm.get(key) ??
+      [...this.#toolBindings.values()].find((b) => b.elasticRuntime?.workspaceKey === key)
+        ?.elasticRuntime;
+    const reusableElastic =
+      retained?.handle &&
+      retained.sandboxProfileKey === request.sandboxProfileKey &&
+      sameEnvironment(retained.environment, request.environment);
+    const reusableMachine =
+      request.executionMode === "development_environment" &&
+      request.computeSessionId === undefined &&
+      [...this.#developmentEnvironments.values()].some(
+        (machine) =>
+          machine.assignment.tenantId === request.assignment.tenantId &&
+          machine.assignment.workspaceId === request.assignment.workspaceId &&
+          machine.reservation.profileKey === request.sandboxProfileKey &&
+          sameEnvironment(machine.handle.environment, request.environment),
+      );
     if (
       request.environment.profileKey !== DEFAULT_PROJECT_ENVIRONMENT_PROFILE_KEY ||
       request.environment.profileVersion !== DEFAULT_PROJECT_ENVIRONMENT_PROFILE_VERSION ||
       request.environment.specSha256 !== DEFAULT_PROJECT_ENVIRONMENT_SPEC_SHA256 ||
-      request.environment.imageRevision !== this.#imageRevision ||
+      (request.environment.imageRevision !== this.#imageRevision &&
+        !reusableElastic &&
+        !reusableMachine) ||
       createHash("sha256")
         .update(canonicalEnvironmentRecipeJson(request.environment.recipe))
         .digest("hex") !== request.environment.recipeSha256
@@ -2056,6 +2080,7 @@ export class SandboxController {
     const allowedTools = parseCloudToolCapabilitySnapshot(request.allowedTools);
     const reservationInput: WorkspaceRuntimeReservation = {
       environmentVersionId: request.environment.environmentVersionId,
+      environment: request.environment,
       sandboxProfileKey: request.sandboxProfileKey,
       activationId: runtime.physicalActivationId,
       ...(request.computeSessionId === undefined

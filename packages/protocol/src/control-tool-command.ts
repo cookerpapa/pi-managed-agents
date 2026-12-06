@@ -45,7 +45,7 @@ export type CandidateControlToolCommand = Readonly<{
   toolName: string;
   arguments: Record<string, unknown>;
   contextAnchor: number | null;
-  delegationPoint?: { requestEntry: number; through: number };
+  delegationPoint?: { requestEntry: number; through: number; directoryDigest?: string };
   bindingId?: string;
   environment?: ToolEnvironmentRequest;
   implementation?: ToolImplementation;
@@ -65,7 +65,7 @@ export type ControlToolDispatch = Readonly<{
   conversationId: number;
   toolName: string;
   contextAnchor: number | null;
-  delegationPoint?: { requestEntry: number; through: number };
+  delegationPoint?: { requestEntry: number; through: number; directoryDigest?: string };
   bindingId?: string;
   environment?: ToolEnvironmentRequest;
   implementation?: ToolImplementation;
@@ -119,6 +119,8 @@ export function parseControlToolDispatch(value: unknown): ControlToolDispatch {
     v.delegationPoint &&
     (v.toolName !== "subagent" ||
       v.recovery ||
+      (v.delegationPoint.directoryDigest !== undefined &&
+        !/^[a-f0-9]{64}$/.test(v.delegationPoint.directoryDigest)) ||
       !Number.isSafeInteger(v.delegationPoint.requestEntry) ||
       v.delegationPoint.requestEntry < 1 ||
       !Number.isSafeInteger(v.delegationPoint.through) ||

@@ -432,7 +432,7 @@ export class SandboxPreviewGateway {
             .where("desired_state", "=", "running")
             .executeTakeFirst()
         : await this.#database
-            .selectFrom("sessions as s")
+            .selectFrom("session_workspace_targets as s")
             .innerJoin("workspaces as w", "w.id", "s.workspace_id")
             .select("s.workspace_id")
             .where("s.id", "=", target.sessionId)
@@ -450,7 +450,7 @@ export class SandboxPreviewGateway {
     target: Extract<SandboxPreviewTarget, { kind: "conversation" }>,
   ): Promise<SandboxPreviewTarget> {
     const environment = await this.#database
-      .selectFrom("sessions as session_row")
+      .selectFrom("session_workspace_targets as session_row")
       .innerJoin("development_environments as development", (join) =>
         join
           .onRef("development.tenant_id", "=", "session_row.tenant_id")
@@ -491,7 +491,7 @@ export class SandboxPreviewGateway {
       return { workspaceId: row.workspaceId };
     }
     const row = await this.#database
-      .selectFrom("sessions as session_row")
+      .selectFrom("session_workspace_targets as session_row")
       .innerJoin("workspaces as workspace", (join) =>
         join
           .onRef("workspace.tenant_id", "=", "session_row.tenant_id")

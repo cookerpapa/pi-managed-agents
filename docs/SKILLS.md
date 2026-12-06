@@ -2,7 +2,9 @@
 
 ## #52 Session installations
 
-The target of an Agent's Skill install or uninstall is its own logical Session. The Skill executor obtains the tenant and Session from the approved call. The market offers installation for a selected Session or for all of the user's Sessions. A tool reply carries the calling Session's catalog revision for its next model request. Marketplace changes use the existing Worker management connection. Worker cache keys and invalidation must distinguish two Sessions of the same user. Verification should install in A, keep B unchanged, reopen A on another Worker and check A's selection. This change is pending in v53.
+In v54, an Agent's install and uninstall apply to the logical Session in the approved call. The market can select a Session by name or apply a personal default to all of the user's Sessions. A local uninstall masks an inherited or user-wide choice. The Session management controller commits the mutation and its tool receipt together. The Worker refreshes the directory for the next model request when it receives that receipt. Marketplace changes notify the same Session over its existing management connection.
+
+Delegation pins the directory used when submitting the tool intent. The controller creates the child, links its snapshot and deposits its opening input in one transaction. Parent-only changes leave the child's selection intact. A later change to a user-wide default reaches the child; its own local selection wins. The market exposes the effective selection and its revision when listing a specific Session. Workspace file access and Skill package execution keep their own grants.
 
 ## Existing v53 implementation
 

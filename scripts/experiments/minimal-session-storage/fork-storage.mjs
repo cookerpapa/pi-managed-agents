@@ -238,6 +238,7 @@ export class ForkStorage extends SegmentHistoryReader {
     const origin =
       intent.assistantEntry && intent.requestEntry && intent.contextThrough
         ? {
+            directoryDigest: intent.directoryDigest,
             assistant: intent.assistantEntry,
             request: intent.requestEntry,
             through: intent.contextThrough,
@@ -330,6 +331,7 @@ export class ForkStorage extends SegmentHistoryReader {
           child?.model,
           child?.caller.run,
           child?.workspace === undefined ? "inherit" : child.workspace,
+          ...(child?.origin?.directoryDigest ? [child.origin.directoryDigest] : []),
         ]),
       )
       .digest("hex");
@@ -409,6 +411,10 @@ export class ForkStorage extends SegmentHistoryReader {
     );
     if (this.inputs && child?.origin) {
       const o = child.origin;
+      if (o.directoryDigest)
+        await sql`update sessions set inherited_directory=${o.directoryDigest} where tenant_id=${t}::uuid and id=${target}::uuid`.execute(
+          tx,
+        );
       const placed =
         await sql`update sessions s set parent_call_entry=m.entry_id,parent_call_seq=m.commit_seq,
         parent_call_id=${o.call},parent_call_block=b.ordinality,parent_input_entry=i.entry_id
@@ -431,6 +437,7 @@ export class ForkStorage extends SegmentHistoryReader {
         child && grant
           ? {
               ...grant,
+              sandboxDomainId: inheritedGrant.sandboxDomainId,
               sandboxProfileKey: inheritedGrant.sandboxProfileKey ?? "standard",
               executionMode:
                 grant.compute === "ephemeral"

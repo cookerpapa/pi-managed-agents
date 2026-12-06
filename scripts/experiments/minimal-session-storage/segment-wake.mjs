@@ -93,6 +93,7 @@ export async function serveSegmentScheduler(
     channel,
     (payload) => {
       if (
+        payload.includes("/session/") ||
         payload.includes("/personal/") ||
         payload.includes("/tenant/") ||
         payload.includes("/project/")

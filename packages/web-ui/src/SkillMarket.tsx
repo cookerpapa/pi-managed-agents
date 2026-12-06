@@ -12,6 +12,7 @@ export function SkillMarket({
   owner,
   canMutate,
   projectId,
+  sessionId: initialSessionId,
   onClose,
   onCreate,
 }: {
@@ -20,11 +21,32 @@ export function SkillMarket({
   owner: boolean;
   canMutate: boolean;
   projectId?: string;
+  sessionId?: string;
   onClose(): void;
   onCreate(): void;
 }) {
   const { language, t } = useI18n(),
     say = (cn: string, en: string) => (language === "zh-CN" ? cn : en);
+  const [sessionMarket, setSessionMarket] = useState(!!initialSessionId);
+  const [sessionId, selectTarget] = useState(initialSessionId);
+  const [targets, setTargets] = useState<{ sessionId: string; title: string }[]>([]);
+  const [targetCursor, setTargetCursor] = useState<string | null | undefined>(undefined);
+  const fetchingTargets = useRef(false);
+  async function loadTargets() {
+    if (fetchingTargets.current || targetCursor === null) return;
+    fetchingTargets.current = true;
+    try {
+      const page = await api.skillInstallationTargets(targetCursor);
+      setTargets((previous) => [
+        ...new Map([...previous, ...page.sessions].map((s) => [s.sessionId, s])).values(),
+      ]);
+      setTargetCursor(page.nextCursor ?? null);
+    } catch (e) {
+      setError(errorMessage(e, t));
+    } finally {
+      fetchingTargets.current = false;
+    }
+  }
   const [tab, setTab] = useState<"browse" | "installed">("browse"),
     [query, setQuery] = useState(""),
     [search, setSearch] = useState("");
@@ -63,7 +85,8 @@ export function SkillMarket({
       let cursor = start;
       const seen = new Set<string>();
       while (!abort.signal.aborted) {
-        const page = await api.listSkills(projectId, cursor, abort.signal);
+        const page = await api.listSkills(projectId, cursor, abort.signal, sessionId);
+        if (page.sessionScopes) setSessionMarket(true);
         if (abort.signal.aborted) return;
         const visible = page.packages.filter((pack) =>
           matchesSkill(pack, search, tab === "installed"),
@@ -93,7 +116,7 @@ export function SkillMarket({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [api, projectId, start, search, tab, revision, t]);
+  }, [api, projectId, sessionId, start, search, tab, revision, t]);
   function refresh() {
     setRevision((v) => v + 1);
   }
@@ -118,12 +141,12 @@ export function SkillMarket({
     setMutationError(undefined);
     setNotice(undefined);
     try {
-      const scope = { kind: "personal" as const };
+      const scope: SkillScope = sessionId ? { kind: "session", sessionId } : { kind: "personal" };
       const installed = await api.installSkill(pack.packageId, {
         scope,
         versionId: pack.versions[0]!.versionId,
         enabled: true,
-        revision: null,
+        revision: pack.sessionSelection?.revision ?? null,
       });
       if (mounted.current) {
         changed(pack.packageId, scope, installed);
@@ -152,6 +175,37 @@ export function SkillMarket({
           </button>
         ) : null}
       </header>
+      {sessionMarket && (
+        <label>
+          {say("安装到", "Install in")}
+          <select
+            value={sessionId ?? ""}
+            onFocus={() => {
+              if (targetCursor === undefined) void loadTargets();
+            }}
+            onChange={(e) => {
+              selectTarget(e.target.value || undefined);
+              setActive(null);
+              setPageStarts([undefined]);
+            }}
+          >
+            <option value="">{say("我的全部会话", "All my Sessions")}</option>
+            {initialSessionId && !targets.some((x) => x.sessionId === initialSessionId) && (
+              <option value={initialSessionId}>{say("当前会话", "Current Session")}</option>
+            )}
+            {targets.map((x) => (
+              <option key={x.sessionId} value={x.sessionId}>
+                {x.title}
+              </option>
+            ))}
+          </select>
+          {targetCursor && (
+            <button type="button" onClick={() => void loadTargets()}>
+              {say("更多会话", "More Sessions")}
+            </button>
+          )}
+        </label>
+      )}
       <div className="skill-market-toolbar">
         <div className="skill-tabs" role="group" aria-label={say("Skill 列表", "Skill lists")}>
           {(["browse", "installed"] as const).map((value) => (
@@ -211,9 +265,13 @@ export function SkillMarket({
           : packages.map((pack) => {
               const latest = pack.versions[0]!,
                 enabled = pack.installations.some((i) => i.enabled),
-                installed = pack.installations.length > 0,
+                installed =
+                  pack.sessionSelection === undefined
+                    ? pack.installations.length > 0
+                    : !!pack.sessionSelection?.enabled,
                 updates = pack.installations.some((i) => i.versionId !== latest.versionId);
               const firstInstalled =
+                pack.sessionSelection ??
                 pack.installations.find((i) => i.scope.kind === "personal") ??
                 pack.installations[0];
               const displayed =
@@ -330,7 +388,9 @@ export function SkillMarket({
           userId={userId}
           owner={owner}
           canMutate={canMutate}
-          {...(projectId ? { projectId } : {})}
+          {...(!sessionMarket && projectId ? { projectId } : {})}
+          sessionMarket={sessionMarket}
+          {...(sessionId ? { sessionId } : {})}
           onClose={() => setActive(null)}
           onEdit={(draft) => {
             setActive(null);

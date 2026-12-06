@@ -1,5 +1,11 @@
 # #52 数据库与职责审查
 
+## v54 已实施的审查结果
+
+文件服务、工作区统计与删除计数读取 `session_workspace_targets`，其来源是逻辑 Session 的文件授权。Fork 的回执与详情使用同一份有效设置。网页通过 `workspaceState=unassigned` 识别没有工作区工具权限的会话。Turn 保留工作目录和逻辑计算目标；弹性环境版本来自资源域的当前发布，实际保存在物理预留上。
+
+Session 管理控制器统一结算建子会话、定时投信与会话目录变更。子会话引用提交时的目录快照；用户全部会话的默认设置可以更新，孩子的本地覆盖优先于它。远端 MCP 凭证留在同一连接，委派权限随当前授权撤回。公开 Session 的状态、行版本、时间和侧栏置顶规则维持 v53。下文是改造前的原始审查证据。[v54 入口与验证](independent-session-cutover-plan-20261128.zh.md#v54-会话目录工作区与沙箱选版)
+
 ## v53 公开 Session 的展示与信箱计数
 
 批准后，v53 从 `public.sessions` 和 `pma_session_reads.sessions` 移除 `next_event_seq`、`next_mailbox_position`。公开实表从 28 列减至 26 列。会话读取器取当前 Flow 的正文展示覆盖值，裁剪观察器免去旧计数的重置。信件位置、Stop 的信件截止位置、每个 Flow 内的轮次序号和浏览器的重连游标继续各由原读写者维护。[迁移](../../scripts/serving/independent-session/reviewed-history.mjs) · [会话读取器](../../packages/control-plane/src/conversation-reader.ts)

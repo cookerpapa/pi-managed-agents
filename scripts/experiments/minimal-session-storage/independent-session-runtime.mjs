@@ -1,7 +1,7 @@
 import { isControlStop, projectWriterSeal } from "./flow-seal.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { observeSessionSeals } from "./seal-observer.mjs";
-import { isSessionCommandTool } from "@pi-cloud/protocol";
+import { isSessionCommandTool, durableControlIntent } from "@pi-cloud/protocol";
 import { reopenIndependentProjection } from "./native-recovery.mjs";
 import { WriterText, readWriterText } from "./writer-text.mjs";
 import { serveSegmentDelegations } from "./segment-delegation-service.mjs";
@@ -989,12 +989,21 @@ export class SessionHistoryProjector {
     let permit;
     const admit = () => (permit ??= grant());
     await this.projection.dispatch({ ...record, fact: mapped }, current, admit);
-    const hosted = fact.tools.filter((ref) => isMcpReference(ref) || isOrdinaryHostReference(ref));
+    const skillMutations = new Set(
+      fact.tools.filter((ref) => {
+        if (ref.toolName !== "skill" || !isOrdinaryHostReference(ref)) return false;
+        const { arguments: args } = durableControlIntent(fact.commit, ref);
+        return args.action === "install" || args.action === "uninstall";
+      }),
+    );
+    const hosted = fact.tools.filter(
+      (ref) => !skillMutations.has(ref) && (isMcpReference(ref) || isOrdinaryHostReference(ref)),
+    );
     if (hosted.length && !this.hostTools) throw Error("Tool host is not connected");
     if (hosted.length || this.hostTools?.hasPending)
       await this.hostTools.consume({ ...record, fact: { ...fact, tools: hosted } }, current, admit);
     for (const ref of fact.tools) {
-      if (!isSessionCommandTool(ref.toolName)) continue;
+      if (!isSessionCommandTool(ref.toolName) && !skillMutations.has(ref)) continue;
       if (!this.subagents) throw Error("Independent subagent admission endpoint is unavailable");
       let through, origin;
       if (!ref.recovery && ref.toolName === "subagent") {
@@ -1005,7 +1014,11 @@ export class SessionHistoryProjector {
         const assistantEntry = task?.value.input?.assistant;
         if (!Number.isSafeInteger(assistantEntry) || !Number.isSafeInteger(point.requestEntry))
           throw Error("Missing founding delegation coordinates");
-        origin = { assistantEntry, requestEntry: point.requestEntry };
+        origin = {
+          assistantEntry,
+          requestEntry: point.requestEntry,
+          ...(point.directoryDigest && { directoryDigest: point.directoryDigest }),
+        };
       }
       if (current() && (await admit()) && current())
         this.subagents.offer(

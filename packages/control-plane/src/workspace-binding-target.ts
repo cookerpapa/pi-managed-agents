@@ -54,6 +54,7 @@ export async function resolveWorkspaceBindingTarget(
     .select([
       "workspace.id",
       "workspace.project_id as projectId",
+      "workspace.sandbox_domain_id as sandboxDomainId",
       "project.name as workspaceName",
       "workspace.workspace_kind as workspaceKind",
     ])

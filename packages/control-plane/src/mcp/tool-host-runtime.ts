@@ -251,7 +251,7 @@ export class McpToolHostRuntime {
       ${turnCheck}
       where c.id=${scope.slice(4)}::uuid and c.tenant_id=${command.scope.tenantId}::uuid
         and s.pi_session_id=${command.scope.piSessionId}
-        and s.pi_conversation_id=${command.conversationId} and s.session_kind='conversation'
+        and s.pi_conversation_id=${command.conversationId} and ${this.options.turnAdmittedByProjector ? sql`exists(select from public.session_mcp_rights(c.tenant_id,s.id) g where g.connection_id=c.id)` : sql`s.session_kind='conversation' and (not c.restrict_sessions or exists(select from public.mcp_session_grants g where g.tenant_id=c.tenant_id and g.connection_id=c.id and g.session_id=s.id))`}
         and s.created_by_user_id is not null
         and (c.visibility='organization' or c.owner_user_id=s.created_by_user_id)
         and p.release_id=${identity.releaseId}

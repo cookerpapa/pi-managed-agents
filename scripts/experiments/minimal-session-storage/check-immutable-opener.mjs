@@ -81,34 +81,7 @@ export async function checkImmutableOpener({
   assert.equal(frozen.state, "queued");
   assert.equal(frozen.started_at, null);
   assert.equal(frozen.lease_id, null);
-  const v1 = frozen.workspace_grant.environmentVersionId,
-    v2 = randomUUID();
-  assert(v1);
-  // Switch the isolated project's active image before starting any Worker.
-  const env = await pool.connect();
-  try {
-    await env.query("begin");
-    assert.equal(
-      (
-        await env.query(
-          "update public.environment_versions set active=false where id=$1 and tenant_id=$2 and active",
-          [v1, identity.tenantId],
-        )
-      ).rowCount,
-      1,
-    );
-    await env.query(
-      `insert into public.environment_versions(id,tenant_id,project_id,version_number,profile_key,profile_version,image_revision,spec_sha256,recipe,recipe_sha256,state,active,validated_at)
-      select $2,tenant_id,project_id,version_number+1,profile_key,profile_version,image_revision,spec_sha256,recipe,recipe_sha256,state,true,validated_at from public.environment_versions where id=$1`,
-      [v1, v2],
-    );
-    await env.query("commit");
-  } catch (e) {
-    await env.query("rollback");
-    throw e;
-  } finally {
-    env.release();
-  }
+  assert(!Object.hasOwn(frozen.workspace_grant, "environmentVersionId"));
 
   const follow = await api.acceptTurn(
     session,
@@ -229,7 +202,7 @@ export async function checkImmutableOpener({
     const lateClick = await api.stopSession(session, firstPosition);
     assert.equal(lateClick.controlRequestId, clicks[0].controlRequestId);
     assert.equal((await state(resumed)).state, "running");
-    assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
+    assert(!Object.hasOwn((await state(resumed)).workspace_grant, "environmentVersionId"));
     docker(["kill", first]);
     await startWorker(1);
     await until(
@@ -248,7 +221,7 @@ export async function checkImmutableOpener({
       [next.inputId],
     );
     assert.deepEqual(adoption.rows, [{ turn_id: resumed, state: "placed", entries: 1 }]);
-    assert.equal((await state(resumed)).workspace_grant.environmentVersionId, v2);
+    assert(!Object.hasOwn((await state(resumed)).workspace_grant, "environmentVersionId"));
     // A normal finish with no preceding Stop. A fresh click from that old
     // page cannot create an intent on the following work. The normal seal
     // itself, however, is already a valid position to stop its successor.

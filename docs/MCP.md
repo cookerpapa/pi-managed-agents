@@ -1,5 +1,7 @@
 # HTTP MCP connections
 
+In the #52 v54 installation a connection owner can enable a service for selected Sessions and grant delegation per Session. Account/organization visibility continues to limit eligible callers. Only delegatable connection references enter a child's initial directory. The execution host checks the current connection, tool revision, caller and delegation before issuing the external request. Removing a parent's delegation disallows subsequent child calls. Credentials remain encrypted at the public ingress and are decrypted by the MCP host for remote requests. The Session management controller applies connection settings and scope changes through its authenticated command endpoint.
+
 Tenant owners open **MCP** in the sidebar and add a Streamable HTTP endpoint.
 Choose anonymous access or a Bearer token, personal visibility (the default) or
 explicit organization sharing, and all discovered tools or a selected subset.

@@ -7,6 +7,7 @@ firewall denial. Enforce deployment isolation with the configured networks/CNI.
 | --- | --- | --- | --- |
 | Browser / desktop client | Web/Session API | yes | authenticated product API, history/statements and snapshot-first SSE |
 | Session API | PostgreSQL | yes | Run admission and scoped public reads |
+| Session API | Session management controller (#52) | yes | authenticated configuration commands, including Session Skill choices and prepared MCP changes |
 | Session API | Session runtime | yes | authenticated private live-view relay |
 | Session runtime | PostgreSQL | yes | projection, admission and cold resource-view bootstrap; no maintenance Worker/lease polling |
 | Control Plane | PostgreSQL | yes | resource ownership, lifecycle and management admission |

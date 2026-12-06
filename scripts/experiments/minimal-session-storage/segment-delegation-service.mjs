@@ -1,4 +1,5 @@
-import { acceptSchedule } from "../../serving/independent-session/schedules.mjs";
+import { installDirectoryAdmin } from "../../../packages/control-plane/src/session-directory-admin.ts";
+import { acceptSessionMutation } from "../../serving/independent-session/schedules.mjs";
 import {
   commandManifestPath,
   sessionCommandManifest,
@@ -45,16 +46,17 @@ export async function serveSegmentDelegations(
   const api = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
   const manifest = executable ? sessionCommandManifest(executable) : undefined;
   const authority = new ToolCatalogAuthority(store.db);
+  if (manifest) installDirectoryAdmin(api, token, store.db);
   if (manifest) api.get(commandManifestPath, async () => manifest);
   installNamedSubagentEndpoint(
     api,
     token,
     () => true,
     async (o) => {
-      if (o.tool === "schedule") {
+      if (o.tool === "schedule" || o.tool === "skill") {
         if (!manifest || !o.implementation)
-          throw new SubagentAdmissionRefused("Missing schedule implementation");
-        await acceptSchedule(store.db, inputs, o, manifest.releaseId);
+          throw new SubagentAdmissionRefused("Missing Session command implementation");
+        await acceptSessionMutation(store.db, inputs, o, manifest.releaseId);
         dispatcher.wake();
         return;
       }
@@ -126,6 +128,7 @@ export async function serveSegmentDelegations(
           contextThrough: o.through,
           requestEntry: o.requestEntry,
           assistantEntry: o.assistantEntry,
+          directoryDigest: o.directoryDigest,
         };
       try {
         await store.delegateFromIntent(

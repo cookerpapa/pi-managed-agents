@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { browserPosition } from "./check-stop-position.mjs";
 // Operator acceptance: the production provider creates one disposable VM.
 // Its only completion endpoint uses fixture TLS and the isolated Kafka cluster.
@@ -18,6 +19,9 @@ import { studyCubeConfig } from "./study-cube-config.mjs";
 import { withMountedFileGuest } from "./fork-cube-workspace.mjs";
 
 export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, db, address }) {
+  await sql`select pma_segments.publish_managed_environment(id,'owned-cube-fixture') from public.sandbox_domains`.execute(
+    db,
+  );
   assert(isIPv4(address), "Specify the host IP reachable by the test VM");
   const key = join(tmp, "guest-check.key"),
     cert = join(tmp, "guest-check.crt");

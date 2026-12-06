@@ -623,6 +623,7 @@ export class ReadyProjection {
                   requestEntry: point.requestEntry,
                   contextAnchor: ref.contextAnchor,
                   contextThrough: point.through,
+                  ...(point.directoryDigest && { directoryDigest: point.directoryDigest }),
                 }
               : {}),
           };

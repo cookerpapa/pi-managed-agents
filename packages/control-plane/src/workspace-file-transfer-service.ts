@@ -79,7 +79,7 @@ export class WorkspaceFileTransferService {
     }
     const row = await this.database.transaction().execute(async (tx) => {
       const session = await tx
-        .selectFrom("sessions as s")
+        .selectFrom("session_workspace_targets as s")
         .innerJoin("workspaces as w", (join) =>
           join.onRef("w.id", "=", "s.workspace_id").onRef("w.tenant_id", "=", "s.tenant_id"),
         )
@@ -212,7 +212,7 @@ export class WorkspaceFileTransferService {
   async #admit(actor: WorkspaceTransferActor, renew: boolean): Promise<Row> {
     return this.database.transaction().execute(async (tx) => {
       const session = await tx
-        .selectFrom("sessions as s")
+        .selectFrom("session_workspace_targets as s")
         .innerJoin("workspaces as w", (join) =>
           join.onRef("w.id", "=", "s.workspace_id").onRef("w.tenant_id", "=", "s.tenant_id"),
         )

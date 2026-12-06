@@ -54,6 +54,7 @@ export const SkillImportSchema = Type.Object(
 );
 export type SkillImport = Static<typeof SkillImportSchema>;
 export const SkillScopeSchema = Type.Union([
+  Type.Object({ kind: Type.Literal("session"), sessionId: UuidSchema }, closed),
   Type.Object({ kind: Type.Literal("personal") }, closed),
   Type.Object({ kind: Type.Literal("tenant") }, closed),
   Type.Object({ kind: Type.Literal("project"), projectId: UuidSchema }, closed),
@@ -125,11 +126,13 @@ export type SkillAvailability = {
   reasons: string[];
 };
 export type SkillMarket = {
+  sessionScopes?: true;
   packages: {
     packageId: string;
     ownerUserId: string;
     versions: (SkillVersion & { availability: SkillAvailability })[];
     installations: SkillInstallation[];
+    sessionSelection?: SkillInstallation | null;
   }[];
   nextCursor: string | null;
 };

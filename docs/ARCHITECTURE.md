@@ -1,5 +1,7 @@
 # Architecture
 
+The v54 candidate routes Session configuration to the Session management controller. Its atomic child admission references the submitted directory and enqueues the opening input. The Worker tracks Session-local Skill selections and the MCP executor checks live delegation. All file entry points resolve the effective logical workspace. Turns freeze the file and compute grant; resource management publishes releases and records the actual environment with a new physical reservation. [v54 integration](reports/independent-session-cutover-plan-20261128.zh.md#v54-会话目录工作区与沙箱选版).
+
 In the v53 independent Session installation, the Session API joins committed history to live display events using coverage from the writable Flow's messages. Inbox rows supply letter positions. Control admission orders Turns within a Flow. [Session counter audit](reports/independent-session-schema-review-20261203.zh.md#公开-session-的两个计数).
 
 The v52 independent Session installation pins history by original Flow and Kafka topic, partition, offset and row slot. The Worker resolves a branch delegation at the model request’s original Pi cutoff entry. The segment directory has no stored upper Entry ID. Managed child Sessions record the founding call’s Flow and block. Manual Forks own their continuation without a product source link. The public Session owns the display title. [Matched field retirement](reports/independent-session-schema-review-20261203.zh.md#v52-已完成的字段清理).

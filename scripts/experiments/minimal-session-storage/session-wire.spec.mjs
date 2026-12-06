@@ -57,15 +57,15 @@ it("writes the Turn once and preserves Pi contents and physical operation identi
   assert.throws(() => encodeWorkspaceFact({ ...seal, scope: { ...scope, runId: randomUUID() } }));
 });
 
-it("applies a personal mutation reply before the next load with management notifications delayed", async () => {
+it("applies the calling Session mutation reply before the next load with management notifications delayed", async () => {
   const actor = randomUUID(),
-    project = randomUUID(),
+    session = randomUUID(),
     tenant = randomUUID();
   let visible = [],
     reads = 0;
   const pool = {
     async query(statement) {
-      if (statement.includes("created_by_user_id as actor")) return { rows: [{ actor, project }] };
+      if (statement.includes("created_by_user_id as actor")) return { rows: [{ actor }] };
       reads++;
       return { rows: [{ skills: visible, connections: [] }] };
     },
@@ -76,14 +76,16 @@ it("applies a personal mutation reply before the next load with management notif
     },
   };
   const dirs = new SessionDirectories(pool, worker),
-    handle = await dirs.open({ tenant_id: tenant, logical_id: randomUUID() });
+    handle = await dirs.open({ tenant_id: tenant, logical_id: session });
   try {
     assert.deepEqual((await handle.load()).skills, []);
     visible = [{ name: "triage", versionId: randomUUID() }];
     handle.hint({ scope: "skill:" + actor, minGeneration: 1 });
+    assert.deepEqual((await handle.load()).skills, []);
+    handle.hint({ scope: "skill:" + session, minGeneration: 1 });
     assert.deepEqual((await handle.load()).skills, visible);
     visible = [];
-    handle.hint({ scope: "skill:" + actor, minGeneration: 2 });
+    handle.hint({ scope: "skill:" + session, minGeneration: 2 });
     assert.deepEqual((await handle.load()).skills, []);
     await handle.load();
     assert.equal(reads, 3);

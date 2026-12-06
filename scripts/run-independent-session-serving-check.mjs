@@ -362,7 +362,17 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 52 && process.argv.includes("--prune-upgrade")) {
+      if (before === 53 && process.argv.includes("--prune-upgrade")) {
+        const { checkBindingTimeUpgrade } =
+          await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
+        await checkBindingTimeUpgrade({
+          c,
+          db,
+          identity,
+          owner,
+          migrate: (label) => docker(["wait", role(label, "migrate", {}, [])]).trim(),
+        });
+      } else if (before === 52 && process.argv.includes("--prune-upgrade")) {
         const { checkPublicCounterUpgrade } =
           await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
         await checkPublicCounterUpgrade({
@@ -1195,7 +1205,8 @@ try {
   } else if (
     pictureCheck ||
     process.argv.includes("--workspace-first-binding") ||
-    process.argv.includes("--workspace-files-handoff")
+    process.argv.includes("--workspace-files-handoff") ||
+    process.argv.includes("--workspace-ownership")
   ) {
     const { heldWorkspaceExecution } =
       await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
@@ -1351,6 +1362,7 @@ try {
       PI_CLOUD_WORKSPACE_TERMINAL_TOKEN_FILE: "/run/pma/management",
       PI_CLOUD_ALLOW_INSECURE_INTERNAL_HTTP: "true",
       PI_CLOUD_IMAGE_REVISION: tag,
+      PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
       PI_CLOUD_PREVIEW_ORIGIN_BASE_URL: url(apiPort),
       PI_CLOUD_PREVIEW_PORT: await port(),
       PI_CLOUD_SANDBOX_CONTROL_URLS: runtimeUrl,
@@ -1712,6 +1724,22 @@ try {
             await verifyPositionBrowser(apiUrl, identity.credential.token, id);
           }
         : undefined,
+    });
+  } else if (load && process.argv.includes("--workspace-ownership")) {
+    const { checkServingWorkspaceOwnership } =
+      await import("./experiments/minimal-session-storage/check-serving-workspace-ownership.mjs");
+    await checkServingWorkspaceOwnership({
+      api,
+      db,
+      peer: workspacePeer,
+      pool,
+      identity,
+      session,
+      project,
+      fake,
+      startWorker,
+      claimedInput,
+      until,
     });
   } else if (receiptGateway) {
     const { checkServingGatewayReceipts } =

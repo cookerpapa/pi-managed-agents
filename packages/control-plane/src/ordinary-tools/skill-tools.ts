@@ -1,5 +1,4 @@
 import { executionWorkId } from "@pi-cloud/protocol";
-import { Value } from "typebox/value";
 import {
   skillAvailability,
   skillActivationNeedsWorkspace,
@@ -32,22 +31,32 @@ export function createSkillTools(
     signal: AbortSignal,
   ) => Promise<{ files: SkillFile[] }>,
 ): RegisteredControlTool[] {
+  const selections = (
+    call: Parameters<RegisteredControlTool["execute"]>[0],
+    packages: readonly string[],
+  ) =>
+    service.scopedDirectory
+      ? service.sessionInstallations(call.scope.tenantId, call.scope.sessionId, packages)
+      : service.personalInstallationsForRun(
+          call.scope.tenantId,
+          executionWorkId(call.scope),
+          packages,
+        );
   const inspectSkill: RegisteredControlTool["execute"] = async (call, current, signal) => {
     const actor = await service.runActor(call.scope.tenantId, executionWorkId(call.scope));
     let result: unknown;
     if (typeof call.arguments.packageId === "string") {
       if (call.arguments.versionId !== undefined)
         return error("Use packageId for installation status or versionId for file preview.");
-      const installations = await service.personalInstallationsForRun(
-        call.scope.tenantId,
-        executionWorkId(call.scope),
-        [call.arguments.packageId],
-      );
+      const installations = await selections(call, [call.arguments.packageId]);
       result = {
         packageId: call.arguments.packageId,
-        personalInstallation: installations[0] ?? null,
+        [service.scopedDirectory ? "sessionInstallation" : "personalInstallation"]:
+          installations[0] ?? null,
         currentRunSelectionUnchanged: !service.scopedDirectory,
-        note: "This reports your personal installation only. Organization/project installations are unchanged.",
+        ...(service.scopedDirectory
+          ? {}
+          : { note: "This reports your personal installation only." }),
       };
     } else if (typeof call.arguments.versionId === "string") {
       const content = await service.content(actor.tenantId, call.arguments.versionId, signal);
@@ -79,16 +88,16 @@ export function createSkillTools(
         call.arguments.name as string | undefined,
         call.arguments.cursor as string | undefined,
       );
-      const installations = await service.personalInstallationsForRun(
-        call.scope.tenantId,
-        executionWorkId(call.scope),
+      const installations = await selections(
+        call,
         catalog.skills.map((s) => s.packageId),
       );
       result = {
         ...catalog,
         skills: catalog.skills.map((entry) => ({
           ...entry,
-          personalInstallation: installations.find((i) => i.packageId === entry.packageId) ?? null,
+          [service.scopedDirectory ? "sessionInstallation" : "personalInstallation"]:
+            installations.find((i) => i.packageId === entry.packageId) ?? null,
         })),
       };
     }
@@ -119,9 +128,8 @@ export function createSkillTools(
     if (!current()) throw new Error("Skill Tool owner changed");
     if (input.action === "list") {
       const candidates = catalog.filter((v) => !input.cursor || v.versionId > input.cursor);
-      const installations = await service.personalInstallationsForRun(
-        call.scope.tenantId,
-        executionWorkId(call.scope),
+      const installations = await selections(
+        call,
         candidates.slice(0, 20).map((v) => v.packageId),
       );
       const context = await service.runCapabilities(
@@ -140,7 +148,8 @@ export function createSkillTools(
           name: value.name,
           description: value.description,
           label: value.label,
-          personalInstallation: installations.find((i) => i.packageId === value.packageId) ?? null,
+          [service.scopedDirectory ? "sessionInstallation" : "personalInstallation"]:
+            installations.find((i) => i.packageId === value.packageId) ?? null,
           availability: {
             state: availability.state,
             reasons: availability.reasons.slice(0, 8),
@@ -339,7 +348,7 @@ export function createSkillTools(
         name: "skill",
         environment: { kind: "skill" },
         description: service.scopedDirectory
-          ? "Use installed Skills. list shows effective versions and personal installation revisions. read loads instructions or package resources at the version offered to this request. inspect previews a published version or reports your personal installation. install selects a published packageId and versionId for your personal directory; supply its revision to change an existing installation. uninstall removes your personal installation at its observed revision. Project and organization selections can still apply. Use publish_skill to publish a package."
+          ? "Manage Skills for this Session. list shows effective versions. inspect a packageId for its selection revision. install selects a published packageId and versionId here. uninstall disables it here, including an inherited selection. read loads the version offered to this request. Use publish_skill to publish a package."
           : "Use Skills. action=list shows this Run's frozen installed selection and exact personal installation revisions. action=read loads SKILL.md or a package-relative reference by the advertised name (versionId only disambiguates); execution resources are prepared automatically and their Workspace directory is returned, without executing scripts. Follow continuation offsets. action=inspect previews published organization versions without activation; packageId queries the current personal installation, including after an uncertain uninstall. action=uninstall removes only the root Session owner's personal installation using packageId and its observed revision. It never deletes published packages, other scopes, Workspace files, or this Run's frozen selection; wider installations may still apply next Run. Use publish_skill to publish a package.",
         parameters: {
           type: "object",
@@ -370,46 +379,11 @@ export function createSkillTools(
       replay: "never",
       async execute(call, current, signal) {
         if (call.arguments.action === "inspect") return inspectSkill(call, current, signal);
-        if (service.scopedDirectory && call.arguments.action === "install") {
-          const { packageId, versionId, revision } = call.arguments;
-          if (
-            typeof packageId !== "string" ||
-            !Value.Check(UuidSchema, packageId) ||
-            typeof versionId !== "string" ||
-            !Value.Check(UuidSchema, versionId) ||
-            (revision !== undefined &&
-              (typeof revision !== "string" || !/^[1-9][0-9]{0,17}$/.test(revision)))
-          )
-            return error(
-              "Provide the package ID, version ID, and the observed revision when changing an installation.",
-            );
-          if (!current()) throw Error("Skill install caller changed");
-          const actor = await service.runActor(call.scope.tenantId, call.scope.turnId, {
-            sessionId: call.scope.sessionId,
-            conversationId: call.conversationId,
-          });
-          if (!current()) throw Error("Skill install caller changed");
-          const installation = await service.install(actor, packageId, {
-            scope: { kind: "personal" },
-            versionId,
-            enabled: true,
-            revision: revision ?? null,
-          });
-          return {
-            directoryHint: {
-              scope: "skill:" + actor.userId,
-              minGeneration: await service.directoryRevision(actor.tenantId, actor.userId),
-            },
-            result: {
-              content: [
-                {
-                  type: "text",
-                  text: JSON.stringify({ installation, effectiveFrom: "next_model_request" }),
-                },
-              ],
-            },
-          };
-        }
+        if (
+          service.scopedDirectory &&
+          (call.arguments.action === "install" || call.arguments.action === "uninstall")
+        )
+          return error("Session Skill changes require an admitted Session configuration command.");
         if (call.arguments.action === "uninstall") {
           const { packageId, revision } = call.arguments;
           if (
@@ -427,13 +401,7 @@ export function createSkillTools(
           });
           if (!current()) throw Error("Skill uninstall caller changed");
           const result = await service.uninstall(actor, packageId, { kind: "personal" }, revision);
-          const minimum = service.scopedDirectory
-            ? await service.directoryRevision(actor.tenantId, actor.userId)
-            : 0;
           return {
-            ...(minimum
-              ? { directoryHint: { scope: "skill:" + actor.userId, minGeneration: minimum } }
-              : {}),
             result: {
               content: [
                 {
@@ -442,12 +410,12 @@ export function createSkillTools(
                     packageId,
                     scope: "personal",
                     ...result,
-                    effectiveFrom: service.scopedDirectory ? "next_model_request" : "next_run",
-                    currentRunSelectionUnchanged: !service.scopedDirectory,
+                    effectiveFrom: "next_run",
+                    currentRunSelectionUnchanged: true,
                     sharedInstallationsUnchanged: true,
                     publishedPackageRetained: true,
                     workspaceFilesRetained: true,
-                    note: "Project or organization installations may still apply. Inspect current installation state after an uncertain result.",
+                    note: "Inspect the installation after an uncertain result.",
                   }),
                 },
               ],

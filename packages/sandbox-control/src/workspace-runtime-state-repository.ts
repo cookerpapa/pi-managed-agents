@@ -33,6 +33,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { databaseTime, environmentForImage } from "@pi-cloud/database";
 
 export type WorkspaceRuntimeReservation = {
+  environment?: EnvironmentRuntimeSnapshot;
   environmentVersionId?: string;
   sandboxProfileKey: DevelopmentEnvironmentProfileKey;
   activationId: string;
@@ -830,6 +831,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
                 "desired_state",
                 "allocation_id",
                 "agent_activation_id",
+                "environment_version_id",
                 "terminal_active",
               ])
               .where("tenant_id", "=", input.assignment.tenantId)
@@ -877,8 +879,11 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         from pma_segments.turns t join public.workspaces w on w.tenant_id=t.tenant_id and w.id=(t.workspace_grant->>'workspaceId')::uuid
         join public.session_leases l on l.tenant_id=t.tenant_id and l.lease_id=${execution.leaseId}::uuid and l.pi_session_id=${input.assignment.sessionId}
         where t.id=${input.assignment.turnId}::uuid and t.tenant_id=${input.assignment.tenantId}::uuid and w.deleted_at is null
-          and (t.workspace_grant->>'computeSessionId')::uuid is not distinct from ${input.computeSessionId ?? null}::uuid
-          and (t.workspace_grant->>'environmentVersionId')::uuid=${input.environmentVersionId ?? null}::uuid
+          and t.workspace_grant->>'sandboxDomainId'=${this.#sandboxDomainId} and ((t.workspace_grant->>'executionMode'='elastic' and ${borrowedDevelopmentEnvironmentId ?? null}::uuid is null and
+            (t.workspace_grant->>'computeSessionId')::uuid is not distinct from ${input.computeSessionId ?? null}::uuid)
+          or (t.workspace_grant->>'executionMode'='development_environment' and
+            (t.workspace_grant->>'developmentEnvironmentId')::uuid=${borrowedDevelopmentEnvironmentId ?? null}::uuid and
+            ${liveDevelopmentEnvironment?.environment_version_id ?? null}::uuid=${input.environmentVersionId ?? null}::uuid))
         for share of w`.execute(transaction)
           ).rows[0]
         : await transaction
@@ -974,6 +979,25 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
             .execute();
         return { status: "reserved" };
       }
+      if (this.#independentGrants) {
+        const version = input.environment;
+        const release =
+          version &&
+          version.environmentVersionId === input.environmentVersionId &&
+          (
+            await sql`select 1 from pma_segments.resource_environment_defaults d
+            join pma_segments.resource_environment_versions v on v.id=d.release_id
+            where d.domain_id=${this.#sandboxDomainId} and v.id=${version.environmentVersionId}::uuid
+            and v.image_revision=${version.imageRevision} and v.version_number=${version.versionNumber} for share of d`.execute(
+              transaction,
+            )
+          ).rows.length;
+        if (!release)
+          throw new WorkspaceRuntimeStateRepositoryError(
+            "ownership_lost",
+            "Resource environment changed before reservation",
+          );
+      }
       const domain = await transaction
         .selectFrom("sandbox_domains")
         .select(["maximum_active_sandboxes", "backend_revision"])
@@ -1017,6 +1041,9 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         turn_context_sha256: input.turnContextSha256,
         execution_context_sha256: input.executionContextSha256,
         environment_sha256: input.environmentSha256,
+        ...(this.#independentGrants && input.environment
+          ? { resource_environment: input.environment }
+          : {}),
         runtime_id: null,
         runtime_name: null,
         state: "reserved",
@@ -1054,7 +1081,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
     const now = validDate(this.#clock);
     return this.#ownedTransaction(async (transaction) => {
       const session = await transaction
-        .selectFrom("sessions as s")
+        .selectFrom("session_workspace_targets as s")
         .innerJoin("pi_sessions as p", (join) =>
           join.onRef("p.tenant_id", "=", "s.tenant_id").onRef("p.id", "=", "s.pi_session_id"),
         )
@@ -2292,7 +2319,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
       request.machine?.directory ??
       (request.rootPath ? `/workspace/${request.rootPath}` : "/workspace");
     const { rows } = await sql`select u.id from session_uploads u
-      join sessions s on s.id=u.session_id and s.tenant_id=u.tenant_id
+      join session_workspace_targets s on s.id=u.session_id and s.tenant_id=u.tenant_id
       join workspaces w on w.id=u.workspace_id and w.tenant_id=u.tenant_id
       join sandbox_control_instances b on b.instance_id=${this.#instanceId}::uuid
       where u.id=${request.uploadId}::uuid and u.claim_token=${request.claimToken}::uuid
@@ -2432,7 +2459,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
             // A retained conversation keeps between-Turn warm reuse. Once its
             // final reference disappears, no warm TTL or orphan grace is needed.
             sql<boolean>`not exists (
-            select 1 from sessions s join workspaces w
+            select 1 from session_workspace_targets s join workspaces w
               on w.tenant_id=s.tenant_id and w.id=s.workspace_id
             where s.tenant_id=activation.tenant_id and s.workspace_id=activation.workspace_id
               and (s.execution_mode='elastic' or s.compute_session_id is not null)

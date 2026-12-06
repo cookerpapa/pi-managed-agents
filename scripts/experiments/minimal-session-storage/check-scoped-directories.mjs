@@ -176,6 +176,170 @@ export async function checkScopedDirectories({
   });
   assert.equal(removedByTool.effectiveFrom, "next_model_request");
   assert(!afterRemoval.skills.some((s) => s.packageId === skill));
+  // Exercise the public market, the controller's founding transaction, and the
+  // remote MCP endpoint. Both root Sessions belong to the same user.
+  const local = await api.installSkill(skill, {
+    scope: { kind: "session", sessionId: session },
+    versionId: version,
+    revision: null,
+    enabled: true,
+  });
+  const currentSkills = async (sid) =>
+    (
+      await pool.query("select version_id from public.effective_session_skills($1,$2)", [
+        identity.tenantId,
+        sid,
+      ])
+    ).rows.map((x) => x.version_id);
+  assert((await currentSkills(session)).includes(version));
+  assert(!(await currentSkills(second)).includes(version));
+  const configure = async (delegate) => {
+    const current = (await api.getMcpConnection(id)).connection;
+    await api.saveMcpConnection(id, {
+      expectedRevision: current.revision,
+      name: current.name,
+      endpoint: current.endpoint,
+      visibility: current.visibility,
+      enabled: true,
+      allowedTools: current.allowedTools,
+      sessionGrants: [{ sessionId: session, delegate }],
+    });
+    await until(
+      "MCP grant published",
+      async () => (await api.getMcpConnection(id)).connection.status === "ready",
+    );
+  };
+  await configure(true);
+  const rights = async (sid) =>
+    (
+      await pool.query("select * from public.session_mcp_rights($1,$2) where connection_id=$3", [
+        identity.tenantId,
+        sid,
+        id,
+      ])
+    ).rows;
+  assert.equal((await rights(session))[0].grantor, session);
+  assert.equal((await rights(second)).length, 0);
+  const userSkill = randomUUID(),
+    userV1 = randomUUID(),
+    userV2 = randomUUID();
+  await pool.query(
+    "insert into public.skill_packages(id,tenant_id,owner_user_id,name) values($1,$2,$3,'all-session-review')",
+    [userSkill, identity.tenantId, identity.ownerUserId],
+  );
+  await pool.query(
+    `insert into public.skill_versions(id,tenant_id,package_id,digest,object_key,byte_length,label,description,compatibility,requirements,source,published,runtime_metadata)
+    select versions.id,v.tenant_id,$1,versions.digest,v.object_key,v.byte_length,versions.label,v.description,v.compatibility,v.requirements,v.source,true,v.runtime_metadata
+    from public.skill_versions v cross join(values($2::uuid,repeat('b',64),'V1'),($3::uuid,repeat('c',64),'V2')) versions(id,digest,label)
+    where v.id=$4`,
+    [userSkill, userV1, userV2, version],
+  );
+  const allV1 = await api.installSkill(userSkill, {
+    scope: { kind: "personal" },
+    versionId: userV1,
+    revision: null,
+    enabled: true,
+  });
+  const beforeChildCalls = remote.state.calls.length;
+  const hold = await pool.connect();
+  let childMail;
+  try {
+    await hold.query("begin");
+    await hold.query("lock table pma_segments.fork_requests in access exclusive mode");
+    childMail = await api.acceptTurn(
+      session,
+      fake.prompt("delegate_directory", { kind: "children", children: 1, toolName: external.name }),
+      randomUUID(),
+    );
+    await until(
+      "durable child directory reference ahead of registration",
+      async () =>
+        (
+          await pool.query(
+            "select 1 from pma_segments.messages m where m.tenant_id=$1 and m.flow_id=$2 and m.role='pma.delegation' and m.content::jsonb?'directoryDigest'",
+            [identity.tenantId, session],
+          )
+        ).rowCount === 1,
+    );
+    await api.uninstallSkill(skill, {
+      scope: { kind: "session", sessionId: session },
+      versionId: version,
+      enabled: false,
+      revision: local.revision,
+    });
+  } finally {
+    await hold.query("rollback");
+    hold.release();
+  }
+  const child = await until(
+    "child inherited directory and reported completion",
+    async () =>
+      (
+        await pool.query(
+          `select child.id,child.inherited_directory as digest
+    from pma_segments.sessions child join pma_segments.turns t on t.tenant_id=child.tenant_id and t.flow_id=child.flow_id
+    where child.parent_session_id=$1 and t.state='completed' and exists(select from pma_segments.user_or_agent_messages m join pma_segments.turns p on p.id=m.turn_id
+      where m.id=$2 and p.state='completed')`,
+          [session, childMail.inputId],
+        )
+      ).rows[0],
+    60000,
+  );
+  assert.equal((await api.getConversation(child.id)).session.workspaceState, "unassigned");
+  assert.match(child.digest, /^[a-f0-9]{64}$/);
+  assert((await currentSkills(child.id)).includes(version));
+  assert.equal((await rights(child.id))[0].grantor, session);
+  assert.equal(remote.state.calls.length, beforeChildCalls + 1);
+
+  assert((await currentSkills(child.id)).includes(version));
+  const everyone = await api.installSkill(skill, {
+    scope: { kind: "personal" },
+    versionId: version,
+    enabled: true,
+    revision: null,
+  });
+  assert((await currentSkills(second)).includes(version));
+  assert((await currentSkills(child.id)).includes(version));
+  assert(!(await currentSkills(session)).includes(version), "Session disable takes precedence");
+  await api.uninstallSkill(skill, {
+    scope: { kind: "personal" },
+    versionId: version,
+    enabled: false,
+    revision: everyone.revision,
+  });
+  assert(!(await currentSkills(second)).includes(version));
+  assert((await currentSkills(child.id)).includes(userV1));
+  const allV2 = await api.installSkill(userSkill, {
+    scope: { kind: "personal" },
+    versionId: userV2,
+    enabled: true,
+    revision: allV1.revision,
+  });
+  assert((await currentSkills(child.id)).includes(userV2));
+  const selection = (await api.listSkills(undefined, undefined, undefined, child.id)).packages.find(
+    (p) => p.packageId === userSkill,
+  ).sessionSelection;
+  assert.equal(selection.versionId, userV2);
+  await api.uninstallSkill(userSkill, {
+    scope: { kind: "session", sessionId: child.id },
+    versionId: userV2,
+    revision: selection.revision,
+    enabled: false,
+  });
+  await api.installSkill(userSkill, {
+    scope: { kind: "personal" },
+    versionId: userV1,
+    revision: allV2.revision,
+    enabled: true,
+  });
+  assert(!(await currentSkills(child.id)).includes(userV1));
+  assert((await currentSkills(second)).includes(userV1));
+  assert((await api.skillInstallationTargets()).sessions.some((s) => s.sessionId === child.id));
+  await configure(false);
+  assert.equal((await rights(child.id)).length, 0);
+  console.log(
+    "Session-local Skill, inherited snapshot, remote child MCP and subsequent revocation verified.",
+  );
   console.log(
     JSON.stringify({
       event: "session.directories.shared",

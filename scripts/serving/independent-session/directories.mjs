@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Cache only authorized directory data. Each sampling round holds its own
 // snapshot while other Sessions sharing this Worker may already see a revision.
 import { describeMcpDestination, parseToolCatalogPublication } from "@pi-cloud/protocol";
@@ -8,30 +9,54 @@ export class SessionDirectories {
     this.pool = pool;
     this.worker = worker;
   }
+  async #storeSnapshot(tenant, digest, encoded) {
+    const c = await this.pool.connect();
+    try {
+      await c.query("begin");
+      await c.query("set local synchronous_commit=on");
+      await c.query(
+        "insert into pma_segments.session_directory_snapshots(tenant_id,digest,contents) values($1,$2,$3) on conflict do nothing",
+        [tenant, digest, encoded],
+      );
+      await c.query("commit");
+      return digest;
+    } catch (error) {
+      await c.query("rollback").catch(() => {});
+      throw error;
+    } finally {
+      c.release();
+    }
+  }
   async open(job) {
     const tenant = job.tenant_id;
     const {
       rows: [owner],
     } = await this.pool.query(
-      `select p.created_by_user_id as actor,coalesce(w.project_id,p.project_id) as project
-       from public.sessions p left join public.workspaces w on w.tenant_id=p.tenant_id and w.id=$3::uuid
+      `select p.created_by_user_id as actor from public.sessions p
        where p.tenant_id=$1 and p.id=$2`,
-      [tenant, job.logical_id, job.workspace_grant?.workspaceId ?? null],
+      [tenant, job.logical_id],
     );
-    const actor = owner?.actor ?? null,
-      project = owner?.project ?? null;
-    const mcp = !!actor && !job.parent_session_id;
-    const key = JSON.stringify([tenant, actor, project, mcp]);
+    const actor = owner?.actor ?? null;
+    const mcp = !!actor;
+    const key = JSON.stringify([tenant, job.logical_id, actor, mcp]);
     let entry = this.#actors.get(key);
     if (!entry) {
       const scopes = owner
         ? [
             tenant + "/tenant/" + tenant,
+            tenant + "/session/" + job.logical_id,
             ...(actor ? [tenant + "/personal/" + actor] : []),
-            ...(project ? [tenant + "/project/" + project] : []),
           ]
         : [];
-      entry = { users: 0, epoch: 0, loaded: -1, versions: new Map(), value: null, pending: null };
+      entry = {
+        snapshots: new WeakMap(),
+        users: 0,
+        epoch: 0,
+        loaded: -1,
+        versions: new Map(),
+        value: null,
+        pending: null,
+      };
       const captured = entry;
       entry.unwatch = this.worker.watchDirectories(scopes, (kind, revision, scope) => {
         if (scope && kind !== "both") {
@@ -52,7 +77,7 @@ export class SessionDirectories {
         return load();
       }
       const epoch = entry.epoch;
-      entry.pending = this.#snapshot(tenant, actor, project, mcp, !!owner)
+      entry.pending = this.#snapshot(tenant, actor, job.logical_id, mcp, !!owner)
         .then((value) => {
           entry.value = value;
           entry.loaded = epoch;
@@ -65,6 +90,25 @@ export class SessionDirectories {
     };
     return {
       load,
+      capture: async (selected) => {
+        const directory = selected ?? (await load());
+        let stored = entry.snapshots.get(directory);
+        if (!stored) {
+          const contents = {
+            defaults: directory.defaults ?? {},
+            skills: directory.skills.map((s) => s.versionId).sort(),
+            mcp: directory.delegatable ?? [],
+          };
+          const encoded = JSON.stringify(contents),
+            digest = createHash("sha256").update(encoded).digest("hex");
+          stored = this.#storeSnapshot(tenant, digest, encoded).catch((error) => {
+            entry.snapshots.delete(directory);
+            throw error;
+          });
+          entry.snapshots.set(directory, stored);
+        }
+        return stored;
+      },
       // A resumed native sampling task can carry a previously prepared tool
       // declaration. Keep its names and parameter schemas at the Models port.
       async modelContext(context) {
@@ -99,7 +143,7 @@ export class SessionDirectories {
         return rows[0];
       },
       hint(hint) {
-        if ((hint.scope.startsWith("mcp:") && mcp) || hint.scope === "skill:" + actor)
+        if ((hint.scope.startsWith("mcp:") && mcp) || hint.scope === "skill:" + job.logical_id)
           entry.epoch++;
       },
       close: () => {
@@ -111,32 +155,34 @@ export class SessionDirectories {
     };
   }
 
-  async #snapshot(tenant, actor, project, mcp, hasOwner) {
+  async #snapshot(tenant, actor, session, mcp, hasOwner) {
     if (!hasOwner) return { skills: [], connections: [], destinations: new Map() };
     const {
       rows: [data],
     } = await this.pool.query(
-      `select coalesce((select jsonb_agg(jsonb_build_object('versionId',v.id,'packageId',p.id,'name',p.name,'description',v.description,
+      `select (select coalesce(jsonb_object_agg(d.package_id::text,d.revision::text),'{}') from public.user_skill_defaults($1,$2) d) as defaults, coalesce((select jsonb_agg(jsonb_build_object('versionId',v.id,'packageId',p.id,'name',p.name,'description',v.description,
       'digest',v.digest,'requirements',v.requirements,'runtimeMetadata',v.runtime_metadata) order by p.name,v.id)
-      from public.session_selected_skills($1,$2,$3) i join public.skill_versions v on v.tenant_id=$1 and v.id=i.version_id and v.published and v.requirements->>'runtime' in ('none','linux')
+      from public.effective_session_skills($1,$3) i join public.skill_versions v on v.tenant_id=$1 and v.id=i.version_id and v.published and v.requirements->>'runtime' in ('none','linux')
       join public.skill_packages p on p.tenant_id=$1 and p.id=i.package_id),'[]') as skills,
       coalesce((select jsonb_agg(jsonb_build_object('version',2,'scope',s.scope,'generation',s.generation,'releaseId',s.release_id,
-      'catalog',s.catalog::jsonb,'mcp',s.mcp,'replayable',s.replayable,'endpointGeneration',c.endpoint_generation) order by s.scope)
-      from public.mcp_connections c join public.tool_catalog_publication s on s.scope='mcp:'||c.id
+      'catalog',s.catalog::jsonb,'mcp',s.mcp,'replayable',s.replayable,'endpointGeneration',c.endpoint_generation,'grantor',g.grantor) order by s.scope)
+      from public.session_mcp_rights($1,$3) g join public.mcp_connections c on c.id=g.connection_id join public.tool_catalog_publication s on s.scope='mcp:'||c.id
       join public.tool_catalog_publication a on a.scope='platform' and a.release_id=s.release_id
       where $4 and c.tenant_id=$1 and (c.owner_user_id=$2 or c.visibility='organization')
         and c.deleted_at is null and c.enabled and c.status='ready' and c.checked_revision=c.revision
         and (s.mcp->>'revision')::bigint=c.revision and (s.mcp->>'enabled')::boolean and s.published_generation=s.generation),'[]') as connections`,
-      [tenant, actor, project, mcp],
+      [tenant, actor, session, mcp],
     );
     const destinations = new Map();
-    const connections = data.connections.map(({ endpointGeneration, ...value }) => {
+    const delegatable = [];
+    const connections = data.connections.map(({ endpointGeneration, grantor, ...value }) => {
+      if (grantor) delegatable.push({ id: value.scope.slice(4), grantor });
       const publication = parseToolCatalogPublication(value);
       if (endpointGeneration > 0)
         for (const tool of publication.catalog.tools)
           destinations.set(tool.name, endpointGeneration);
       return publication;
     });
-    return { skills: data.skills, connections, destinations };
+    return { skills: data.skills, connections, destinations, delegatable, defaults: data.defaults };
   }
 }

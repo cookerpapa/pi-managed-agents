@@ -385,6 +385,7 @@ export const CreateSessionRequestSchema = Type.Object(
 );
 
 export const ConversationWorkspaceStateSchema = Type.Union([
+  Type.Literal("unassigned"),
   Type.Literal("attached"),
   Type.Literal("missing"),
 ]);

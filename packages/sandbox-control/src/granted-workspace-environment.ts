@@ -3,6 +3,12 @@ import { sql, type Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import {
   createExecutionReference,
+  DEFAULT_PROJECT_ENVIRONMENT_PROFILE_KEY,
+  DEFAULT_PROJECT_ENVIRONMENT_PROFILE_VERSION,
+  DEFAULT_PROJECT_ENVIRONMENT_RECIPE,
+  DEFAULT_PROJECT_ENVIRONMENT_RECIPE_SHA256,
+  DEFAULT_PROJECT_ENVIRONMENT_SPEC_SHA256,
+  parseEnvironmentRuntimeSnapshot,
   parseToolEnvironmentRequest,
   type GrantedWorkspaceTool,
 } from "@pi-cloud/protocol";
@@ -10,7 +16,7 @@ import {
 // Read once when preparing a missing logical binding. Live management still
 // authorizes the frozen resource. The old lease supplies immutable request
 // attribution even when a different Worker now owns the Turn.
-// Lookup is by the claimed version ID even if a newer version is now active.
+// A grant pins the files and compute identity. The resource release selects the environment.
 export async function grantedWorkspaceEnvironment(
   database: Kysely<Database>,
   op: Extract<GrantedWorkspaceTool["operation"], { action: "execute" }>,
@@ -33,12 +39,17 @@ export async function grantedWorkspaceEnvironment(
     supervisor: string;
     seed: string;
     profile: string;
-    environment: object;
+    environment: object | null;
+    release_id: string | null;
+    version_number: number | null;
+    image_revision: string | null;
   }>`
     select t.workspace_grant as grant,ws.project_id as project,w.id as worker,w.boot_id as boot,w.supervisor_id as supervisor,
       ws.seed_kind as seed,t.workspace_grant->>'sandboxProfileKey' as profile,
-      jsonb_build_object('environmentVersionId',e.id,'versionNumber',e.version_number,'profileKey',e.profile_key,'profileVersion',e.profile_version,
-        'imageRevision',e.image_revision,'specSha256',e.spec_sha256,'recipe',e.recipe,'recipeSha256',e.recipe_sha256) as environment
+      release.id as release_id,release.version_number,release.image_revision,
+      case when t.workspace_grant->>'executionMode'='elastic' then live.resource_environment
+      when e.id is not null then jsonb_build_object('environmentVersionId',e.id,'versionNumber',e.version_number,'profileKey',e.profile_key,'profileVersion',e.profile_version,
+        'imageRevision',e.image_revision,'specSha256',e.spec_sha256,'recipe',e.recipe,'recipeSha256',e.recipe_sha256) end as environment
     from pma_segments.turns t
     join public.session_leases l on l.tenant_id=t.tenant_id and l.lease_id=${s.writerId}::uuid and l.pi_session_id=${s.sessionId}
     join public.workers w on w.id=l.worker_id
@@ -46,13 +57,38 @@ export async function grantedWorkspaceEnvironment(
     join public.sessions config on config.id=${s.sessionId}::uuid and config.tenant_id=t.tenant_id and config.pruned_at is null
     left join public.development_environments d on t.workspace_grant->>'executionMode'='development_environment'
       and d.id=(t.workspace_grant->>'developmentEnvironmentId')::uuid and d.workspace_id=ws.id and d.tenant_id=ws.tenant_id and d.desired_state='running'
-    join public.environment_versions e on e.project_id=ws.project_id and e.tenant_id=ws.tenant_id and e.state<>'failed'
-      and e.id=(t.workspace_grant->>'environmentVersionId')::uuid
-      and ((d.id is not null and e.id=d.environment_version_id) or
-        (t.workspace_grant->>'executionMode'='elastic' and t.workspace_grant->>'developmentEnvironmentId' is null))
+    left join public.environment_versions e on e.tenant_id=ws.tenant_id and e.id=d.environment_version_id and e.state<>'failed'
+    left join pma_segments.resource_environment_defaults defaults on defaults.domain_id=t.workspace_grant->>'sandboxDomainId'
+    left join pma_segments.resource_environment_versions release on release.id=defaults.release_id
+    left join public.workspace_runtimes live on live.tenant_id=t.tenant_id and live.workspace_id=ws.id
+      and live.compute_session_id is not distinct from (t.workspace_grant->>'computeSessionId')::uuid
+      and not live.allocation_closed and live.state in ('reserved','materializing','allocated')
     where t.tenant_id=${s.tenantId}::uuid and t.id=${s.turnId}::uuid
-      and t.workspace_grant->'tools' ? ${op.reply.toolName}`.execute(database);
+      and ws.sandbox_domain_id=t.workspace_grant->>'sandboxDomainId' and t.workspace_grant->'tools' ? ${op.reply.toolName}`.execute(
+    database,
+  );
   if (!r) throw Error("Workspace environment version is unavailable for this Turn");
+  let environment = r.environment;
+  if (!environment) {
+    if (
+      r.grant.executionMode !== "elastic" ||
+      !r.release_id ||
+      !r.image_revision ||
+      !r.version_number
+    )
+      throw Error("No managed environment available for the selected compute");
+    environment = {
+      environmentVersionId: r.release_id,
+      versionNumber: r.version_number,
+      imageRevision: r.image_revision,
+      profileKey: DEFAULT_PROJECT_ENVIRONMENT_PROFILE_KEY,
+      profileVersion: DEFAULT_PROJECT_ENVIRONMENT_PROFILE_VERSION,
+      specSha256: DEFAULT_PROJECT_ENVIRONMENT_SPEC_SHA256,
+      recipe: DEFAULT_PROJECT_ENVIRONMENT_RECIPE,
+      recipeSha256: DEFAULT_PROJECT_ENVIRONMENT_RECIPE_SHA256,
+    };
+  }
+  const selected = parseEnvironmentRuntimeSnapshot(environment);
   const assignment = {
     tenantId: s.tenantId,
     projectId: r.project,
@@ -72,14 +108,7 @@ export async function grantedWorkspaceEnvironment(
     conversationId: op.conversationId,
     requestId: id,
     assignment,
-    turnContextSha256: digest([
-      s.tenantId,
-      s.sessionId,
-      s.turnId,
-      r.grant,
-      r.environment,
-      r.profile,
-    ]),
+    turnContextSha256: digest([s.tenantId, s.sessionId, s.turnId, r.grant, selected, r.profile]),
     // This persisted digest also identifies prior resource reservations. Keep
     // its original field order independently of the compact assignment object.
     executionContextSha256: digest([
@@ -99,10 +128,10 @@ export async function grantedWorkspaceEnvironment(
     ]),
     allowedTools: r.grant.tools,
     executionMode: r.grant.executionMode,
-    computeSessionId: r.grant.computeSessionId,
+    ...(r.grant.executionMode === "elastic" ? { computeSessionId: r.grant.computeSessionId } : {}),
     sandboxProfileKey: r.profile,
     toolRoot: r.grant.cwd,
-    environment: r.environment,
+    environment: selected,
     workspaceSeedKind: r.seed,
   });
 }

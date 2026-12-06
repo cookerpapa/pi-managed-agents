@@ -259,6 +259,7 @@ function conversationLeaves(
 /** The matched message store installs history and pins inside the public Fork transaction. */
 export type MessageHistoryMutations = {
   readonly placedInputNavigation?: boolean;
+  readonly sessionReadSchema?: string;
   orderedPrune?(
     tenant: string,
     session: string,
@@ -1376,9 +1377,18 @@ export class ConversationTreeService {
           await sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify([tenantId, sourceSessionId, idempotencyKey])},23))`.execute(
             transaction,
           );
+        const readSchema = this.#messageHistory?.sessionReadSchema;
+        // Pin the logical settings across the public receipt and the inherited directory.
+        if (readSchema) {
+          await sql`select id from ${sql.id(this.#messageHistory!.schema, "sessions")}
+            where tenant_id=${tenantId}::uuid and id=${sourceSessionId}::uuid for share`.execute(
+            transaction,
+          );
+        }
+        const metadata = readSchema ? transaction.withSchema(readSchema) : transaction;
         const replay = await transaction
           .selectFrom("conversation_fork_operations as operation")
-          .innerJoin("sessions as child", (join) =>
+          .innerJoin(metadata.selectFrom("sessions").selectAll().as("child"), (join) =>
             join
               .onRef("child.tenant_id", "=", "operation.tenant_id")
               .onRef("child.id", "=", "operation.child_session_id"),
@@ -1390,6 +1400,10 @@ export class ConversationTreeService {
           )
           .select([
             "operation.request_sha256 as requestSha256",
+            (readSchema
+              ? sql<boolean>`exists(select 1 from public.session_workspace_targets g where g.tenant_id=child.tenant_id and g.id=child.id)`
+              : sql<boolean>`true`
+            ).as("workspaceGranted"),
             "child.id",
             "child.title",
             "workspace.deleted_at as workspaceDeletedAt",
@@ -1425,7 +1439,11 @@ export class ConversationTreeService {
               title: replay.title,
               projectId: replay.projectId,
               workspaceId: replay.workspaceId,
-              workspaceState: replay.workspaceDeletedAt === null ? "attached" : "missing",
+              workspaceState: !replay.workspaceGranted
+                ? "unassigned"
+                : replay.workspaceDeletedAt === null
+                  ? "attached"
+                  : "missing",
               state: "cold",
               executionMode: replay.executionMode,
               ...(replay.developmentEnvironmentId === null
@@ -1450,13 +1468,17 @@ export class ConversationTreeService {
         }
 
         const source = await transaction
-          .selectFrom("sessions")
+          .selectFrom(metadata.selectFrom("sessions").selectAll().as("sessions"))
           .select([
             "id",
             "title",
             "project_id",
             "workspace_id",
             "desired_model_profile_id",
+            (readSchema
+              ? sql<boolean>`exists(select 1 from public.session_workspace_targets g where g.tenant_id=sessions.tenant_id and g.id=sessions.id)`
+              : sql<boolean>`true`
+            ).as("workspaceGranted"),
             "desired_thinking_level",
             "desired_service_tier",
             "agent_revision_id",
@@ -1478,7 +1500,7 @@ export class ConversationTreeService {
           )
           .where("tenant_id", "=", tenantId)
           .where("id", "=", sourceSessionId)
-          .forKeyShare()
+          .$if(!readSchema, (q) => q.forKeyShare())
           .executeTakeFirst();
         if (source === undefined || source.pruned_at !== null) {
           throw new ControlPlaneStoreError("not_found", "Conversation was not found");
@@ -1628,7 +1650,11 @@ export class ConversationTreeService {
             title: child.title,
             projectId: source.project_id,
             workspaceId: source.workspace_id,
-            workspaceState: source.workspaceDeletedAt === null ? "attached" : "missing",
+            workspaceState: !source.workspaceGranted
+              ? "unassigned"
+              : source.workspaceDeletedAt === null
+                ? "attached"
+                : "missing",
             state: "cold",
             executionMode: source.execution_mode,
             ...(source.development_environment_id === null

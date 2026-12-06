@@ -167,8 +167,8 @@ export async function checkServingTurnReferences({
     ],
   );
   await query(
-    "insert into public.skill_installations(tenant_id,package_id,version_id,scope_kind,scope_id,enabled) values($1,$2,$3,'project',$4,true)",
-    [t, skill, version, project.projectId],
+    "insert into public.skill_installations(tenant_id,package_id,version_id,scope_kind,scope_id,enabled) values($1,$2,$3,'session',$4,true)",
+    [t, skill, version, s],
   );
   const schedules = segmentSchedules(db, new SegmentInputs(db));
   const id = randomUUID();
@@ -197,8 +197,8 @@ export async function checkServingTurnReferences({
   );
   assert.deepEqual(
     await query(
-      "select version_id from public.session_selected_skills($1,$2,$3) where package_id=$4",
-      [t, identity.ownerUserId, project.projectId, skill],
+      "select version_id from public.effective_session_skills($1,$2) where package_id=$3",
+      [t, s, skill],
     ),
     [],
   );
