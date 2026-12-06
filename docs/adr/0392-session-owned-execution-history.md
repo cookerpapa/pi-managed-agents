@@ -26,7 +26,7 @@ The historical v39–v51 positions bind the logical Session and its current writ
 
 ## Elastic compute and tool completion
 
-The control-side Turn freezes the logical Workspace, directory, allowed tools and environment version. Execution selects the currently authorized physical instance for each fresh command. Completion carries an opaque identity of the instance that actually handled the command. A confirmed change is included in the canonical tool result on both success and command error. The initial model context describes the selected directory and sandbox type.
+The control-side Turn freezes the logical Workspace, directory and allowed tools. The physical environment follows [binding-time selection](0394-observed-compute-and-session-defaults.md#environment-selection-at-binding). Execution selects the currently authorized physical instance for each fresh command. Completion carries an opaque identity of the instance that actually handled the command. A confirmed change is included in the canonical tool result on both success and command error. The initial model context describes the selected directory and sandbox type.
 
 Cancellation uses an operation-specific target, including its original Guest boot. A cold cancellation requires evidence of that exact operation before sending a cancel. A transport failure after submission leaves the outcome unknown and never starts the operation on another Guest.
 

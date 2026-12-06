@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [ ] Move sandbox version selection from Turn creation to the resource owner's first allocation. Qualify new versus reused bindings across a V1/V2 rollout, concurrent tool requests, Worker replacement and seal-before-allocation reclamation. [Binding-time decision](adr/0394-observed-compute-and-session-defaults.md#environment-selection-at-binding).
+
 - [ ] Route Session configuration commands to the Session management controller. Create the child, its initial directory reference and its opening input atomically. Qualify delegated MCP access and keep remote calls and sandbox file operations on their execution endpoints. [Agreed division](reports/independent-session-cutover-plan-20261128.zh.md#会话管理控制器的分工).
 
 - [ ] Make Agent Skill installs and uninstalls Session-local, with selected-Session and user-wide installation choices in the market. Qualify next-request refresh, Worker replacement and isolation between sibling Sessions. [Scope decision](SKILLS.md#52-session-installations).
@@ -64,7 +66,7 @@
 - [x] Ship and cold-restore the shared draft changelog in the independent Projector. Verify an asynchronous suffix, source execution replay, interrupted text, fresh Web subscription and the previously expired duplicate-seal range. [Integrated evidence](reports/independent-session-cutover-plan-20261128.zh.md#kafka-共享草稿的安装与接手).
 
 - [x] Retire Projector-side sandbox binding on the independent path. Verify a delayed first Bash leaves the partition free, the resource owner authorizes the frozen compute identity, and Stop addresses the original operation. [v32 evidence](reports/independent-session-cutover-plan-20261128.zh.md#v32-首次沙箱绑定移到执行侧).
-- [x] Pin the environment version on first Turn claim. Verify project rollover before the first Bash, the next Turn selecting the new version and takeover retaining the prior claim.
+- [x] Historical claim-time version pin (superseded for the target by the binding-time decision above). Verify project rollover before the first Bash, the next Turn selecting the new version and takeover retaining the prior claim.
 - [x] Cache original Guest targets only for exact operation cancellation. Verify a warm Stop with zero binding lookups and a revoked route rejecting a new execution.
 - [x] Run granted read, write, edit and bash in the fixed Guest. Verify a lost write is not sent again, packed image transport and a cold Fork on another Worker.
 - [x] Reconstruct active #52 bindings from the current execution scope on resource-manager adoption, preserving the original address for outstanding cancellation after explicit closure.

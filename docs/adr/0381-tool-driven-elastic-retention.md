@@ -22,10 +22,10 @@ For an admitted call that actually needs managed elastic compute, the executor c
 
 Keep the confirmed coverage in bounded execution memory. Merge simultaneous requests for the same allocation and batch different allocations. Expired operations and replay-only projection cannot renew a VM. Eviction, lost acknowledgement and executor replacement require renewed proof from the resource owner. A cache hit grants no permission to use a revoked resource. Human terminal/preview interactions keep their own explicit holds. Ordinary model thinking generates no keepalive; a new human Turn can retain an already allocated environment once under ADR-0346. Pure chat never creates compute. Supersede the periodic Worker resource declaration on the matched path. A recovery deadline or diagnostic probe is not an activity source.
 
-Control freezes the project environment version ID at Turn creation in the existing
+Through v53 the control side freezes the project environment version ID at Turn creation in the existing
 Turn workspace grant. An elastic allocation uses that exact version after a
 project image change. A dedicated machine supplies its own pinned version.
-A replacement Worker retains the original grant and the next Turn selects anew.
+A replacement Worker retains that grant. The [binding-time version decision](0394-observed-compute-and-session-defaults.md#environment-selection-at-binding) supersedes this selection rule for the #52 cutover.
 
 On the independent Session path a physical route is never required to project
 a workspace tool intent. The granted operation carries its logical Session,
