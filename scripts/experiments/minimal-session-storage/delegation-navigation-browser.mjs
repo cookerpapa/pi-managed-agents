@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { createServer } from "vite";
 import { withChromePage } from "../../lib/chrome-cdp.mjs";
 
-async function openNavigationBrowser(origin, token, inspect) {
+export async function openNavigationBrowser(origin, token, inspect) {
   const cache = await mkdtemp(join(tmpdir(), "pma-nav-"));
   const vite = await createServer({
     configFile: false,

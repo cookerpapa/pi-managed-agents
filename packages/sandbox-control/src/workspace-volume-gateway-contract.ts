@@ -65,13 +65,15 @@ export type WorkspaceQuotaPolicy = {
   release(identity: WorkspaceVolumeGatewayVolumeIdentity): Promise<void>;
 };
 
-export type WorkspaceVolumeGatewayPathInput = WorkspaceVolumeGatewayIdentity &
+export type WorkspaceVolumeGatewayPathInput = WorkspaceVolumeGatewayVolumeIdentity &
   Readonly<{
+    sessionId?: string;
     rootPath: string;
     path: string;
   }>;
 
 export type WorkspaceVolumeGatewayReadFileInput = WorkspaceVolumeGatewayPathInput &
+  WorkspaceVolumeGatewayIdentity &
   Readonly<{
     maximumBytes: number;
   }>;

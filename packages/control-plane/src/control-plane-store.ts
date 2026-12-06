@@ -584,10 +584,13 @@ export class ControlPlaneStore {
           "conflict",
           "Elastic conversation cannot use a Workspace attached to a cloud development machine",
         );
-      } else if (workingDirectory !== "/workspace") {
+      } else if (
+        workingDirectory !== "/workspace" &&
+        !(this.#registerSessionHistory && workingDirectory.startsWith("/workspace/"))
+      ) {
         throw new ControlPlaneStoreError(
           "conflict",
-          "Elastic conversation working directory must be the Workspace root",
+          "Elastic conversation working directory must be inside the Workspace",
         );
       }
       const environmentProfileKey = developmentEnvironment?.profile_key;

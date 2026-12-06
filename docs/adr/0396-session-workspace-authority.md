@@ -19,3 +19,9 @@ In #52 v61 the Session row drops `state`, `row_version`, `updated_at` and `prune
 ## Delegation call identity
 
 In #52 v62 the child Session stores the founding call's source Flow, Entry and block position. The creation transaction checks the native call ID against the assistant's committed tool block. That block retains the ID, so the Session row drops `parent_call_id` after earlier upgrades have resolved the exact position. Navigation, name reuse, and prune selection continue to use the existing positions and request identity.
+
+## Working directory selection and recovery
+
+An elastic Session selects a directory inside its Workspace volume. New Session and rebind use a tenant-authorized Workspace-root listing, including before a Session exists. Selecting a directory does not allocate compute. The Session keeps the selected directory in its Workspace grant and each admitted Turn freezes it.
+
+When a fixed Guest confirms that the selected directory was missing before execution, the Worker publishes the native Tool result, ends local execution before another model request, and publishes a failed work seal. A replacement recognizes the same committed result. The control observer clears the Session grant's `cwd` in the seal settlement transaction if that grant still identifies the failed Workspace and directory. A grant with a null `cwd` waits for selection. The same admission gate covers user, Agent, scheduled and maintenance mail. Rebinding sets a valid directory and makes eligible mail claimable again. The prior path lives in execution history. Remove the stored `workspace_directory_missing` column and derive the read indicator from the grant.

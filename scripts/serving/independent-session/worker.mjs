@@ -33,6 +33,7 @@ import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { TenantModelGateway } from "../../../packages/supervisor-host/src/model-gateway.ts";
 import { CloudModelRegistry } from "../../../packages/sandbox-supervisor/src/durable/model-registry.ts";
 import { DurableAgentSession } from "../../../packages/sandbox-supervisor/src/durable/agent-session.ts";
+import { recoverDirectoryFailure } from "../../../packages/sandbox-supervisor/src/durable/workspace-directory-failure.ts";
 import { attributedModelFetch } from "../../../packages/sandbox-supervisor/src/durable/model-accounting.ts";
 import {
   nativeProviderContext,
@@ -161,7 +162,9 @@ export async function startIndependentWorker() {
       userStop.abort({ kind: "pi-cloud.turn-cancellation", reason: "user_request" });
     if (job.stopSignal.aborted) cancel();
     else job.stopSignal.addEventListener("abort", cancel, { once: true });
-    const signal = AbortSignal.any([stop.signal, job.authority.signal, userStop.signal]);
+    const directoryStop = new AbortController();
+    const localStop = AbortSignal.any([userStop.signal, directoryStop.signal]);
+    const signal = AbortSignal.any([stop.signal, job.authority.signal, localStop]);
     const lane = kafkaProducerLane(scope.sessionId, config.partitions),
       presentation = new FamilyPresentation();
     const emit = async (fact) => {
@@ -251,6 +254,35 @@ export async function startIndependentWorker() {
         },
       );
       if (opened.resumed) sequence = opened.sealedSequence;
+      const initial = job.first_message ?? job.id;
+      const attached =
+        opened.resumed && (await opened.storage.submissionByRequest(1, initial, ctx));
+      const finish = async (terminal) => {
+        if (job.stopSignal.aborted) return;
+        const fact = {
+          kind: "work_finished",
+          scope,
+          agentId: "root",
+          factId: randomUUID(),
+          occurredAt: new Date().toISOString(),
+          nativeSequence: sequence,
+          baseSequence: presentation.sequences.get(scope.sessionId) ?? 0,
+          terminal,
+        };
+        await emit(fact);
+        opened.rememberCompletion?.(fact);
+      };
+      const directoryTerminal = (error) => ({
+        type: "turn.failed",
+        payload: { code: error.code, message: error.message, retryable: false },
+      });
+      if (attached?.entry !== undefined) {
+        const failure = await recoverDirectoryFailure(opened.storage, 1, attached.entry);
+        if (failure) {
+          await finish(directoryTerminal(failure));
+          return;
+        }
+      }
       scoped = await directories.open(job);
       tools = await segmentWorkerTools({
         scoped,
@@ -273,9 +305,6 @@ export async function startIndependentWorker() {
           retry: { maxRetries: MODEL_RETRY_COUNT },
         },
       });
-      const initial = job.first_message ?? job.id;
-      const attached =
-        opened.resumed && (await opened.storage.submissionByRequest(1, initial, ctx));
       const previousCommand =
         job.operation_kind === "compact" &&
         opened.resumed &&
@@ -303,14 +332,17 @@ export async function startIndependentWorker() {
               .filter((t) => t.recoveryOnly)
               .map((t) => t.name),
           assertCurrent: () => job.authority.assertCurrent(),
+          onDirectoryFailure: (failure) => directoryStop.abort(failure),
           prepareRemote: tools.prepare,
           toolHostVersion: tools.version,
           beforeYield: async (_answer, generation) => {
+            if (localStop.aborted) return;
             await pump.onYield(generation);
             if (await tools.refresh())
               await runtime.refreshRemoteTools(tools.definitions.current());
           },
           afterToolRound: async (task, context) => {
+            if (localStop.aborted) return;
             if (await compacts.postTools(task)) return;
             await pump.postTools(task, context);
             if (await tools.refresh())
@@ -404,7 +436,9 @@ export async function startIndependentWorker() {
         job,
         inputs,
         conversation: root,
+        stopSignal: localStop,
         atIdle: async (receipt) => {
+          if (localStop.aborted) return true;
           if (receipt?.status === "unanswered" && receipt.reason !== "aborted") return false;
           compactState = await compacts.finishAtIdle();
           return compactState !== undefined;
@@ -415,7 +449,10 @@ export async function startIndependentWorker() {
       if (!attached && job.has_inputs) await pump.start();
       if (opened.resumed) runtime.harness.resume();
       const receipt = await pump.finish();
-      if (job.stopSignal.aborted) return;
+      if (directoryStop.signal.aborted) {
+        await finish(directoryTerminal(directoryStop.signal.reason));
+        return;
+      }
       const ok =
         compactState !== undefined || job.operation_kind === "compact"
           ? ["applied", "no_op", "stale"].includes(compactState)
@@ -435,18 +472,7 @@ export async function startIndependentWorker() {
               retryable: true,
             },
           };
-      const fact = {
-        kind: "work_finished",
-        scope,
-        agentId: "root",
-        factId: randomUUID(),
-        occurredAt: new Date().toISOString(),
-        nativeSequence: sequence,
-        baseSequence: presentation.sequences.get(scope.sessionId) ?? 0,
-        terminal,
-      };
-      await emit(fact);
-      opened.rememberCompletion?.(fact);
+      await finish(terminal);
     } finally {
       job.stopSignal.removeEventListener("abort", cancel);
       pump?.close();

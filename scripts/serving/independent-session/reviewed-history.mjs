@@ -327,18 +327,7 @@ export async function retireSessionState(c) {
   }
 
   const view = "public.sessions";
-  const state = `coalesce((select case
-    when t.state in ('failed','timed_out') then 'failed'
-    when t.state in ('completed','cancelled') then 'idle'
-    when t.stop_request is not null or t.state='cancel_requested' then 'cancelling'
-    else 'running' end
-    from pma_segments.turns t where t.tenant_id=s.tenant_id and t.flow_id=s.flow_id
-      order by t.mailbox_position desc limit 1),'cold') as state,`;
-  let projection = change(publicProjection, "w.project_id", "w.id");
-  projection = change(projection, "s.state,", state);
-  projection = change(projection, "s.row_version,", "");
-  projection = change(projection, "s.updated_at,", "s.last_active_at as updated_at,");
-  projection = change(projection, "s.pruned_at,", "null::timestamptz as pruned_at,");
+  const projection = settledSessionProjection();
   const acl = await viewPermissions(c, view, ["row_version"]);
   await c.query("alter view public.sessions rename to sessions_before_state_retirement");
   await c.query("create view public.sessions as " + projection);
@@ -380,6 +369,21 @@ export async function retireSessionState(c) {
       where parent_session_id is null`);
 }
 
+function settledSessionProjection() {
+  const state = `coalesce((select case
+    when t.state in ('failed','timed_out') then 'failed'
+    when t.state in ('completed','cancelled') then 'idle'
+    when t.stop_request is not null or t.state='cancel_requested' then 'cancelling'
+    else 'running' end
+    from pma_segments.turns t where t.tenant_id=s.tenant_id and t.flow_id=s.flow_id
+      order by t.mailbox_position desc limit 1),'cold') as state,`;
+  let projection = change(publicProjection, "w.project_id", "w.id");
+  projection = change(projection, "s.state,", state);
+  projection = change(projection, "s.row_version,", "");
+  projection = change(projection, "s.updated_at,", "s.last_active_at as updated_at,");
+  return change(projection, "s.pruned_at,", "null::timestamptz as pruned_at,");
+}
+
 export async function retireParentCallId(c) {
   const view = "flow_session_tips";
   const {
@@ -389,4 +393,47 @@ export async function retireParentCallId(c) {
   if (reads === ddl) throw Error("Missing retired call ID in " + view);
   await replaceView(c, view, ["parent_call_id"], reads);
   await c.query("alter table sessions drop column parent_call_id restrict");
+}
+
+export async function installDirectoryRecovery(c) {
+  const opening = change(
+    await definition(c, "open_next_session_turn"),
+    "and id=target for no key update;",
+    "and id=target and (desired_workspace is null or desired_workspace->>'cwd' is not null) for no key update;",
+  );
+  await c.query(opening);
+  const settlement = change(
+    await definition(c, "settle_session_seals"),
+    "        update turns set state=result,stop_reason=case when operation_kind='compact' then",
+    `        if result='failed' and b.seal#>>'{terminal,payload,code}'='workspace_directory_missing' then
+          update sessions s set desired_workspace=jsonb_set(s.desired_workspace,'{cwd}','null'::jsonb)
+          from turns t where t.tenant_id=b.tenant_id and t.id=work.id
+            and s.tenant_id=t.tenant_id and s.flow_id=t.flow_id and s.id=(b.seal->>'sessionId')::uuid
+            and s.desired_workspace->>'cwd' is not null
+            and s.desired_workspace->>'cwd'=t.workspace_grant->>'cwd'
+            and s.desired_workspace->>'workspaceId'=t.workspace_grant->>'workspaceId';
+        end if;
+        update turns set state=result,stop_reason=case when operation_kind='compact' then`,
+  );
+  await c.query(settlement);
+  await c.query(`with blocked as (
+      update turns t set state='cancelled',settled_at=clock_timestamp() from sessions s
+      where s.tenant_id=t.tenant_id and s.flow_id=t.flow_id and s.workspace_directory_missing
+        and s.desired_workspace is not null and t.state='queued' and t.started_at is null
+      returning t.tenant_id,t.id
+    ) update user_or_agent_messages m set turn_id=null,starts_turn=false,state='pending',boundary_task=null
+      from blocked b where m.tenant_id=b.tenant_id and m.turn_id=b.id and m.state in ('pending','sending');
+    update sessions set desired_workspace=jsonb_set(desired_workspace,'{cwd}','null'::jsonb)
+    where workspace_directory_missing and desired_workspace is not null`);
+  const projection = change(
+    change(
+      settledSessionProjection(),
+      "coalesce(s.desired_workspace->>'cwd','/workspace') as working_directory",
+      "case when s.desired_workspace is null then '/workspace' else s.desired_workspace->>'cwd' end as working_directory",
+    ),
+    "s.workspace_directory_missing",
+    "(s.desired_workspace is not null and s.desired_workspace->>'cwd' is null) as workspace_directory_missing",
+  );
+  await c.query("create or replace view public.sessions as " + projection);
+  await c.query("alter table sessions drop column workspace_directory_missing restrict");
 }

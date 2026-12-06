@@ -8,15 +8,20 @@ import { SandboxControlServer } from "../../../packages/sandbox-control/src/sand
 // The private execution endpoint acknowledges the grant and deliberately holds
 // physical work. The Worker, Tool host, API, Projector, database and both Kafka
 // directions use the matched serving paths.
-export async function heldWorkspaceExecution(token, brokers) {
+export async function heldWorkspaceExecution(
+  token,
+  brokers,
+  { serviceToken, listWorkspaceDirectory } = {},
+) {
   const grants = [];
   const replies = new KafkaToolReplyPublisher(brokers, "workspace-grant-check-" + randomUUID());
   const server = new SandboxControlServer({
     host: "127.0.0.1",
     port: 0,
     serviceToken: randomUUID() + randomUUID(),
+    workspaceServiceToken: serviceToken,
     dispatchToken: token,
-    broker: { checkHealth: async () => {}, close: async () => {} },
+    broker: { checkHealth: async () => {}, close: async () => {}, listWorkspaceDirectory },
     workspaceGrant: (g) => {
       grants.push(g);
       return true;
@@ -27,7 +32,11 @@ export async function heldWorkspaceExecution(token, brokers) {
     return {
       url: await server.listen(),
       grants,
-      reply: ({ operation: op }, content = [{ type: "text", text: "GRANTED_WORKSPACE_RESULT" }]) =>
+      reply: (
+        { operation: op },
+        content = [{ type: "text", text: "GRANTED_WORKSPACE_RESULT" }],
+        details,
+      ) =>
         replies.publish(op.reply.topic, {
           kind: "tool_result",
           operationId: op.operationId,
@@ -35,8 +44,8 @@ export async function heldWorkspaceExecution(token, brokers) {
           result: {
             toolCallId: op.reply.toolCallId,
             toolName: op.reply.toolName,
-            result: { content },
-            isError: false,
+            result: { content, ...(details ? { details } : {}) },
+            isError: details !== undefined,
           },
         }),
       async close() {

@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Integrate elastic directory selection and ordered missing-directory recovery in #52 v63. Verify v62 upgrade, ordered Worker stop and handoff, Chrome selection and rebinding, and reopening eligible mail. [Working directory selection and recovery](adr/0396-session-workspace-authority.md#working-directory-selection-and-recovery).
+
 - [x] Retire the duplicate native call ID from the child Session in v62. A drained v61 upgrade preserves the call position and reader grants. Serving checks cover navigation, subtree pruning and retained Fork history. [Delegation call identity](adr/0396-session-workspace-authority.md#delegation-call-identity).
 
 - [x] Retire four redundant columns from the independent Session relation in v61. Verify the drained v60 upgrade, derived work state, hidden Session retirement, reader grants and preserved Fork history. [Session state and visibility](adr/0396-session-workspace-authority.md#session-state-and-visibility).

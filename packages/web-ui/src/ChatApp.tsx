@@ -287,10 +287,16 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     : inputReturnRecovery();
   if (state.session) restoredInputs.current.set(state.session.sessionId, returnRecovery);
   const filePickerRef = useRef<HTMLInputElement | null>(null);
+  const previousWorkingDirectory =
+    state.session && "previousWorkingDirectory" in state.session
+      ? state.session.previousWorkingDirectory
+      : state.session?.workingDirectoryMissing
+        ? (state.session.workingDirectory ?? undefined)
+        : undefined;
   const uploads = useComposerUploads(
     api,
     state.session?.sessionId,
-    state.session
+    state.session?.workingDirectory
       ? `${state.session.sessionId}:${state.session.workspaceId}:${state.session.workingDirectory}`
       : "",
     draftKey,
@@ -1354,7 +1360,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
         title,
         executionMode,
         sandboxProfileKey,
-        executionMode === "development_environment" ? workingDirectory : "/workspace",
+        executionMode === "development_environment" || workspaceChoice === "existing"
+          ? workingDirectory
+          : "/workspace",
         newConversationModel,
       );
       const loaded = await loadConversation(session.sessionId);
@@ -2275,12 +2283,15 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             ) : state.project ? (
               <span>
                 {state.session?.executionMode !== "development_environment"
-                  ? `${state.session?.workingDirectory ?? "/workspace"} · ${state.project.name} · ${t("chat.elastic")}`
+                  ? `${state.session?.workingDirectory ?? t("chat.rebind.directoryUnselected")} · ${state.project.name} · ${t("chat.elastic")}`
                   : currentDevelopmentEnvironment === undefined
-                    ? `${state.session.workingDirectory} · ${t(state.session.developmentEnvironmentId ? "chat.machineStateUnknown" : "chat.machineBindingMissing")}`
-                    : `${state.session.workingDirectory} · ${t("chat.exclusive", {
-                        name: currentDevelopmentEnvironment.workspaceName,
-                      })} · ${String(currentDevelopmentEnvironment.cpuCount)}C/${String(
+                    ? `${state.session.workingDirectory ?? t("chat.rebind.directoryUnselected")} · ${t(state.session.developmentEnvironmentId ? "chat.machineStateUnknown" : "chat.machineBindingMissing")}`
+                    : `${state.session.workingDirectory ?? t("chat.rebind.directoryUnselected")} · ${t(
+                        "chat.exclusive",
+                        {
+                          name: currentDevelopmentEnvironment.workspaceName,
+                        },
+                      )} · ${String(currentDevelopmentEnvironment.cpuCount)}C/${String(
                         currentDevelopmentEnvironment.memoryMiB / 1024,
                       )}G${currentDevelopmentEnvironment.state === "running" ? "" : ` · ${developmentStateLabel(currentDevelopmentEnvironment.state, t)}`}`}
                 {state.session?.workspaceState === "missing"
@@ -2440,7 +2451,10 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                 <label className="product-choice-card">
                   <input
                     checked={executionMode === "elastic"}
-                    onChange={() => setExecutionMode("elastic")}
+                    onChange={() => {
+                      setExecutionMode("elastic");
+                      setWorkingDirectory("/workspace");
+                    }}
                     type="radio"
                   />
                   <span>
@@ -2485,6 +2499,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                           onChange={(event) => {
                             const value = event.target.value;
                             setWorkspaceChoice(value === "__new__" ? "new" : "existing");
+                            setWorkingDirectory("/workspace");
                             if (value !== "__new__") setSelectedWorkspaceId(value);
                           }}
                           value={workspaceChoice === "new" ? "__new__" : selectedWorkspaceId}
@@ -2513,7 +2528,17 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                             />
                           </label>
                         </>
-                      ) : null}
+                      ) : (
+                        <div className="product-working-directory-choice">
+                          <div>
+                            <span>{t("chat.create.workingDirectory")}</span>
+                            <code>{workingDirectory}</code>
+                          </div>
+                          <button type="button" onClick={() => setDirectoryPickerOpen(true)}>
+                            {t("chat.create.chooseDirectory")}
+                          </button>
+                        </div>
+                      )}
                       <legend>{t("chat.create.elasticProfile")}</legend>
                       <div
                         className="product-resource-profiles"
@@ -2632,22 +2657,38 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
 
         {directoryPickerOpen
           ? (() => {
-              const environment = selectableDevelopmentEnvironments.find(
-                (candidate) => candidate.environmentId === selectedDevelopmentEnvironmentId,
-              );
-              if (environment === undefined) return null;
+              const environment =
+                executionMode === "development_environment"
+                  ? selectableDevelopmentEnvironments.find(
+                      (candidate) => candidate.environmentId === selectedDevelopmentEnvironmentId,
+                    )
+                  : undefined;
+              const workspace =
+                executionMode === "elastic" && workspaceChoice === "existing"
+                  ? elasticWorkspaces.find(
+                      (candidate) => candidate.workspaceId === selectedWorkspaceId,
+                    )
+                  : undefined;
+              const target = environment
+                ? {
+                    environmentId: environment.environmentId,
+                    workspaceName: environment.workspaceName,
+                  }
+                : workspace
+                  ? { workspaceId: workspace.workspaceId, workspaceName: workspace.name }
+                  : null;
+              if (!target) return null;
               return (
                 <Suspense fallback={null}>
                   <WorkspaceDirectoryPicker
                     api={api}
-                    environmentId={environment.environmentId}
+                    {...target}
                     initialDirectory={workingDirectory}
                     onCancel={() => setDirectoryPickerOpen(false)}
                     onChoose={(directory) => {
                       setWorkingDirectory(directory);
                       setDirectoryPickerOpen(false);
                     }}
-                    workspaceName={environment.workspaceName}
                   />
                 </Suspense>
               );
@@ -2660,6 +2701,11 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             api={api}
             sessionId={state.session.sessionId}
             initialMachineId={state.session.developmentEnvironmentId}
+            initialWorkspaceId={state.session.workspaceId}
+            initialWorkingDirectory={
+              state.session.workingDirectoryMissing ? null : state.session.workingDirectory
+            }
+            previousWorkingDirectory={previousWorkingDirectory}
             workspaces={elasticWorkspaces}
             environments={developmentEnvironments}
             canMutate={canMutate}
@@ -2748,9 +2794,12 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                   ? "chat.missingDirectory"
                   : "chat.missingWorkspace",
               )}
+              {previousWorkingDirectory ? <code>{previousWorkingDirectory}</code> : null}
             </span>
             <button
-              disabled={!canMutate || selectedDelegatedSession !== null}
+              disabled={
+                !canMutate || selectedDelegatedSession !== null || work?.phase === "settling"
+              }
               onClick={() => {
                 setWorkspaceRebindOpen(true);
               }}
@@ -2908,7 +2957,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                   );
                 }}
               />
-              {inspectorOpen ? (
+              {inspectorOpen && !state.session?.workingDirectoryMissing ? (
                 <WorkspaceInspector
                   api={api}
                   canGrow={identity.role !== "viewer"}

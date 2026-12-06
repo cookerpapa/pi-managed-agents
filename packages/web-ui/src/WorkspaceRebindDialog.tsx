@@ -16,6 +16,9 @@ export function WorkspaceRebindDialog({
   api,
   sessionId,
   initialMachineId,
+  initialWorkspaceId,
+  initialWorkingDirectory,
+  previousWorkingDirectory,
   workspaces,
   environments,
   canMutate,
@@ -27,6 +30,9 @@ export function WorkspaceRebindDialog({
   api: PiCloudApi;
   sessionId: string;
   initialMachineId?: string | undefined;
+  initialWorkspaceId?: string | undefined;
+  initialWorkingDirectory?: string | null;
+  previousWorkingDirectory?: string | undefined;
   workspaces: readonly WorkspaceSummaryResource[];
   environments: readonly DevelopmentEnvironmentResource[];
   canMutate: boolean;
@@ -37,10 +43,16 @@ export function WorkspaceRebindDialog({
 }) {
   const { t } = useI18n();
   const [selectedChoice, setChoice] = useState<Choice | null>(null);
-  const [workspaceId, setWorkspaceId] = useState("");
+  const [workspaceId, setWorkspaceId] = useState(initialWorkspaceId ?? "");
   const [machineId, setMachineId] = useState(initialMachineId ?? "");
   const [name, setName] = useState("");
-  const [cwd, setCwd] = useState<string>(DEFAULT_EXCLUSIVE_WORKING_DIRECTORY);
+  const [cwd, setCwd] = useState<string | null>(
+    initialWorkingDirectory === undefined
+      ? initialMachineId
+        ? DEFAULT_EXCLUSIVE_WORKING_DIRECTORY
+        : "/workspace"
+      : initialWorkingDirectory,
+  );
   const [picker, setPicker] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -64,6 +76,18 @@ export function WorkspaceRebindDialog({
   const machine =
     machines.find((m) => m.environmentId === machineId) ?? (machineId ? undefined : machines[0]);
   const failure = (e: unknown) => errorMessage(e, t);
+  const choose = (next: Choice) => {
+    setChoice(next);
+    setCwd(
+      next === "new"
+        ? "/workspace"
+        : initialWorkingDirectory === null
+          ? null
+          : next === "machine"
+            ? DEFAULT_EXCLUSIVE_WORKING_DIRECTORY
+            : "/workspace",
+    );
+  };
 
   useEffect(() => {
     let active = true;
@@ -91,7 +115,12 @@ export function WorkspaceRebindDialog({
     }
   }
   async function openDirectoryPicker() {
-    if (busy || !machine) return;
+    if (busy) return;
+    if (choice === "existing" && workspace) {
+      setPicker(true);
+      return;
+    }
+    if (choice !== "machine" || !machine) return;
     setBusy(true);
     setError(null);
     try {
@@ -105,6 +134,8 @@ export function WorkspaceRebindDialog({
   }
   async function bind() {
     if (busy || loading || !canMutate) return;
+    const directory = choice === "new" ? "/workspace" : cwd;
+    if (directory === null) return;
     if (
       (choice === "existing" && !workspace) ||
       (choice === "machine" && !machine) ||
@@ -120,7 +151,7 @@ export function WorkspaceRebindDialog({
         : choice === "machine"
           ? machine!.environmentId
           : workspace!.workspaceId,
-      choice === "machine" ? cwd : "/workspace",
+      directory,
     ]);
     if (attempt.current?.fingerprint !== fingerprint)
       attempt.current = { fingerprint, key: newIdempotencyKey("workspace-rebind") };
@@ -135,12 +166,7 @@ export function WorkspaceRebindDialog({
         current.createdWorkspaceId ??= (await api.createProject(name.trim())).workspaceId;
         target = current.createdWorkspaceId;
       }
-      await api.rebindConversationWorkspace(
-        sessionId,
-        target,
-        current.key,
-        choice === "machine" ? cwd : undefined,
-      );
+      await api.rebindConversationWorkspace(sessionId, target, current.key, directory);
       await onBound(sessionId);
     } catch (e) {
       setError(failure(e));
@@ -149,14 +175,31 @@ export function WorkspaceRebindDialog({
     }
   }
 
-  if (picker && machine)
+  const pickerTarget =
+    choice === "machine" && machine
+      ? { environmentId: machine.environmentId, workspaceName: machine.workspaceName }
+      : choice === "existing" && workspace
+        ? { workspaceId: workspace.workspaceId, workspaceName: workspace.name }
+        : null;
+  const sameTarget =
+    choice === "machine"
+      ? machineId === initialMachineId
+      : workspace?.workspaceId === initialWorkspaceId;
+  const oldParent =
+    sameTarget && previousWorkingDirectory
+      ? previousWorkingDirectory.slice(0, previousWorkingDirectory.lastIndexOf("/")) || "/"
+      : null;
+  if (picker && pickerTarget)
     return (
       <Suspense fallback={null}>
         <DirectoryPicker
           api={api}
-          environmentId={machine.environmentId}
-          initialDirectory={cwd}
-          workspaceName={machine.workspaceName}
+          {...pickerTarget}
+          initialDirectory={
+            cwd ??
+            oldParent ??
+            (choice === "machine" ? DEFAULT_EXCLUSIVE_WORKING_DIRECTORY : "/workspace")
+          }
           onChoose={(path) => {
             setCwd(path);
             setPicker(false);
@@ -190,6 +233,9 @@ export function WorkspaceRebindDialog({
             {error}
           </p>
         ) : null}
+        {previousWorkingDirectory ? (
+          <p>{t("chat.rebind.previousDirectory", { path: previousWorkingDirectory })}</p>
+        ) : null}
         <fieldset className="product-workspace-choice" disabled={busy || loading || !canMutate}>
           <legend>{t("chat.rebind.workspace")}</legend>
           {workspaces.length ? (
@@ -198,7 +244,7 @@ export function WorkspaceRebindDialog({
                 type="radio"
                 name="rebind-choice"
                 checked={choice === "existing"}
-                onChange={() => setChoice("existing")}
+                onChange={() => choose("existing")}
               />
               <span>
                 <strong>{t("chat.rebind.existing")}</strong>
@@ -207,27 +253,45 @@ export function WorkspaceRebindDialog({
             </label>
           ) : null}
           {choice === "existing" && workspaces.length ? (
-            <select
-              aria-label={t("chat.rebind.existing")}
-              value={workspace?.workspaceId ?? ""}
-              onChange={(e) => setWorkspaceId(e.target.value)}
-            >
-              <option value="" disabled>
-                {t("chat.create.workspaceSelect")}
-              </option>
-              {workspaces.map((w) => (
-                <option key={w.workspaceId} value={w.workspaceId}>
-                  {w.name}
+            <>
+              <select
+                aria-label={t("chat.rebind.existing")}
+                value={workspace?.workspaceId ?? ""}
+                onChange={(e) => {
+                  setWorkspaceId(e.target.value);
+                  choose("existing");
+                }}
+              >
+                <option value="" disabled>
+                  {t("chat.create.workspaceSelect")}
                 </option>
-              ))}
-            </select>
+                {workspaces.map((w) => (
+                  <option key={w.workspaceId} value={w.workspaceId}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+              <div className="product-working-directory-choice">
+                <div>
+                  <span>{t("chat.create.workingDirectory")}</span>
+                  <code>{cwd ?? t("chat.rebind.directoryUnselected")}</code>
+                </div>
+                <button
+                  type="button"
+                  disabled={!workspace}
+                  onClick={() => void openDirectoryPicker()}
+                >
+                  {t("chat.create.chooseDirectory")}
+                </button>
+              </div>
+            </>
           ) : null}
           <label className="product-choice-card">
             <input
               type="radio"
               name="rebind-choice"
               checked={choice === "new"}
-              onChange={() => setChoice("new")}
+              onChange={() => choose("new")}
             />
             <span>
               <strong>{t("chat.rebind.new")}</strong>
@@ -241,7 +305,7 @@ export function WorkspaceRebindDialog({
               value={name}
               placeholder={t("chat.rebind.placeholder")}
               onChange={(e) => {
-                setChoice("new");
+                choose("new");
                 setName(e.target.value);
               }}
             />
@@ -251,7 +315,7 @@ export function WorkspaceRebindDialog({
               type="radio"
               name="rebind-choice"
               checked={choice === "machine"}
-              onChange={() => setChoice("machine")}
+              onChange={() => choose("machine")}
             />
             <span>
               <strong>{t("chat.rebind.machine")}</strong>
@@ -266,7 +330,7 @@ export function WorkspaceRebindDialog({
                   value={machine?.environmentId ?? ""}
                   onChange={(e) => {
                     setMachineId(e.target.value);
-                    setCwd(DEFAULT_EXCLUSIVE_WORKING_DIRECTORY);
+                    choose("machine");
                   }}
                 >
                   <option value="" disabled>
@@ -282,7 +346,7 @@ export function WorkspaceRebindDialog({
                 <div className="product-working-directory-choice">
                   <div>
                     <span>{t("chat.create.workingDirectory")}</span>
-                    <code>{cwd}</code>
+                    <code>{cwd ?? t("chat.rebind.directoryUnselected")}</code>
                   </div>
                   <button
                     type="button"
@@ -314,6 +378,7 @@ export function WorkspaceRebindDialog({
               busy ||
               loading ||
               !canMutate ||
+              (choice !== "new" && cwd === null) ||
               (choice === "existing" && !workspace) ||
               (choice === "machine" && !machine) ||
               (choice === "new" && !name.trim())

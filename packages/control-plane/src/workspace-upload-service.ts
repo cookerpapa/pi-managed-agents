@@ -158,6 +158,8 @@ export class WorkspaceUploadService {
           .executeTakeFirst();
         if (!session)
           throw new ControlPlaneStoreError("not_found", "Conversation Workspace is unavailable");
+        if (!session.working_directory)
+          conflict("Choose a working directory before attaching files");
         if (
           session.execution_mode === "development_environment" &&
           (!session.development_environment_id || session.created_by_user_id !== actorUserId)

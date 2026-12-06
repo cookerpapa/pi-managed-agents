@@ -169,7 +169,7 @@ export const SandboxControlListWorkspaceDirectoryRequestSchema = Type.Object(
     requestId: UuidSchema,
     tenantId: OpaqueIdSchema,
     workspaceId: OpaqueIdSchema,
-    sessionId: OpaqueIdSchema,
+    sessionId: Type.Optional(OpaqueIdSchema),
     rootPath: WorkspaceBrowserPathSchema,
     path: WorkspaceBrowserPathSchema,
   },

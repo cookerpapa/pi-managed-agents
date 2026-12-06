@@ -233,6 +233,8 @@ export function useComposerUploads(
         workingDirectory: workspaceKey.slice(target.length + workspace.length + 2),
       };
     const conversation = await api.getConversation(target);
+    if (!conversation.session.workingDirectory)
+      throw new Error("Choose a working directory before attaching files");
     return {
       workspaceId: conversation.session.workspaceId,
       workingDirectory: conversation.session.workingDirectory,

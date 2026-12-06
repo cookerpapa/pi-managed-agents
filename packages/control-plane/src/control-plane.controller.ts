@@ -1087,6 +1087,20 @@ export class ControlPlaneController {
     }
   }
 
+  @Get("workspaces/:workspaceId/directory")
+  async listElasticWorkspaceDirectory(
+    @Req() request: FastifyRequest,
+    @Param("workspaceId") workspaceIdValue: unknown,
+    @Query("path") pathValue: unknown,
+  ): Promise<WorkspaceDirectoryResource> {
+    const workspaceId = parseUuidPathParameter(workspaceIdValue, "workspaceId");
+    const path = pathValue === undefined ? "" : pathValue;
+    if (typeof path !== "string")
+      throw new ControlPlaneApiValidationError("Workspace directory path is invalid");
+    const identity = this.tenantRequestContext.resolve(request);
+    return this.workspaceBrowser.workspaceDirectory(identity.tenantId, workspaceId, path);
+  }
+
   @Get("sessions/:sessionId/workspace/directory")
   async listWorkspaceDirectory(
     @Req() request: FastifyRequest,

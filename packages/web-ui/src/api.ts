@@ -660,6 +660,21 @@ export class PiCloudApi extends SessionApi {
     );
   }
 
+  async listWorkspaceRootDirectory(
+    workspaceId: string,
+    path = "",
+  ): Promise<WorkspaceDirectoryResource> {
+    const query = path.length === 0 ? "" : `?path=${encodeURIComponent(path)}`;
+    return parseWorkspaceDirectoryResource(
+      await request(
+        this.#fetch,
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/directory${query}`,
+        { method: "GET" },
+        this.#authorizationToken,
+      ),
+    );
+  }
+
   readWorkspaceFile(
     sessionId: string,
     path: string,

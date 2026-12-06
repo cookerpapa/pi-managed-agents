@@ -262,12 +262,14 @@ export class SessionDefaults {
         replayed: false,
         boundAt: new Date().toISOString(),
       };
-      await sql`update sessions set desired_workspace=${JSON.stringify(grant)}::jsonb,workspace_directory_missing=false where tenant_id=${tenant}::uuid and id=${session}::uuid`.execute(
+      await sql`update sessions set desired_workspace=${JSON.stringify(grant)}::jsonb where tenant_id=${tenant}::uuid and id=${session}::uuid`.execute(
         tx,
       );
       await sql`insert into session_workspace_changes values(${tenant}::uuid,${session}::uuid,${key},${hash},${JSON.stringify(receipt)}::jsonb)`.execute(
         tx,
       );
+      if (s.desired_workspace && s.desired_workspace.cwd == null)
+        await sql`select from open_next_session_turn(${tenant}::uuid,${session}::uuid)`.execute(tx);
       return receipt;
     });
   }

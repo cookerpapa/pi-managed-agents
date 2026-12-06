@@ -761,7 +761,16 @@ function applyEvent(state: SessionViewState, event: PiCloudEvent): SessionViewSt
     ...(state.session &&
     event.type === "turn.failed" &&
     event.payload.code === "workspace_directory_missing"
-      ? { session: { ...state.session, workingDirectoryMissing: true as const } }
+      ? {
+          session: {
+            ...state.session,
+            ...(state.session.workingDirectory
+              ? { previousWorkingDirectory: state.session.workingDirectory }
+              : {}),
+            workingDirectory: null,
+            workingDirectoryMissing: true as const,
+          },
+        }
       : {}),
     turns: tailPageKey
       ? turns.map((turn) =>

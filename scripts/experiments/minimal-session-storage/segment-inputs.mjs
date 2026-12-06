@@ -62,7 +62,7 @@ export class SegmentInputs extends SegmentMailReader {
     await sql`set local synchronous_commit=on`.execute(tx);
     const target =
       source === "user"
-        ? sql`select flow_id,pending_prune from lock_user_mail_session(${tenant}::uuid,${session}::uuid)`
+        ? sql`select flow_id,pending_prune,desired_workspace from lock_user_mail_session(${tenant}::uuid,${session}::uuid)`
         : sql`select flow_id,pending_prune from sessions where tenant_id=${tenant}::uuid and id=${session}::uuid for no key update`;
     const {
       rows: [s],
@@ -92,6 +92,8 @@ export class SegmentInputs extends SegmentMailReader {
       return { ...old, replayed: true };
     }
     if (stopping) throw new InputConflict("The Agent is stopping");
+    if (source === "user" && s.desired_workspace && s.desired_workspace.cwd == null)
+      throw new InputConflict("Choose a working directory before continuing");
     if (s.pending_prune) {
       if (
         source === "user" ||

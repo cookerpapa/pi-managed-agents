@@ -57,22 +57,32 @@ function entryType(
 export function WorkspaceDirectoryPicker({
   api,
   environmentId,
+  workspaceId,
   initialDirectory,
   onCancel,
   onChoose,
   workspaceName,
 }: {
   api: PiCloudApi;
-  environmentId: string;
   initialDirectory: string;
   onCancel: () => void;
   onChoose: (directory: string) => void;
   workspaceName: string;
-}) {
+} & (
+  { environmentId: string; workspaceId?: never } | { environmentId?: never; workspaceId: string }
+)) {
   const { t } = useI18n();
-  const [directory, setDirectory] = useState(initialDirectory);
-  const [selectedDirectory, setSelectedDirectory] = useState(initialDirectory);
-  const [listing, setListing] = useState<DevelopmentEnvironmentDirectoryResource | null>(null);
+  const root = workspaceId ? "/workspace" : "/";
+  const start =
+    initialDirectory === root || initialDirectory.startsWith(root === "/" ? "/" : root + "/")
+      ? initialDirectory
+      : root;
+  const [directory, setDirectory] = useState(start);
+  const [selectedDirectory, setSelectedDirectory] = useState(start);
+  const [listing, setListing] = useState<Pick<
+    DevelopmentEnvironmentDirectoryResource,
+    "path" | "entries"
+  > | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -87,8 +97,19 @@ export function WorkspaceDirectoryPicker({
     setError(null);
     setNewFolderOpen(false);
     setNewFolderName("");
-    void api
-      .listDevelopmentEnvironmentDirectory(environmentId, directory)
+    const request =
+      workspaceId !== undefined
+        ? api
+            .listWorkspaceRootDirectory(
+              workspaceId,
+              directory.slice(root.length).replace(/^\//, ""),
+            )
+            .then((result) => ({
+              path: result.path ? `${root}/${result.path}` : root,
+              entries: result.entries.map((entry) => ({ ...entry, path: `${root}/${entry.path}` })),
+            }))
+        : api.listDevelopmentEnvironmentDirectory(environmentId, directory);
+    void request
       .then((resource) => {
         if (cancelled) return;
         setListing(resource);
@@ -107,7 +128,7 @@ export function WorkspaceDirectoryPicker({
     return () => {
       cancelled = true;
     };
-  }, [api, directory, environmentId, t]);
+  }, [api, directory, environmentId, root, t, workspaceId]);
 
   useEffect(() => {
     if (newFolderOpen) newFolderInput.current?.focus();
@@ -120,7 +141,7 @@ export function WorkspaceDirectoryPicker({
 
   async function createDirectory(): Promise<void> {
     const name = newFolderName.trim();
-    if (name.length === 0 || creating) return;
+    if (name.length === 0 || creating || !environmentId) return;
     setCreating(true);
     setError(null);
     try {
@@ -141,10 +162,12 @@ export function WorkspaceDirectoryPicker({
     }
   }
 
-  const places = [
-    { path: "/home/user", label: t("directory.home"), icon: "⌂" },
-    { path: "/", label: t("directory.computer"), icon: "▤" },
-  ] as const;
+  const places = workspaceId
+    ? [{ path: root, label: workspaceName, icon: "▤" }]
+    : ([
+        { path: "/home/user", label: t("directory.home"), icon: "⌂" },
+        { path: "/", label: t("directory.computer"), icon: "▤" },
+      ] as const);
 
   return (
     <div className="product-modal-backdrop product-directory-picker-backdrop" role="presentation">
@@ -165,7 +188,7 @@ export function WorkspaceDirectoryPicker({
         <div className="product-directory-toolbar">
           <button
             aria-label={t("directory.up")}
-            disabled={directory === "/" || loading || creating}
+            disabled={directory === root || loading || creating}
             onClick={() => setDirectory(parent(directory))}
             title={t("directory.up")}
             type="button"
@@ -173,9 +196,11 @@ export function WorkspaceDirectoryPicker({
             ←
           </button>
           <nav className="product-directory-address" aria-label={t("directory.location")}>
-            <button disabled={creating} onClick={() => setDirectory("/")} type="button">
-              /
-            </button>
+            {workspaceId ? null : (
+              <button disabled={creating} onClick={() => setDirectory(root)} type="button">
+                /
+              </button>
+            )}
             {parts.map((part, index) => {
               const target = `/${parts.slice(0, index + 1).join("/")}`;
               return (
@@ -191,15 +216,17 @@ export function WorkspaceDirectoryPicker({
               );
             })}
           </nav>
-          <button
-            className="product-directory-new-folder"
-            disabled={loading || creating || listing === null}
-            onClick={() => setNewFolderOpen((open) => !open)}
-            type="button"
-          >
-            <span aria-hidden="true">＋</span>
-            {t("directory.newFolder")}
-          </button>
+          {environmentId ? (
+            <button
+              className="product-directory-new-folder"
+              disabled={loading || creating || listing === null}
+              onClick={() => setNewFolderOpen((open) => !open)}
+              type="button"
+            >
+              <span aria-hidden="true">＋</span>
+              {t("directory.newFolder")}
+            </button>
+          ) : null}
         </div>
 
         {newFolderOpen ? (

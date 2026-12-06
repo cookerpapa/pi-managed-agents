@@ -1067,7 +1067,9 @@ export class FixedGuestSandboxProvider<
             toolWorkerProtocolVersion: 7,
             type: "worker.initialize",
             activationId: spec.activationId,
-            toolRoot,
+            // Initialize the elastic volume even when the selected tool directory
+            // has disappeared. The fixed tool reports that path error when attached.
+            toolRoot: exclusiveMachine ? toolRoot : (spec.volumeMountPath ?? "/workspace"),
             environment: spec.environment,
             workspaceSeed: spec.workspaceSeed,
             webProxy: this.#webProxy,
@@ -1903,7 +1905,6 @@ export class FixedGuestSandboxProvider<
     const listed = await this.#workspaceVolumeGateway.listDirectory({
       tenantId: request.tenantId,
       workspaceId: request.workspaceId,
-      sessionId: request.sessionId,
       volumeId,
       rootPath: request.rootPath,
       path: request.path,

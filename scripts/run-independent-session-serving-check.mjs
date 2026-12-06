@@ -262,6 +262,7 @@ try {
       !process.argv.includes("--session-merge-upgrade") &&
       !process.argv.includes("--session-state-upgrade") &&
       !process.argv.includes("--parent-call-id-upgrade") &&
+      !process.argv.includes("--directory-recovery-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -369,7 +370,21 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 61 && process.argv.includes("--parent-call-id-upgrade")) {
+      if (before === 62 && process.argv.includes("--directory-recovery-upgrade")) {
+        const { checkDirectoryRecoveryUpgrade } =
+          await import("./experiments/minimal-session-storage/check-directory-recovery.mjs");
+        await checkDirectoryRecoveryUpgrade({
+          c,
+          identity,
+          owner,
+          migrate: (label) => {
+            const name = role(label, "migrate", {}, []);
+            const status = docker(["wait", name]).trim();
+            if (status !== "0") console.error(docker(["logs", name]));
+            return status;
+          },
+        });
+      } else if (before === 61 && process.argv.includes("--parent-call-id-upgrade")) {
         const { checkParentCallIdUpgrade } =
           await import("./experiments/minimal-session-storage/check-session-merge-upgrade.mjs");
         await checkParentCallIdUpgrade({
@@ -1291,6 +1306,10 @@ try {
     dispatchFile = await file("resource-dispatch-token", randomBytes(32).toString("base64url")),
     resourceFile = await file("resource-token", randomBytes(32).toString("base64url"));
   let workspacePeer;
+  const directoryRecovery = process.argv.includes("--directory-recovery");
+  let fixtureDirectoryMissing = false;
+  const directoryHandoff =
+    directoryRecovery && process.argv.includes("--directory-recovery-handoff");
   const realCube = process.argv.includes("--owned-cube-files");
   if (realCube) {
     const { startOwnedCubeFiles } =
@@ -1306,6 +1325,7 @@ try {
     clean.push(() => workspacePeer.close());
   } else if (
     pictureCheck ||
+    directoryRecovery ||
     process.argv.includes("--workspace-first-binding") ||
     process.argv.includes("--workspace-files-handoff") ||
     process.argv.includes("--workspace-ownership")
@@ -1315,6 +1335,37 @@ try {
     workspacePeer = await heldWorkspaceExecution(
       (await readFile(dispatchFile, "utf8")).trim(),
       kafka.brokers,
+      directoryRecovery
+        ? {
+            serviceToken: (await readFile(management, "utf8")).trim(),
+            listWorkspaceDirectory: async ({
+              tenantId,
+              workspaceId,
+              sessionId,
+              requestId,
+              rootPath,
+              path,
+            }) => {
+              assert.equal(tenantId, identity.tenantId);
+              assert.equal(sessionId, undefined);
+              assert.equal(rootPath, "");
+              return {
+                type: "workspace.directory_listed",
+                toolBrokerProtocolVersion: 1,
+                requestId,
+                tenantId,
+                workspaceId,
+                path,
+                entries: path
+                  ? []
+                  : (fixtureDirectoryMissing ? ["recovered"] : ["src", "recovered"]).map(
+                      (name) => ({ kind: "directory", name, path: name }),
+                    ),
+                truncated: false,
+              };
+            },
+          }
+        : undefined,
     );
     clean.push(() => workspacePeer.close());
   }
@@ -1469,6 +1520,7 @@ try {
       PI_CLOUD_PREVIEW_PORT: await port(),
       PI_CLOUD_SANDBOX_CONTROL_URLS: runtimeUrl,
       PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
+      ...(directoryRecovery ? { PI_CLOUD_SESSION_EXECUTION_URL: workspacePeer.url } : {}),
       PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
     },
     [...mount(management, "management"), ...mount(vaultFile, "vault")],
@@ -1661,6 +1713,7 @@ try {
       (wedge ? "wedged-worker-fixture.mjs" : "hold-finished-worker.mjs");
     const holdFinish =
       (wedge ||
+        directoryHandoff ||
         immutableOpener ||
         finishTakeover ||
         followupCut ||
@@ -1693,7 +1746,9 @@ try {
         PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
         PI_CLOUD_SEGMENT_WAKE_URL: "ws://127.0.0.1:" + wakePort + "/internal/segment-work",
         PI_CLOUD_SEGMENT_BOOT_DIR: "/tmp/segment-boot",
-        ...(process.argv.includes("--terminal-order") ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" } : {}),
+        ...(process.argv.includes("--terminal-order") || directoryHandoff
+          ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" }
+          : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
         PI_CLOUD_SEGMENT_CAPACITY: capacity,
         ...(process.argv.includes("--branch-proposal-handoff") || skillHandoff
@@ -1790,7 +1845,39 @@ try {
     docker(["restart", "-t", "3", commandRole]);
     await until("command executor restarted", () => health(executorPort), 30000);
   };
-  if (load && (process.argv.includes("--flow-history") || process.argv.includes("--cursor-gc"))) {
+  if (load && directoryRecovery) {
+    const { checkDirectoryRecovery, directoryRecoveryBrowser } =
+      await import("./experiments/minimal-session-storage/check-directory-recovery.mjs");
+    await checkDirectoryRecovery({
+      api,
+      identity,
+      project,
+      pool,
+      peer: workspacePeer,
+      fake,
+      startWorker,
+      until,
+      claimedInput,
+      removeDirectory: () => {
+        fixtureDirectoryMissing = true;
+      },
+      browser: process.argv.includes("--directory-recovery-browser")
+        ? directoryRecoveryBrowser(apiUrl, identity.credential.token)
+        : undefined,
+      handoff: directoryHandoff
+        ? {
+            kill: (name) => docker(["kill", name]),
+            held: (name) =>
+              docker(["exec", name, "cat", "/tmp/held-terminal.json"], {
+                stdio: ["ignore", "pipe", "ignore"],
+              }),
+          }
+        : undefined,
+    });
+  } else if (
+    load &&
+    (process.argv.includes("--flow-history") || process.argv.includes("--cursor-gc"))
+  ) {
     const { checkVisiblePositions } =
       await import("./experiments/minimal-session-storage/check-visible-positions.mjs");
     await checkVisiblePositions({

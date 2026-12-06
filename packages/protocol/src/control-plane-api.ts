@@ -402,7 +402,10 @@ export const SessionResourceSchema = Type.Object(
     state: Type.Literal("cold"),
     executionMode: ExecutionModeSchema,
     sandboxProfileKey: DevelopmentEnvironmentProfileKeySchema,
-    workingDirectory: Type.String({ minLength: 1, maxLength: 4_096, pattern: "^/" }),
+    workingDirectory: Type.Union([
+      Type.String({ minLength: 1, maxLength: 4_096, pattern: "^/" }),
+      Type.Null(),
+    ]),
     modelProfileId: UuidSchema,
     createdAt: UtcTimestampSchema,
   },
@@ -431,7 +434,10 @@ export const ConversationSummaryResourceSchema = Type.Object(
     state: SessionStateSchema,
     executionMode: ExecutionModeSchema,
     sandboxProfileKey: DevelopmentEnvironmentProfileKeySchema,
-    workingDirectory: Type.String({ minLength: 1, maxLength: 4_096, pattern: "^/" }),
+    workingDirectory: Type.Union([
+      Type.String({ minLength: 1, maxLength: 4_096, pattern: "^/" }),
+      Type.Null(),
+    ]),
     managementActions: Type.Optional(Type.Literal(true)),
     turnCount: NonNegativeSafeIntegerSchema,
     createdAt: UtcTimestampSchema,
@@ -513,7 +519,13 @@ export const ConversationSessionResourceSchema = Type.Object(
     state: SessionStateSchema,
     executionMode: ExecutionModeSchema,
     sandboxProfileKey: DevelopmentEnvironmentProfileKeySchema,
-    workingDirectory: Type.String({ minLength: 1, maxLength: 4_096, pattern: "^/" }),
+    workingDirectory: Type.Union([
+      Type.String({ minLength: 1, maxLength: 4_096, pattern: "^/" }),
+      Type.Null(),
+    ]),
+    previousWorkingDirectory: Type.Optional(
+      Type.String({ minLength: 1, maxLength: 4_096, pattern: "^/" }),
+    ),
     modelProfileId: UuidSchema,
     createdAt: UtcTimestampSchema,
     updatedAt: UtcTimestampSchema,
@@ -1349,7 +1361,7 @@ export const WorkspaceDirectoryEntryResourceSchema = Type.Object(
 
 export const WorkspaceDirectoryResourceSchema = Type.Object(
   {
-    sessionId: UuidSchema,
+    sessionId: Type.Optional(UuidSchema),
     workspaceId: UuidSchema,
     path: Type.String({ minLength: 0, maxLength: 4_096 }),
     entries: Type.Array(WorkspaceDirectoryEntryResourceSchema, { maxItems: 4_096 }),

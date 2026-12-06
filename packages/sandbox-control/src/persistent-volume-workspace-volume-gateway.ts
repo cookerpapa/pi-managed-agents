@@ -398,7 +398,7 @@ export class PersistentVolumeWorkspaceVolumeGateway implements WorkspaceVolumeGa
     entries: readonly import("./workspace-volume-gateway-contract.ts").WorkspaceVolumeDirectoryEntry[];
     truncated: boolean;
   }> {
-    const identity = validatedIdentity(input);
+    const identity = validatedVolumeIdentity(input);
     // An absent root is a read-only empty listing, never initialization or
     // deletion evidence. Once an envelope exists, all byte access takes a lock.
     if (input.rootPath === "" && input.path === "") {
@@ -934,7 +934,7 @@ export class PersistentVolumeWorkspaceVolumeGateway implements WorkspaceVolumeGa
     }
   }
 
-  async #validatedVolume(identity: ReturnType<typeof validatedIdentity>): Promise<string> {
+  async #validatedVolume(identity: ReturnType<typeof validatedVolumeIdentity>): Promise<string> {
     // Only the Cube plugin creates a Volume. Reads never recreate a deleted path.
     const directory = this.#volumeDirectory(identity.volumeId);
     await this.#assertNotDeleting(directory);

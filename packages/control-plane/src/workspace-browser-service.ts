@@ -79,29 +79,53 @@ export class WorkspaceBrowserService {
     const path = browserPath(pathValue, true);
     const session = await this.#session(tenantId, sessionId);
     const machine = this.#machine(session, actorUserId);
-    let response: SandboxControlListWorkspaceDirectoryResponse;
+    return this.#list({
+      tenantId,
+      sessionId,
+      workspaceId: session.workspaceId,
+      ...(machine === undefined ? {} : { machine }),
+      rootPath: machine === undefined ? relativeRoot(session.workingDirectory) : "",
+      path,
+    });
+  }
+
+  async workspaceDirectory(tenantId: string, workspaceId: string, pathValue: string) {
+    const path = browserPath(pathValue, true);
+    const target = await this.#database
+      .selectFrom("workspaces")
+      .select("id")
+      .where("tenant_id", "=", tenantId)
+      .where("id", "=", workspaceId)
+      .where("workspace_kind", "=", "user")
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!target) throw new WorkspaceBrowserError("not_found", "Workspace was not found");
+    return this.#list({ tenantId, workspaceId, path, rootPath: "" });
+  }
+
+  async #list(
+    input: Omit<
+      SandboxControlListWorkspaceDirectoryRequest,
+      "requestId" | "type" | "toolBrokerProtocolVersion"
+    >,
+  ): Promise<WorkspaceDirectoryResource> {
     try {
-      response = await this.#browser.listWorkspaceDirectory({
+      const { entries, truncated } = await this.#browser.listWorkspaceDirectory({
+        ...input,
         toolBrokerProtocolVersion: 1,
         type: "workspace.list_directory",
         requestId: this.#idGenerator(),
-        tenantId,
-        workspaceId: session.workspaceId,
-        sessionId,
-        ...(machine === undefined ? {} : { machine }),
-        rootPath: machine === undefined ? relativeRoot(session.workingDirectory) : "",
-        path,
       });
+      return {
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        workspaceId: input.workspaceId,
+        path: input.path,
+        entries,
+        truncated,
+      };
     } catch {
       throw new WorkspaceBrowserError("unavailable", "Workspace directory is unavailable");
     }
-    return {
-      sessionId,
-      workspaceId: session.workspaceId,
-      path,
-      entries: response.entries,
-      truncated: response.truncated,
-    };
   }
 
   async file(
@@ -185,6 +209,8 @@ export class WorkspaceBrowserService {
       .executeTakeFirst();
     if (row === undefined)
       throw new WorkspaceBrowserError("not_found", "Session Workspace was not found");
+    if (!row.workingDirectory)
+      throw new WorkspaceBrowserError("unavailable", "Choose a working directory before browsing");
     return row;
   }
 }

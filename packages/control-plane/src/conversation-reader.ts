@@ -397,6 +397,15 @@ export class ConversationReader {
         "session_row.working_directory as workingDirectory",
         "session_row.workspace_directory_missing as workingDirectoryMissing",
         (independent
+          ? sql<string | null>`case when session_row.workspace_directory_missing then (
+              select t.workspace_grant->>'cwd' from pma_segments.sessions s
+              join pma_segments.turns t on t.tenant_id=s.tenant_id and t.flow_id=s.flow_id
+              where s.tenant_id=session_row.tenant_id and s.id=session_row.id and t.state='failed'
+                and t.workspace_grant->>'workspaceId'=session_row.workspace_id::text
+              order by t.mailbox_position desc limit 1) end`
+          : sql<null>`null`
+        ).as("previousWorkingDirectory"),
+        (independent
           ? sql<boolean>`exists(select 1 from public.session_workspace_targets grant_row where grant_row.tenant_id=session_row.tenant_id and grant_row.id=session_row.id)`
           : sql<boolean>`true`
         ).as("workspaceGranted"),
@@ -479,6 +488,9 @@ export class ConversationReader {
           workingDirectory: conversation.workingDirectory,
           ...(conversation.workingDirectoryMissing
             ? { workingDirectoryMissing: true as const }
+            : {}),
+          ...(conversation.previousWorkingDirectory
+            ? { previousWorkingDirectory: conversation.previousWorkingDirectory }
             : {}),
           modelProfileId: conversation.modelProfileId,
           createdAt: isoTimestamp(conversation.sessionCreatedAt),

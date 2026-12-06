@@ -17,6 +17,7 @@ export function connectSessionInputs({
   storage,
   prepare = describeFiles,
   atIdle,
+  stopSignal = job.stopSignal,
 }) {
   let closed = false,
     failure,
@@ -36,7 +37,7 @@ export function connectSessionInputs({
       failure = error;
     });
   };
-  job.stopSignal?.addEventListener("abort", abort, { once: true });
+  stopSignal?.addEventListener("abort", abort, { once: true });
   async function content(m, signal) {
     const value = await prepare(m.body, m.uploads, signal);
     if (m.source === "schedule" && m.scheduled_origin && typeof value === "string")
@@ -50,7 +51,7 @@ export function connectSessionInputs({
   }
   async function postTools(taskId, context) {
     const ticket = job.steerHint.ticket;
-    if (closed || job.stopSignal?.aborted) return;
+    if (closed || stopSignal?.aborted) return;
     let m,
       publicationPossible = false;
     try {
@@ -77,7 +78,7 @@ export function connectSessionInputs({
           return;
         if (await tx.submissionByRequest(conversation.id, m.id))
           throw Error("Session input was already adopted");
-        if (job.stopSignal?.aborted) return;
+        if (stopSignal?.aborted) return;
         context.abortSignal?.throwIfAborted();
         job.authority.assertActive();
         const entry = await tx.appendEntry(UserEntry, conversation.id, {
@@ -99,13 +100,13 @@ export function connectSessionInputs({
     } catch (error) {
       // Pi reports extension exceptions. Keep the same failure at the Worker
       // boundary so it cannot publish successful completion after a lost write.
-      if (!context.abortSignal?.aborted && !job.stopSignal?.aborted) failure = error;
+      if (!context.abortSignal?.aborted && !stopSignal?.aborted) failure = error;
       if (m && !publicationPossible) await inputs.releaseBeforePlacement(job.scope, m.id);
       throw error;
     }
   }
   async function onYield(taskId) {
-    if (closed || job.stopSignal?.aborted) return;
+    if (closed || stopSignal?.aborted) return;
     try {
       await recoverReservation();
       job.authority.assertActive();
@@ -116,7 +117,7 @@ export function connectSessionInputs({
     }
   }
   async function admit(m) {
-    if (!m || closed || job.stopSignal?.aborted) return false;
+    if (!m || closed || stopSignal?.aborted) return false;
     if (failure) throw failure;
     if (m.withdrawing) {
       await inputs.releaseBeforePlacement(job.scope, m.id);
@@ -130,7 +131,7 @@ export function connectSessionInputs({
       await inputs.releaseBeforePlacement(job.scope, m.id);
       throw error;
     }
-    if (job.stopSignal?.aborted) {
+    if (stopSignal?.aborted) {
       await inputs.releaseBeforePlacement(job.scope, m.id);
       return false;
     }
@@ -140,7 +141,7 @@ export function connectSessionInputs({
     );
     return true;
   }
-  if (job.stopSignal?.aborted) abort();
+  if (stopSignal?.aborted) abort();
   return {
     postTools,
     onYield,
@@ -148,7 +149,7 @@ export function connectSessionInputs({
       if (failure) throw failure;
     },
     async start() {
-      if (closed || job.stopSignal?.aborted) return false;
+      if (closed || stopSignal?.aborted) return false;
       job.authority.assertActive();
       return admit(await inputs.selectAt(job.scope, "start"));
     },
@@ -174,7 +175,7 @@ export function connectSessionInputs({
         receipt = await lastSubmission?.status(ctx);
         if (await atIdle?.(receipt)) break;
         if (receipt?.status === "unanswered" && receipt.reason !== "reset") break;
-        if (!selectedFollowUp || job.stopSignal?.aborted) break;
+        if (!selectedFollowUp || stopSignal?.aborted) break;
         const reserved = await inputs.reservedFollowUp(job.scope, selectedFollowUp.id);
         const selected = selectedFollowUp;
         selectedFollowUp = undefined;
@@ -192,7 +193,7 @@ export function connectSessionInputs({
     },
     close() {
       closed = true;
-      job.stopSignal?.removeEventListener("abort", abort);
+      stopSignal?.removeEventListener("abort", abort);
     },
   };
 }

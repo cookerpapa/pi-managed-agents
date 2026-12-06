@@ -62,7 +62,7 @@ export async function checkSessionMergeUpgrade({ c, db, identity, owner, migrate
   assert.deepEqual(schema, {
     base: "r",
     projection: "v",
-    session_columns: 23,
+    session_columns: 22,
     projects: null,
     workspace_project_column: false,
   });
@@ -169,7 +169,7 @@ export async function checkSessionStateUpgrade({ c, identity, owner, migrate }) 
     exists(select from pg_attribute where attrelid='pma_segments.sessions'::regclass
       and attname in ('state','updated_at','row_version','pruned_at') and not attisdropped) as retired_present,
     has_column_privilege('session_state_reader','pma_session_reads.sessions','title','select') as read_title`);
-  assert.deepEqual(schema, { stored: 23, retired_present: false, read_title: true });
+  assert.deepEqual(schema, { stored: 22, retired_present: false, read_title: true });
   const { rows } = await c.query(
     "select s.id,s.title,s.state,s.updated_at=s.last_active_at as activity from public.sessions s where tenant_id=$1",
     [tenantId],
@@ -270,8 +270,6 @@ export async function checkParentCallIdUpgrade({ c, identity, owner, migrate }) 
     has_column_privilege('delegation_position_reader','pma_segments.flow_session_tips','parent_call_block','select') position_readable
     from pg_attribute where attrelid in ('pma_segments.sessions'::regclass,'pma_segments.flow_session_tips'::regclass)
       and attnum>0 and not attisdropped`);
-  assert.deepEqual(schema, { stored: 23, retired: 0, position_readable: true });
-  console.log(
-    "v61 upgrade preserved the exact founding call and column grant with 23 stored Session columns.",
-  );
+  assert.deepEqual(schema, { stored: 22, retired: 0, position_readable: true });
+  console.log("v61 upgrade preserved the exact founding call and column grant.");
 }
