@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Retire the independent Session's public native conversation column and validate the calling Agent's root at Skill and MCP admission. [v57 review](reports/independent-session-schema-review-20261203.zh.md#v57-公开-session-的-pi-对话编号退役).
+
 - [x] Retire the independent Session Agent revision column. Preserve the title, Flow and surviving view grants through the drained upgrade. [v56 review](reports/independent-session-schema-review-20261203.zh.md#v56-会话级-agent-修订列退役).
 
 - [x] Move sandbox version selection from Turn creation to the resource owner's first allocation. Qualify new versus reused bindings across a V1/V2 rollout, concurrent tool requests, Worker replacement and seal-before-allocation reclamation. [Binding-time decision](adr/0394-observed-compute-and-session-defaults.md#environment-selection-at-binding).

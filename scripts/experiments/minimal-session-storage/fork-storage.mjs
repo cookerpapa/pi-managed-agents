@@ -457,11 +457,11 @@ export class ForkStorage extends SegmentHistoryReader {
       );
       if (child) {
         // Register the public address only for a family attached to a product Workspace.
-        await sql`insert into public.sessions(id,pi_session_id,pi_conversation_id,tenant_id,title,session_kind,
+        await sql`insert into public.sessions(id,pi_session_id,tenant_id,title,session_kind,
           project_id,workspace_id,desired_model_profile_id,desired_thinking_level,desired_service_tier,
           created_by_user_id,state,execution_mode,development_environment_id,
           compute_session_id,sandbox_profile_key,working_directory,tool_capabilities)
-          select ${target}::uuid,${target}::text,1,p.tenant_id,${child.name},'subagent',
+          select ${target}::uuid,${target}::text,p.tenant_id,${child.name},'subagent',
           p.project_id,p.workspace_id,${model.profileId}::uuid,
           ${model.thinkingLevel},${model.serviceTier ?? null},p.created_by_user_id,'cold',
           coalesce(${workspace?.executionMode ?? null},p.execution_mode),${workspace?.developmentEnvironmentId ?? null}::uuid,

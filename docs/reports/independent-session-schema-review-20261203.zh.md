@@ -1,5 +1,20 @@
 # #52 数据库与职责审查
 
+## v57 公开 Session 的 Pi 对话编号退役
+
+`public.sessions.pi_conversation_id` 和网页读取视图中的同名列随配套升级退役。#52 的 Worker 以 native conversation 1 启动每个独立 Agent。MCP 的执行入口直接校验调用的原生根编号和当前授权，Skill 的 Turn 查询校验目标 Session 与根编号。Pi 历史和工具调用继续带原生对话编号。
+
+实测 v57 新装和 v56 排空升级。Skill 的根调用通过，其他编号或另一 Session 的调用被拒绝；MCP 验证包含根会话、获准委派的子 Agent 和撤权。首次综合历史验收在既有的裁剪后投信步骤遇到 Worker 异常退出，等待两封信被采用超时。使用 `--conversation-id-upgrade --flow-history --prune-worker-loss` 重跑通过，包括替代 Worker 采用两封信、Fork 和历史回收。工作区资源绑定集成通过三种时序。
+
+### 用户工作区、文件保留与计算共享
+
+| 用户选择 | 文件保留 | 计算身份 |
+| --- | --- | --- |
+| 专属托管开发机 | 机器工作区挂载到 `/home/user`。冷重建会重新挂载该目录的文件。系统盘上的变更与进程受原物理实例的生命周期约束。 | 选择开发机的会话使用该机器分配，开发机暂停与恢复沿用后端的机器生命周期。显式释放开发机也会登记删除其专属工作区。 |
+| 弹性模式的 Workspace | 持久化卷挂载在 `/workspace`，弹性 VM 回收后文件仍由工作区存储持有。 | 普通会话默认使用 Workspace UUID 作为 `computeSessionId`。同一租户、工作区和计算身份下，执行侧复用仍可用的分配。选择独立计算的子 Agent 使用自己的计算身份，同一卷可以挂到不同沙箱。 |
+
+[文件挂载路径](../../packages/sandbox-control/src/fixed-guest-sandbox-provider.ts) · [开发机恢复与物理重建](../adr/0273-resource-intent-and-machine-recovery.md) · [默认计算身份](../../scripts/experiments/minimal-session-storage/session-defaults.mjs) · [弹性分配复用](../../packages/sandbox-control/src/workspace-runtime-state-repository.ts)
+
 ## v56 会话级 Agent 修订列退役
 
 `public.sessions.agent_revision_id` 从 #52 实表与网页读取视图一并移除。独立 Worker 按发布镜像启动 Pi 和 Harness，升级按配套版本验证旧历史恢复。版本迁移要求排空 writer，保留存量 Session 和 Flow。旧生产入口使用的 Agent 修订目录仍由其发布流程维护。

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { createDatabase } from "@pi-cloud/database";
+import { SkillMarketService } from "../../../packages/control-plane/src/skill-market-service.ts";
+import { paths } from "../../serving/independent-session/config.mjs";
 
 export async function checkScopedDirectories({
   pool,
@@ -107,6 +110,31 @@ export async function checkScopedDirectories({
     [inputs.map((i) => i.inputId)],
   );
   assert.equal(counts.workers, 2, "Set PI_CLOUD_CHECK_WORKER_SLOTS=1 for multi-Worker acceptance");
+  const [{ turn_id: turnId }] = (
+    await pool.query(
+      "select turn_id from pma_segments.user_or_agent_messages where tenant_id=$1 and session_id=$2 and id=$3",
+      [identity.tenantId, session, inputs[0].inputId],
+    )
+  ).rows;
+  const reads = createDatabase({ connectionString: paths(pool.options.connectionString).read });
+  try {
+    const market = new SkillMarketService({ database: reads, turnContexts: reads });
+    const actor = await market.runActor(identity.tenantId, turnId, {
+      sessionId: session,
+      conversationId: 1,
+    });
+    assert.equal(actor.userId, identity.ownerUserId);
+    for (const target of [
+      { sessionId: session, conversationId: 7 },
+      { sessionId: second, conversationId: 1 },
+    ])
+      await assert.rejects(market.runActor(identity.tenantId, turnId, target), {
+        code: "not_found",
+      });
+  } finally {
+    await reads.destroy();
+  }
+
   await api.uninstallSkill(skill, {
     scope: { kind: "personal" },
     versionId: version,

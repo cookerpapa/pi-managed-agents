@@ -257,6 +257,7 @@ try {
       !process.argv.includes("--resource-upgrade") &&
       !process.argv.includes("--prune-upgrade") &&
       !process.argv.includes("--agent-revision-upgrade") &&
+      !process.argv.includes("--conversation-id-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -364,18 +365,23 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 55 && process.argv.includes("--agent-revision-upgrade")) {
-        const { checkAgentRevisionUpgrade } =
+      if (
+        (before === 56 && process.argv.includes("--conversation-id-upgrade")) ||
+        (before === 55 && process.argv.includes("--agent-revision-upgrade"))
+      ) {
+        const { checkSessionIdentityColumnUpgrade } =
           await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
-        await checkAgentRevisionUpgrade({
+        await checkSessionIdentityColumnUpgrade({
           c,
           db,
           identity,
           owner,
+          fromVersion: before,
           migrate: (label) => {
             const name = role(label, "migrate", {}, []);
             const status = docker(["wait", name]).trim();
-            if (label === "drained-v55" && status !== "0") console.error(docker(["logs", name]));
+            if (label === `drained-v${before}` && status !== "0")
+              console.error(docker(["logs", name]));
             return status;
           },
         });
@@ -1093,6 +1099,12 @@ try {
   }
   const installedVersion = (await pool.query("select version from pma_segments.installation"))
     .rows[0].version;
+  if (installedVersion >= 57) {
+    const columns = await pool.query(`select attrelid::regclass from pg_attribute
+      where attrelid in ('public.sessions'::regclass,'pma_session_reads.sessions'::regclass)
+        and not attisdropped and attname='pi_conversation_id'`);
+    assert.deepEqual(columns.rows, []);
+  }
   if (installedVersion >= 56) {
     const columns = await pool.query(`select attrelid::regclass from pg_attribute
       where attrelid in ('public.sessions'::regclass,'pma_session_reads.sessions'::regclass)

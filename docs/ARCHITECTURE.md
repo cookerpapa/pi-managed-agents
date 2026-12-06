@@ -1,5 +1,7 @@
 # Architecture
 
+In v57 independent tool authorization identifies the Agent by Session and checks its Pi root conversation number at the call boundary. The public Session row omits the native conversation column. [v57 review](reports/independent-session-schema-review-20261203.zh.md#v57-公开-session-的-pi-对话编号退役).
+
 In v56 the independent Session uses the Pi SDK and Harness shipped with the Worker release. A matched upgrade preserves Session identity and history. The independent Session row carries no Agent revision selector. [Upgrade contract](adr/0394-observed-compute-and-session-defaults.md#matched-pi-and-harness-releases).
 
 In v55 the sidebar orders Sessions by the last accepted human chat input, with creation as the initial time. The existing mailbox admission transaction advances activity. Projection and history maintenance do not drive this list. [Scope and database inventory](reports/independent-session-schema-review-20261203.zh.md#v55-侧栏排序与-session-字段总览).

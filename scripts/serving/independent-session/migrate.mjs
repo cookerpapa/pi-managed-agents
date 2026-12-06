@@ -4,6 +4,7 @@ import {
   installReviewedHistory,
   retirePublicSessionCounters,
   retirePublicSessionAgentRevision,
+  retirePublicSessionConversationId,
 } from "./reviewed-history.mjs";
 import { installFlowIdentities } from "../../experiments/minimal-session-storage/flow-identities.mjs";
 
@@ -1264,6 +1265,13 @@ export async function migrate(config) {
         await c.query("update installation set version=56");
         await c.query("commit");
       }
+      if (row.version < 57) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retirePublicSessionConversationId(c);
+        await c.query("update installation set version=57");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -1323,6 +1331,7 @@ export async function migrate(config) {
       await c.query(await readFile(new URL("./session-directories.sql", import.meta.url), "utf8"));
       await installHumanChatActivity(c);
       await retirePublicSessionAgentRevision(c);
+      await retirePublicSessionConversationId(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

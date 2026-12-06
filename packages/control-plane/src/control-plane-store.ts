@@ -608,7 +608,6 @@ export class ControlPlaneStore {
         .values({
           id: sessionId,
           pi_session_id: sessionId,
-          pi_conversation_id: "1",
           title,
           tenant_id: this.#tenantId,
           project_id: workspace.project_id,

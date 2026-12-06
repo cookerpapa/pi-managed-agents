@@ -156,12 +156,17 @@ export class SkillMarketService {
     runId: string,
     root?: { sessionId: string; conversationId: number },
   ): Promise<Actor> {
+    const turns = this.options.turnContexts;
+    if (turns && root && root.conversationId !== 1) return notFound();
     const { rows } = await sql<{ userId: string }>`select s.created_by_user_id as "userId"
-      from ${sql.id(this.options.turnContexts ? "turn_tool_contexts" : "runs")} r join sessions s on s.tenant_id=r.tenant_id and s.id=r.session_id
-      ${this.options.turnContexts && root ? sql`where r.parent_session_id is null and` : sql`where`} r.tenant_id=${tenantId}::uuid and r.id=${runId}::uuid
-        and (${root?.sessionId ?? null}::uuid is null or (r.session_id=${root?.sessionId ?? null}::uuid and s.pi_conversation_id=${root?.conversationId ?? null}::bigint))`.execute(
-      this.options.turnContexts ?? this.options.database,
-    );
+      from ${sql.id(turns ? "turn_tool_contexts" : "runs")} r join sessions s on s.tenant_id=r.tenant_id and s.id=r.session_id
+      where r.tenant_id=${tenantId}::uuid and r.id=${runId}::uuid
+      ${
+        root
+          ? sql`and r.session_id=${root.sessionId}::uuid
+            ${turns ? sql`and r.parent_session_id is null` : sql`and s.pi_conversation_id=${root.conversationId}::bigint`}`
+          : sql``
+      }`.execute(turns ?? this.options.database);
     if (!rows[0]?.userId) return notFound();
     return { tenantId, userId: rows[0].userId, role: "member" };
   }

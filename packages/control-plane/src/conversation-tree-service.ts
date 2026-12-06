@@ -1565,7 +1565,6 @@ export class ConversationTreeService {
           .values({
             id: childSessionId,
             pi_session_id: childSessionId,
-            pi_conversation_id: "1",
             title,
             tenant_id: tenantId,
             project_id: source.project_id,

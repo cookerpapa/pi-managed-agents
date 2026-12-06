@@ -269,6 +269,11 @@ async function removePublicSessionReadColumns(c, columns) {
   await replaceView(c, view, columns, reads);
 }
 
+export async function retirePublicSessionConversationId(c) {
+  await removePublicSessionReadColumns(c, ["pi_conversation_id"]);
+  await c.query("alter table public.sessions drop column pi_conversation_id restrict");
+}
+
 export async function retirePublicSessionAgentRevision(c) {
   await removePublicSessionReadColumns(c, ["agent_revision_id"]);
   await c.query("alter table public.sessions drop column agent_revision_id restrict");

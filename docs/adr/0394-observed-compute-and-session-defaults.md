@@ -28,6 +28,10 @@ The list orders Sessions by `public.sessions.last_active_at` and Session ID. Cre
 
 The independent Session installation upgrades Pi, the Worker Harness and the associated storage layout together. A drained cutover selects the runtime packaged with the deployed Worker. Verify that the release can restore retained Session history and run another Turn. Apply an explicit history migration when representations change. The independent Session schema retires `public.sessions.agent_revision_id`.
 
+## Native conversation identity
+
+Each independently scheduled Agent uses conversation 1 as its Pi root. Its Session ID addresses the Agent and its Flow selects the writable history. Tool authorization checks the root number supplied by the caller. The public Session row can derive the root from the independent layout, allowing retirement of `pi_conversation_id`.
+
 ## Deferred review
 
 1. Final enforcement and acknowledgement of binding and workspace revocation with cached dispatch, including executor restart. Guest operation cancellation keeps its current identity.
