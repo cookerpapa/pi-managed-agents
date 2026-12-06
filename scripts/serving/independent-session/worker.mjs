@@ -33,7 +33,7 @@ import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { TenantModelGateway } from "../../../packages/supervisor-host/src/model-gateway.ts";
 import { CloudModelRegistry } from "../../../packages/sandbox-supervisor/src/durable/model-registry.ts";
 import { DurableAgentSession } from "../../../packages/sandbox-supervisor/src/durable/agent-session.ts";
-import { recoverDirectoryFailure } from "../../../packages/sandbox-supervisor/src/durable/workspace-directory-failure.ts";
+import { recoverWorkspaceToolFailure } from "../../../packages/sandbox-supervisor/src/durable/workspace-tool-failure.ts";
 import { attributedModelFetch } from "../../../packages/sandbox-supervisor/src/durable/model-accounting.ts";
 import {
   nativeProviderContext,
@@ -86,6 +86,7 @@ export async function startIndependentWorker() {
   const membership = await secret("PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN");
   await ledger.beginBoot(identity);
   const worker = new SegmentWorker({
+    gateFaultedMachines: true,
     database: store.db,
     workerId: identity.sandboxId,
     bootId: identity.bootId,
@@ -162,8 +163,8 @@ export async function startIndependentWorker() {
       userStop.abort({ kind: "pi-cloud.turn-cancellation", reason: "user_request" });
     if (job.stopSignal.aborted) cancel();
     else job.stopSignal.addEventListener("abort", cancel, { once: true });
-    const directoryStop = new AbortController();
-    const localStop = AbortSignal.any([userStop.signal, directoryStop.signal]);
+    const workspaceStop = new AbortController();
+    const localStop = AbortSignal.any([userStop.signal, workspaceStop.signal]);
     const signal = AbortSignal.any([stop.signal, job.authority.signal, localStop]);
     const lane = kafkaProducerLane(scope.sessionId, config.partitions),
       presentation = new FamilyPresentation();
@@ -272,14 +273,14 @@ export async function startIndependentWorker() {
         await emit(fact);
         opened.rememberCompletion?.(fact);
       };
-      const directoryTerminal = (error) => ({
+      const workspaceTerminal = (error) => ({
         type: "turn.failed",
         payload: { code: error.code, message: error.message, retryable: false },
       });
       if (attached?.entry !== undefined) {
-        const failure = await recoverDirectoryFailure(opened.storage, 1, attached.entry);
+        const failure = await recoverWorkspaceToolFailure(opened.storage, 1, attached.entry, true);
         if (failure) {
-          await finish(directoryTerminal(failure));
+          await finish(workspaceTerminal(failure));
           return;
         }
       }
@@ -332,7 +333,7 @@ export async function startIndependentWorker() {
               .filter((t) => t.recoveryOnly)
               .map((t) => t.name),
           assertCurrent: () => job.authority.assertCurrent(),
-          onDirectoryFailure: (failure) => directoryStop.abort(failure),
+          onWorkspaceFailure: (failure) => workspaceStop.abort(failure),
           prepareRemote: tools.prepare,
           toolHostVersion: tools.version,
           beforeYield: async (_answer, generation) => {
@@ -449,8 +450,8 @@ export async function startIndependentWorker() {
       if (!attached && job.has_inputs) await pump.start();
       if (opened.resumed) runtime.harness.resume();
       const receipt = await pump.finish();
-      if (directoryStop.signal.aborted) {
-        await finish(directoryTerminal(directoryStop.signal.reason));
+      if (workspaceStop.signal.aborted) {
+        await finish(workspaceTerminal(workspaceStop.signal.reason));
         return;
       }
       const ok =

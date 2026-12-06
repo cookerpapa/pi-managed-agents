@@ -440,6 +440,12 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
       state.session.developmentEnvironmentId !== undefined &&
       environment.environmentId === state.session.developmentEnvironmentId,
   );
+  const machineFaulted =
+    (state.session &&
+      "developmentMachineFaulted" in state.session &&
+      state.session.developmentMachineFaulted) ||
+    (currentDevelopmentEnvironment?.state === "failed" &&
+      currentDevelopmentEnvironment.failureCode === "development_machine_faulted");
   const selectableDevelopmentEnvironments = developmentEnvironments.filter((environment) =>
     ["running", "paused"].includes(environment.state),
   );
@@ -453,6 +459,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
   const canMutate = identity?.role !== "viewer";
   const canQueue =
     selectedDelegatedSession === null &&
+    !machineFaulted &&
     state.session?.workspaceState !== "missing" &&
     !state.session?.workingDirectoryMissing &&
     (state.session === null ||
@@ -474,7 +481,10 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
     composerCommand !== undefined &&
     state.session !== null &&
     (composerCommand.kind !== "compact" ||
-      (canMutate && selectedDelegatedSession === null && !state.session.workingDirectoryMissing));
+      (canMutate &&
+        selectedDelegatedSession === null &&
+        !machineFaulted &&
+        !state.session.workingDirectoryMissing));
   const canSendComposer = composerCommand
     ? commandAllowed
     : canMutate && canQueue && !coldCompactActive;
@@ -1022,7 +1032,12 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           setConversationLoading(null);
           if (
             (snapshot.conversation.session.workspaceState === "missing" ||
-              snapshot.conversation.session.workingDirectoryMissing) &&
+              snapshot.conversation.session.workingDirectoryMissing ||
+              snapshot.conversation.session.developmentMachineFaulted) &&
+            !(
+              snapshot.conversation.session.developmentMachineFaulted &&
+              (snapshot.work?.phase === "running" || snapshot.work?.phase === "settling")
+            ) &&
             !snapshot.conversation.turns.some(
               (turn) =>
                 turn.operation?.kind === "compact" &&
@@ -1682,6 +1697,12 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
       if (renderedState.current.session?.sessionId === sessionId) {
         if (!(error instanceof DOMException && error.name === "AbortError"))
           update({ type: "api.error", message: errorMessage(error, t) });
+        if (
+          session.executionMode === "development_environment" &&
+          error instanceof PiCloudApiError &&
+          error.status === 409
+        )
+          void refreshDevelopmentEnvironments().catch(() => undefined);
         setQueueRefreshGeneration((generation) => generation + 1);
       }
     } finally {
@@ -2703,7 +2724,9 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
             initialMachineId={state.session.developmentEnvironmentId}
             initialWorkspaceId={state.session.workspaceId}
             initialWorkingDirectory={
-              state.session.workingDirectoryMissing ? null : state.session.workingDirectory
+              state.session.workingDirectoryMissing || machineFaulted
+                ? null
+                : state.session.workingDirectory
             }
             previousWorkingDirectory={previousWorkingDirectory}
             workspaces={elasticWorkspaces}
@@ -2786,19 +2809,26 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
         ) : null}
 
         {state.session &&
-        (state.session.workspaceState === "missing" || state.session.workingDirectoryMissing) ? (
+        (machineFaulted ||
+          state.session.workspaceState === "missing" ||
+          state.session.workingDirectoryMissing) ? (
           <div className="product-workspace-missing-banner">
             <span>
               {t(
-                state.session.workingDirectoryMissing
-                  ? "chat.missingDirectory"
-                  : "chat.missingWorkspace",
+                machineFaulted
+                  ? "chat.developmentMachineFaulted"
+                  : state.session.workingDirectoryMissing
+                    ? "chat.missingDirectory"
+                    : "chat.missingWorkspace",
               )}
               {previousWorkingDirectory ? <code>{previousWorkingDirectory}</code> : null}
             </span>
             <button
               disabled={
-                !canMutate || selectedDelegatedSession !== null || work?.phase === "settling"
+                !canMutate ||
+                selectedDelegatedSession !== null ||
+                work?.phase === "settling" ||
+                (machineFaulted && work?.phase === "running")
               }
               onClick={() => {
                 setWorkspaceRebindOpen(true);
@@ -2957,7 +2987,7 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
                   );
                 }}
               />
-              {inspectorOpen && !state.session?.workingDirectoryMissing ? (
+              {inspectorOpen && !machineFaulted && !state.session?.workingDirectoryMissing ? (
                 <WorkspaceInspector
                   api={api}
                   canGrow={identity.role !== "viewer"}

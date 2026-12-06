@@ -1,5 +1,7 @@
 # Architecture
 
+In #52 v64 confirmed dedicated-machine faults retain their effect evidence in the Tool Result and end the active Turn after that result commits. Admission derives the need to rebind from the existing machine row. Rebinding preserves waiting inputs and the original machine allocation. [Machine-fault recovery](adr/0395-development-machine-system-disk.md#session-recovery-after-a-confirmed-machine-fault).
+
 In #52 v63 an elastic Session can select a directory on its Workspace volume. A confirmed missing directory commits the tool error and ends the Turn. The control observer clears `cwd` before admitting the next Turn. Rebinding supplies a directory and reopens eligible work. [Directory selection and recovery](adr/0396-session-workspace-authority.md#working-directory-selection-and-recovery).
 
 In #52 v62 the founding native tool call ID stays in the assistant's committed tool block. The child Session stores the source position and can be located with it. [Delegation call identity](adr/0396-session-workspace-authority.md#delegation-call-identity).

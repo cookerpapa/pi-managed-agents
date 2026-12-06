@@ -219,6 +219,27 @@ export class SessionDefaults {
         return { ...old.receipt, replayed: true };
       }
       if (s.parent_session_id) throw conflict("Delegated Session settings belong to its grant");
+      let machineFaulted = false;
+      if (s.desired_workspace?.executionMode === "development_environment") {
+        const {
+          rows: [resource],
+        } =
+          await sql`select workspace_machine_faulted(${tenant}::uuid,${JSON.stringify(s.desired_workspace)}::jsonb) as faulted`.execute(
+            tx,
+          );
+        machineFaulted = resource.faulted;
+        if (machineFaulted) {
+          await sql`with retired as (
+            update turns t set state='cancelled',settled_at=clock_timestamp()
+            where t.tenant_id=${tenant}::uuid and t.flow_id=${s.flow_id}::uuid
+              and t.state='queued' and t.started_at is null and t.lease_id is null and t.output_seal_id is null
+              and workspace_machine_faulted(t.tenant_id,t.workspace_grant) returning t.id
+          ) update user_or_agent_messages m set turn_id=null,starts_turn=false,state='pending',boundary_task=null
+            from retired r where m.tenant_id=${tenant}::uuid and m.turn_id=r.id and m.state in ('pending','sending')`.execute(
+            tx,
+          );
+        }
+      }
       const busy =
         await sql`select 1 from turns where tenant_id=${tenant}::uuid and flow_id=${s.flow_id}::uuid and
         (state in ('queued','running','settling','cancel_requested') or (output_seal_id is not null and output_sealed_at is null))
@@ -268,7 +289,7 @@ export class SessionDefaults {
       await sql`insert into session_workspace_changes values(${tenant}::uuid,${session}::uuid,${key},${hash},${JSON.stringify(receipt)}::jsonb)`.execute(
         tx,
       );
-      if (s.desired_workspace && s.desired_workspace.cwd == null)
+      if (machineFaulted || (s.desired_workspace && s.desired_workspace.cwd == null))
         await sql`select from open_next_session_turn(${tenant}::uuid,${session}::uuid)`.execute(tx);
       return receipt;
     });

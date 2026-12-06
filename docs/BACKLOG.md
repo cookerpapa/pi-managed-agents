@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Integrate confirmed dedicated-machine fault settlement and rebinding in #52 v64. Verify v63 upgrade, unknown tool effects, unchanged allocation ownership, queued input preservation, Worker handoff, and Chrome recovery. [Session recovery after a confirmed machine fault](adr/0395-development-machine-system-disk.md#session-recovery-after-a-confirmed-machine-fault).
+
 - [x] Integrate elastic directory selection and ordered missing-directory recovery in #52 v63. Verify v62 upgrade, ordered Worker stop and handoff, Chrome selection and rebinding, and reopening eligible mail. [Working directory selection and recovery](adr/0396-session-workspace-authority.md#working-directory-selection-and-recovery).
 
 - [x] Retire the duplicate native call ID from the child Session in v62. A drained v61 upgrade preserves the call position and reader grants. Serving checks cover navigation, subtree pruning and retained Fork history. [Delegation call identity](adr/0396-session-workspace-authority.md#delegation-call-identity).

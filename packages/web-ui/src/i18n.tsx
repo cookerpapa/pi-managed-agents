@@ -287,6 +287,7 @@ const zhCN = {
   "chat.chooseWorkspace": "选择工作区",
   "chat.changeWorkspace": "更换目录或工作区",
   "chat.missingDirectory": "当前工作目录已失效，本轮已停止。请选择工作目录或工作区后继续。",
+  "chat.developmentMachineFaulted": "原云端开发机已故障。请重新选择开发机或弹性工作区后继续。",
   "chat.inherited.title": "继承的对话上下文",
   "chat.inherited.description": "父 Agent 分支中的文本上下文概览",
   "chat.inherited.summary": "继承的上下文摘要",
@@ -845,6 +846,8 @@ const enUS: Record<UiTextKey, string> = {
   "chat.changeWorkspace": "Change directory or workspace",
   "chat.missingDirectory":
     "The working directory is unavailable. This run stopped. Choose a directory or workspace to continue.",
+  "chat.developmentMachineFaulted":
+    "The original cloud development machine has failed. Choose another machine or elastic workspace to continue.",
   "chat.inherited.title": "Inherited conversation context",
   "chat.inherited.description": "Text context preview from the parent Agent branch",
   "chat.inherited.summary": "Inherited context summary",

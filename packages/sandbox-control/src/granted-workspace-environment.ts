@@ -11,7 +11,32 @@ import {
   parseEnvironmentRuntimeSnapshot,
   parseToolEnvironmentRequest,
   type GrantedWorkspaceTool,
+  type ToolExecutionFailureData,
 } from "@pi-cloud/protocol";
+
+export async function grantedWorkspaceToolFailure(
+  database: Kysely<Database>,
+  operation: Extract<GrantedWorkspaceTool["operation"], { action: "execute" }>,
+  failure: ToolExecutionFailureData,
+): Promise<ToolExecutionFailureData> {
+  const scope = operation.scope;
+  const {
+    rows: [known],
+  } = await sql<{ faulted: boolean }>`
+    select pma_segments.workspace_machine_faulted(t.tenant_id,t.workspace_grant) as faulted
+    from pma_segments.turns t where t.tenant_id=${scope.tenantId}::uuid and t.id=${scope.turnId}::uuid`.execute(
+    database,
+  );
+  if (!known?.faulted) return failure;
+  return {
+    code: "development_machine_faulted",
+    effect: failure.effect,
+    message:
+      failure.effect === "not_started"
+        ? "The dedicated development machine has failed. The tool did not start. Select another machine or Workspace."
+        : "The dedicated development machine has failed. The tool result is unknown. Check its effects before retrying and select another machine or Workspace.",
+  };
+}
 
 // Read once when preparing a missing logical binding. Live management still
 // authorizes the frozen resource. The old lease supplies immutable request

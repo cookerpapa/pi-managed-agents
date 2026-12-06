@@ -3,7 +3,11 @@ import type { Storage, EntryId, ConversationId } from "@earendil-works/pi-durabl
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { PiTurnError } from "../pi-turn-runtime.ts";
 
-export function directoryFailure(entry: unknown, lane: number): PiTurnError | undefined {
+export function workspaceToolFailure(
+  entry: unknown,
+  lane: number,
+  machineFaults = false,
+): PiTurnError | undefined {
   const e = entry as
     | {
         kind?: string;
@@ -12,17 +16,33 @@ export function directoryFailure(entry: unknown, lane: number): PiTurnError | un
           role: string;
           toolName: string;
           isError?: boolean;
-          details?: { code?: string; execution?: string; directory?: string };
+          details?: { code?: string; execution?: string; directory?: string; effect?: string };
         }[];
       }
     | undefined;
   if (e?.kind !== "pi.tool-result" || e.conversationId !== lane) return;
   const m = e.model?.[0],
     d = m?.details;
+  if (m?.role !== "toolResult" || !m.isError || !CLOUD_TOOL_NAMES.some((n) => m.toolName === n))
+    return;
   if (
-    m?.role !== "toolResult" ||
-    !m.isError ||
-    !CLOUD_TOOL_NAMES.some((n) => m.toolName === n) ||
+    machineFaults &&
+    d?.code === "development_machine_faulted" &&
+    (d.effect === "not_started" || d.effect === "unknown")
+  ) {
+    const effect =
+      d.effect === "unknown"
+        ? " The last tool result is unknown."
+        : " The last tool did not start.";
+    return new PiTurnError(
+      d.code,
+      "The dedicated development machine has failed." +
+        effect +
+        " Choose another machine or Workspace to continue.",
+      false,
+    );
+  }
+  if (
     d?.code !== "workspace_directory_missing" ||
     d.execution !== "not_started" ||
     typeof d.directory !== "string"
@@ -35,12 +55,13 @@ export function directoryFailure(entry: unknown, lane: number): PiTurnError | un
   );
 }
 
-// A confirmed missing-directory result prevents a successor model request.
+// Confirmed workspace failures prevent a successor model request.
 // On handoff only the current submission's last tool round can be outstanding.
-export async function recoverDirectoryFailure(
+export async function recoverWorkspaceToolFailure(
   storage: Storage,
   lane: ConversationId,
   from: EntryId,
+  machineFaults = false,
 ) {
   let cursor: import("@earendil-works/pi-durable").Cursor | undefined;
   do {
@@ -51,7 +72,7 @@ export async function recoverDirectoryFailure(
       BACKGROUND_CONTEXT,
     );
     for (const entry of page.items) {
-      const error = directoryFailure(entry, lane);
+      const error = workspaceToolFailure(entry, lane, machineFaults);
       if (error) return error;
       if (
         entry.kind === "pi.assistant" &&

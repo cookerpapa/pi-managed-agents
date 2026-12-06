@@ -32,6 +32,15 @@ export async function heldWorkspaceExecution(
     return {
       url: await server.listen(),
       grants,
+      fail: ({ operation: op }, failure) =>
+        replies.publish(op.reply.topic, {
+          kind: "execution_failure",
+          operationId: op.operationId,
+          sequence: 1,
+          toolCallId: op.reply.toolCallId,
+          toolName: op.reply.toolName,
+          failure,
+        }),
       reply: (
         { operation: op },
         content = [{ type: "text", text: "GRANTED_WORKSPACE_RESULT" }],

@@ -1,6 +1,6 @@
 import { executionWorkId } from "@pi-cloud/protocol";
 import { CompactRequestDocument } from "./manual-compaction.ts";
-import { directoryFailure } from "./workspace-directory-failure.ts";
+import { workspaceToolFailure } from "./workspace-tool-failure.ts";
 import { durableToolState } from "@pi-cloud/protocol";
 import {
   skillCatalogSection,
@@ -139,7 +139,7 @@ export type DurableRunConfiguration = (
   assertCurrent(): Promise<void>;
   beforeEffect?(signal?: AbortSignal): Promise<void>;
   onBashCancelCommitted?(taskId: number): void;
-  onDirectoryFailure?(failure: PiTurnError): void;
+  onWorkspaceFailure?(failure: PiTurnError): void;
   prepareRemote(invocation: RemoteInvocation): Promise<PreparedRemoteInvocation>;
   openModel(
     request: CloudModelRequest,
@@ -897,8 +897,9 @@ export class DurableAgentSession {
         if (entry.kind !== "pi.tool-result") continue;
         const binding = this.#bindings.get(entry.conversationId);
         const failure =
-          binding?.onDirectoryFailure && directoryFailure(entry, entry.conversationId);
-        if (failure) (afterCommit ??= []).push(() => binding.onDirectoryFailure?.(failure));
+          binding?.onWorkspaceFailure &&
+          workspaceToolFailure(entry, entry.conversationId, this.#independent);
+        if (failure) (afterCommit ??= []).push(() => binding.onWorkspaceFailure?.(failure));
         continue;
       }
       if (write.type !== "document.create") continue;

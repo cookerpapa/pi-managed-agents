@@ -82,9 +82,14 @@ export class SegmentInputs extends SegmentMailReader {
     ]);
     // The Session lock is held. Read the prior receipt and Stop state in the same round trip.
     const {
-      rows: [{ stopping, ...old }],
+      rows: [{ stopping, machine_faulted, ...old }],
     } = await sql`select m.*,
-      ${source === "user" ? pendingStop(tenant, s.flow_id) : sql`false`} as stopping
+      ${source === "user" ? pendingStop(tenant, s.flow_id) : sql`false`} as stopping,
+      ${
+        source === "user" && s.desired_workspace?.executionMode === "development_environment"
+          ? sql`workspace_machine_faulted(${tenant}::uuid,${JSON.stringify(s.desired_workspace)}::jsonb)`
+          : sql`false`
+      } as machine_faulted
       from (values(1)) one(n) left join user_or_agent_messages m on m.tenant_id=${tenant}::uuid
         and m.session_id=${session}::uuid and m.id=${id}::uuid`.execute(tx);
     if (old.id) {
@@ -92,6 +97,10 @@ export class SegmentInputs extends SegmentMailReader {
       return { ...old, replayed: true };
     }
     if (stopping) throw new InputConflict("The Agent is stopping");
+    if (machine_faulted)
+      throw new InputConflict(
+        "The development machine has failed. Choose another machine or Workspace to continue",
+      );
     if (source === "user" && s.desired_workspace && s.desired_workspace.cwd == null)
       throw new InputConflict("Choose a working directory before continuing");
     if (s.pending_prune) {

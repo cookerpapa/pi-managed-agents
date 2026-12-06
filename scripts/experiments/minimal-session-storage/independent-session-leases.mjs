@@ -295,9 +295,18 @@ export class SegmentWorker {
   #serving = false;
   #timer;
   #renewing;
-  constructor({ database, workerId, bootId, capacity, leaseDurationMs, historyCache }) {
+  constructor({
+    database,
+    workerId,
+    bootId,
+    capacity,
+    leaseDurationMs,
+    historyCache,
+    gateFaultedMachines = false,
+  }) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw Error("Invalid Worker capacity");
     this.db = database;
+    this.gateFaultedMachines = gateFaultedMachines;
     const diskRoot =
       process.env.PI_CLOUD_WORKER_HISTORY_CACHE_ROOT ??
       join(
@@ -352,6 +361,7 @@ export class SegmentWorker {
           from turns r join sessions s on s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
           left join lateral previous_execution(r.tenant_id,r.flow_id,r.mailbox_position) prev on true
           where s.pending_prune is null and ${eligible} ${skip ? sql`and r.id <>${skip}::uuid` : sql``} and r.state='queued' and r.stop_request is null and r.lease_id is null and r.output_seal_id is null
+            ${this.gateFaultedMachines ? sql`and (r.started_at is not null or not workspace_machine_faulted(r.tenant_id,r.workspace_grant))` : sql``}
             and not exists(select from session_leases l where l.tenant_id=s.tenant_id and l.pi_session_id=s.id::text and l.released_at is null)
             order by r.created_at,r.id limit ${count} for update of r,s skip locked`.execute(tx);
         };

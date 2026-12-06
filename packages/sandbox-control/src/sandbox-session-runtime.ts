@@ -1,6 +1,9 @@
 import { installedDispatchToken } from "./sandbox-control-config.ts";
 import { GrantedWorkspaceExecution } from "./granted-workspace-execution.ts";
-import { grantedWorkspaceEnvironment } from "./granted-workspace-environment.ts";
+import {
+  grantedWorkspaceEnvironment,
+  grantedWorkspaceToolFailure,
+} from "./granted-workspace-environment.ts";
 import { ToolRetentionCache } from "./tool-retention-cache.ts";
 import type { Database } from "@pi-cloud/database";
 import { operationalLog, type PiCloudMetrics } from "@pi-cloud/observability";
@@ -246,7 +249,8 @@ export async function createSandboxSessionRuntime(options: {
           await sql<{
             topic: string;
             partitions: number;
-          }>`select topic,partitions from pma_segments.installation where version>=32`.execute(
+            version: number;
+          }>`select topic,partitions,version from pma_segments.installation where version>=32`.execute(
             database,
           )
         ).rows[0]
@@ -270,18 +274,23 @@ export async function createSandboxSessionRuntime(options: {
         ),
         failed: async (op, error, submittedTo) => {
           const disposition = submittedTo ? fixedExecutor.handoffFailure(error) : undefined;
+          const fallback = disposition?.failure ?? {
+            code: "tool_execution_not_started",
+            effect: "not_started" as const,
+            message:
+              "This delivery could not prepare the selected workspace and did not submit a tool.",
+          };
+          const failure =
+            transport.version >= 64
+              ? await grantedWorkspaceToolFailure(database, op, fallback).catch(() => fallback)
+              : fallback;
           await replies.publish(op.reply.topic, {
             operationId: op.operationId,
             sequence: 1,
             kind: "execution_failure",
             toolCallId: op.reply.toolCallId,
             toolName: op.reply.toolName,
-            failure: disposition?.failure ?? {
-              code: "tool_execution_not_started",
-              effect: "not_started",
-              message:
-                "This delivery could not prepare the selected workspace and did not submit a tool.",
-            },
+            failure,
           });
           if (submittedTo && disposition?.quarantine) {
             const changes = await quarantineExecutionTarget(

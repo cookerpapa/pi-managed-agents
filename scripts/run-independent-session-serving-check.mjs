@@ -41,10 +41,15 @@ import {
 import { servingLoadFixture } from "./serving/independent-session/load-fixture.mjs";
 import { withChromePage } from "./lib/chrome-cdp.mjs";
 import { testKafka } from "./lib/test-kafka.mjs";
+const machineFaultRecovery = process.argv.includes("--machine-fault-recovery");
+const machineFaultHandoff =
+  machineFaultRecovery && process.argv.includes("--machine-fault-handoff");
 const tag = process.argv[2],
   load = process.argv[3] === "--load",
   browserFixture = process.argv.includes("--browser-fixture"),
-  capacity = load ? Number(process.env.PI_CLOUD_CHECK_WORKER_SLOTS ?? 64) : 4;
+  capacity = load
+    ? Number(process.env.PI_CLOUD_CHECK_WORKER_SLOTS ?? (machineFaultRecovery ? 1 : 64))
+    : 4;
 if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 64)
   throw Error("Invalid load Worker capacity");
 const mixed = load && process.argv.includes("--mixed");
@@ -263,6 +268,7 @@ try {
       !process.argv.includes("--session-state-upgrade") &&
       !process.argv.includes("--parent-call-id-upgrade") &&
       !process.argv.includes("--directory-recovery-upgrade") &&
+      !process.argv.includes("--machine-fault-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -370,7 +376,16 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 62 && process.argv.includes("--directory-recovery-upgrade")) {
+      if (before === 63 && process.argv.includes("--machine-fault-upgrade")) {
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+          [owner],
+        );
+        const name = role("machine-v63", "migrate", {}, []);
+        const status = docker(["wait", name]).trim();
+        if (status !== "0") console.error(docker(["logs", name]));
+        assert.equal(status, "0");
+      } else if (before === 62 && process.argv.includes("--directory-recovery-upgrade")) {
         const { checkDirectoryRecoveryUpgrade } =
           await import("./experiments/minimal-session-storage/check-directory-recovery.mjs");
         await checkDirectoryRecoveryUpgrade({
@@ -1310,6 +1325,8 @@ try {
   let fixtureDirectoryMissing = false;
   const directoryHandoff =
     directoryRecovery && process.argv.includes("--directory-recovery-handoff");
+  const recoveryHandoff = directoryHandoff || machineFaultHandoff;
+  const workspacePickerFixture = directoryRecovery || machineFaultRecovery;
   const realCube = process.argv.includes("--owned-cube-files");
   if (realCube) {
     const { startOwnedCubeFiles } =
@@ -1325,7 +1342,7 @@ try {
     clean.push(() => workspacePeer.close());
   } else if (
     pictureCheck ||
-    directoryRecovery ||
+    workspacePickerFixture ||
     process.argv.includes("--workspace-first-binding") ||
     process.argv.includes("--workspace-files-handoff") ||
     process.argv.includes("--workspace-ownership")
@@ -1335,7 +1352,7 @@ try {
     workspacePeer = await heldWorkspaceExecution(
       (await readFile(dispatchFile, "utf8")).trim(),
       kafka.brokers,
-      directoryRecovery
+      workspacePickerFixture
         ? {
             serviceToken: (await readFile(management, "utf8")).trim(),
             listWorkspaceDirectory: async ({
@@ -1520,7 +1537,7 @@ try {
       PI_CLOUD_PREVIEW_PORT: await port(),
       PI_CLOUD_SANDBOX_CONTROL_URLS: runtimeUrl,
       PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
-      ...(directoryRecovery ? { PI_CLOUD_SESSION_EXECUTION_URL: workspacePeer.url } : {}),
+      ...(workspacePickerFixture ? { PI_CLOUD_SESSION_EXECUTION_URL: workspacePeer.url } : {}),
       PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
     },
     [...mount(management, "management"), ...mount(vaultFile, "vault")],
@@ -1713,7 +1730,7 @@ try {
       (wedge ? "wedged-worker-fixture.mjs" : "hold-finished-worker.mjs");
     const holdFinish =
       (wedge ||
-        directoryHandoff ||
+        recoveryHandoff ||
         immutableOpener ||
         finishTakeover ||
         followupCut ||
@@ -1746,7 +1763,7 @@ try {
         PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
         PI_CLOUD_SEGMENT_WAKE_URL: "ws://127.0.0.1:" + wakePort + "/internal/segment-work",
         PI_CLOUD_SEGMENT_BOOT_DIR: "/tmp/segment-boot",
-        ...(process.argv.includes("--terminal-order") || directoryHandoff
+        ...(process.argv.includes("--terminal-order") || recoveryHandoff
           ? { PI_CLOUD_SEGMENT_LEASE_MS: "9000" }
           : {}),
         PI_CLOUD_MODEL_GATEWAY_PORT: [modelA, modelB][i],
@@ -1845,7 +1862,38 @@ try {
     docker(["restart", "-t", "3", commandRole]);
     await until("command executor restarted", () => health(executorPort), 30000);
   };
-  if (load && directoryRecovery) {
+  const heldRecovery = recoveryHandoff
+    ? {
+        kill: (name) => docker(["kill", name]),
+        held: (name) =>
+          docker(["exec", name, "cat", "/tmp/held-terminal.json"], {
+            stdio: ["ignore", "pipe", "ignore"],
+          }),
+      }
+    : undefined;
+  if (load && machineFaultRecovery) {
+    const { checkMachineFaultRecovery } =
+      await import("./experiments/minimal-session-storage/check-machine-fault-recovery.mjs");
+    const { directoryRecoveryBrowser } =
+      await import("./experiments/minimal-session-storage/check-directory-recovery.mjs");
+    fixtureDirectoryMissing = true;
+    await checkMachineFaultRecovery({
+      api,
+      identity,
+      project,
+      db,
+      pool,
+      peer: workspacePeer,
+      fake,
+      startWorker,
+      until,
+      claimedInput,
+      browser: process.argv.includes("--machine-fault-browser")
+        ? directoryRecoveryBrowser(apiUrl, identity.credential.token)
+        : undefined,
+      handoff: heldRecovery,
+    });
+  } else if (load && directoryRecovery) {
     const { checkDirectoryRecovery, directoryRecoveryBrowser } =
       await import("./experiments/minimal-session-storage/check-directory-recovery.mjs");
     await checkDirectoryRecovery({
@@ -1864,15 +1912,7 @@ try {
       browser: process.argv.includes("--directory-recovery-browser")
         ? directoryRecoveryBrowser(apiUrl, identity.credential.token)
         : undefined,
-      handoff: directoryHandoff
-        ? {
-            kill: (name) => docker(["kill", name]),
-            held: (name) =>
-              docker(["exec", name, "cat", "/tmp/held-terminal.json"], {
-                stdio: ["ignore", "pipe", "ignore"],
-              }),
-          }
-        : undefined,
+      handoff: heldRecovery,
     });
   } else if (
     load &&

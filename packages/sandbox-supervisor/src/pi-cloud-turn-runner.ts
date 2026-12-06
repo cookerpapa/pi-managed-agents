@@ -45,7 +45,7 @@ import {
   measureRunPreparation,
   type PiCloudMetrics,
 } from "@pi-cloud/observability";
-import { recoverDirectoryFailure } from "./durable/workspace-directory-failure.ts";
+import { recoverWorkspaceToolFailure } from "./durable/workspace-tool-failure.ts";
 import { DurableAgentSession, type DurableRunConfiguration } from "./durable/agent-session.ts";
 import type { CloudModelPermit } from "./durable/scoped-models.ts";
 import { DurableRunEvents } from "./durable/run-events.ts";
@@ -679,7 +679,7 @@ export class PiCloudTurnRunner {
             .map((tool) => tool.name),
         tools: tools.tools.filter((tool) => !tool.prepareExecution),
         assertCurrent: () => owner.authority.assertCurrent(),
-        onDirectoryFailure: (failure) => {
+        onWorkspaceFailure: (failure) => {
           if (missingDirectory) return;
           missingDirectory = failure;
           directoryStop.abort(failure);
@@ -961,7 +961,7 @@ export class PiCloudTurnRunner {
               BACKGROUND_CONTEXT,
             );
       if (initialSubmission?.entry !== undefined)
-        missingDirectory = await recoverDirectoryFailure(
+        missingDirectory = await recoverWorkspaceToolFailure(
           owner.storage,
           p.piSession.conversationId as ConversationId,
           initialSubmission.entry,

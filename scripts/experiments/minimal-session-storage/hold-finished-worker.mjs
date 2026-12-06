@@ -119,7 +119,8 @@ KafkaWorkerProducer.prototype.append = async function (partition, record) {
     !holdInput &&
     fact.kind === "work_finished" &&
     (fact.terminal.type === "turn.completed" ||
-      fact.terminal.payload.code === "workspace_directory_missing") &&
+      fact.terminal.payload.code === "workspace_directory_missing" ||
+      fact.terminal.payload.code === "development_machine_faulted") &&
     !(
       process.env.PMA_FIXTURE_HOLD_CHAT_FINISH === "1" &&
       fact.terminal.payload.stopReason.startsWith("compact_")

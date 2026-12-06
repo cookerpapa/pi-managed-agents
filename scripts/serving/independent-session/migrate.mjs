@@ -9,6 +9,7 @@ import {
   retirePublicSessionConversationId,
   retireParentCallId,
   installDirectoryRecovery,
+  installMachineFaultRecovery,
   retireSessionState,
 } from "./reviewed-history.mjs";
 import { installFlowIdentities } from "../../experiments/minimal-session-storage/flow-identities.mjs";
@@ -1320,6 +1321,13 @@ export async function migrate(config) {
         await c.query("update installation set version=63");
         await c.query("commit");
       }
+      if (row.version < 64) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installMachineFaultRecovery(c);
+        await c.query("update installation set version=64");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1386,6 +1394,7 @@ export async function migrate(config) {
       await retireSessionState(c);
       await retireParentCallId(c);
       await installDirectoryRecovery(c);
+      await installMachineFaultRecovery(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

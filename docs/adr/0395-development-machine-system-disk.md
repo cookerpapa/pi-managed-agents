@@ -28,6 +28,12 @@ For each backend, acceptance preserves files in the home directory and `/etc` ac
 
 The existing `/home/user` data mount continues to hold pre-existing user files until a separate, verified migration into the original writable disk. The fixed providers currently qualify this home mount independently of the system disk. The model context describes the actual retained directories and same-instance lifecycle.
 
+## Session recovery after a confirmed machine fault
+
+For #52, the execution side reads confirmed failure evidence for the Turn's dedicated machine when a tool handoff fails. Its reply carries `development_machine_faulted` and the existing effect classification. A tool with unconfirmed effects stays unknown. Temporary observation or transport outages retain their ordinary error semantics. The Worker commits the structured Tool Result, then ends the Turn before further sampling. A replacement can end the same Turn from that committed result.
+
+Control admission derives the rebind requirement from the existing machine row. The Session keeps its chosen machine and directory for display. The Worker skips unstarted Turns bound to a confirmed failed machine. Explicit rebind may retire such a Turn under the Session lock, retaining its pending mail for the new binding. A started Turn retains its frozen configuration through terminal settlement or handoff. The page offers the existing workspace and directory picker with a machine-specific recovery reason.
+
 ## Candidate evidence
 
 An isolated hardware-virtualized BoxLite 0.12.0 test wrote and synced a marker

@@ -252,7 +252,9 @@ export function directoryRecoveryBrowser(origin, token) {
       browse(async (page, base) => {
         await page.navigate(base + "/?session=" + sessionId);
         await page.waitFor(
-          `document.querySelector('.product-workspace-missing-banner')?.textContent.includes(${JSON.stringify(old)})`,
+          old
+            ? `document.querySelector('.product-workspace-missing-banner')?.textContent.includes(${JSON.stringify(old)})`
+            : `/cloud development machine has failed|云端开发机已故障/.test(document.querySelector('.product-workspace-missing-banner')?.textContent ?? '')`,
         );
         await page.evaluate(
           "document.querySelector('.product-workspace-missing-banner button').click()",
@@ -260,6 +262,19 @@ export function directoryRecoveryBrowser(origin, token) {
         await page.waitFor(
           "document.querySelector('.product-rebind-modal button[type=submit]:disabled')",
         );
+        if (!old) {
+          await page.waitFor(
+            "document.querySelector('.product-rebind-modal select:not(:disabled)')?.options.length > 1",
+          );
+          await page.evaluate("document.querySelector('.product-rebind-modal select').focus()");
+          for (const type of ["keyDown", "keyUp"])
+            await page.send("Input.dispatchKeyEvent", {
+              type,
+              key: "ArrowDown",
+              code: "ArrowDown",
+              windowsVirtualKeyCode: 40,
+            });
+        }
         await page.waitFor(
           "document.querySelector('.product-rebind-modal .product-working-directory-choice button:not(:disabled)')",
         );

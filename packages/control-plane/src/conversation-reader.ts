@@ -186,6 +186,10 @@ export class ConversationReader {
         "session_row.working_directory as workingDirectory",
         "session_row.workspace_directory_missing as workingDirectoryMissing",
         (this.placedInputHistory && this.flowRootHistory
+          ? sql<boolean>`session_row.development_machine_faulted`
+          : sql<boolean>`false`
+        ).as("developmentMachineFaulted"),
+        (this.placedInputHistory && this.flowRootHistory
           ? sql<boolean>`exists(select 1 from public.session_workspace_targets grant_row where grant_row.tenant_id=session_row.tenant_id and grant_row.id=session_row.id)`
           : sql<boolean>`true`
         ).as("workspaceGranted"),
@@ -236,6 +240,7 @@ export class ConversationReader {
         sandboxProfileKey: row.sandboxProfileKey,
         workingDirectory: row.workingDirectory,
         ...(row.workingDirectoryMissing ? { workingDirectoryMissing: true as const } : {}),
+        ...(row.developmentMachineFaulted ? { developmentMachineFaulted: true as const } : {}),
         turnCount: nonNegativeSafeInteger(row.turnCount, "Conversation turn count"),
         createdAt: isoTimestamp(row.createdAt),
         updatedAt: isoTimestamp(row.updatedAt),
@@ -397,6 +402,10 @@ export class ConversationReader {
         "session_row.working_directory as workingDirectory",
         "session_row.workspace_directory_missing as workingDirectoryMissing",
         (independent
+          ? sql<boolean>`session_row.development_machine_faulted`
+          : sql<boolean>`false`
+        ).as("developmentMachineFaulted"),
+        (independent
           ? sql<string | null>`case when session_row.workspace_directory_missing then (
               select t.workspace_grant->>'cwd' from pma_segments.sessions s
               join pma_segments.turns t on t.tenant_id=s.tenant_id and t.flow_id=s.flow_id
@@ -488,6 +497,9 @@ export class ConversationReader {
           workingDirectory: conversation.workingDirectory,
           ...(conversation.workingDirectoryMissing
             ? { workingDirectoryMissing: true as const }
+            : {}),
+          ...(conversation.developmentMachineFaulted
+            ? { developmentMachineFaulted: true as const }
             : {}),
           ...(conversation.previousWorkingDirectory
             ? { previousWorkingDirectory: conversation.previousWorkingDirectory }

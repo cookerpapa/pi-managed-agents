@@ -772,6 +772,11 @@ function applyEvent(state: SessionViewState, event: PiCloudEvent): SessionViewSt
           },
         }
       : {}),
+    ...(state.session &&
+    event.type === "turn.failed" &&
+    event.payload.code === "development_machine_faulted"
+      ? { session: { ...state.session, developmentMachineFaulted: true as const } }
+      : {}),
     turns: tailPageKey
       ? turns.map((turn) =>
           turn.turnId === event.turnId && turn.items.some((item) => !item.pageKey)

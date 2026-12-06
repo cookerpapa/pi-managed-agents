@@ -425,7 +425,12 @@ export async function installDirectoryRecovery(c) {
       from blocked b where m.tenant_id=b.tenant_id and m.turn_id=b.id and m.state in ('pending','sending');
     update sessions set desired_workspace=jsonb_set(desired_workspace,'{cwd}','null'::jsonb)
     where workspace_directory_missing and desired_workspace is not null`);
-  const projection = change(
+  await c.query("create or replace view public.sessions as " + directoryRecoveryProjection());
+  await c.query("alter table sessions drop column workspace_directory_missing restrict");
+}
+
+function directoryRecoveryProjection() {
+  return change(
     change(
       settledSessionProjection(),
       "coalesce(s.desired_workspace->>'cwd','/workspace') as working_directory",
@@ -434,6 +439,30 @@ export async function installDirectoryRecovery(c) {
     "s.workspace_directory_missing",
     "(s.desired_workspace is not null and s.desired_workspace->>'cwd' is null) as workspace_directory_missing",
   );
+}
+
+export async function installMachineFaultRecovery(c) {
+  await c.query(`create function workspace_machine_faulted(tenant uuid, grant_snapshot jsonb)
+    returns boolean language sql stable set search_path=pg_catalog,public as $$
+      select case when grant_snapshot->>'executionMode'='development_environment' then exists(
+        select from public.development_environments d where d.tenant_id=tenant
+          and d.id=(grant_snapshot->>'developmentEnvironmentId')::uuid
+          and d.workspace_id=(grant_snapshot->>'workspaceId')::uuid
+          and d.state='failed' and d.failure_code='development_machine_faulted') else false end
+    $$`);
+  const opening = change(
+    await definition(c, "open_next_session_turn"),
+    "for no key update;",
+    "and not workspace_machine_faulted(tenant,desired_workspace) for no key update;",
+  );
+  await c.query(opening);
+  const projection = change(
+    directoryRecoveryProjection(),
+    "from pma_segments.sessions s",
+    ",pma_segments.workspace_machine_faulted(s.tenant_id,s.desired_workspace) as development_machine_faulted\nfrom pma_segments.sessions s",
+  );
   await c.query("create or replace view public.sessions as " + projection);
-  await c.query("alter table sessions drop column workspace_directory_missing restrict");
+  await c.query(
+    "create or replace view pma_session_reads.sessions as select * from public.sessions",
+  );
 }
