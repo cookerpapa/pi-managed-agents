@@ -29,11 +29,26 @@ export function turnBinding(job, models) {
       "Current working directory: " + current.cwd,
       "Sandbox type: " + current.executionMode + ".",
     );
-    if (prior && prior.workspaceId !== current.workspaceId)
-      instructions.push("Workspace changed. Check paths before reusing them.");
+    if (current.executionMode === "elastic")
+      instructions.push(
+        "Only files on the Workspace volume at /workspace survive sandbox replacement. Use /workspace for files you need to keep. Shell commands can use other paths with the Guest's Linux permissions.",
+      );
+    else if (current.executionMode === "development_environment")
+      instructions.push(
+        "Files on the development machine's volume at /home/user survive machine replacement. System files outside that volume depend on the current machine. The working directory is the starting directory for shell commands, which use the machine's Linux permissions.",
+      );
+    if (
+      prior &&
+      (prior.workspaceId !== current.workspaceId ||
+        prior.executionMode !== current.executionMode ||
+        prior.developmentEnvironmentId !== current.developmentEnvironmentId)
+    )
+      instructions.push(
+        "Workspace changed. Files were not moved to the new workspace. Check paths before reusing them.",
+      );
     else if (prior && prior.cwd !== current.cwd)
       instructions.push("Working directory changed from " + prior.cwd + " to " + current.cwd + ".");
-  } else if (prior) instructions.push("This Turn has no workspace access.");
+  } else instructions.push("This Turn has no workspace access.");
   if (job.parent_session_id)
     instructions.push(
       "You are child Agent " +

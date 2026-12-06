@@ -10,6 +10,7 @@ import {
   TOOL_REPLY_DELIVERY_MARGIN_MS,
   type AcceptedToolCommand,
   type ExecutionLogPosition,
+  type ToolCompletionContext,
   type ToolExecutionFailureData,
 } from "@pi-cloud/protocol";
 import type { GuestRuntimeClient } from "./guest-runtime-client.ts";
@@ -50,7 +51,7 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
         ]),
       )
       .digest("hex");
-    const context = {
+    const context: ToolCompletionContext = {
       ...(this.replyScope === "physical"
         ? {
             execution: {
@@ -65,6 +66,9 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
             workspaceObservation: {
               instance,
               changed: !!previousWorkspaceInstance && previousWorkspaceInstance !== instance,
+              retainedDirectory: binding.snapshot.developmentEnvironmentId
+                ? "/home/user"
+                : "/workspace",
             },
           }),
       scope: this.replyScope === "logical" ? sessionTurnScope(command.scope) : command.scope,

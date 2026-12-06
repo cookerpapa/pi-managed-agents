@@ -278,12 +278,17 @@ it("only actual native guest completion supplies physical execution evidence", a
   expect(f.publish.mock.calls[1]![1]).not.toHaveProperty("execution");
 });
 
-it.each([false, true])(
-  "includes a confirmed sandbox change in the original tool result (isError=%s)",
-  async (isError) => {
+it.each([
+  { isError: false, retainedDirectory: "/workspace" },
+  { isError: true, retainedDirectory: "/home/user" },
+] as const)(
+  "includes the retained directory $retainedDirectory after a confirmed sandbox change (isError=$isError)",
+  async ({ isError, retainedDirectory }) => {
     const f = fixture();
     const instance = "d".repeat(64);
-    Object.assign(f.packet.context, { workspaceObservation: { instance, changed: true } });
+    Object.assign(f.packet.context, {
+      workspaceObservation: { instance, changed: true, retainedDirectory },
+    });
     const output = f.packet.result!.output as {
       response: { event: { isError: boolean; result: { details: unknown; content: unknown[] } } };
     };
@@ -301,7 +306,9 @@ it.each([false, true])(
           details: { pmaWorkspaceInstance: instance, other: "preserved" },
           content: [
             { text: "original output" },
-            { text: expect.stringContaining("different sandbox instance") },
+            {
+              text: expect.stringContaining(`persistent volume is mounted at ${retainedDirectory}`),
+            },
           ],
         },
       },

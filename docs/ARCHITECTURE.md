@@ -633,6 +633,11 @@ unknown holders or a missing Master route do not prove storage is unused. Worksp
 process memory and system-disk changes are not promised to survive cold recovery.
 Machine Release deletes its Workspace, while conversation history has its own lifetime.
 
+The #52 Worker supplies the selected directory and the actual retained volume
+scope in its model context. The fixed Guest Tool Result identifies the retained
+directory after an observed allocation change. The dedicated system disk
+contract is tracked in [ADR-0395](adr/0395-development-machine-system-disk.md).
+
 Rebinding after resource deletion is allowed only while no Run is active and
 freezes the new Workspace/machine/directory together. The next model context
 describes an actual environment change. Forking a conversation preserves its

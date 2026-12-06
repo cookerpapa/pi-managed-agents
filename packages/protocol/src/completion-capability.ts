@@ -10,7 +10,11 @@ export type ToolCompletionContext = {
   nativeToolCallId: string;
   toolName: string;
   partition: number;
-  workspaceObservation?: { instance: string; changed: boolean };
+  workspaceObservation?: {
+    instance: string;
+    changed: boolean;
+    retainedDirectory: "/workspace" | "/home/user";
+  };
   execution?: Omit<ExecutionEvidence, "observedAt">;
 };
 export type ProbeCompletionContext = {

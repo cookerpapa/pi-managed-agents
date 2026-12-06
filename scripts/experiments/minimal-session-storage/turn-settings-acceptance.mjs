@@ -197,6 +197,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(resumed.historyLoad.path, "recovery");
     assert.equal(resumed.modelId, pickA.modelId);
     assert.equal(resumed.cwd, "/workspace/game");
+    assert(resumed.systemPrompt.includes("on the Workspace volume at /workspace"));
     await where(t17, "completed");
     historyServer = await openPageApi(
       base,
@@ -263,6 +264,7 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(answer.cwd, "/home/user/server");
     assert(answer.systemPrompt.includes("Current working directory: /home/user/server"));
     assert(answer.systemPrompt.includes("Workspace changed"));
+    assert(answer.systemPrompt.includes("volume at /home/user survive machine replacement"));
     await where(t18, "completed");
     for (const [id, model] of [
       [t17, pickA],
@@ -381,6 +383,41 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
       "[From Agent " + child + "]\ntwo payment tests failed",
     ]);
     await where(continued, "completed");
+
+    await replacement.ask({ op: "release" });
+    await api.rebindConversationWorkspace(
+      s,
+      second.workspaceId,
+      "turn:" + randomUUID(),
+      "/opt/backend",
+    );
+    const moved = await submit("continue in the other directory", "turn:" + randomUUID());
+    assert.equal((await replacement.ask({ op: "claimed" })).scope.turnId, moved.turnId);
+    const movedAnswer = await replacement.ask({ op: "execute" });
+    assert.equal(movedAnswer.cwd, "/opt/backend");
+    assert(
+      movedAnswer.systemPrompt.includes(
+        "Working directory changed from /home/user/server to /opt/backend",
+      ),
+    );
+    assert(!movedAnswer.systemPrompt.includes("Workspace changed."));
+    await where(moved.turnId, "completed");
+
+    await replacement.ask({ op: "release" });
+    await api.rebindConversationWorkspace(
+      s,
+      first.workspaceId,
+      "turn:" + randomUUID(),
+      "/workspace/game",
+    );
+    const elastic = await submit("continue on the elastic workspace", "turn:" + randomUUID());
+    assert.equal((await replacement.ask({ op: "claimed" })).scope.turnId, elastic.turnId);
+    const elasticAnswer = await replacement.ask({ op: "execute" });
+    assert.equal(elasticAnswer.cwd, "/workspace/game");
+    assert(elasticAnswer.systemPrompt.includes("Workspace changed."));
+    assert(elasticAnswer.systemPrompt.includes("on the Workspace volume at /workspace"));
+    await where(elastic.turnId, "completed");
+
     const inheritedPage = async () =>
       (await historyApi.getConversationTree(branch, "focus")).branches[0].entries;
     const beforeDelete = await inheritedPage();

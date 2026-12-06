@@ -2,6 +2,10 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Describe the actual retained directory in the independent Worker system context and in a confirmed Guest allocation-change result. Exercise both compute-mode switches and a directory-only change. [Workspace contract](adr/0395-development-machine-system-disk.md).
+
+- [ ] Qualify system-disk reattachment after dedicated compute loss on Cube and BoxLite, then migrate existing dedicated home volumes and retire the old mount. [Storage decision and acceptance](adr/0395-development-machine-system-disk.md).
+
 - [x] Retire the independent Session's public native conversation column and validate the calling Agent's root at Skill and MCP admission. [v57 review](reports/independent-session-schema-review-20261203.zh.md#v57-公开-session-的-pi-对话编号退役).
 
 - [x] Retire the independent Session Agent revision column. Preserve the title, Flow and surviving view grants through the drained upgrade. [v56 review](reports/independent-session-schema-review-20261203.zh.md#v56-会话级-agent-修订列退役).

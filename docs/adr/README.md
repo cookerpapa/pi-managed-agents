@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0395](0395-development-machine-system-disk.md) defines the #52 working-directory and persistence contract and the provider gate for retaining a dedicated system disk.
+
 [ADR-0394](0394-observed-compute-and-session-defaults.md) records the agreed #52 compute lifecycle, settings authority and deferred review.
 
 [ADR-0393](0393-managed-execution-only.md) limits execution to managed Cube and BoxLite sandboxes and supersedes the device integrations.

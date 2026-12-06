@@ -139,7 +139,7 @@ export class CubeCompletionAdapter {
     if (event.toolCallId !== context.nativeToolCallId || event.toolName !== context.toolName)
       return fail("tool_reply_protocol_error", "Native completion identity changed");
     if (context.workspaceObservation) {
-      const { instance, changed } = context.workspaceObservation;
+      const { instance, changed, retainedDirectory } = context.workspaceObservation;
       const details = event.result.details;
       event = {
         ...event,
@@ -158,7 +158,12 @@ export class CubeCompletionAdapter {
                 ...event.result.content,
                 {
                   type: "text",
-                  text: "This tool ran in a different sandbox instance. The workspace is mounted here. Processes and memory from the previous instance are unavailable here.",
+                  text:
+                    "This tool ran in a different sandbox instance. " +
+                    (retainedDirectory
+                      ? `The persistent volume is mounted at ${retainedDirectory}. `
+                      : "") +
+                    "Processes and memory from the previous instance are unavailable here.",
                 },
               ]
             : event.result.content,
