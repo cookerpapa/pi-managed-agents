@@ -2,7 +2,9 @@
 
 ## Minimal Session storage feasibility
 
-- [ ] Align workspace file access, Fork receipts, workspace statistics, deletion counts and execution-scope project attribution with the effective Session or frozen Turn grant. Resolve project membership for Sessions without workspace tools before retiring the public binding columns. [Workspace ownership audit](reports/independent-session-schema-review-20261203.zh.md#v53-工作区归属).
+- [ ] Make Agent Skill installs and uninstalls Session-local, with selected-Session and user-wide installation choices in the market. Qualify next-request refresh, Worker replacement and isolation between sibling Sessions. [Scope decision](SKILLS.md#52-session-installations).
+
+- [ ] Align workspace file access, Fork receipts, workspace statistics, deletion counts and execution-scope project attribution with the effective Session or frozen Turn grant. Audit remaining project foreign keys and environment-version reads before retiring the public binding columns. [Workspace ownership audit](reports/independent-session-schema-review-20261203.zh.md#v53-工作区归属).
 
 - [ ] Set the sidebar activity rule and review retirement of the public Session edit timestamp and the obsolete prune visibility marker. Account for existing hidden rows, public response fields and the activity index. [Timestamp audit](reports/independent-session-schema-review-20261203.zh.md#v53-的创建修改活动与裁剪时间).
 

@@ -1,6 +1,10 @@
 # Skill market
 
-## #52 independent Sessions
+## #52 Session installations
+
+The target of an Agent's Skill install or uninstall is its own logical Session. The Skill executor obtains the tenant and Session from the approved call. The market offers installation for a selected Session or for all of the user's Sessions. A tool reply carries the calling Session's catalog revision for its next model request. Marketplace changes use the existing Worker management connection. Worker cache keys and invalidation must distinguish two Sessions of the same user. Verification should install in A, keep B unchanged, reopen A on another Worker and check A's selection. This change is pending in v53.
+
+## Existing v53 implementation
 
 The v38 Tool host and Worker read the same installed version selection. PostgreSQL resolves project, personal and tenant installations in that order per package. The Worker subscribes while it has a relevant Session loaded and checks its cached directory at the next model boundary. A marketplace edit takes effect when its notification reaches the Worker. The root Agent can also call `skill(action="install", packageId, versionId)` or `skill(action="uninstall", packageId, revision)`; changing an existing installation requires its observed revision. These actions commit the personal edit before returning a revision hint. The Worker refreshes even if the management notification is delayed. `list` reads the current selection. `read` carries the version selected from the directory shown to that request. The v38 matched installation removes the per-Turn Skill catalog and its capture trigger.
 
