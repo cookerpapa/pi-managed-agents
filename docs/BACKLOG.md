@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [ ] Route Session configuration commands to the Session management controller. Create the child, its initial directory reference and its opening input atomically. Qualify delegated MCP access and keep remote calls and sandbox file operations on their execution endpoints. [Agreed division](reports/independent-session-cutover-plan-20261128.zh.md#会话管理控制器的分工).
+
 - [ ] Make Agent Skill installs and uninstalls Session-local, with selected-Session and user-wide installation choices in the market. Qualify next-request refresh, Worker replacement and isolation between sibling Sessions. [Scope decision](SKILLS.md#52-session-installations).
 
 - [ ] Align workspace file access, Fork receipts, workspace statistics, deletion counts and execution-scope project attribution with the effective Session or frozen Turn grant. Audit remaining project foreign keys and environment-version reads before retiring the public binding columns. [Workspace ownership audit](reports/independent-session-schema-review-20261203.zh.md#v53-工作区归属).
