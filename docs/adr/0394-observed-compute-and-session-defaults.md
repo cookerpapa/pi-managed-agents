@@ -24,6 +24,10 @@ The independent Session API takes committed display coverage from visible messag
 
 The list orders Sessions by `public.sessions.last_active_at` and Session ID. Creation supplies the initial time. Accepting a new user input, steer or follow-up advances it to the mailbox receipt time in the same transaction. Retries reuse the receipt. The projector, control settlement, queued mail edits, background senders and history pruning leave ordering to human admission. The upgrade initializes the value from retained user mail or Session creation.
 
+## Matched Pi and Harness releases
+
+The independent Session installation upgrades Pi, the Worker Harness and the associated storage layout together. A drained cutover selects the runtime packaged with the deployed Worker. Verify that the release can restore retained Session history and run another Turn. Apply an explicit history migration when representations change. The independent Session schema retires `public.sessions.agent_revision_id`.
+
 ## Deferred review
 
 1. Final enforcement and acknowledgement of binding and workspace revocation with cached dispatch, including executor restart. Guest operation cancellation keeps its current identity.

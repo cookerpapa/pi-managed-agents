@@ -1,5 +1,7 @@
 # Architecture
 
+In v56 the independent Session uses the Pi SDK and Harness shipped with the Worker release. A matched upgrade preserves Session identity and history. The independent Session row carries no Agent revision selector. [Upgrade contract](adr/0394-observed-compute-and-session-defaults.md#matched-pi-and-harness-releases).
+
 In v55 the sidebar orders Sessions by the last accepted human chat input, with creation as the initial time. The existing mailbox admission transaction advances activity. Projection and history maintenance do not drive this list. [Scope and database inventory](reports/independent-session-schema-review-20261203.zh.md#v55-侧栏排序与-session-字段总览).
 
 The v54 candidate routes Session configuration to the Session management controller. Its atomic child admission references the submitted directory and enqueues the opening input. The Worker tracks Session-local Skill selections and the MCP executor checks live delegation. All file entry points resolve the effective logical workspace. Turns freeze the file and compute grant; resource management publishes releases and records the actual environment with a new physical reservation. [v54 integration](reports/independent-session-cutover-plan-20261128.zh.md#v54-会话目录工作区与沙箱选版).

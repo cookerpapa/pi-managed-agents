@@ -256,6 +256,7 @@ try {
     priorImage &&
       !process.argv.includes("--resource-upgrade") &&
       !process.argv.includes("--prune-upgrade") &&
+      !process.argv.includes("--agent-revision-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -363,7 +364,22 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 54 && process.argv.includes("--sidebar-activity")) {
+      if (before === 55 && process.argv.includes("--agent-revision-upgrade")) {
+        const { checkAgentRevisionUpgrade } =
+          await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
+        await checkAgentRevisionUpgrade({
+          c,
+          db,
+          identity,
+          owner,
+          migrate: (label) => {
+            const name = role(label, "migrate", {}, []);
+            const status = docker(["wait", name]).trim();
+            if (label === "drained-v55" && status !== "0") console.error(docker(["logs", name]));
+            return status;
+          },
+        });
+      } else if (before === 54 && process.argv.includes("--sidebar-activity")) {
         const { checkActivityUpgrade } =
           await import("./experiments/minimal-session-storage/check-sidebar-activity.mjs");
         await checkActivityUpgrade({
@@ -1077,6 +1093,12 @@ try {
   }
   const installedVersion = (await pool.query("select version from pma_segments.installation"))
     .rows[0].version;
+  if (installedVersion >= 56) {
+    const columns = await pool.query(`select attrelid::regclass from pg_attribute
+      where attrelid in ('public.sessions'::regclass,'pma_session_reads.sessions'::regclass)
+        and not attisdropped and attname='agent_revision_id'`);
+    assert.deepEqual(columns.rows, []);
+  }
   if (installedVersion >= 53) {
     const columns = await pool.query(`select attname from pg_attribute
       where attrelid in ('public.sessions'::regclass,'pma_session_reads.sessions'::regclass)

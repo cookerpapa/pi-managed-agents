@@ -1,5 +1,17 @@
 # #52 数据库与职责审查
 
+## v56 会话级 Agent 修订列退役
+
+`public.sessions.agent_revision_id` 从 #52 实表与网页读取视图一并移除。独立 Worker 按发布镜像启动 Pi 和 Harness，升级按配套版本验证旧历史恢复。版本迁移要求排空 writer，保留存量 Session 和 Flow。旧生产入口使用的 Agent 修订目录仍由其发布流程维护。
+
+隔离验收覆盖 v56 新装与 v55 配套升级。活动 Worker 使升级拒绝，排空后旧会话的标题、Flow 和剩余列授权均保留。实际服务走通新建、手动 Fork、子 Agent、裁剪与共享历史回收。旧布局的公开注册与 Fork 回归共通过 32 项。可用 `--agent-revision-upgrade --flow-history` 复现升级与后续执行。
+
+当前 `public.sessions` 主键为 `id`，另有 `(tenant_id,id)` 唯一键。逻辑表 `pma_segments.sessions` 的主键是 `(tenant_id,id)`。两个 `id` 代表同一个用户可打开的 Session。公开行历史上支撑 Session API 和资源外键，逻辑行承载独立历史的当前 Flow、父子关系及运行默认值。创建时逻辑行从公开行导入所有者，后接的开发机改绑读取逻辑所有者。Skill 和 MCP 接入时使用公开行的用户身份。可以把这两个物理行合并，需先将有效默认值及用户授权归到同一行，再迁移外键、索引和角色权限。
+
+`pi_conversation_id` 是 Pi Session 内的原生对话编号。共享 Session 布局可以用同一个 Pi Session ID 和不同对话编号定位父子对话。独立布局每个 Agent 的根对话编号为 1。此编号仍供部分工具入口核验原生调用身份。当前正文窗口由 `flow_id` 决定。
+
+`public.workspaces` 主键为 UUID `id`，另有 `(tenant_id,id)` 唯一键用于带租户的关联。网页新建会话时选择的 Workspace 对应文件空间，多个 Session 可以选同一工作区。沙箱把工作区文件挂到执行环境；资源管理器另行记录计算分配和镜像版本。
+
 ## v55 侧栏排序与 Session 字段总览
 
 `last_active_at` 表示最近一次成功接收新的用户聊天输入的数据库时间。新建会话以 `created_at` 起排。用户 input、steer、follow-up 在原投信事务插入信箱行时推进时间；幂等重试、冲突、回滚、Agent 或计划消息、工具与流式输出、封口、手动压缩和裁剪不推进。列表继续按活动时间与 Session ID 倒序翻页。v54 升级按仍保留的用户信件重建，取其最后受理时间与会话创建时间的较晚值；无可用用户信件时从创建时间起算。已经物理回收的投信时间无法从当前数据重建。

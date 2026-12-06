@@ -437,3 +437,60 @@ export async function checkBindingTimeUpgrade({ c, db, identity, owner, migrate 
   );
   await c.query("update turns set state='cancelled',settled_at=now() where id=$1", [turn]);
 }
+
+export async function checkAgentRevisionUpgrade({ c, db, identity, owner, migrate }) {
+  const product = new ControlPlaneStore({ database: db, ...identity });
+  const { projectId, workspaceId } = await product.createProject({
+    name: "Agent revision retirement",
+    source: { kind: "empty" },
+  });
+  const { sessionId } = await product.createSession(
+    projectId,
+    workspaceId,
+    "Retained Session",
+    "elastic",
+    {
+      ownerUserId: identity.ownerUserId,
+    },
+  );
+  const { tenantId } = identity;
+  const flowId = randomUUID();
+  await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [tenantId, flowId]);
+  await c.query(
+    "insert into sessions(tenant_id,id,flow_id,family_id,agent_name) values($1,$2,$3,$2,'root')",
+    [tenantId, sessionId, flowId],
+  );
+
+  const old = await c.query("select agent_revision_id from public.sessions where id=$1", [
+    sessionId,
+  ]);
+  assert.match(old.rows[0].agent_revision_id, /^[0-9a-f-]{36}$/);
+  await c.query(
+    "create role agent_revision_reader; grant select(title,agent_revision_id) on pma_session_reads.sessions to agent_revision_reader",
+  );
+  await c.query(
+    "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.notEqual(await migrate("undrained-v55"), "0");
+  assert.equal((await c.query("select version from installation")).rows[0].version, 55);
+  await c.query(
+    "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.equal(await migrate("drained-v55"), "0");
+
+  const retained = await c.query(
+    `select p.title, s.flow_id,
+      has_column_privilege('agent_revision_reader','pma_session_reads.sessions','title','select') as title_readable,
+      has_column_privilege('agent_revision_reader','pma_session_reads.sessions','state','select') as state_readable
+     from public.sessions p join pma_segments.sessions s using(tenant_id,id) where p.tenant_id=$1 and p.id=$2`,
+    [tenantId, sessionId],
+  );
+  assert.deepEqual(retained.rows, [
+    { title: "Retained Session", flow_id: flowId, title_readable: true, state_readable: false },
+  ]);
+  console.log(
+    "v55 upgrade retired the Session Agent revision and preserved the Session, Flow and surviving view grants.",
+  );
+}

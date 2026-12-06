@@ -459,11 +459,11 @@ export class ForkStorage extends SegmentHistoryReader {
         // Register the public address only for a family attached to a product Workspace.
         await sql`insert into public.sessions(id,pi_session_id,pi_conversation_id,tenant_id,title,session_kind,
           project_id,workspace_id,desired_model_profile_id,desired_thinking_level,desired_service_tier,
-          agent_revision_id,created_by_user_id,state,execution_mode,development_environment_id,
+          created_by_user_id,state,execution_mode,development_environment_id,
           compute_session_id,sandbox_profile_key,working_directory,tool_capabilities)
           select ${target}::uuid,${target}::text,1,p.tenant_id,${child.name},'subagent',
           p.project_id,p.workspace_id,${model.profileId}::uuid,
-          ${model.thinkingLevel},${model.serviceTier ?? null},p.agent_revision_id,p.created_by_user_id,'cold',
+          ${model.thinkingLevel},${model.serviceTier ?? null},p.created_by_user_id,'cold',
           coalesce(${workspace?.executionMode ?? null},p.execution_mode),${workspace?.developmentEnvironmentId ?? null}::uuid,
           ${workspace?.computeSessionId ?? null}::uuid,p.sandbox_profile_key,coalesce(${workspace?.cwd ?? null},p.working_directory),
           ${JSON.stringify(workspace?.tools ?? [])}::jsonb

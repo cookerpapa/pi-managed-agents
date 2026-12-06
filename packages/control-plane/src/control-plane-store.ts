@@ -16,11 +16,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { bindInputUploads } from "./workspace-upload-service.ts";
 import { laneDependenciesReady, advanceLaneReadiness } from "@pi-cloud/runtime-core/run-readiness";
 import type { Database } from "@pi-cloud/database";
-import {
-  PI_CODING_AGENT_REVISION_ID,
-  type ModelThinkingLevel,
-  type SessionState,
-} from "@pi-cloud/domain";
+import type { ModelThinkingLevel, SessionState } from "@pi-cloud/domain";
 import type {
   AcceptTurnRequest,
   AcceptedTurnCancellationResource,
@@ -621,7 +617,6 @@ export class ControlPlaneStore {
           desired_model_profile_id: modelProfileId,
           desired_thinking_level: model.thinkingLevel,
           desired_service_tier: model.serviceTier,
-          agent_revision_id: PI_CODING_AGENT_REVISION_ID,
           created_by_user_id: execution.ownerUserId ?? null,
           state: "cold",
           execution_mode: executionMode,

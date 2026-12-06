@@ -259,16 +259,23 @@ end $function$`;
   );
 }
 
-export async function retirePublicSessionCounters(c) {
+async function removePublicSessionReadColumns(c, columns) {
   const view = "pma_session_reads.sessions";
-  const columns = ["next_event_seq", "next_mailbox_position"];
   const {
     rows: [{ ddl }],
   } = await c.query("select pg_get_viewdef($1::regclass,true) as ddl", [view]);
   let reads = ddl;
   for (const col of columns) reads = change(reads, "p." + col + ",", "");
   await replaceView(c, view, columns, reads);
+}
 
+export async function retirePublicSessionAgentRevision(c) {
+  await removePublicSessionReadColumns(c, ["agent_revision_id"]);
+  await c.query("alter table public.sessions drop column agent_revision_id restrict");
+}
+
+export async function retirePublicSessionCounters(c) {
+  await removePublicSessionReadColumns(c, ["next_event_seq", "next_mailbox_position"]);
   const prune = await definition(c, "observe_history_prune");
   await c.query(change(prune, ",next_mailbox_position=1", ""));
   await c.query(

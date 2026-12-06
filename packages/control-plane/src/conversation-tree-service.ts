@@ -1481,7 +1481,6 @@ export class ConversationTreeService {
             ).as("workspaceGranted"),
             "desired_thinking_level",
             "desired_service_tier",
-            "agent_revision_id",
             "created_by_user_id",
             "state",
             "execution_mode",
@@ -1500,7 +1499,7 @@ export class ConversationTreeService {
           )
           .where("tenant_id", "=", tenantId)
           .where("id", "=", sourceSessionId)
-          .$if(!readSchema, (q) => q.forKeyShare())
+          .$if(!readSchema, (q) => q.select("agent_revision_id").forKeyShare())
           .executeTakeFirst();
         if (source === undefined || source.pruned_at !== null) {
           throw new ControlPlaneStoreError("not_found", "Conversation was not found");
@@ -1574,7 +1573,9 @@ export class ConversationTreeService {
             desired_model_profile_id: source.desired_model_profile_id,
             desired_thinking_level: source.desired_thinking_level,
             desired_service_tier: source.desired_service_tier,
-            agent_revision_id: source.agent_revision_id,
+            ...(source.agent_revision_id === undefined
+              ? {}
+              : { agent_revision_id: source.agent_revision_id }),
             created_by_user_id: source.created_by_user_id,
             state: "cold",
             execution_mode: source.execution_mode,
