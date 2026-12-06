@@ -10,6 +10,8 @@
 
 - [x] Align workspace file access, Fork receipts, workspace statistics, deletion counts and execution-scope project attribution with the effective Session or frozen Turn grant. The public identity columns still have foreign keys. [Workspace ownership audit](reports/independent-session-schema-review-20261203.zh.md#v53-工作区归属).
 
+- [ ] Include immutable directory snapshots and their referenced Skill versions in the existing Skill retention review. A submitted delegation can still need its snapshot before a child Session references it.
+
 - [ ] Set the sidebar activity rule and review retirement of the public Session edit timestamp and the obsolete prune visibility marker. Account for existing hidden rows, public response fields and the activity index. [Timestamp audit](reports/independent-session-schema-review-20261203.zh.md#v53-的创建修改活动与裁剪时间).
 
 - [ ] Review replacing the public Session state in list, detail and composer reads, and retiring the public row-version trigger's queue notifications on update and deletion. [v53 findings](reports/independent-session-schema-review-20261203.zh.md#下一组的审查结论).

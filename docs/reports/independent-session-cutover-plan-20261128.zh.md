@@ -10,6 +10,10 @@
 
 复现入口为 `run-independent-session-serving-check.mjs <tag> --load --scoped-directories`（两台 Worker，每台一个槽）、`--load --prune-upgrade --workspace-ownership`（从 v53 配套镜像升级）及 `turn-allocation.integration.spec.mjs`。真实 Cube Guest 文件通路使用 `--load --owned-cube-files` 和隔离的测试工作区。
 
+**提交验收。** 对代码提交 `a8c59067` 从干净工作树重建六个配套角色镜像。隔离 PostgreSQL、三副本 Kafka 和两台各一槽的 Worker 实测：创建孩子的意图已落库、注册仍被阻塞时，父 Agent 修改本地 Skill，孩子随后取得原版本。用户将全会话 Skill 从 V1 变为 V2，孩子跟随；孩子自行禁用后再改全局默认，孩子仍禁用。获准的子 Agent 使用测试 MCP 远端，撤回委派后授权消失。换机重放时只创建一个孩子，继承截止为原请求的第 9 条 Entry，重新投递得到同一回执。
+
+同一组镜像通过 v53 排空升级和跨项目改绑，工作区列表、删除回执、Fork 回执与文件请求地址一致。资源回归覆盖正常、换 Worker 和封口先到三种时序；新分配选当前发布，已有可复用分配保留其实际版本。另在独占测试 Cube VM 上执行 write、edit、read、Bash 并收到五份 HTTPS 回包，Stop 时没有取消路由查询。BoxLite 在这轮覆盖客户端契约，未进行真实 BoxLite VM 联调。本轮未切换生产入口。
+
 ## 会话管理控制器的分工
 
 已确认的 #52 目标：会话管理控制器统一接收子 Agent 创建与发信、定时投信、Session 的 Skill 安装卸载和 MCP 启停。创建意图引用父 Agent 提交调用时的有效目录；控制器在同一 PG 事务登记孩子、孩子的初始目录引用和开场信，再返回孩子身份。重试复用既有结果。孩子随后独立管理自己的 Skill；MCP 只传递用户准许委派的连接引用，执行时仍核对当前授权。远端 MCP 请求交给 MCP 执行器，Skill 需要工作区文件时交给工作区执行端。v54 的 Session API 将管理命令送到同一会话管理控制器，MCP 凭证在入口加密。
