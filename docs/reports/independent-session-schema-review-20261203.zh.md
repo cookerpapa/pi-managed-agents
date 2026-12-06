@@ -20,6 +20,21 @@
 
 **两张 Session 表以外。** 同一次空库安装在 `pma_segments` 有 23 张实表、231 列，`public` 有 85 张实表、930 列；`pma_session_reads` 提供视图。这些是安装规模。与这轮架构审查直接相连、但单独核对的还有目录快照与旧 Skill 版本的 GC，沙箱绑定的 `run_id`、`writer_id` 与 `dispatch_closed`（目前注册 SQL 仍把绑定的 `run_id` 连接到 Turn 的 `id`），以及命令回执的 `operation_id`、`root_id`、`writer`、`destination`。后两项分别要保住已获准操作的实际执行目标和命令重投时的原回执。[绑定注册](../../scripts/serving/independent-session/granted-resource-binding.sql) · [会话命令回执](../../scripts/serving/independent-session/schedules.mjs)
 
+## v55 模型、所有者与 Session 身份复核
+
+以 `cfbcdb8f` 的隔离 v55 配套服务验收。公开 API 在首轮运行中从 gpt-6.1-sol 切换到 gpt-6-astra。旧 Turn 的 `model_snapshot` 仍是 gpt-6.1-sol，下一轮的快照与会话详情使用 gpt-6-astra，原 `public.sessions.desired_model_profile_id` 仍指向旧档案。再将会话改绑至另一项目下的工作区并生成手动 Fork 和无工作区子 Agent。三个 Session 的两列用户身份均相同，`pi_session_id=id::text` 且 `pi_conversation_id=1`，`session_kind` 与有无父 Session 对应。父会话的公开行仍携带旧工作区及项目，详情取新的工作区及其项目。
+
+| 字段 | 当前职责与迁移判断 |
+| --- | --- |
+| `pma_segments.sessions.desired_model`、`pma_segments.turns.model_snapshot` | 前者存下一轮默认值，后者在建 Turn 时冻结供应商、模型、档位、运行配置和凭据绑定版本。Worker 领取或接手读同一轮的快照。原 `desired_model_profile_id`、`desired_thinking_level`、`desired_service_tier` 可以随创建初始化、Fork 和档案外键一起迁移。继续保留模型档案和凭据的权威表。 |
+| `public.sessions.agent_revision_id` | 指向平台的 `agent_revisions`，对应 Pi 运行时、Harness 和存储规格。创建写固定修订，Fork 和子会话沿用。独立 Worker 从已发布的本身运行时代码启动，领取命令使用 Turn 模型快照。退役前核对旧读取与修订外键。 |
+| `created_by_user_id`、`owner_user_id` | 网页创建以登录用户写公开行，初始化复制到逻辑行。手动 Fork 和子会话延续来源的身份。当前目录与 MCP 读公开行，改绑托管开发机校验逻辑行及机器的所有者。建议一份 Session 所有者，单独的操作发件人继续记录在各自输入或操作记录中。迁移核对空值、两列分歧、用户外键及权限读者。 |
+| `session_kind`、`pi_session_id`、`pi_conversation_id` | `session_kind` 区分根会话和受管孩子，现用于侧栏过滤、索引和文件授权。`pi_session_id` 在独立布局是逻辑 Session 的字符串身份，当前仍供删除清除 Pi 注册及 MCP 等校验。`pi_conversation_id` 保存该 Pi 容器内的对话编号，独立 Agent 以 1 为本地根。当前历史读写使用 `flow_id`，裁剪会更换 Flow。建议先把三个字段的读取、索引和权限对照迁移为产品 Session ID、父子关系及独立 Agent 的原生根规则。 |
+| 旧工作区列与 `project_id` | v54 统一了有授权的实际工作区读取。普通改绑只改 `desired_workspace`。公开行旧值仍有外键，读取视图对无授权时的必填 Workspace 与 Project 响应字段仍有回退，创建过程还从公开行初始化逻辑配置。沙箱弹性选版取资源域当前发布，Skill/MCP 按用户及 Session。以后可先迁掉 Session 上的重复列，工作区自身关联的 `project_id` 仍服务现有创建 API、工作区名称和其他资源关联。 |
+| `state`、`row_version`、`updated_at`、`pruned_at` | 可作为配套删列。v55 真实 SQL 仍在裁剪结算更新 `state` 和 `updated_at`，旧信箱触发器仍依赖 `row_version`、`pruned_at`。`pruned_at` 仍影响公开读取视图、文件授权及侧栏部分索引。先切换工作状态的读者与协议、处理旧触发器和历史隐藏行，再收尾裁剪 SQL、视图和索引。`last_active_at` 继续承担侧栏排序。 |
+
+本轮复核使用隔离 PG、Kafka、Pi 配套服务和测试模型。模型切换用例覆盖运行中改默认与正常开下一轮。接手路径由领取查询和 Worker 实现核对。[模型设置](../../scripts/experiments/minimal-session-storage/session-defaults.mjs) · [建轮冻结](../../scripts/serving/independent-session/binding-environments.sql) · [Worker 模型与 Pi 身份](../../scripts/serving/independent-session/worker.mjs) · [读取视图](../../scripts/serving/independent-session/session-default-reads.sql) · [公开返回结构](../../packages/protocol/src/control-plane-api.ts)
+
 ## v54 已实施的审查结果
 
 文件服务、工作区统计与删除计数读取 `session_workspace_targets`，其来源是逻辑 Session 的文件授权。Fork 的回执与详情使用同一份有效设置。网页通过 `workspaceState=unassigned` 识别没有工作区工具权限的会话。Turn 保留工作目录和逻辑计算目标；弹性环境版本来自资源域的当前发布，实际保存在物理预留上。

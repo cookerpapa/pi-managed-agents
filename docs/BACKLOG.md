@@ -16,6 +16,8 @@
 
 - [ ] Review retirement of the public Session edit timestamp and the obsolete prune visibility marker. Account for existing hidden rows, public response fields and the activity index. [Timestamp audit](reports/independent-session-schema-review-20261203.zh.md#v53-的创建修改活动与裁剪时间).
 
+- [ ] Move Session bootstrap and authorization to one source for model defaults, owner and native identity before retiring the public aliases. Review the remaining Project and Workspace keys separately from the resource catalog. [v55 field follow-up](reports/independent-session-schema-review-20261203.zh.md#v55-模型所有者与-session-身份复核).
+
 - [ ] Review replacing the public Session state in list, detail and composer reads, and retiring the public row-version trigger's queue notifications on update and deletion. [v53 findings](reports/independent-session-schema-review-20261203.zh.md#下一组的审查结论).
 
 - [x] Retire the two public Session counters in the independent installation. Preserve Flow-local display coverage, SSE resume, mailbox ordering and prune observation through the matched upgrade. [v53 schema](reports/independent-session-schema-review-20261203.zh.md#v53-公开-session-的展示与信箱计数).
