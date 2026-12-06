@@ -1917,7 +1917,7 @@ describe("PostgreSQL Sandbox control ownership", () => {
     });
     const machine = await database
       .selectFrom("development_environments")
-      .select(["tenant_id", "owner_user_id", "allocation_id", "intent_revision", "generation"])
+      .select(["tenant_id", "owner_user_id", "allocation_id", "intent_revision"])
       .where("id", "=", machineId)
       .executeTakeFirstOrThrow();
     const operationId = randomUUID();
@@ -1961,12 +1961,11 @@ describe("PostgreSQL Sandbox control ownership", () => {
     expect(
       await database
         .selectFrom("development_environments")
-        .select(["allocation_id", "generation", "runtime_capsule", "state"])
+        .select(["allocation_id", "runtime_capsule", "state"])
         .where("id", "=", machineId)
         .executeTakeFirstOrThrow(),
     ).toEqual({
       allocation_id: machine.allocation_id,
-      generation: machine.generation,
       runtime_capsule: identity.runtime_capsule,
       state: "failed",
     });

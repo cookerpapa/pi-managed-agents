@@ -58,7 +58,6 @@ export const DevelopmentEnvironmentProvisionRequestSchema = Type.Object(
     userId: UuidSchema,
     projectId: UuidSchema,
     workspaceId: UuidSchema,
-    generation: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     profileKey: DevelopmentEnvironmentProfileKeySchema,
     environment: EnvironmentRuntimeSnapshotSchema,
     workspaceSeed: AgentWorkspaceSeedSchema,

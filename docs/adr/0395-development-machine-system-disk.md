@@ -16,6 +16,10 @@ Resource management reattaches to an existing instance after its own restart. Co
 
 Reuse the existing Workspace identity, resource lifecycle, allocation evidence and file-browsing entry points. Migrate any existing dedicated home volume into the retained disk under drained writers and verify the migrated bytes before removing the old mount and dedicated home capacity option. Elastic volumes and their existing capacity and deletion paths continue to own the corresponding files. The flow of conversation history remains independent.
 
+## Allocation identity after automatic replacement
+
+The dedicated allocation ID is immutable. The retained provider request and receipt describe the same instance through release. The machine intent revision still orders user pause, resume and deletion. Remove the obsolete machine generation from its database row and provisioning and product contracts. New dedicated allocation references use the existing initial fencing value for the life of the allocation. A matched migration preserves all allocation IDs and creation evidence. An older live instance that already used a different generation must retain its original runtime until explicit release.
+
 ## Build-versus-adopt and acceptance
 
 The pinned Cube source `4411c96ba8658a959de34693f54f4918db2a432f` exposes snapshots as point-in-time objects. Its create-snapshot endpoint delegates to the snapshot service with a name and backend. [Cube snapshot contract](https://docs.cubesandbox.com/guide/snapshot-rollback-clone). BoxLite 0.12.0 retains a local writable disk over stop/start, and documents archive export/import. The maintained adapter removes the disk when deleting the box. [BoxLite 0.12.0 contract](https://docs.rs/crate/boxlite/0.12.0).

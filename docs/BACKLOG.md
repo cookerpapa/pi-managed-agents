@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Retire the dedicated allocation generation from the database and provisioning and resource contracts. Keep the allocation identity immutable and verify v57 upgrade after an older instance is released. [Dedicated identity](adr/0395-development-machine-system-disk.md#allocation-identity-after-automatic-replacement).
+
 - [x] Keep the original dedicated development machine instance through pause and resume, quarantine confirmed faults without replacement, and prevent implicit deletion during matched maintenance. [Dedicated lifecycle](adr/0395-development-machine-system-disk.md).
 
 - [x] Describe the actual retained directory in the independent Worker system context and in a confirmed Guest allocation-change result. Exercise both compute-mode switches and a directory-only change. [Workspace contract](adr/0395-development-machine-system-disk.md).

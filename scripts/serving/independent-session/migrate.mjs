@@ -1272,6 +1272,13 @@ export async function migrate(config) {
         await c.query("update installation set version=57");
         await c.query("commit");
       }
+      if (row.version < 58) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await migratePublicStore(config);
+        await c.query("update installation set version=58");
+        await c.query("commit");
+      }
       return;
     }
     const planPath = config.retirementPlanFile;

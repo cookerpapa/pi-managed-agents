@@ -625,14 +625,14 @@ try {
     JSON.stringify({ event: "development_acceptance_stage", stage: "failed_instance_preserved" }),
   );
   const allocationBeforeLoss = await psql(
-    `select allocation_id || ':' || generation from development_environments where id=${sqlLiteral(development.environmentId)}`,
+    `select allocation_id from development_environments where id=${sqlLiteral(development.environmentId)}`,
   );
   await cube.destroy(runtimeName);
   const failed = await waitForEnvironment(development.environmentId, "failed");
   assert.equal(failed.failureCode, "development_machine_faulted");
   assert.equal(
     await psql(
-      `select allocation_id || ':' || generation from development_environments where id=${sqlLiteral(development.environmentId)}`,
+      `select allocation_id from development_environments where id=${sqlLiteral(development.environmentId)}`,
     ),
     allocationBeforeLoss,
   );

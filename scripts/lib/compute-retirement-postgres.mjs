@@ -47,7 +47,6 @@ function target(row, kind) {
       ? {
           desiredState: row.desired_state,
           intentRevision: String(row.intent_revision),
-          generation: String(row.generation),
           allocationAbsent: row.allocation_absent,
           environmentVersionId: row.environment_version_id,
           agentActivationId: row.agent_activation_id,

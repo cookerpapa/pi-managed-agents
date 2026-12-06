@@ -93,7 +93,6 @@ export type DevelopmentEnvironmentReservation = Readonly<{
   projectId: string;
   workspaceId: string;
   environmentVersionId: string;
-  generation: number;
   profileKey: DevelopmentEnvironmentProfileKey;
   allocationClosed?: boolean;
   allocationAbsent?: boolean;
@@ -1345,7 +1344,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
           environment_version_id: input.environmentVersionId,
           owner_instance_id: this.#instanceId,
           owner_base_url: this.#ownerBaseUrl,
-          generation: input.generation,
           state: "provisioning",
           failure_code: null,
           released_at: null,
@@ -1380,7 +1378,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         "desired_state",
         "allocation_closed",
         "allocation_absent",
-        "generation",
         "profile_key",
         "owner_instance_id",
         "owner_base_url",
@@ -1427,7 +1424,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         projectId: row.project_id,
         workspaceId: row.workspace_id,
         environmentVersionId: row.environment_version_id,
-        generation: Number(row.generation),
         profileKey: developmentProfileKey(row.profile_key),
       },
       agentActive: row.agent_activation_id !== null,
@@ -1860,7 +1856,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
           "environment.allocation_closed",
           "environment.allocation_absent",
           "environment.owner_instance_id",
-          "environment.generation",
           "environment.profile_key",
           "environment.state",
           "environment.runtime_capsule",
@@ -1928,7 +1923,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
             projectId: row.project_id,
             workspaceId: row.workspace_id,
             environmentVersionId: row.environment_version_id!,
-            generation: Number(row.generation),
             profileKey: developmentProfileKey(row.profile_key),
             allocationClosed: row.allocation_closed,
           },

@@ -368,7 +368,6 @@ export interface DevelopmentEnvironmentTable {
   environment_version_id: string | null;
   owner_instance_id: string | null;
   owner_base_url: string | null;
-  generation: GeneratedInt8;
   profile_key: string;
   cpu_count: number;
   memory_mib: number;

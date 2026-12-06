@@ -503,3 +503,62 @@ export async function checkSessionIdentityColumnUpgrade({
     `v${fromVersion} upgrade retired ${column} and preserved the Session, Flow and surviving view grants.`,
   );
 }
+
+export async function checkDedicatedIdentityUpgrade({ c, db, identity, owner, migrate }) {
+  const product = new ControlPlaneStore({ database: db, ...identity });
+  const { projectId, workspaceId } = await product.createProject({
+    name: "Dedicated identity retirement",
+    source: { kind: "empty" },
+  });
+  const machine = randomUUID(),
+    allocation = randomUUID();
+  await c.query(
+    `insert into public.development_environments(
+      id, tenant_id, owner_user_id, project_id, workspace_id, sandbox_domain_id, allocation_id,
+      generation, state, idempotency_key, request_sha256, profile_key, cpu_count, memory_mib, system_disk_gib
+     ) select $1, w.tenant_id, $2, $3, w.id, w.sandbox_domain_id, $4, 2, 'requested', $1::uuid::text, repeat('d',64), 'starter', 1, 2048, 8
+     from public.workspaces w where w.id=$5`,
+    [machine, identity.ownerUserId, projectId, allocation, workspaceId],
+  );
+  await c.query(
+    "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.notEqual(await migrate("old-dedicated-generation-retained"), "0");
+  assert.equal((await c.query("select version from installation")).rows[0].version, 57);
+  assert.equal(
+    (
+      await c.query("select generation::int from public.development_environments where id=$1", [
+        machine,
+      ])
+    ).rows[0].generation,
+    2,
+  );
+  await c.query(
+    `update public.development_environments set state='released',desired_state='released',intent_revision=intent_revision+1,
+       allocation_closed=true,allocation_absent=true,released_at=now() where id=$1`,
+    [machine],
+  );
+  assert.equal(await migrate("dedicated-generation-retired"), "0");
+  assert.equal((await c.query("select version from installation")).rows[0].version, 58);
+  assert.equal(
+    (
+      await c.query("select allocation_id from public.development_environments where id=$1", [
+        machine,
+      ])
+    ).rows[0].allocation_id,
+    allocation,
+  );
+  await assert.rejects(
+    c.query("select generation from public.development_environments"),
+    /generation/,
+  );
+  await assert.rejects(
+    c.query("update public.development_environments set allocation_id=$2 where id=$1", [
+      machine,
+      randomUUID(),
+    ]),
+    /Dedicated machine allocation identity cannot change/,
+  );
+  console.log("v57 upgrade preserved the released dedicated allocation and retired its generation");
+}

@@ -32,7 +32,6 @@ function fixture(desiredState = "running", kind = "elastic") {
     allocationClosed: false,
     desiredState,
     intentRevision: "4",
-    generation: "2",
     allocationAbsent: false,
     environmentVersionId: randomUUID(),
     agentActivationId: null,

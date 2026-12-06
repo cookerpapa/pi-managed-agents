@@ -150,7 +150,6 @@ describe("product chat experience", () => {
       workspaceId: "10000000-0000-4000-8000-000000000003",
       desiredState: "running" as const,
       workspaceName: "acceptance",
-      generation: 1,
       creationPending: false,
       profileKey: "standard" as const,
       cpuCount: 2,
@@ -308,7 +307,6 @@ describe("product chat experience", () => {
       state: "failed" as const,
       desiredState: "running" as const,
       creationPending: true,
-      generation: 1,
       profileKey: "starter" as const,
       cpuCount: 1,
       memoryMiB: 2048,
@@ -331,7 +329,7 @@ describe("product chat experience", () => {
       );
     const markup = render(true);
     expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>等待当前开发机创建完成<\/button>/);
-    expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>暂停<\/button>/);
+    expect(markup).not.toMatch(/>暂停<\/button>/);
     expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>释放<\/button>/);
     expect(resourceRefreshPending([environment])).toBe(true);
     expect(render(false)).toMatch(

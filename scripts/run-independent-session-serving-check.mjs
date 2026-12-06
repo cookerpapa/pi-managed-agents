@@ -258,6 +258,7 @@ try {
       !process.argv.includes("--prune-upgrade") &&
       !process.argv.includes("--agent-revision-upgrade") &&
       !process.argv.includes("--conversation-id-upgrade") &&
+      !process.argv.includes("--dedicated-identity-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -365,7 +366,17 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (
+      if (before === 57 && process.argv.includes("--dedicated-identity-upgrade")) {
+        const { checkDedicatedIdentityUpgrade } =
+          await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
+        await checkDedicatedIdentityUpgrade({
+          c,
+          db,
+          identity,
+          owner,
+          migrate: (label) => docker(["wait", role(label, "migrate", {}, [])]).trim(),
+        });
+      } else if (
         (before === 56 && process.argv.includes("--conversation-id-upgrade")) ||
         (before === 55 && process.argv.includes("--agent-revision-upgrade"))
       ) {

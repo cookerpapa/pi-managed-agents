@@ -23,9 +23,15 @@ describe("current PiCloud schema", () => {
       const firstMigrationPass = await sql<{ name: string }>`
         select name from kysely_migration order by name
       `.execute(database);
-      expect(firstMigrationPass.rows).toHaveLength(238);
+      expect(firstMigrationPass.rows).toHaveLength(241);
       expect(firstMigrationPass.rows[0]?.name).toBe("001_initial_control_plane");
-      expect(firstMigrationPass.rows.at(-1)?.name).toBe("239_mcp_endpoint_generation");
+      expect(firstMigrationPass.rows.at(-1)?.name).toBe("242_dedicated_machine_identity");
+      expect(
+        (
+          await sql`select from pg_attribute where attrelid='public.development_environments'::regclass
+           and attname='generation' and not attisdropped`.execute(database)
+        ).rows,
+      ).toEqual([]);
       expect(
         (
           await sql`select from pg_class where relnamespace='public'::regnamespace and relname in ('execution_targets','execution_target_bindings')`.execute(

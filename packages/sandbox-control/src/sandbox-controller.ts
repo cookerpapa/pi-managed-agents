@@ -327,7 +327,7 @@ function terminalAssignment(
 function developmentEnvironmentAssignment(
   input: Pick<
     DevelopmentEnvironmentProvisionRequest,
-    "environmentId" | "allocationId" | "tenantId" | "projectId" | "workspaceId" | "generation"
+    "allocationId" | "tenantId" | "projectId" | "workspaceId"
   >,
 ): ToolSandboxAssignment {
   return {
@@ -340,11 +340,7 @@ function developmentEnvironmentAssignment(
     runId: input.allocationId,
     sessionId: input.allocationId,
     turnId: input.allocationId,
-    executionReference: createExecutionReference(
-      input.allocationId,
-      input.allocationId,
-      input.generation,
-    ),
+    executionReference: createExecutionReference(input.allocationId, input.allocationId, 1),
   };
 }
 
@@ -1304,7 +1300,6 @@ export class SandboxController {
         existing.reservation.tenantId !== request.tenantId ||
         existing.reservation.userId !== request.userId ||
         existing.reservation.workspaceId !== request.workspaceId ||
-        existing.reservation.generation !== request.generation ||
         existing.reservation.profileKey !== request.profileKey
       ) {
         throw new SandboxControlError(
@@ -1334,7 +1329,6 @@ export class SandboxController {
       projectId: request.projectId,
       workspaceId: request.workspaceId,
       environmentVersionId: request.environment.environmentVersionId,
-      generation: request.generation,
       profileKey: request.profileKey,
     };
     const reserved = await this.#stateRepository.reserveDevelopmentEnvironment(reservation);

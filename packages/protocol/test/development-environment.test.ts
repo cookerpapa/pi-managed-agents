@@ -25,7 +25,6 @@ describe("development environment Broker protocol", () => {
       userId: "10000000-0000-4000-8000-000000000004",
       projectId: "10000000-0000-4000-8000-000000000005",
       workspaceId: "10000000-0000-4000-8000-000000000006",
-      generation: 1,
       profileKey: "standard",
       environment: {
         environmentVersionId: "10000000-0000-4000-8000-000000000007",
@@ -41,7 +40,6 @@ describe("development environment Broker protocol", () => {
     } as const;
     expect(parseDevelopmentEnvironmentBrokerRequest(request)).toMatchObject({
       type: "development_environment.provision",
-      generation: 1,
     });
     expect(() =>
       parseDevelopmentEnvironmentBrokerRequest({ ...request, privileged: true }),

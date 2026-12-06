@@ -1,3 +1,4 @@
+import * as dedicatedMachineIdentity from "./242_dedicated_machine_identity.ts";
 import * as mcpSessionGrants from "./241_mcp_session_grants.ts";
 import * as sessionWorkspaceTargets from "./240_session_workspace_targets.ts";
 import * as mcpEndpointGeneration from "./239_mcp_endpoint_generation.ts";
@@ -449,6 +450,7 @@ export const migrationProvider: MigrationProvider = {
       "239_mcp_endpoint_generation": mcpEndpointGeneration,
       "240_session_workspace_targets": sessionWorkspaceTargets,
       "241_mcp_session_grants": mcpSessionGrants,
+      "242_dedicated_machine_identity": dedicatedMachineIdentity,
     };
   },
 };

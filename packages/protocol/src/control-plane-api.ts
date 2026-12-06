@@ -638,7 +638,6 @@ export const DevelopmentEnvironmentResourceSchema = Type.Object(
       Type.Literal("paused"),
       Type.Literal("released"),
     ]),
-    generation: PositiveSafeIntegerSchema,
     profileKey: DevelopmentEnvironmentProfileKeySchema,
     cpuCount: PositiveSafeIntegerSchema,
     memoryMiB: PositiveSafeIntegerSchema,

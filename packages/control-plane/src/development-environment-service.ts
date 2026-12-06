@@ -91,7 +91,6 @@ function resource(
     workspaceName: string;
     state: DevelopmentEnvironmentState;
     desiredState: "running" | "paused" | "released";
-    generation: string;
     creationPending: boolean;
     profileKey: string;
     cpuCount: number;
@@ -104,14 +103,7 @@ function resource(
   },
   observation?: { state: "running" | "paused" | "unknown"; ipAddress?: string },
 ): DevelopmentEnvironmentResource {
-  const generation = Number(row.generation);
   const selectedProfile = profile(row.profileKey);
-  if (!Number.isSafeInteger(generation) || generation < 1) {
-    throw new ControlPlaneStoreError(
-      "control_plane_misconfigured",
-      "Development environment generation is invalid",
-    );
-  }
   return {
     environmentId: row.id,
     projectId: row.projectId,
@@ -126,7 +118,6 @@ function resource(
             ? "recovering"
             : "unknown"
           : row.state,
-    generation,
     creationPending: row.creationPending,
     profileKey: selectedProfile.key,
     cpuCount: row.cpuCount,
@@ -894,7 +885,6 @@ export class DevelopmentEnvironmentService {
         "development.allocation_id as allocationId",
         "development.owner_base_url as ownerBaseUrl",
         "development.sandbox_domain_id as domainId",
-        "development.generation",
         "development.allocation_id as allocationId",
         "development.intent_revision as intentRevision",
         "development.profile_key as profileKey",
@@ -923,7 +913,6 @@ export class DevelopmentEnvironmentService {
       userId: identity.userId,
       projectId: descriptor.projectId,
       workspaceId: descriptor.workspaceId,
-      generation: descriptor.generation,
       profileKey: descriptor.profileKey,
       environment: descriptor.environment,
       workspaceSeed: descriptor.workspaceSeed,
@@ -1007,7 +996,6 @@ export class DevelopmentEnvironmentService {
         "workspace.id as workspaceId",
         "domain.id as domainId",
         "domain.sandbox_control_base_url as sandboxControlBaseUrl",
-        "development.generation",
         "development.allocation_id as allocationId",
         "development.intent_revision as intentRevision",
         "development.profile_key as profileKey",
@@ -1050,14 +1038,12 @@ export class DevelopmentEnvironmentService {
       });
       return this.#provisionDescriptor(identity, environmentId);
     }
-    const generation = Number(row.generation);
     const selectedProfile = profile(row.profileKey);
     return {
       projectId: row.projectId,
       workspaceId: row.workspaceId,
       domainId: row.domainId,
       sandboxControlBaseUrl: row.sandboxControlBaseUrl,
-      generation,
       allocationId: row.allocationId,
       intentRevision: Number(row.intentRevision),
       profileKey: selectedProfile.key,

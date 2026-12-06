@@ -1,5 +1,11 @@
 # #52 数据库与职责审查
 
+## v58 专属开发机的分配身份
+
+`public.development_environments.generation`、创建命令和资源回执中的对应字段一起退役。过去只有自动换机路径推进它。新专属实例的分配 ID 固定，关闭派发与确认物理释放仍分别使用 `allocation_closed` 和 `allocation_absent`。显式暂停、继续和释放仍按 `intent_revision` 排序。保留创建请求、服务商回执和重新接入现有实例所需的记录。网页与 Worker 的运行进度代际属于其他职责。
+
+生产三台开发机通过既有释放路径完成实例与卷回收，四个关联会话的历史保留。两个卷的 Cube 节点计数残留；在盘点确认没有原实例、平台删除标记有效且没有挂载凭据后，只校正这两个卷的计数，再由回收器删除卷并结算。独立 v57 升级试验保留了已释放的原分配 ID，旧代际仍可能持盘时拒绝迁移。[决定](../adr/0395-development-machine-system-disk.md#allocation-identity-after-automatic-replacement)
+
 ## v57 公开 Session 的 Pi 对话编号退役
 
 `public.sessions.pi_conversation_id` 和网页读取视图中的同名列随配套升级退役。#52 的 Worker 以 native conversation 1 启动每个独立 Agent。MCP 的执行入口直接校验调用的原生根编号和当前授权，Skill 的 Turn 查询校验目标 Session 与根编号。Pi 历史和工具调用继续带原生对话编号。

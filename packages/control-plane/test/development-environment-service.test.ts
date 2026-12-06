@@ -550,7 +550,6 @@ describe("user-owned development environments", () => {
         { ownerUserId: identity.userId, workingDirectory: "/home/user" },
       )
     ).sessionId;
-    expect(created).toMatchObject({ generation: 1 });
     let running = created;
     for (let attempt = 0; attempt < 100 && running.state !== "running"; attempt += 1) {
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
@@ -1107,7 +1106,6 @@ describe("user-owned development environments", () => {
       expect(await service.get(identity, machine.environmentId)).toMatchObject({
         desiredState: "paused",
         state: "paused",
-        generation: 1,
       });
       expect(resumes.mock.calls.length).toBe(before);
       expect(
@@ -1238,7 +1236,7 @@ describe("user-owned development environments", () => {
     });
     const original = await database
       .selectFrom("development_environments")
-      .select(["allocation_id", "runtime_capsule", "generation", "intent_revision"])
+      .select(["allocation_id", "runtime_capsule", "intent_revision"])
       .where("id", "=", machine.environmentId)
       .executeTakeFirstOrThrow();
     const creations = physicalCreations;
@@ -1251,12 +1249,11 @@ describe("user-owned development environments", () => {
         state: "failed",
         failureCode: "development_machine_faulted",
         workspaceId: machine.workspaceId,
-        generation: 1,
       });
       expect(
         await database
           .selectFrom("development_environments")
-          .select(["allocation_id", "runtime_capsule", "generation", "intent_revision"])
+          .select(["allocation_id", "runtime_capsule", "intent_revision"])
           .where("id", "=", machine.environmentId)
           .executeTakeFirstOrThrow(),
       ).toEqual(original);
@@ -1321,7 +1318,6 @@ describe("user-owned development environments", () => {
       await controller.recoverPersistentDevelopmentEnvironments();
       expect(await service.get(identity, machine.environmentId)).toMatchObject({
         state: "running",
-        generation: 1,
       });
     } finally {
       machineStates.set(original.allocation_id, "running");
@@ -1369,7 +1365,6 @@ describe("user-owned development environments", () => {
       expect(await service.get(identity, machine.environmentId)).toMatchObject({
         desiredState: "running",
         state: "running",
-        generation: 1,
       });
     } finally {
       finish();
