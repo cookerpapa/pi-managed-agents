@@ -1,3 +1,4 @@
+import { infrastructureToolDefinitions } from "@pi-cloud/protocol";
 import { expect, it } from "vitest";
 import {
   childWorkspaceGrant,
@@ -34,4 +35,18 @@ it("intersects only compatible workspace and compute grants on an explicit conti
   });
   expect(() => childWorkspaceGrant(caller, { tools: ["write"] }, "A")).toThrow();
   expect(() => childWorkspaceGrant(caller, { cwd: "/workspace/../elsewhere" }, "A")).toThrow();
+  expect(childWorkspaceGrant(caller, { tools: [] }, "A")).toEqual({ ...caller, tools: [] });
+});
+
+it("exposes an optional Workspace grant without permitting a detached child", () => {
+  const prepare = infrastructureToolDefinitions(true, true).find(
+    (t) => t.name === "subagent",
+  )!.prepareArguments!;
+  const task = { name: "checker", task: "Review the report" };
+  expect(prepare(task)).toEqual(task);
+  expect(prepare({ ...task, workspace: { tools: [] } })).toEqual({
+    ...task,
+    workspace: { tools: [] },
+  });
+  expect(() => prepare({ ...task, workspace: null })).toThrow("Invalid named delegation arguments");
 });

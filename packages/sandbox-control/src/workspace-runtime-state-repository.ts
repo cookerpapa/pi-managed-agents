@@ -875,7 +875,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
               workspace_id: string;
               worker_id: string;
             }>`
-        select t.tenant_id,w.project_id,w.id as workspace_id,l.worker_id
+        select t.tenant_id,w.id as project_id,w.id as workspace_id,l.worker_id
         from pma_segments.turns t join public.workspaces w on w.tenant_id=t.tenant_id and w.id=(t.workspace_grant->>'workspaceId')::uuid
         join public.session_leases l on l.tenant_id=t.tenant_id and l.lease_id=${execution.leaseId}::uuid and l.pi_session_id=${input.assignment.sessionId}
         where t.id=${input.assignment.turnId}::uuid and t.tenant_id=${input.assignment.tenantId}::uuid and w.deleted_at is null
@@ -1100,7 +1100,11 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
       }
       const workspace = await transaction
         .selectFrom("workspaces")
-        .select(["sandbox_domain_id", "project_id", "workspace_kind"])
+        .select([
+          "sandbox_domain_id",
+          this.#independentGrants ? "id as project_id" : "project_id",
+          "workspace_kind",
+        ])
         .where("tenant_id", "=", input.tenantId)
         .where("id", "=", input.workspaceId)
         .where("deleted_at", "is", null)
@@ -1282,7 +1286,12 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
       }
       const workspace = await transaction
         .selectFrom("workspaces")
-        .select(["project_id", "sandbox_domain_id", "workspace_kind", "deleted_at"])
+        .select([
+          this.#independentGrants ? "id as project_id" : "project_id",
+          "sandbox_domain_id",
+          "workspace_kind",
+          "deleted_at",
+        ])
         .where("tenant_id", "=", input.tenantId)
         .where("id", "=", input.workspaceId)
         .forUpdate()
@@ -1694,6 +1703,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
       const result = await environmentForImage(tx, {
         tenantId: identity.tenantId,
         projectId: identity.projectId,
+        workspaceOwned: this.#independentGrants,
         imageRevision,
         id: randomUUID,
       });

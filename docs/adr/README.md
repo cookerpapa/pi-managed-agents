@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0396](0396-session-workspace-authority.md) makes Session and Workspace the authoritative product records for #52.
+
 [ADR-0395](0395-development-machine-system-disk.md) defines the #52 working-directory and persistence contract and the provider gate for retaining a dedicated system disk.
 
 [ADR-0394](0394-observed-compute-and-session-defaults.md) records the agreed #52 compute lifecycle, settings authority and deferred review.

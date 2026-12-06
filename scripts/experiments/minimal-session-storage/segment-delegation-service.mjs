@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { sql } from "kysely";
 
 import { historyScope, readDelegationIntent } from "./open-segment-native.mjs";
-import { ChildNameConflict } from "./fork-storage.mjs";
+import { ChildNameConflict, ChildWorkspaceRequired } from "./fork-storage.mjs";
 import Fastify from "fastify";
 import { installNamedSubagentEndpoint } from "../../../packages/control-plane/src/named-subagent-endpoint.ts";
 import { SubagentAdmissionRefused } from "../../../packages/control-plane/src/named-subagent-store.ts";
@@ -140,6 +140,11 @@ export async function serveSegmentDelegations(
           { operationId: o.operation, topic: o.destination },
         );
       } catch (error) {
+        if (error instanceof ChildWorkspaceRequired) {
+          await refuseOffer(store.db, o, intent.nativeCallId, error.message);
+          dispatcher.wake();
+          return;
+        }
         if (!(error instanceof ChildNameConflict)) throw error;
         // A deterministic name conflict is also a durable Tool Result. A stale
         // caller or a failed PG transaction leaves its original bounded wait.

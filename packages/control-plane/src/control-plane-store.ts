@@ -1,3 +1,4 @@
+import type { Insertable } from "kysely";
 import { resolveWorkspaceBindingTarget } from "./workspace-binding-target.ts";
 import { resolveTurnModelSnapshot } from "./turn-model-snapshot.ts";
 import { selectedBackendTemplate } from "./resource-backend-selection.ts";
@@ -78,7 +79,21 @@ export type OlderHistoryReader = (
 ) => Promise<ConversationDetailResource | undefined>;
 
 export type ControlPlaneStoreOptions = {
-  registerSessionHistory?: (tx: Transaction<Database>, tenant: string, id: string) => Promise<void>;
+  registerSessionHistory?: (
+    tx: Transaction<Database>,
+    tenant: string,
+    id: string,
+    settings: {
+      title: string;
+      ownerUserId: string | null;
+      model: Awaited<ReturnType<typeof resolveTurnModelSnapshot>>;
+      workspaceId: string;
+      sandboxDomainId: string;
+      developmentEnvironmentId: string | null;
+      sandboxProfileKey: DevelopmentEnvironmentProfileKey;
+      workingDirectory: string;
+    },
+  ) => Promise<Date>;
   olderHistoryReader?: OlderHistoryReader;
   database: Kysely<Database>;
   conversationReadDatabase?: Kysely<Database>;
@@ -310,53 +325,55 @@ export class ControlPlaneStore {
     const request: CreateProjectRequest =
       typeof input === "string" ? { name: input, source: { kind: "sample_java" } } : input;
     const source = request.source ?? { kind: "sample_java" as const };
-    const projectId = this.#idGenerator();
     const workspaceId = this.#idGenerator();
+    const projectId = this.#registerSessionHistory ? workspaceId : this.#idGenerator();
     const environmentVersionId = this.#idGenerator();
     try {
       return await this.#database.transaction().execute(async (transaction) => {
         const policy = await this.#lockTenantPolicy(transaction);
         if (policy.maximumProjects !== null) {
           const projectCount = await transaction
-            .selectFrom("projects")
+            .selectFrom("workspaces")
             .select((expression) => expression.fn.countAll<string>().as("count"))
             .where("tenant_id", "=", this.#tenantId)
             .where("deleted_at", "is", null)
             .executeTakeFirstOrThrow();
           if (
-            nonNegativeSafeInteger(projectCount.count, "Tenant project count") >=
+            nonNegativeSafeInteger(projectCount.count, "Tenant Workspace count") >=
             policy.maximumProjects
           ) {
             throw new ControlPlaneStoreError(
               "tenant_quota_exceeded",
-              "Tenant project quota has been reached",
+              "Tenant Workspace quota has been reached",
             );
           }
         }
-        const project = await transaction
-          .insertInto("projects")
-          .values({ id: projectId, tenant_id: this.#tenantId, name: request.name })
-          .returning(["id", "name", "created_at"])
-          .executeTakeFirstOrThrow();
+        if (!this.#registerSessionHistory)
+          await transaction
+            .insertInto("projects")
+            .values({ id: projectId, tenant_id: this.#tenantId, name: request.name })
+            .executeTakeFirstOrThrow();
         const sandboxDomain = await this.#assignSandboxDomain(transaction, request.backend);
-        await transaction
+        const workspace = await transaction
           .insertInto("workspaces")
           .values({
             id: workspaceId,
             tenant_id: this.#tenantId,
-            project_id: project.id,
+            ...(!this.#registerSessionHistory ? { project_id: projectId } : {}),
+            name: request.name,
             sandbox_domain_id: sandboxDomain.id,
             backend_template_id: sandboxDomain.templateId ?? null,
             capacity_bytes: defaultWorkspaceCapacityBytes(),
             seed_kind: source.kind,
-          })
+          } as Insertable<Database["workspaces"]>)
+          .returning(["id", "name", "created_at"])
           .executeTakeFirstOrThrow();
         const environment = await transaction
           .insertInto("environment_versions")
           .values({
             id: environmentVersionId,
             tenant_id: this.#tenantId,
-            project_id: project.id,
+            project_id: projectId,
             version_number: 1,
             profile_key: DEFAULT_PROJECT_ENVIRONMENT_PROFILE_KEY,
             profile_version: DEFAULT_PROJECT_ENVIRONMENT_PROFILE_VERSION,
@@ -373,10 +390,10 @@ export class ControlPlaneStore {
           .returning(["id", "version_number", "state", "created_at"])
           .executeTakeFirstOrThrow();
         return {
-          projectId: project.id,
+          projectId,
           workspaceId,
-          name: project.name,
-          createdAt: isoTimestamp(project.created_at),
+          name: workspace.name,
+          createdAt: isoTimestamp(workspace.created_at),
           source: workspaceSourceResource(source.kind),
           environment: {
             environmentVersionId: environment.id,
@@ -394,8 +411,11 @@ export class ControlPlaneStore {
         };
       });
     } catch (error) {
-      if (isPostgresConstraint(error, "projects_tenant_live_name_unique")) {
-        throw new ControlPlaneStoreError("conflict", "A project with this name already exists");
+      if (
+        isPostgresConstraint(error, "workspace_live_name") ||
+        isPostgresConstraint(error, "projects_tenant_live_name_unique")
+      ) {
+        throw new ControlPlaneStoreError("conflict", "A Workspace with this name already exists");
       }
       throw error;
     }
@@ -478,11 +498,19 @@ export class ControlPlaneStore {
         .selectFrom("workspaces as workspace")
         .select([
           "workspace.id",
-          "workspace.project_id",
+          (this.#registerSessionHistory
+            ? sql<string>`workspace.id`
+            : sql<string>`workspace.project_id`
+          ).as("project_id"),
+          "workspace.sandbox_domain_id as sandboxDomainId",
           "workspace.workspace_kind as workspaceKind",
         ])
         .where("workspace.tenant_id", "=", this.#tenantId)
-        .where("workspace.project_id", "=", projectId)
+        .where(
+          this.#registerSessionHistory ? "workspace.id" : "workspace.project_id",
+          "=",
+          projectId,
+        )
         .where("workspace.id", "=", workspaceId)
         .where("workspace.workspace_kind", "in", ["user", "development_environment"])
         .where("workspace.deleted_at", "is", null)
@@ -603,38 +631,59 @@ export class ControlPlaneStore {
         execution.model?.thinkingLevel,
         execution.model?.fastMode === true ? "fast" : null,
       );
-      const session = await transaction
-        .insertInto("sessions")
-        .values({
-          id: sessionId,
-          pi_session_id: sessionId,
-          title,
-          tenant_id: this.#tenantId,
-          project_id: workspace.project_id,
-          workspace_id: workspace.id,
-          development_environment_id: developmentEnvironment?.id ?? null,
-          desired_model_profile_id: modelProfileId,
-          desired_thinking_level: model.thinkingLevel,
-          desired_service_tier: model.serviceTier,
-          created_by_user_id: execution.ownerUserId ?? null,
-          state: "cold",
-          execution_mode: executionMode,
-          sandbox_profile_key: sandboxProfileKey,
-          working_directory: workingDirectory,
-        })
-        .returning([
-          "id",
-          "title",
-          "project_id",
-          "workspace_id",
-          "development_environment_id",
-          "state",
-          "execution_mode",
-          "sandbox_profile_key",
-          "working_directory",
-          "created_at",
-        ])
-        .executeTakeFirstOrThrow();
+      const session = this.#registerSessionHistory
+        ? {
+            id: sessionId,
+            title,
+            project_id: workspace.project_id,
+            workspace_id: workspace.id,
+            development_environment_id: developmentEnvironment?.id ?? null,
+            execution_mode: executionMode,
+            sandbox_profile_key: sandboxProfileKey,
+            working_directory: workingDirectory,
+            created_at: await this.#registerSessionHistory(transaction, this.#tenantId, sessionId, {
+              title,
+              ownerUserId: execution.ownerUserId ?? null,
+              model,
+              workspaceId: workspace.id,
+              sandboxDomainId: workspace.sandboxDomainId,
+              developmentEnvironmentId: developmentEnvironment?.id ?? null,
+              sandboxProfileKey,
+              workingDirectory,
+            }),
+          }
+        : await transaction
+            .insertInto("sessions")
+            .values({
+              id: sessionId,
+              pi_session_id: sessionId,
+              title,
+              tenant_id: this.#tenantId,
+              project_id: workspace.project_id,
+              workspace_id: workspace.id,
+              development_environment_id: developmentEnvironment?.id ?? null,
+              desired_model_profile_id: modelProfileId,
+              desired_thinking_level: model.thinkingLevel,
+              desired_service_tier: model.serviceTier,
+              created_by_user_id: execution.ownerUserId ?? null,
+              state: "cold",
+              execution_mode: executionMode,
+              sandbox_profile_key: sandboxProfileKey,
+              working_directory: workingDirectory,
+            })
+            .returning([
+              "id",
+              "title",
+              "project_id",
+              "workspace_id",
+              "development_environment_id",
+              "state",
+              "execution_mode",
+              "sandbox_profile_key",
+              "working_directory",
+              "created_at",
+            ])
+            .executeTakeFirstOrThrow();
       await transaction
         .insertInto("pi_sessions")
         .values({
@@ -642,7 +691,6 @@ export class ControlPlaneStore {
           id: session.id,
         })
         .executeTakeFirstOrThrow();
-      await this.#registerSessionHistory?.(transaction, this.#tenantId, session.id);
       return {
         sessionId: session.id,
         title: session.title,
@@ -766,11 +814,6 @@ export class ControlPlaneStore {
   async listWorkspaces(): Promise<WorkspaceListResource> {
     const rows = await this.#database
       .selectFrom("workspaces as workspace")
-      .innerJoin("projects as project", (join) =>
-        join
-          .onRef("project.tenant_id", "=", "workspace.tenant_id")
-          .onRef("project.id", "=", "workspace.project_id"),
-      )
       .leftJoin("session_workspace_targets as session_row", (join) =>
         join
           .onRef("session_row.tenant_id", "=", "workspace.tenant_id")
@@ -780,20 +823,22 @@ export class ControlPlaneStore {
       )
       .select([
         "workspace.id as workspaceId",
-        "workspace.project_id as projectId",
-        "project.name as name",
-        "project.created_at as createdAt",
+        this.#registerSessionHistory
+          ? "workspace.id as projectId"
+          : "workspace.project_id as projectId",
+        "workspace.name as name",
+        "workspace.created_at as createdAt",
       ])
       .select((expression) => [
         expression.fn.count<string>("session_row.id").as("sessionCount"),
         sql<Date>`coalesce(max(${expression.ref("session_row.last_active_at")}), ${expression.ref(
-          "project.created_at",
+          "workspace.created_at",
         )})`.as("lastActiveAt"),
       ])
       .where("workspace.tenant_id", "=", this.#tenantId)
       .where("workspace.workspace_kind", "=", "user")
       .where("workspace.deleted_at", "is", null)
-      .groupBy(["workspace.id", "workspace.project_id", "project.name", "project.created_at"])
+      .groupBy(["workspace.id", "workspace.name", "workspace.created_at"])
       .orderBy("lastActiveAt", "desc")
       .orderBy("workspace.id", "desc")
       .limit(MAX_WORKSPACE_SUMMARIES + 1)
@@ -852,7 +897,13 @@ export class ControlPlaneStore {
 
         const workspace = await transaction
           .selectFrom("workspaces")
-          .select(["id", "project_id", "sandbox_domain_id", "deleted_at", "storage_purged_at"])
+          .select([
+            "id",
+            "sandbox_domain_id",
+            "deleted_at",
+            "storage_purged_at",
+            this.#registerSessionHistory ? "id as project_id" : "project_id",
+          ])
           .where("tenant_id", "=", this.#tenantId)
           .where("id", "=", workspaceId)
           .where("workspace_kind", "=", "user")
@@ -940,22 +991,24 @@ export class ControlPlaneStore {
             .where("id", "=", workspace.sandbox_domain_id)
             .executeTakeFirst();
 
-          const remainingWorkspace = await transaction
-            .selectFrom("workspaces")
-            .select("id")
-            .where("tenant_id", "=", this.#tenantId)
-            .where("project_id", "=", workspace.project_id)
-            .where("deleted_at", "is", null)
-            .limit(1)
-            .executeTakeFirst();
-          if (remainingWorkspace === undefined) {
-            await transaction
-              .updateTable("projects")
-              .set({ deleted_at: deletedAt, updated_at: deletedAt })
+          if (!this.#registerSessionHistory) {
+            const remainingWorkspace = await transaction
+              .selectFrom("workspaces")
+              .select("id")
               .where("tenant_id", "=", this.#tenantId)
-              .where("id", "=", workspace.project_id)
+              .where("project_id", "=", workspace.project_id)
               .where("deleted_at", "is", null)
+              .limit(1)
               .executeTakeFirst();
+            if (remainingWorkspace === undefined) {
+              await transaction
+                .updateTable("projects")
+                .set({ deleted_at: deletedAt, updated_at: deletedAt })
+                .where("tenant_id", "=", this.#tenantId)
+                .where("id", "=", workspace.project_id)
+                .where("deleted_at", "is", null)
+                .executeTakeFirst();
+            }
           }
         }
 
@@ -1079,7 +1132,7 @@ export class ControlPlaneStore {
           "operation.to_workspace_id as workspaceId",
           "operation.created_at as boundAt",
           "workspace.project_id as projectId",
-          "project.name as workspaceName",
+          "workspace.name as workspaceName",
         ])
         .where("operation.tenant_id", "=", this.#tenantId)
         .where("operation.session_id", "=", sessionId)

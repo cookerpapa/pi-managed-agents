@@ -109,6 +109,12 @@ export async function installForkLayout(
   );
 }
 
+export class ChildWorkspaceRequired extends Error {
+  constructor() {
+    super("A delegated Agent must inherit the caller's Workspace");
+  }
+}
+
 export class ChildNameConflict extends Error {
   constructor(id) {
     super("Existing child has different creation arguments");
@@ -116,6 +122,7 @@ export class ChildNameConflict extends Error {
   }
 }
 export class ForkStorage extends SegmentHistoryReader {
+  singleSessionRow = false;
   async register(tenant, ids, templateFlow = null, settings) {
     return this.db
       .transaction()
@@ -390,6 +397,7 @@ export class ForkStorage extends SegmentHistoryReader {
     }
     const target = randomUUID();
     const grant = child ? childWorkspaceGrant(inheritedGrant, child.workspace, target) : null;
+    if (this.singleSessionRow && child && !grant) throw new ChildWorkspaceRequired();
     if (point) await this.freeze(tx, t, parent, target, point, !!child);
     else {
       assert(child, "Missing Fork anchor");
@@ -404,9 +412,10 @@ export class ForkStorage extends SegmentHistoryReader {
         grant.cwd === inheritedGrant.cwd)
     )
       await this.copyWorld(tx, t, parent.flow_id, point?.lane ?? 1, target);
-    await sql`insert into sessions(tenant_id,id,flow_id,family_id,parent_session_id,agent_name,creation_hash,${this.inputs ? sql`parent_call_flow_id` : sql`parent_turn_id`},context_mode)
+    const childTitle = this.singleSessionRow && child ? child.name : null;
+    await sql`insert into sessions(tenant_id,id,flow_id,family_id,parent_session_id,agent_name,creation_hash,${this.inputs ? sql`parent_call_flow_id` : sql`parent_turn_id`},context_mode${childTitle ? sql`,title` : sql``})
         values(${t}::uuid,${target}::uuid,${target}::uuid,${child ? parent.family_id : target}::uuid,
-          ${child ? source : null}::uuid,${child?.name ?? "root"},${creation},${child ? (this.inputs ? parent.flow_id : child.caller.run) : null}::uuid,${child ? (point ? "branch" : "fresh") : null})`.execute(
+          ${child ? source : null}::uuid,${child?.name ?? "root"},${creation},${child ? (this.inputs ? parent.flow_id : child.caller.run) : null}::uuid,${child ? (point ? "branch" : "fresh") : null}${childTitle ? sql`,${childTitle}` : sql``})`.execute(
       tx,
     );
     if (this.inputs && child?.origin) {
@@ -455,7 +464,7 @@ export class ForkStorage extends SegmentHistoryReader {
         owner_user_id=${parent.owner_user_id}::uuid where tenant_id=${t}::uuid and id=${target}::uuid`.execute(
         tx,
       );
-      if (child) {
+      if (child && !this.singleSessionRow) {
         // Register the public address only for a family attached to a product Workspace.
         await sql`insert into public.sessions(id,pi_session_id,tenant_id,title,session_kind,
           project_id,workspace_id,desired_model_profile_id,desired_thinking_level,desired_service_tier,

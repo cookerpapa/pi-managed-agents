@@ -1,13 +1,14 @@
 import { sql, type Transaction } from "kysely";
 import type { Database } from "./database-types.ts";
 
-/** One project serializes image-version publication; ordinary matching reads share it. */
+/** The owning Workspace serializes image-version publication on the independent layout. */
 export async function environmentForImage(
   transaction: Transaction<Database>,
   options: {
     tenantId: string;
     projectId: string;
     imageRevision: string;
+    workspaceOwned?: boolean;
     id(): string;
   },
 ) {
@@ -35,14 +36,14 @@ export async function environmentForImage(
     .forShare()
     .executeTakeFirst();
   if (!active) {
-    const project = await transaction
-      .selectFrom("projects")
+    const owner = await transaction
+      .selectFrom(options.workspaceOwned ? "workspaces" : "projects")
       .select("id")
       .where("tenant_id", "=", options.tenantId)
       .where("id", "=", options.projectId)
       .forNoKeyUpdate()
       .executeTakeFirst();
-    if (!project) return { status: "missing" as const };
+    if (!owner) return { status: "missing" as const };
     active = await selection.forUpdate().executeTakeFirst();
   }
   if (!active) return { status: "missing" as const };

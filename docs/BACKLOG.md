@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Consolidate the two Session rows and retire Project identity from Workspace ownership in the v60 candidate. The v58 upgrade preserves Session, Flow, Workspace and environment IDs. Isolated serving checks cover child admission, Fork, prune, Workspace rebinding, first Tool dispatch and deletion. [Session and Workspace ownership](adr/0396-session-workspace-authority.md).
+
 - [x] Retire the dedicated allocation generation from the database and provisioning and resource contracts. Keep the allocation identity immutable and verify v57 upgrade after an older instance is released. [Dedicated identity](adr/0395-development-machine-system-disk.md#allocation-identity-after-automatic-replacement).
 
 - [x] Keep the original dedicated development machine instance through pause and resume, quarantine confirmed faults without replacement, and prevent implicit deletion during matched maintenance. [Dedicated lifecycle](adr/0395-development-machine-system-disk.md).

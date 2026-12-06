@@ -26,10 +26,10 @@ export async function loadDelegatedSessionSummaries(
         .onRef("parent_run.tenant_id", "=", "execution.tenant_id")
         .onRef("parent_run.id", "=", "execution.root_run_id"),
     )
-    .innerJoin("projects as project", (join) =>
+    .innerJoin("workspaces as workspace", (join) =>
       join
-        .onRef("project.tenant_id", "=", "child.tenant_id")
-        .onRef("project.id", "=", "child.project_id"),
+        .onRef("workspace.tenant_id", "=", "child.tenant_id")
+        .onRef("workspace.id", "=", "child.workspace_id"),
     )
     .select([
       "execution.id as executionId",
@@ -45,7 +45,7 @@ export async function loadDelegatedSessionSummaries(
       "execution.context_mode as contextMode",
       "execution.sandbox_mode as sandboxMode",
       "execution.state as state",
-      "project.name as workspaceName",
+      "workspace.name as workspaceName",
       "execution.created_at as createdAt",
       "execution.settled_at as settledAt",
     ])

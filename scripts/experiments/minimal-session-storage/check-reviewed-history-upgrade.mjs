@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
+import { insertHistoricalProject } from "../../../packages/database/test/fixtures/historical-project.ts";
 import {
   decodeFlowPosition,
   encodeFlowPosition,
@@ -10,9 +11,9 @@ import {
 export async function checkReviewedHistoryUpgrade({ client: c, db, identity, owner, migrate }) {
   const tenant = identity.tenantId,
     product = new ControlPlaneStore({ database: db, ...identity });
-  const project = await product.createProject({
+  const project = await insertHistoricalProject(db, {
+    tenantId: identity.tenantId,
     name: "Field retirement",
-    source: { kind: "empty" },
   });
   const root = (
     await product.createSession(
@@ -321,13 +322,24 @@ export async function checkReviewedHistoryUpgrade({ client: c, db, identity, own
 
 export async function checkPublicCounterUpgrade({ c, db, identity, owner, migrate }) {
   const product = new ControlPlaneStore({ database: db, ...identity });
-  const project = await product.createProject({ name: "Counters", source: { kind: "empty" } });
+  const project = await insertHistoricalProject(db, {
+    tenantId: identity.tenantId,
+    name: "Counters",
+  });
   const { sessionId } = await product.createSession(
     project.projectId,
     project.workspaceId,
     "Before upgrade",
     "elastic",
     { ownerUserId: identity.ownerUserId },
+  );
+  await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+    identity.tenantId,
+    sessionId,
+  ]);
+  await c.query(
+    "insert into sessions(tenant_id,id,flow_id,family_id,agent_name) values($1,$2,$2,$2,'root')",
+    [identity.tenantId, sessionId],
   );
   await c.query(
     "update public.sessions set next_event_seq=100000,next_mailbox_position=777 where id=$1",
@@ -362,9 +374,9 @@ export async function checkPublicCounterUpgrade({ c, db, identity, owner, migrat
 export async function checkBindingTimeUpgrade({ c, db, identity, owner, migrate }) {
   const tenant = identity.tenantId;
   const product = new ControlPlaneStore({ database: db, ...identity });
-  const { projectId, workspaceId } = await product.createProject({
+  const { projectId, workspaceId } = await insertHistoricalProject(db, {
+    tenantId: identity.tenantId,
     name: "Binding-time upgrade",
-    source: { kind: "empty" },
   });
   const { sessionId } = await product.createSession(
     projectId,
@@ -448,9 +460,9 @@ export async function checkSessionIdentityColumnUpgrade({
 }) {
   const column = fromVersion === 55 ? "agent_revision_id" : "pi_conversation_id";
   const product = new ControlPlaneStore({ database: db, ...identity });
-  const { projectId, workspaceId } = await product.createProject({
+  const { projectId, workspaceId } = await insertHistoricalProject(db, {
+    tenantId: identity.tenantId,
     name: "Session identity column retirement",
-    source: { kind: "empty" },
   });
   const { sessionId } = await product.createSession(
     projectId,
@@ -505,10 +517,9 @@ export async function checkSessionIdentityColumnUpgrade({
 }
 
 export async function checkDedicatedIdentityUpgrade({ c, db, identity, owner, migrate }) {
-  const product = new ControlPlaneStore({ database: db, ...identity });
-  const { projectId, workspaceId } = await product.createProject({
+  const { projectId, workspaceId } = await insertHistoricalProject(db, {
+    tenantId: identity.tenantId,
     name: "Dedicated identity retirement",
-    source: { kind: "empty" },
   });
   const machine = randomUUID(),
     allocation = randomUUID();
@@ -540,7 +551,7 @@ export async function checkDedicatedIdentityUpgrade({ c, db, identity, owner, mi
     [machine],
   );
   assert.equal(await migrate("dedicated-generation-retired"), "0");
-  assert.equal((await c.query("select version from installation")).rows[0].version, 58);
+  assert.equal((await c.query("select version from installation")).rows[0].version, 60);
   assert.equal(
     (
       await c.query("select allocation_id from public.development_environments where id=$1", [

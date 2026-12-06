@@ -1,3 +1,4 @@
+import { registerSession } from "../../experiments/minimal-session-storage/session-defaults.mjs";
 import { directoryAdminClient } from "../../../packages/control-plane/src/session-directory-admin.ts";
 import { orderedPrunes } from "./ordered-prune.mjs";
 import { Admin } from "@platformatic/kafka";
@@ -115,17 +116,11 @@ export async function startIndependentSessionApi() {
           conversationReadDatabase: reads,
           rootMessageHistory: true,
           flowRootHistory: true,
-          registerSessionHistory: async (tx, tenant, id) => {
-            const {
-              rows: [old],
-            } = await sql`select current_setting('search_path') as path`.execute(tx);
-            await sql`select set_config('search_path',${schema + ",public"},true)`.execute(tx);
-            await store.registerIn(tx, tenant, [id]);
-            await sql`select set_config('search_path',${old.path},true)`.execute(tx);
-          },
+          registerSessionHistory: registerSession,
           messageHistoryMutations: {
             ...segmentHistoryTransactions(schema, true),
             sessionReadSchema: "pma_session_reads",
+            singleSessionRow: true,
             orderedPrune: orderedPrunes(store.db, producer, config.partitions),
           },
           mountSessionInputs(server) {
@@ -153,11 +148,10 @@ export async function startIndependentSessionApi() {
                   ].includes(req.routeOptions.url));
               const {
                 rows: [s],
-              } =
-                await sql`select s.id from sessions s join public.sessions p on p.tenant_id=s.tenant_id and p.id=s.id
-            where s.tenant_id=${identity.tenantId}::uuid and s.id=${session}::uuid and p.pruned_at is null and (s.parent_session_id is null or ${canAddressChild}::boolean)`.execute(
-                  store.db,
-                );
+              } = await sql`select s.id from sessions s
+            where s.tenant_id=${identity.tenantId}::uuid and s.id=${session}::uuid and s.pruned_at is null and (s.parent_session_id is null or ${canAddressChild}::boolean)`.execute(
+                store.db,
+              );
               if (!s) return;
               return {
                 tenant: identity.tenantId,

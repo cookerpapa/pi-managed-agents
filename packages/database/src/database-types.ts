@@ -536,6 +536,7 @@ export interface WorkspaceTable {
   id: string;
   tenant_id: string;
   project_id: string;
+  name: string;
   sandbox_domain_id: string;
   seed_kind: Generated<WorkspaceSeedKind>;
   workspace_kind: Generated<WorkspaceKind>;

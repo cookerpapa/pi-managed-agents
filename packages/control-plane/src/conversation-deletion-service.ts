@@ -129,7 +129,7 @@ export class ConversationDeletionService {
       .where(sql<boolean>`id=any(${ids}::uuid[])`)
       .execute();
     await deletePostgresPiSessionsInTransaction(transaction, tenantId, [
-      ...new Set(locked.map((row) => row.pi_session_id)),
+      ...new Set(segmented?.singleSessionRow ? ids : locked.map((row) => row.pi_session_id)),
     ]);
     await sql`select pg_notify('pi_cloud_workspace_cleanup', '')`.execute(transaction);
   }

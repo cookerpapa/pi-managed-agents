@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
+import { insertHistoricalProject } from "../../../packages/database/test/fixtures/historical-project.ts";
 
 // Seed the two physical v50 states left by the collector on a drained installation.
 export async function checkPruneFloorUpgrade({ client: c, db, identity, owner, migrate }) {
   const t = identity.tenantId,
     product = new ControlPlaneStore({ database: db, ...identity });
-  const project = await product.createProject({ name: "Prune upgrade", source: { kind: "empty" } });
+  const project = await insertHistoricalProject(db, {
+    tenantId: identity.tenantId,
+    name: "Prune upgrade",
+  });
   const samples = [];
   for (const retained of [true, false]) {
     const { sessionId: s } = await product.createSession(

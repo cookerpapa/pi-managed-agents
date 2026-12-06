@@ -37,7 +37,7 @@ export function childWorkspaceGrant(
   const tools = parseCloudToolCapabilitySnapshot(request?.tools ?? parent?.tools ?? []);
   if (tools.some((t) => !parent?.tools.includes(t)))
     throw Error("Requested child tools exceed caller permissions");
-  if (!parent || !tools.length) {
+  if (!parent) {
     if (request?.cwd || request?.compute === "ephemeral")
       throw Error("Child has no workspace access");
     return null;

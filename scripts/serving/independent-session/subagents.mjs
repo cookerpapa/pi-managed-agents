@@ -14,6 +14,7 @@ export async function startSessionCommandController() {
   const config = await installation();
   const token = await secret("PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN");
   const store = new ForkStorage(await openStore(config));
+  store.singleSessionRow = true;
   const inputs = (store.inputs = new SegmentInputs(store.db));
   const reads = createDatabase({ connectionString: config.read, maxConnections: 3 });
   const timer = new SessionScheduleController({

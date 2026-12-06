@@ -57,6 +57,30 @@ function logicalGrant(
   };
 }
 
+export async function registerSession(tx, tenant, id, settings) {
+  const workspace = logicalGrant(
+    settings.workspaceId,
+    settings.sandboxDomainId,
+    settings.developmentEnvironmentId,
+    settings.workingDirectory,
+    CLOUD_TOOL_NAMES,
+    undefined,
+    settings.sandboxProfileKey,
+  );
+  await sql`insert into pma_segments.flows(tenant_id,flow_id) values(${tenant}::uuid,${id}::uuid)`.execute(
+    tx,
+  );
+  const {
+    rows: [record],
+  } = await sql`insert into pma_segments.sessions(
+    tenant_id,id,flow_id,family_id,agent_name,title,owner_user_id,desired_model,desired_workspace)
+    values(${tenant}::uuid,${id}::uuid,${id}::uuid,${id}::uuid,'root',${settings.title},${settings.ownerUserId}::uuid,
+      ${JSON.stringify(settings.model)}::jsonb,${JSON.stringify(workspace)}::jsonb) returning created_at`.execute(
+    tx,
+  );
+  return record.created_at;
+}
+
 export async function initializeRoots(
   tx,
   tenant,
@@ -217,6 +241,7 @@ export class SessionDefaults {
         s.owner_user_id,
         workingDirectory,
         true,
+        true,
       );
       const grant = logicalGrant(
         target.id,
@@ -237,7 +262,7 @@ export class SessionDefaults {
         replayed: false,
         boundAt: new Date().toISOString(),
       };
-      await sql`update sessions set desired_workspace=${JSON.stringify(grant)}::jsonb where tenant_id=${tenant}::uuid and id=${session}::uuid`.execute(
+      await sql`update sessions set desired_workspace=${JSON.stringify(grant)}::jsonb,workspace_directory_missing=false where tenant_id=${tenant}::uuid and id=${session}::uuid`.execute(
         tx,
       );
       await sql`insert into session_workspace_changes values(${tenant}::uuid,${session}::uuid,${key},${hash},${JSON.stringify(receipt)}::jsonb)`.execute(

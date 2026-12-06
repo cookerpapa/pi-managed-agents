@@ -220,7 +220,7 @@ export class SkillMarketService {
         "Shared Skill installation requires an owner",
       );
     if (scope.kind === "tenant") return actor.tenantId;
-    if (this.scopedDirectory && mutation)
+    if (this.scopedDirectory)
       throw new ControlPlaneStoreError(
         "invalid_request",
         "Select a Session or your personal directory",

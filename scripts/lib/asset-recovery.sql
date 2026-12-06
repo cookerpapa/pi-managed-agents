@@ -51,8 +51,8 @@ update workspaces set deleted_at=coalesce(deleted_at,clock_timestamp()),
 create temporary table recovered_workspaces on commit drop as
   select old_id,gen_random_uuid() as new_id
   from (select distinct workspace_id as old_id from sessions where pruned_at is null) s;
-insert into workspaces(id,tenant_id,project_id,sandbox_domain_id,seed_kind,workspace_kind)
-  select m.new_id,w.tenant_id,w.project_id,w.sandbox_domain_id,'empty','user'
+insert into workspaces(id,tenant_id,project_id,sandbox_domain_id,seed_kind,workspace_kind,name)
+  select m.new_id,w.tenant_id,w.project_id,w.sandbox_domain_id,'empty','user',w.name
   from recovered_workspaces m join workspaces w on w.id=m.old_id;
 update sessions s set workspace_id=m.new_id from recovered_workspaces m
   where s.workspace_id=m.old_id and s.pruned_at is null;

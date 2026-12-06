@@ -58,6 +58,7 @@ describe("WorkspaceVolumeDeletionReaper", () => {
       await database
         .insertInto("workspaces")
         .values({
+          name: "Fixture workspace",
           id: IDS.workspace,
           tenant_id: IDS.tenant,
           project_id: IDS.project,

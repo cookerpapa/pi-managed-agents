@@ -23,9 +23,9 @@ describe("current PiCloud schema", () => {
       const firstMigrationPass = await sql<{ name: string }>`
         select name from kysely_migration order by name
       `.execute(database);
-      expect(firstMigrationPass.rows).toHaveLength(241);
+      expect(firstMigrationPass.rows).toHaveLength(242);
       expect(firstMigrationPass.rows[0]?.name).toBe("001_initial_control_plane");
-      expect(firstMigrationPass.rows.at(-1)?.name).toBe("242_dedicated_machine_identity");
+      expect(firstMigrationPass.rows.at(-1)?.name).toBe("243_workspace_names");
       expect(
         (
           await sql`select from pg_attribute where attrelid='public.development_environments'::regclass
@@ -53,6 +53,7 @@ describe("current PiCloud schema", () => {
       );
       expect(storageColumns.rows.map((r) => r.column_name)).toEqual(
         expect.arrayContaining([
+          "name",
           "persistence_state",
           "persistence_generation",
           "backend_template_id",

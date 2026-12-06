@@ -259,6 +259,7 @@ try {
       !process.argv.includes("--agent-revision-upgrade") &&
       !process.argv.includes("--conversation-id-upgrade") &&
       !process.argv.includes("--dedicated-identity-upgrade") &&
+      !process.argv.includes("--session-merge-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -366,7 +367,22 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 57 && process.argv.includes("--dedicated-identity-upgrade")) {
+      if (before === 58 && process.argv.includes("--session-merge-upgrade")) {
+        const { checkSessionMergeUpgrade } =
+          await import("./experiments/minimal-session-storage/check-session-merge-upgrade.mjs");
+        await checkSessionMergeUpgrade({
+          c,
+          db,
+          identity,
+          owner,
+          migrate: (label) => {
+            const name = role(label, "migrate", {}, []);
+            const status = docker(["wait", name]).trim();
+            if (label === "drained-v58" && status !== "0") console.error(docker(["logs", name]));
+            return status;
+          },
+        });
+      } else if (before === 57 && process.argv.includes("--dedicated-identity-upgrade")) {
         const { checkDedicatedIdentityUpgrade } =
           await import("./experiments/minimal-session-storage/check-reviewed-history-upgrade.mjs");
         await checkDedicatedIdentityUpgrade({

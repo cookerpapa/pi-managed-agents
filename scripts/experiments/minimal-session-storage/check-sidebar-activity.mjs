@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
+import { insertHistoricalProject } from "../../../packages/database/test/fixtures/historical-project.ts";
 import { createDatabase } from "@pi-cloud/database";
 import { paths } from "../../serving/independent-session/config.mjs";
 import { SegmentInputs } from "./segment-inputs.mjs";
@@ -8,9 +9,9 @@ import { readyTextUpload } from "./check-serving-turn-references.mjs";
 
 export async function checkActivityUpgrade({ c, db, identity, owner, migrate }) {
   const product = new ControlPlaneStore({ database: db, ...identity });
-  const { projectId, workspaceId } = await product.createProject({
+  const { projectId, workspaceId } = await insertHistoricalProject(db, {
+    tenantId: identity.tenantId,
     name: "Activity upgrade",
-    source: { kind: "empty" },
   });
   const ids = [];
   for (const title of ["With retained user mail", "No retained user mail"]) {

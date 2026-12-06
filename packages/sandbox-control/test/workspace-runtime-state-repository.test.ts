@@ -1252,6 +1252,7 @@ describe("PostgreSQL Sandbox control ownership", () => {
     await database
       .insertInto("workspaces")
       .values({
+        name: "Fixture workspace",
         id: workspaceId,
         tenant_id: tenantId,
         project_id: projectId,

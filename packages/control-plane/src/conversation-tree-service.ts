@@ -260,6 +260,7 @@ function conversationLeaves(
 export type MessageHistoryMutations = {
   readonly placedInputNavigation?: boolean;
   readonly sessionReadSchema?: string;
+  readonly singleSessionRow?: boolean;
   orderedPrune?(
     tenant: string,
     session: string,
@@ -1560,37 +1561,45 @@ export class ConversationTreeService {
             ? source.title
             : `${Array.from(source.title).slice(0, 251).join("")}${suffix}`);
 
-        const child = await transaction
-          .insertInto("sessions")
-          .values({
-            id: childSessionId,
-            pi_session_id: childSessionId,
-            title,
-            tenant_id: tenantId,
-            project_id: source.project_id,
-            workspace_id: source.workspace_id,
-            desired_model_profile_id: source.desired_model_profile_id,
-            desired_thinking_level: source.desired_thinking_level,
-            desired_service_tier: source.desired_service_tier,
-            ...(source.agent_revision_id === undefined
-              ? {}
-              : { agent_revision_id: source.agent_revision_id }),
-            created_by_user_id: source.created_by_user_id,
-            state: "cold",
-            execution_mode: source.execution_mode,
-            development_environment_id: source.development_environment_id,
-            sandbox_profile_key: source.sandbox_profile_key,
-            working_directory: source.working_directory,
-            ...("position" in request
-              ? {}
-              : {
-                  conversation_parent_session_id: sourceSessionId,
-                  conversation_fork_turn_id: request.turnId,
-                  conversation_fork_entry_id: request.entryId,
-                }),
-          })
-          .returning(["id", "title", "created_at"])
-          .executeTakeFirstOrThrow();
+        const child = this.#messageHistory?.singleSessionRow
+          ? await transaction
+              .updateTable("sessions")
+              .set({ title })
+              .where("tenant_id", "=", tenantId)
+              .where("id", "=", childSessionId)
+              .returning(["id", "title", "created_at"])
+              .executeTakeFirstOrThrow()
+          : await transaction
+              .insertInto("sessions")
+              .values({
+                id: childSessionId,
+                pi_session_id: childSessionId,
+                title,
+                tenant_id: tenantId,
+                project_id: source.project_id,
+                workspace_id: source.workspace_id,
+                desired_model_profile_id: source.desired_model_profile_id,
+                desired_thinking_level: source.desired_thinking_level,
+                desired_service_tier: source.desired_service_tier,
+                ...(source.agent_revision_id === undefined
+                  ? {}
+                  : { agent_revision_id: source.agent_revision_id }),
+                created_by_user_id: source.created_by_user_id,
+                state: "cold",
+                execution_mode: source.execution_mode,
+                development_environment_id: source.development_environment_id,
+                sandbox_profile_key: source.sandbox_profile_key,
+                working_directory: source.working_directory,
+                ...("position" in request
+                  ? {}
+                  : {
+                      conversation_parent_session_id: sourceSessionId,
+                      conversation_fork_turn_id: request.turnId,
+                      conversation_fork_entry_id: request.entryId,
+                    }),
+              })
+              .returning(["id", "title", "created_at"])
+              .executeTakeFirstOrThrow();
         await transaction
           .insertInto("pi_sessions")
           .values({

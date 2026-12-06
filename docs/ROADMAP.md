@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+The #52 v60 candidate joins Session metadata and execution defaults on the same row. Workspace names, quotas and environment ownership use Workspace identity. [Session and Workspace ownership](adr/0396-session-workspace-authority.md).
+
 The v55 candidate advances sidebar activity at human mail admission. The remaining Session review starts with model defaults and identity, followed by physical workspace-column ownership. [Field inventory](reports/independent-session-schema-review-20261203.zh.md#v55-侧栏排序与-session-字段总览).
 
 The #52 v54 candidate integrates Session-owned tool directories, resource-owned environment selection and the effective workspace lookup. Public Session state, row version and timestamp retirement remain in their review group. [Matched checks](reports/independent-session-cutover-plan-20261128.zh.md#v54-会话目录工作区与沙箱选版).

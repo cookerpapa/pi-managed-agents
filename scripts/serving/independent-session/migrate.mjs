@@ -1,3 +1,5 @@
+import { retireProjects } from "./retire-projects.mjs";
+import { mergeSessions } from "./merge-sessions.mjs";
 import { mcpSessionGrantDdl } from "../../../packages/database/src/migrations/241_mcp_session_grants.ts";
 import { installReviewedWorkspaceTargets } from "./accepted-review.mjs";
 import {
@@ -1052,9 +1054,9 @@ export async function migrate(config) {
         await c.query("commit");
       }
       if (row.version < 32) {
-        await migratePublicStore(config);
         await c.query("begin");
         await lockDrainedWriters(c);
+        await migratePublicStore(config);
         await c.query(await workspaceComputeGrants());
         await c.query("drop table if exists pma_segments.workspace_route_spans");
         await c.query("update installation set version=32");
@@ -1151,10 +1153,10 @@ export async function migrate(config) {
         await c.query("update installation set version=40");
         await c.query("commit");
       }
-      await migratePublicStore(config);
       if (row.version < 41) {
         await c.query("begin");
         await lockDrainedWriters(c);
+        await migratePublicStore(config);
         await retireFamilyRelations(c);
         await c.query("update installation set version=41");
         await c.query("commit");
@@ -1279,6 +1281,22 @@ export async function migrate(config) {
         await c.query("update installation set version=58");
         await c.query("commit");
       }
+      if (row.version < 59) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await migratePublicStore(config);
+        await mergeSessions(c);
+        await c.query("update installation set version=59");
+        await c.query("commit");
+      }
+      if (row.version < 60) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retireProjects(c);
+        await c.query("update installation set version=60");
+        await c.query("commit");
+      }
+      if (row.version >= 59) await migratePublicStore(config);
       return;
     }
     const planPath = config.retirementPlanFile;
@@ -1339,6 +1357,8 @@ export async function migrate(config) {
       await installHumanChatActivity(c);
       await retirePublicSessionAgentRevision(c);
       await retirePublicSessionConversationId(c);
+      await mergeSessions(c);
+      await retireProjects(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

@@ -25,11 +25,10 @@ export const SubagentWorkspaceSchema = Type.Object(
     cwd: Type.Optional(cwd),
     tools: Type.Optional(
       Type.Array(CloudToolNameSchema, {
-        minItems: 1,
         maxItems: 4,
         uniqueItems: true,
         description:
-          "Nonempty subset of the parent's Linux file/shell tools. Omit to inherit; use workspace:null to disable workspace access.",
+          "Subset of the parent's Linux file and shell tools. Omit to inherit or pass [] to grant none.",
       }),
     ),
   },
@@ -62,6 +61,19 @@ export const NamedSubagentToolSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+const independentSubagentSchema = Type.Object(
+  {
+    ...NamedSubagentToolSchema.properties,
+    workspace: Type.Optional(
+      Type.Object(SubagentWorkspaceSchema.properties, {
+        additionalProperties: false,
+        description:
+          "Inherit the parent's Workspace. Omit this object to keep its working directory and tool permissions.",
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
 export function subagentName(raw: unknown): string {
   if (typeof raw !== "string") throw new Error("A subagent name is required");
   const name = raw.normalize("NFC");
@@ -75,8 +87,11 @@ export function subagentName(raw: unknown): string {
 }
 export function prepareNamedSubagentArguments(
   value: unknown,
+  independentSessions = false,
 ): Static<typeof NamedSubagentToolSchema> {
-  if (!Value.Check(NamedSubagentToolSchema, value))
+  if (
+    !Value.Check(independentSessions ? independentSubagentSchema : NamedSubagentToolSchema, value)
+  )
     throw Error("Invalid named delegation arguments");
   assertSubagentTaskInputBudget(value.task);
   return { ...value, name: subagentName(value.name) };
@@ -240,10 +255,11 @@ export function infrastructureToolDefinitions(
     named
       ? {
           ...subagent,
-          parameters: NamedSubagentToolSchema,
-          prepareArguments: prepareNamedSubagentArguments,
+          parameters: independentSessions ? independentSubagentSchema : NamedSubagentToolSchema,
+          prepareArguments: (value: unknown) =>
+            prepareNamedSubagentArguments(value, independentSessions),
           description: independentSessions
-            ? "Create a named independent child and return its Session ID as soon as it is registered. Use branch for a frozen context prefix or fresh for an empty context. Identical names and options reuse the child. Children can report back with send_message."
+            ? "Create a named independent child and return its Session ID as soon as it is registered. Use branch for a frozen context prefix or fresh for an empty context. Children inherit the parent's Workspace. Set workspace.tools to [] to grant no file or shell commands. Identical names and options reuse the child. Children can report back with send_message."
             : subagent.description.replace(
                 "Recovery continues this same delegation; a new Tool call creates distinct work.",
                 "Choose a stable name unique among your children. Same name, task and options return the existing child or its original result. Conflicting options return a name conflict.",

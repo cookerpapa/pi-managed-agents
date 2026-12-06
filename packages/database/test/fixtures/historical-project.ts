@@ -43,8 +43,13 @@ export async function insertHistoricalProject(
     const project = await sql<{ created_at: Date }>`insert into projects(id,tenant_id,name)
       values(${projectId}::uuid,${input.tenantId}::uuid,${input.name})
       returning created_at`.execute(tx);
-    await sql`insert into workspaces(id,tenant_id,project_id,sandbox_domain_id,seed_kind)
-      values(${workspaceId}::uuid,${input.tenantId}::uuid,${projectId}::uuid,${assigned.id},'empty')`.execute(
+    const {
+      rows: [workspaceColumns],
+    } = await sql<{ has_name: boolean }>`
+      select exists(select from information_schema.columns where table_schema='public'
+        and table_name='workspaces' and column_name='name') as has_name`.execute(tx);
+    await sql`insert into workspaces(id,tenant_id,project_id,sandbox_domain_id,seed_kind${workspaceColumns?.has_name ? sql`,name` : sql``})
+      values(${workspaceId}::uuid,${input.tenantId}::uuid,${projectId}::uuid,${assigned.id},'empty'${workspaceColumns?.has_name ? sql`,${input.name}` : sql``})`.execute(
       tx,
     );
     await sql`update sandbox_domains set assigned_workspaces=assigned_workspaces+1,updated_at=now()

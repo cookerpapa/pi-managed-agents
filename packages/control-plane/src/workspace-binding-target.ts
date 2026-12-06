@@ -11,6 +11,7 @@ export async function resolveWorkspaceBindingTarget(
   sessionOwnerId: string | null,
   directory?: string,
   elasticSubdirectory = false,
+  workspaceIdentity = false,
 ) {
   if (directory !== undefined && !validMachineDirectory(directory))
     throw new ControlPlaneStoreError(
@@ -46,23 +47,29 @@ export async function resolveWorkspaceBindingTarget(
   }
   const target = await transaction
     .selectFrom("workspaces as workspace")
-    .innerJoin("projects as project", (join) =>
-      join
-        .onRef("project.tenant_id", "=", "workspace.tenant_id")
-        .onRef("project.id", "=", "workspace.project_id"),
+    .$if(!workspaceIdentity, (q) =>
+      q.where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("projects")
+            .select("id")
+            .whereRef("projects.tenant_id", "=", "workspace.tenant_id")
+            .whereRef("projects.id", "=", "workspace.project_id")
+            .where("projects.deleted_at", "is", null),
+        ),
+      ),
     )
     .select([
       "workspace.id",
-      "workspace.project_id as projectId",
+      workspaceIdentity ? "workspace.id as projectId" : "workspace.project_id as projectId",
       "workspace.sandbox_domain_id as sandboxDomainId",
-      "project.name as workspaceName",
+      "workspace.name as workspaceName",
       "workspace.workspace_kind as workspaceKind",
     ])
     .where("workspace.tenant_id", "=", tenantId)
     .where("workspace.id", "=", workspaceId)
     .where("workspace.workspace_kind", "in", ["user", "development_environment"])
     .where("workspace.deleted_at", "is", null)
-    .where("project.deleted_at", "is", null)
     .forUpdate("workspace")
     .executeTakeFirst();
   if (target === undefined) {

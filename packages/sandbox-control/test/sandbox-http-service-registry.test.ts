@@ -41,6 +41,7 @@ describe("PostgreSQL Sandbox HTTP service registry", () => {
     await database
       .insertInto("workspaces")
       .values({
+        name: "Fixture workspace",
         id: workspaceId,
         tenant_id: tenantId,
         project_id: projectId,

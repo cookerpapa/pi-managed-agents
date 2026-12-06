@@ -1,3 +1,4 @@
+import type { Insertable } from "kysely";
 import { selectedBackendTemplate } from "./resource-backend-selection.ts";
 import { defaultWorkspaceCapacityBytes } from "./workspace-capacity-service.ts";
 import { workspaceCapacityBytes } from "@pi-cloud/protocol";
@@ -397,13 +398,13 @@ export class DevelopmentEnvironmentService {
           "Wait for the current development machine creation to resolve before applying for another",
         );
       const id = this.#id();
-      const projectId = this.#id();
       const workspaceId = this.#id();
+      const projectId = this.#independentTurns ? workspaceId : this.#id();
       const environmentVersionId = this.#id();
       const selectedProfile = profile(request.profileKey);
       if (policy.maximum_projects !== null) {
         const projectCountRow = await transaction
-          .selectFrom("projects")
+          .selectFrom("workspaces")
           .select(({ fn }) => fn.countAll<string>().as("count"))
           .where("tenant_id", "=", identity.tenantId)
           .where("deleted_at", "is", null)
@@ -418,7 +419,7 @@ export class DevelopmentEnvironmentService {
         if (projectCount >= policy.maximum_projects) {
           throw new ControlPlaneStoreError(
             "tenant_quota_exceeded",
-            "Tenant project quota has been reached",
+            "Tenant Workspace quota has been reached",
           );
         }
       }
@@ -456,29 +457,31 @@ export class DevelopmentEnvironmentService {
         })
         .where("id", "=", domain.id)
         .executeTakeFirstOrThrow();
-      await transaction
-        .insertInto("projects")
-        .values({
-          id: projectId,
-          tenant_id: identity.tenantId,
-          name: request.name,
-        })
-        .executeTakeFirstOrThrow();
+      if (!this.#independentTurns)
+        await transaction
+          .insertInto("projects")
+          .values({
+            id: projectId,
+            tenant_id: identity.tenantId,
+            name: request.name,
+          })
+          .executeTakeFirstOrThrow();
       await transaction
         .insertInto("workspaces")
         .values({
           id: workspaceId,
           tenant_id: identity.tenantId,
-          project_id: projectId,
+          ...(!this.#independentTurns ? { project_id: projectId } : {}),
           sandbox_domain_id: domain.id,
           backend_template_id: selectedTemplate?.id ?? null,
           seed_kind: "empty",
           workspace_kind: "development_environment",
+          name: request.name,
           capacity_bytes:
             request.workspaceCapacityGiB === undefined
               ? defaultWorkspaceCapacityBytes()
               : workspaceCapacityBytes(request.workspaceCapacityGiB),
-        })
+        } as Insertable<Database["workspaces"]>)
         .executeTakeFirstOrThrow();
       await transaction
         .insertInto("environment_versions")
@@ -795,22 +798,24 @@ export class DevelopmentEnvironmentService {
         })
         .where("id", "=", environment.sandbox_domain_id)
         .executeTakeFirstOrThrow();
-      const remainingWorkspace = await transaction
-        .selectFrom("workspaces")
-        .select("id")
-        .where("tenant_id", "=", identity.tenantId)
-        .where("project_id", "=", environment.project_id)
-        .where("deleted_at", "is", null)
-        .limit(1)
-        .executeTakeFirst();
-      if (remainingWorkspace === undefined) {
-        await transaction
-          .updateTable("projects")
-          .set({ deleted_at: deletedAt, updated_at: deletedAt })
+      if (!this.#independentTurns) {
+        const remainingWorkspace = await transaction
+          .selectFrom("workspaces")
+          .select("id")
           .where("tenant_id", "=", identity.tenantId)
-          .where("id", "=", environment.project_id)
+          .where("project_id", "=", environment.project_id)
           .where("deleted_at", "is", null)
+          .limit(1)
           .executeTakeFirst();
+        if (remainingWorkspace === undefined) {
+          await transaction
+            .updateTable("projects")
+            .set({ deleted_at: deletedAt, updated_at: deletedAt })
+            .where("tenant_id", "=", identity.tenantId)
+            .where("id", "=", environment.project_id)
+            .where("deleted_at", "is", null)
+            .executeTakeFirst();
+        }
       }
       await transaction
         .insertInto("workspace_delete_operations")
@@ -869,17 +874,17 @@ export class DevelopmentEnvironmentService {
   #baseQuery(identity: MachineOwner) {
     return this.#database
       .selectFrom("development_environments as development")
-      .innerJoin("projects as project", (join) =>
+      .innerJoin("workspaces as workspace", (join) =>
         join
-          .onRef("project.tenant_id", "=", "development.tenant_id")
-          .onRef("project.id", "=", "development.project_id"),
+          .onRef("workspace.tenant_id", "=", "development.tenant_id")
+          .onRef("workspace.id", "=", "development.workspace_id"),
       )
       .select([
         "development.id",
         machineCreationPending("development").as("creationPending"),
         "development.project_id as projectId",
         "development.workspace_id as workspaceId",
-        "project.name as workspaceName",
+        "workspace.name as workspaceName",
         "development.state",
         "development.desired_state as desiredState",
         "development.allocation_id as allocationId",
@@ -988,11 +993,15 @@ export class DevelopmentEnvironmentService {
       .innerJoin("environment_versions as environment", (join) =>
         join
           .onRef("environment.tenant_id", "=", "workspace.tenant_id")
-          .onRef("environment.project_id", "=", "workspace.project_id")
+          .onRef(
+            "environment.project_id",
+            "=",
+            this.#independentTurns ? "workspace.id" : "workspace.project_id",
+          )
           .on("environment.active", "=", true),
       )
       .select([
-        "workspace.project_id as projectId",
+        this.#independentTurns ? "workspace.id as projectId" : "workspace.project_id as projectId",
         "workspace.id as workspaceId",
         "domain.id as domainId",
         "domain.sandbox_control_base_url as sandboxControlBaseUrl",
@@ -1027,6 +1036,7 @@ export class DevelopmentEnvironmentService {
         const result = await environmentForImage(tx, {
           tenantId: identity.tenantId,
           projectId: row.projectId,
+          workspaceOwned: this.#independentTurns,
           imageRevision: this.#environmentImageRevision,
           id: this.#id,
         });

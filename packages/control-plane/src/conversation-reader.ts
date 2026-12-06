@@ -136,11 +136,6 @@ export class ConversationReader {
       .limit(MAX_CONVERSATION_SUMMARIES + 1);
     const rows = await this.#database
       .selectFrom(page.as("session_row"))
-      .innerJoin("projects as project", (join) =>
-        join
-          .onRef("project.tenant_id", "=", "session_row.tenant_id")
-          .onRef("project.id", "=", "session_row.project_id"),
-      )
       .innerJoin("workspaces as workspace", (join) =>
         join
           .onRef("workspace.tenant_id", "=", "session_row.tenant_id")
@@ -197,7 +192,7 @@ export class ConversationReader {
         "session_row.created_at as createdAt",
         "session_row.updated_at as updatedAt",
         "session_row.last_active_at as lastActiveAt",
-        "project.name as workspaceName",
+        "workspace.name as workspaceName",
         "workspace.deleted_at as workspaceDeletedAt",
       ])
       .select("turn_count.count as turnCount")
@@ -359,11 +354,6 @@ export class ConversationReader {
     );
     const base = this.#database
       .selectFrom("sessions as session_row")
-      .innerJoin("projects as project", (join) =>
-        join
-          .onRef("project.tenant_id", "=", "session_row.tenant_id")
-          .onRef("project.id", "=", "session_row.project_id"),
-      )
       .innerJoin("workspaces as workspace", (join) =>
         join
           .onRef("workspace.tenant_id", "=", "session_row.tenant_id")
@@ -413,8 +403,8 @@ export class ConversationReader {
         "session_row.created_at as sessionCreatedAt",
         "session_row.updated_at as sessionUpdatedAt",
         "session_row.last_active_at as lastActiveAt",
-        "project.name as projectName",
-        "project.created_at as projectCreatedAt",
+        "workspace.name as projectName",
+        "workspace.created_at as projectCreatedAt",
         "workspace.deleted_at as workspaceDeletedAt",
         "workspace.seed_kind as workspaceSeedKind",
         (this.flowRootHistory

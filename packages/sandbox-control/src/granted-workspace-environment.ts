@@ -44,7 +44,7 @@ export async function grantedWorkspaceEnvironment(
     version_number: number | null;
     image_revision: string | null;
   }>`
-    select t.workspace_grant as grant,ws.project_id as project,w.id as worker,w.boot_id as boot,w.supervisor_id as supervisor,
+    select t.workspace_grant as grant,ws.id as project,w.id as worker,w.boot_id as boot,w.supervisor_id as supervisor,
       ws.seed_kind as seed,t.workspace_grant->>'sandboxProfileKey' as profile,
       release.id as release_id,release.version_number,release.image_revision,
       case when t.workspace_grant->>'executionMode'='elastic' then live.resource_environment

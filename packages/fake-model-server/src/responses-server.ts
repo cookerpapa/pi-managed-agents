@@ -646,7 +646,6 @@ export class FakeResponsesServer {
                   outputBytes: plan.outputBytes ?? 1024,
                 }),
                 context: plan.childContext ?? "fresh",
-                workspace: null,
               },
               n,
             );
