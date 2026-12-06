@@ -1,4 +1,4 @@
-const publicProjection = `
+export const publicProjection = `
 select s.id, s.tenant_id,
   (select w.project_id from public.workspaces w where w.tenant_id=s.tenant_id and w.id=pma_segments.session_display_workspace(s)) as project_id,
   pma_segments.session_display_workspace(s) as workspace_id,
@@ -17,6 +17,18 @@ select s.id, s.tenant_id,
   (s.desired_workspace->>'computeSessionId')::uuid as compute_session_id,
   s.workspace_directory_missing
 from pma_segments.sessions s`;
+
+export function workspaceSessionTargets(visibility = "s.pruned_at") {
+  return `select s.id,s.tenant_id,(s.desired_workspace->>'workspaceId')::uuid as workspace_id,
+    s.desired_workspace->>'cwd' as working_directory,
+    s.desired_workspace->>'executionMode' as execution_mode,
+    (s.desired_workspace->>'developmentEnvironmentId')::uuid as development_environment_id,
+    (s.desired_workspace->>'computeSessionId')::uuid as compute_session_id,
+    s.owner_user_id as created_by_user_id,
+    case when s.parent_session_id is null then 'conversation' else 'subagent' end as session_kind,
+    ${visibility} as pruned_at,s.id::text as pi_session_id,s.last_active_at
+  from pma_segments.sessions s where s.desired_workspace->>'workspaceId' is not null`;
+}
 
 const quoted = (name) => '"' + name.replaceAll('"', '""') + '"';
 const relation = (ns, name) => quoted(ns) + "." + quoted(name);
@@ -99,16 +111,9 @@ export async function mergeSessions(c) {
       `create or replace view ${relation(ns, name)} as ${ddl.replaceAll("pma_session_merge.sessions", "public.sessions")}`,
     );
   }
-  await c.query(`create or replace view public.session_workspace_targets as
-    select s.id,s.tenant_id,(s.desired_workspace->>'workspaceId')::uuid as workspace_id,
-      s.desired_workspace->>'cwd' as working_directory,
-      s.desired_workspace->>'executionMode' as execution_mode,
-      (s.desired_workspace->>'developmentEnvironmentId')::uuid as development_environment_id,
-      (s.desired_workspace->>'computeSessionId')::uuid as compute_session_id,
-      s.owner_user_id as created_by_user_id,
-      case when s.parent_session_id is null then 'conversation' else 'subagent' end as session_kind,
-      s.pruned_at,s.id::text as pi_session_id,s.last_active_at
-    from pma_segments.sessions s where s.desired_workspace->>'workspaceId' is not null`);
+  await c.query(
+    `create or replace view public.session_workspace_targets as ${workspaceSessionTargets()}`,
+  );
   const { rows: triggers } = await c.query(`select pg_get_triggerdef(oid) ddl from pg_trigger
      where tgrelid='pma_session_merge.sessions'::regclass and not tgisinternal order by tgname`);
   for (const { ddl } of triggers)

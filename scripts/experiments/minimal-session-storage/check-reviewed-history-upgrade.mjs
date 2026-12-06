@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
 import { insertHistoricalProject } from "../../../packages/database/test/fixtures/historical-project.ts";
+import { installationVersion } from "../../serving/independent-session/config.mjs";
 import {
   decodeFlowPosition,
   encodeFlowPosition,
@@ -551,7 +552,10 @@ export async function checkDedicatedIdentityUpgrade({ c, db, identity, owner, mi
     [machine],
   );
   assert.equal(await migrate("dedicated-generation-retired"), "0");
-  assert.equal((await c.query("select version from installation")).rows[0].version, 60);
+  assert.equal(
+    (await c.query("select version from installation")).rows[0].version,
+    installationVersion,
+  );
   assert.equal(
     (
       await c.query("select allocation_id from public.development_environments where id=$1", [

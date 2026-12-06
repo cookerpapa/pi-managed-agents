@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { encodeFlowPosition } from "@pi-cloud/runtime-core/flow-history-position";
+import { publicProjection, workspaceSessionTargets } from "./merge-sessions.mjs";
 
 // PostgreSQL cannot remove output columns with CREATE OR REPLACE VIEW. Replay
 // the surviving ACLs and options inside the same drained schema transaction.
-async function replaceView(c, name, removed, viewSql) {
+async function viewPermissions(c, name, removed) {
   const {
     rows: [acl],
   } = await c.query(
@@ -18,10 +19,17 @@ async function replaceView(c, name, removed, viewSql) {
       case when is_grantable then ' with grant option' else '' end)) from permissions) grants from v`,
     [name, removed],
   );
-  await c.query("drop view " + name + " restrict");
-  await c.query("create view " + name + " as " + viewSql);
+  return acl;
+}
+async function restoreViewPermissions(c, acl) {
   await c.query(acl.owner);
   for (const q of [...(acl.options ?? []), ...(acl.grants ?? [])]) await c.query(q);
+}
+async function replaceView(c, name, removed, viewSql) {
+  const acl = await viewPermissions(c, name, removed);
+  await c.query("drop view " + name + " restrict");
+  await c.query("create view " + name + " as " + viewSql);
+  await restoreViewPermissions(c, acl);
 }
 async function definition(c, name) {
   const {
@@ -286,4 +294,88 @@ export async function retirePublicSessionCounters(c) {
   await c.query(
     "alter table public.sessions drop column next_event_seq restrict, drop column next_mailbox_position restrict",
   );
+}
+
+export async function retireSessionState(c) {
+  await c.query(`lock table pma_segments.sessions in access exclusive mode;
+    do $$ begin
+      if exists(select from sessions child join sessions parent
+          on parent.tenant_id=child.tenant_id and parent.id=child.parent_session_id
+          where child.pruned_at is null and parent.pruned_at is not null) then
+        raise exception 'A visible Agent still belongs to a hidden Session';
+      end if;
+    end $$`);
+  const { rows: hidden } = await c.query(`select s.tenant_id,s.id from sessions s
+    where s.pruned_at is not null and not exists(select from sessions parent
+      where parent.tenant_id=s.tenant_id and parent.id=s.parent_session_id and parent.pruned_at is not null)
+    order by s.tenant_id,s.id`);
+  for (const { tenant_id: tenant, id } of hidden) {
+    const {
+      rows: [{ members }],
+    } = await c.query(
+      "select members from detach_message_window($1,$2,null,null,1,null,'web',null)",
+      [tenant, id],
+    );
+    await c.query(
+      "delete from public.session_leases where tenant_id=$1 and pi_session_id=any($2::text[]) and released_at is not null",
+      [tenant, members],
+    );
+    await c.query("delete from public.pi_sessions where tenant_id=$1 and id=any($2::text[])", [
+      tenant,
+      members,
+    ]);
+  }
+
+  const view = "public.sessions";
+  const state = `coalesce((select case
+    when t.state in ('failed','timed_out') then 'failed'
+    when t.state in ('completed','cancelled') then 'idle'
+    when t.stop_request is not null or t.state='cancel_requested' then 'cancelling'
+    else 'running' end
+    from pma_segments.turns t where t.tenant_id=s.tenant_id and t.flow_id=s.flow_id
+      order by t.mailbox_position desc limit 1),'cold') as state,`;
+  let projection = change(publicProjection, "w.project_id", "w.id");
+  projection = change(projection, "s.state,", state);
+  projection = change(projection, "s.row_version,", "");
+  projection = change(projection, "s.updated_at,", "s.last_active_at as updated_at,");
+  projection = change(projection, "s.pruned_at,", "null::timestamptz as pruned_at,");
+  const acl = await viewPermissions(c, view, ["row_version"]);
+  await c.query("alter view public.sessions rename to sessions_before_state_retirement");
+  await c.query("create view public.sessions as " + projection);
+  await restoreViewPermissions(c, acl);
+  const { rows: dependents } =
+    await c.query(`select distinct n.nspname ns,r.relname name,pg_get_viewdef(r.oid,true) ddl
+    from pg_depend d join pg_rewrite rw on rw.oid=d.objid and d.classid='pg_rewrite'::regclass
+    join pg_class r on r.oid=rw.ev_class join pg_namespace n on n.oid=r.relnamespace
+    where d.refobjid='public.sessions_before_state_retirement'::regclass and r.oid<>d.refobjid`);
+  for (const { ns, name, ddl } of dependents) {
+    const target = '"' + ns.replaceAll('"', '""') + '"."' + name.replaceAll('"', '""') + '"';
+    if (ns === "pma_session_reads" && name === "sessions")
+      await replaceView(c, target, ["row_version"], "select * from public.sessions");
+    else {
+      const rebound = ddl.replace(
+        /\b(?:public\.)?sessions_before_state_retirement\b/g,
+        "public.sessions",
+      );
+      if (ddl === rebound) throw Error("Missing renamed Session parent for " + target);
+      await c.query(`create or replace view ${target} as ${rebound}`);
+    }
+  }
+  await c.query(
+    `create or replace view public.session_workspace_targets as ${workspaceSessionTargets("null::timestamptz")}`,
+  );
+  const prune = await definition(c, "observe_history_prune");
+  await c.query(
+    change(
+      prune,
+      "  update public.sessions set state='idle',updated_at=stamp where tenant_id=t and id=r.session_id;\n",
+      "",
+    ),
+  );
+  await c.query(`drop view public.sessions_before_state_retirement restrict;
+    drop index sessions_visible_activity_page;
+    alter table sessions drop column state restrict,drop column row_version restrict,
+      drop column updated_at restrict,drop column pruned_at restrict;
+    create index sessions_visible_activity_page on sessions(tenant_id,last_active_at desc,id desc)
+      where parent_session_id is null`);
 }

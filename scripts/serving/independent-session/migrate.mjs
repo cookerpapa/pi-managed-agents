@@ -7,6 +7,7 @@ import {
   retirePublicSessionCounters,
   retirePublicSessionAgentRevision,
   retirePublicSessionConversationId,
+  retireSessionState,
 } from "./reviewed-history.mjs";
 import { installFlowIdentities } from "../../experiments/minimal-session-storage/flow-identities.mjs";
 
@@ -1296,6 +1297,13 @@ export async function migrate(config) {
         await c.query("update installation set version=60");
         await c.query("commit");
       }
+      if (row.version < 61) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retireSessionState(c);
+        await c.query("update installation set version=61");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1359,6 +1367,7 @@ export async function migrate(config) {
       await retirePublicSessionConversationId(c);
       await mergeSessions(c);
       await retireProjects(c);
+      await retireSessionState(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,

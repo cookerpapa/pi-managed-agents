@@ -11,3 +11,7 @@ The existing HTTP routes and provider payloads that accept `projectId` carry the
 A new managed Agent inherits its caller's Workspace. An empty tool grant can still prohibit filesystem calls. Starting a Session or creating a child does not itself allocate compute. Existing messages and resources remain readable under their recorded grants. Explicitly deleted Workspaces are not replaced by a new volume during migration.
 
 Acceptance compares the installed schema, one-row writes, authorization and payloads for fresh root and child creation, manual Fork, mailbox, file access, Session directory, binding, deletion and a drained upgrade. Before any physical maintenance, prove existing resource identity and retention using the maintained release guard.
+
+## Session state and visibility
+
+In #52 v61 the Session row drops `state`, `row_version`, `updated_at` and `pruned_at`. The latest Turn of the writable Flow supplies the public work state. The public activity timestamp comes from `last_active_at`. Mailbox revisions keep their existing authority. A visible Session has a live registration row. The drained upgrade retires any previously hidden rows through the existing Flow detach and collection path so shared Fork prefixes retain their references. Shared readers of the public projection can continue to filter its derived visibility field during the cutover.

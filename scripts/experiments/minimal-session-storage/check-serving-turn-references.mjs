@@ -62,12 +62,14 @@ export async function checkServingSessionDefaults({ api, apiUrl, identity, proje
   assert.equal(environment.workspaceId, target.workspaceId);
   assert.equal(environment.workingDirectory, "/workspace/src");
   assert.equal(detail.session.modelProfileId, model.modelProfileId);
+  assert.equal(detail.session.state, "cold");
   for (const row of [listing, detail.session]) {
     assert.equal(row.workspaceId, target.workspaceId);
     assert.equal(row.projectId, target.projectId);
     assert.equal(row.workingDirectory, "/workspace/src");
   }
   const opened = await api.acceptTurn(sessionId, fake.prompt("effective_defaults"), randomUUID());
+  assert.equal((await api.getConversation(sessionId)).session.state, "running");
   const {
     rows: [turn],
   } = await pool.query(

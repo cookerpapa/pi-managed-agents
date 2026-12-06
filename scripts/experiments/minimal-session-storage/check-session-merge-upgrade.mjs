@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
 import { insertHistoricalProject } from "../../../packages/database/test/fixtures/historical-project.ts";
+import { installationVersion } from "../../serving/independent-session/config.mjs";
 
 export async function checkSessionMergeUpgrade({ c, db, identity, owner, migrate }) {
   const { tenantId, ownerUserId } = identity;
@@ -61,7 +62,7 @@ export async function checkSessionMergeUpgrade({ c, db, identity, owner, migrate
   assert.deepEqual(schema, {
     base: "r",
     projection: "v",
-    session_columns: 28,
+    session_columns: 24,
     projects: null,
     workspace_project_column: false,
   });
@@ -104,11 +105,102 @@ export async function checkSessionMergeUpgrade({ c, db, identity, owner, migrate
     JSON.stringify({
       sessionMergeUpgrade: {
         before: 58,
-        after: 60,
+        after: installationVersion,
         ...schema,
         preservedWorkspace: true,
         preservedFlow: true,
       },
     }),
+  );
+}
+
+export async function checkSessionStateUpgrade({ c, identity, owner, migrate }) {
+  const { tenantId, ownerUserId } = identity;
+  const hidden = randomUUID(),
+    fork = randomUUID();
+  await c.query("insert into flows(tenant_id,flow_id) select $1,unnest($2::uuid[])", [
+    tenantId,
+    [hidden, fork],
+  ]);
+  await c.query(
+    `insert into sessions(tenant_id,id,flow_id,family_id,agent_name,owner_user_id,title,pruned_at,state)
+    values($1,$2,$2,$2,'root',$4,'Hidden original',now(),'cold'),
+          ($1,$3,$3,$3,'root',$4,'Retained fork',null,'failed')`,
+    [tenantId, hidden, fork, ownerUserId],
+  );
+  await c.query("insert into public.pi_sessions(tenant_id,id) select $1,unnest($2::text[])", [
+    tenantId,
+    [hidden, fork],
+  ]);
+  await c.query(
+    `insert into messages(tenant_id,flow_id,conversation_id,entry_id,role,commit_seq,ordinal,content,
+      source_topic,source_partition,source_offset) values($1,$2,1,1,'assistant',1,0,'{}','retained-source',0,16)`,
+    [tenantId, hidden],
+  );
+  await c.query(
+    `insert into flow_segments(tenant_id,destination_flow,segment_no,source_flow,conversation_id,first_entry,
+    through_seq,through_position,through_ordinal,cut_topic,cut_partition,cut_offset)
+    values($1,$2,1,$3,1,1,1,1,0,'retained-source',0,16)`,
+    [tenantId, fork, hidden],
+  );
+  await c.query(
+    "create role session_state_reader; grant select(title,row_version) on pma_session_reads.sessions to session_state_reader",
+  );
+  await c.query(
+    "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.notEqual(migrate("undrained-v60"), "0");
+  assert.equal((await c.query("select version from installation")).rows[0].version, 60);
+  await c.query(
+    "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.equal(migrate("drained-v60"), "0");
+  assert.equal(
+    (await c.query("select version from installation")).rows[0].version,
+    installationVersion,
+  );
+
+  const {
+    rows: [schema],
+  } = await c.query(`select
+    (select count(*)::int from pg_attribute where attrelid='pma_segments.sessions'::regclass and attnum>0 and not attisdropped) as stored,
+    exists(select from pg_attribute where attrelid='pma_segments.sessions'::regclass
+      and attname in ('state','updated_at','row_version','pruned_at') and not attisdropped) as retired_present,
+    has_column_privilege('session_state_reader','pma_session_reads.sessions','title','select') as read_title`);
+  assert.deepEqual(schema, { stored: 24, retired_present: false, read_title: true });
+  const { rows } = await c.query(
+    "select s.id,s.title,s.state,s.updated_at=s.last_active_at as activity from public.sessions s where tenant_id=$1",
+    [tenantId],
+  );
+  assert.deepEqual(rows, [{ id: fork, title: "Retained fork", state: "cold", activity: true }]);
+  assert.equal(
+    (
+      await c.query("select from public.pi_sessions where tenant_id=$1 and id=$2", [
+        tenantId,
+        hidden,
+      ])
+    ).rowCount,
+    0,
+  );
+  assert.equal(
+    (
+      await c.query(
+        `select from flow_segments g join messages m on m.tenant_id=g.tenant_id and m.flow_id=g.source_flow
+           and (m.source_offset,m.ordinal)<=(g.cut_offset,g.through_ordinal)
+         where g.tenant_id=$1 and g.destination_flow=$2 and g.source_flow=$3`,
+        [tenantId, fork, hidden],
+      )
+    ).rowCount,
+    1,
+  );
+  assert.equal(
+    (await c.query("select from fork_gc where tenant_id=$1 and flow_id=$2", [tenantId, hidden]))
+      .rowCount,
+    1,
+  );
+  console.log(
+    "v60 upgrade removed four stored columns, retired hidden registration and preserved the Fork pin and reader grant.",
   );
 }

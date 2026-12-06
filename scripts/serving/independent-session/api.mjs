@@ -149,7 +149,7 @@ export async function startIndependentSessionApi() {
               const {
                 rows: [s],
               } = await sql`select s.id from sessions s
-            where s.tenant_id=${identity.tenantId}::uuid and s.id=${session}::uuid and s.pruned_at is null and (s.parent_session_id is null or ${canAddressChild}::boolean)`.execute(
+            where s.tenant_id=${identity.tenantId}::uuid and s.id=${session}::uuid and (s.parent_session_id is null or ${canAddressChild}::boolean)`.execute(
                 store.db,
               );
               if (!s) return;

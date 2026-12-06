@@ -1,5 +1,7 @@
 # Architecture
 
+In #52 v61 the Session row holds 24 columns. The public reader derives work state from the current Flow's Turn and maps activity to the existing timestamp response. Hidden Session registrations retire through the same Flow detach path as deletion. [Session state and visibility](adr/0396-session-workspace-authority.md#session-state-and-visibility).
+
 In #52 v60 a Session has one physical row in `pma_segments.sessions`. The public projection derives product fields from that row. Workspace owns its name and storage ID, and environment versions reference Workspace. Child Agents receive a Workspace grant at creation. [Ownership and matched upgrade](adr/0396-session-workspace-authority.md).
 
 In v57 independent tool authorization identifies the Agent by Session and checks its Pi root conversation number at the call boundary. The public Session row omits the native conversation column. [v57 review](reports/independent-session-schema-review-20261203.zh.md#v57-公开-session-的-pi-对话编号退役).

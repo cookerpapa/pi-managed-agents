@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Retire four redundant columns from the independent Session relation in v61. Verify the drained v60 upgrade, derived work state, hidden Session retirement, reader grants and preserved Fork history. [Session state and visibility](adr/0396-session-workspace-authority.md#session-state-and-visibility).
+
 - [x] Consolidate the two Session rows and retire Project identity from Workspace ownership in the v60 candidate. The v58 upgrade preserves Session, Flow, Workspace and environment IDs. Isolated serving checks cover child admission, Fork, prune, Workspace rebinding, first Tool dispatch and deletion. [Session and Workspace ownership](adr/0396-session-workspace-authority.md).
 
 - [x] Retire the dedicated allocation generation from the database and provisioning and resource contracts. Keep the allocation identity immutable and verify v57 upgrade after an older instance is released. [Dedicated identity](adr/0395-development-machine-system-disk.md#allocation-identity-after-automatic-replacement).
