@@ -35,7 +35,7 @@ export function turnBinding(job, models) {
       );
     else if (current.executionMode === "development_environment")
       instructions.push(
-        "Files on the development machine's volume at /home/user survive machine replacement. System files outside that volume depend on the current machine. The working directory is the starting directory for shell commands, which use the machine's Linux permissions.",
+        "The dedicated development machine keeps its system disk when its original sandbox is paused and resumed. /home/user has a persistent volume. Shell commands start in the selected working directory and use the machine's Linux permissions.",
       );
     if (
       prior &&

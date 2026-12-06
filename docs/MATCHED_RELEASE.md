@@ -151,9 +151,10 @@ The final deployment manifest is recorded only after the maintained final steps.
 Reapplying a completed candidate verifies it without repeating resource retirement.
 
 Preserve accounts, model/provider configuration, credentials, conversation
-attachments and Workspace bytes. Running machine intent recovers
-to a new allocation only after confirmed old absence; deliberate pause stays
-paused. This is compute maintenance, not user Workspace deletion.
+attachments and Workspace bytes. The matched workflow refuses physical maintenance
+when it would retire an existing dedicated development machine. A dedicated
+machine keeps its original instance across supported upgrades. Compute retirement
+continues to cover eligible elastic instances.
 
 ## Workspace persistence handoff
 

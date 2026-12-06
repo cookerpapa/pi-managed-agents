@@ -597,7 +597,8 @@ export function ResourceManagementPage({
                       )}
                       <div className="product-resource-actions">
                         {environment.desiredState === "running" &&
-                        environment.state !== "releasing" ? (
+                        environment.state !== "releasing" &&
+                        environment.state !== "failed" ? (
                           <button
                             disabled={busy || active || environment.creationPending}
                             title={
@@ -619,7 +620,7 @@ export function ResourceManagementPage({
                             {t("resource.pause")}
                           </button>
                         ) : null}
-                        {environment.desiredState === "paused" ? (
+                        {environment.desiredState === "paused" && environment.state !== "failed" ? (
                           <button
                             disabled={busy || environment.creationPending}
                             title={

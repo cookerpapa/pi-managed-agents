@@ -401,7 +401,7 @@ const zhCN = {
   "resource.state.recovering": "正在恢复",
   "resource.state.running": "运行中",
   "resource.state.paused": "已暂停",
-  "resource.state.failed": "异常",
+  "resource.state.failed": "故障",
   "resource.state.released": "已释放",
   "resource.state.unknown": "暂时无法连接",
   "resource.state.requested": "等待中",

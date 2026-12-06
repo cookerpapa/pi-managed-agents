@@ -227,6 +227,7 @@ type ManagedDevelopmentEnvironment = {
   failure?: SandboxControlError;
   failureRecorded?: boolean;
   closureConfirmed?: boolean;
+  faulted?: true;
 };
 
 function workspaceIdentityKey(
@@ -759,28 +760,39 @@ export class SandboxController {
         ? undefined
         : handle
           ? await this.#provider.observeRuntime(handle)
-          : candidate.creation
+          : candidate.creation || candidate.runtimeCapsule
             ? await this.#provider.observeAllocation?.(
                 identity.allocationId,
-                candidate.creation.receipt,
+                candidate.creation?.receipt,
                 candidate.runtimeCapsule,
               )
             : undefined;
       const physicalLost =
         observation?.presence === "absent" ||
         observation?.execution === "unsafe" ||
-        (observation?.presence === "present" && ["stopped", "error"].includes(observation.state));
+        (observation?.presence === "present" &&
+          (["stopped", "error"].includes(observation.state) ||
+            (observation.state === "paused" &&
+              identity.desiredState === "running" &&
+              !candidate.resumePending)));
       if (identity.allocationClosed || candidate.allocationAbsent || physicalLost) {
-        await this.#stateRepository.setDevelopmentEnvironmentState(identity, "reconciling");
-        await this.#retireDevelopmentAllocation(identity, handle, candidate.runtimeCapsule);
-        if (identity.desiredState !== "running") {
-          await this.#stateRepository.setDevelopmentEnvironmentState(identity, "failed", {
-            failureCode: "development_machine_stopped",
-          });
+        await this.#markDevelopmentEnvironmentFaulted(
+          identity,
+          environment,
+          candidate.resumePending,
+        );
+        return 0;
+      }
+      if (observation?.presence === "unavailable") return 0;
+      if (!handle) {
+        if (!candidate.runtimeCapsule && !candidate.creation && identity.desiredState === "paused")
           return 0;
-        }
-        if (!bootstrap) return 0;
-        if (bootstrap.environment.imageRevision !== this.#imageRevision) {
+        if (
+          !candidate.runtimeCapsule &&
+          !candidate.creation &&
+          bootstrap &&
+          bootstrap.environment.imageRevision !== this.#imageRevision
+        ) {
           const environment = await this.#stateRepository.prepareDevelopmentEnvironmentImage(
             identity,
             this.#imageRevision,
@@ -788,52 +800,13 @@ export class SandboxController {
           identity = { ...identity, environmentVersionId: environment.environmentVersionId };
           bootstrap = { ...bootstrap, environment };
         }
-        const allocationId = validActivationId(this.#idGenerator());
-        const nextIdentity = { ...identity, allocationId, generation: identity.generation + 1 };
-        const spec = {
-          ...bootstrap,
-          activationId: allocationId,
-          assignment: developmentEnvironmentAssignment(nextIdentity),
-        };
-        identity = await this.#stateRepository.replaceDevelopmentEnvironmentAllocation(
-          identity,
-          spec,
-        );
-        environment = undefined;
-        handle = undefined;
-        await this.#admission.acquire(identity.allocationId, spec.assignment);
-        handle = await create(spec);
-        adopted = true;
-      } else {
-        if (observation?.presence === "unavailable") return 0;
-        if (!handle) {
-          if (
-            !candidate.runtimeCapsule &&
-            !candidate.creation &&
-            identity.desiredState === "paused"
-          )
-            return 0;
-          if (
-            !candidate.runtimeCapsule &&
-            !candidate.creation &&
-            bootstrap &&
-            bootstrap.environment.imageRevision !== this.#imageRevision
-          ) {
-            const environment = await this.#stateRepository.prepareDevelopmentEnvironmentImage(
-              identity,
-              this.#imageRevision,
-            );
-            identity = { ...identity, environmentVersionId: environment.environmentVersionId };
-            bootstrap = { ...bootstrap, environment };
-          }
-          if (candidate.runtimeCapsule)
-            handle = await this.#provider.adoptPersistentCapsule!(candidate.runtimeCapsule);
-          else {
-            if (!bootstrap) throw new Error("Runtime creation identity is unavailable");
-            handle = await create(bootstrap);
-          }
-          adopted = true;
+        if (candidate.runtimeCapsule)
+          handle = await this.#provider.adoptPersistentCapsule!(candidate.runtimeCapsule);
+        else {
+          if (!bootstrap) throw new Error("Runtime creation identity is unavailable");
+          handle = await create(bootstrap);
         }
+        adopted = true;
       }
       const expected = developmentEnvironmentAssignment(identity);
       if (
@@ -846,6 +819,18 @@ export class SandboxController {
           false,
         );
       const inspection = await this.#provider.inspect(handle);
+      if (inspection.state === "absent") {
+        await this.#markDevelopmentEnvironmentFaulted(
+          identity,
+          environment,
+          candidate.resumePending,
+        );
+        if (adopted)
+          await this.#provider.detachPersistent?.(handle).catch((error) => {
+            this.#onMaintenanceError?.(error);
+          });
+        return 0;
+      }
       if (inspection.state !== "running" && inspection.state !== "paused")
         throw new SandboxControlError(
           "cubesandbox_tool_unavailable",
@@ -864,7 +849,19 @@ export class SandboxController {
       managed.reservation = identity;
       managed.observedState = inspection.state;
       managed.observedAt = this.#clock();
-      await this.#applyDevelopmentIntent(managed);
+      await this.#applyDevelopmentIntent(managed, candidate.resumePending === true);
+      if (managed.observedState === "paused" && identity.desiredState === "running") {
+        await this.#markDevelopmentEnvironmentFaulted(
+          identity,
+          environment,
+          candidate.resumePending,
+        );
+        if (adopted)
+          await this.#provider.detachPersistent?.(handle).catch((error) => {
+            this.#onMaintenanceError?.(error);
+          });
+        return 0;
+      }
       const restored = environment
         ? []
         : await this.#prepareRecoveredBindings(managed.handle, undefined, managed);
@@ -872,6 +869,7 @@ export class SandboxController {
         handle: managed.handle,
         runtimeCapsule: await this.#requiredMachineCapsule(managed.handle),
         agentActive: managed.bindingIds.size > 0,
+        settleResume: candidate.resumePending === true,
       });
       delete managed.failure;
       delete managed.failureRecorded;
@@ -893,6 +891,39 @@ export class SandboxController {
     }
   }
 
+  async #markDevelopmentEnvironmentFaulted(
+    identity: DevelopmentEnvironmentReservation,
+    environment?: ManagedDevelopmentEnvironment,
+    settleResume = false,
+  ): Promise<void> {
+    const failure = new SandboxControlError(
+      "development_machine_faulted",
+      "The dedicated machine's original instance has failed",
+      false,
+    );
+    if (environment) {
+      environment.reservation = identity;
+      await this.#quarantineDevelopmentEnvironment(environment, failure);
+    } else {
+      await this.#stateRepository.setDevelopmentEnvironmentState(identity, "reconciling", {
+        failureCode: failure.code,
+      });
+      await this.#bindings.confirmPhysicalClosure(identity.allocationId);
+    }
+    await this.#stateRepository.setDevelopmentEnvironmentState(identity, "failed", {
+      failureCode: failure.code,
+      agentActive: false,
+      ...(settleResume ? { settleResume } : {}),
+    });
+    if (environment) {
+      environment.faulted = true;
+      environment.terminal?.disconnect();
+      delete environment.terminal;
+      for (const id of environment.bindingIds) this.#revokeBinding(id);
+      environment.bindingIds.clear();
+    }
+  }
+
   async #requiredMachineCapsule(handle: SandboxHandle): Promise<string> {
     const capsule = await this.#persistentCapsule(handle);
     if (!capsule)
@@ -904,7 +935,10 @@ export class SandboxController {
     return capsule;
   }
 
-  async #applyDevelopmentIntent(environment: ManagedDevelopmentEnvironment): Promise<void> {
+  async #applyDevelopmentIntent(
+    environment: ManagedDevelopmentEnvironment,
+    resumeRequested: boolean,
+  ): Promise<void> {
     const identity = environment.reservation;
     const inspection = await this.#provider.inspect(environment.handle);
     if (inspection.state !== "running" && inspection.state !== "paused")
@@ -947,7 +981,11 @@ export class SandboxController {
       await this.#provider.pause!(environment.handle);
       environment.observedState = "paused";
       environment.observedAt = this.#clock();
-    } else if (identity.desiredState === "running" && environment.observedState === "paused") {
+    } else if (
+      resumeRequested &&
+      identity.desiredState === "running" &&
+      environment.observedState === "paused"
+    ) {
       environment.handle = await this.#provider.resume!(environment.handle);
       environment.observedState = "running";
       environment.observedAt = this.#clock();
@@ -1431,6 +1469,7 @@ export class SandboxController {
           request.tenantId,
           request.userId,
           request.environmentId,
+          request.action === "release",
         );
         const desired =
           request.action === "pause"
@@ -1463,7 +1502,11 @@ export class SandboxController {
           );
         let state: "running" | "paused" | "released" | "unknown" = "unknown";
         if (desired === "released") {
-          await this.#retireDevelopmentAllocation(identity, environment?.handle);
+          await this.#retireDevelopmentAllocation(
+            identity,
+            environment?.handle,
+            current.runtimeCapsule,
+          );
           await this.#stateRepository.setDevelopmentEnvironmentState(identity, "released");
           state = "released";
         } else if (
@@ -1472,10 +1515,11 @@ export class SandboxController {
           environment.reservation.allocationId === identity.allocationId
         ) {
           environment.reservation = identity;
-          await this.#applyDevelopmentIntent(environment);
+          await this.#applyDevelopmentIntent(environment, request.action === "resume");
           await this.#stateRepository.setDevelopmentEnvironmentState(identity, "ready", {
             handle: environment.handle,
             runtimeCapsule: await this.#requiredMachineCapsule(environment.handle),
+            settleResume: request.action === "resume",
           });
           state = environment.observedState;
         }
@@ -3138,6 +3182,13 @@ export class SandboxController {
       await environment.terminal?.kill().catch((error) => {
         errors.push(error);
       });
+      if (environment.faulted) {
+        await this.#provider.detachPersistent?.(environment.handle).catch((error) => {
+          errors.push(error);
+        });
+        this.#admission.release(environment.reservation.allocationId);
+        continue;
+      }
       let capsule: string | undefined;
       let detachableHandle = environment.handle;
       try {
@@ -3330,7 +3381,11 @@ export class SandboxController {
         binding.elasticRuntime ? [binding.elasticRuntime] : [],
       ),
     ]);
-    const candidates = [...runtimes]
+    const candidates: Array<{
+      handle: SandboxHandle;
+      fail(error: Error): Promise<void>;
+      pausedIsUnexpected?: () => boolean;
+    }> = [...runtimes]
       .filter((runtime) => runtime.handle && !runtime.failure)
       .map((runtime) => ({
         handle: runtime.handle!,
@@ -3341,6 +3396,9 @@ export class SandboxController {
           .filter((environment) => !environment.failure)
           .map((environment) => ({
             handle: environment.handle,
+            pausedIsUnexpected: () =>
+              environment.reservation.desiredState === "running" &&
+              environment.observedState === "running",
             fail: (error: Error) => this.#quarantineDevelopmentEnvironment(environment, error),
           })),
       );
@@ -3367,6 +3425,9 @@ export class SandboxController {
           allocationId: candidate.handle.activationId,
           id,
           observe: () => this.#provider.observeRuntime(candidate.handle),
+          ...(candidate.pausedIsUnexpected
+            ? { pausedIsUnexpected: candidate.pausedIsUnexpected }
+            : {}),
           fail: () =>
             candidate.fail(
               new SandboxControlError(

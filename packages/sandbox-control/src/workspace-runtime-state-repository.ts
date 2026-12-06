@@ -112,6 +112,7 @@ export type DevelopmentEnvironmentOwnerResult =
       reservation: DevelopmentEnvironmentReservation;
       agentActive: boolean;
       terminalActive: boolean;
+      runtimeCapsule?: string;
     }
   | { status: "redirect"; ownerBaseUrl: string }
   | { status: "unavailable" };
@@ -120,6 +121,7 @@ export type RecoverableDevelopmentEnvironment = Readonly<{
   reservation: DevelopmentEnvironmentReservation;
   state: DevelopmentEnvironmentState;
   allocationAbsent: boolean;
+  resumePending?: boolean;
   environment?: EnvironmentRuntimeSnapshot;
   runtimeCapsule?: string;
   creation?: AllocationRecovery;
@@ -214,6 +216,7 @@ export interface WorkspaceRuntimeStateRepository {
     tenantId: string,
     userId: string,
     environmentId: string,
+    includeCapsule?: boolean,
   ): Promise<DevelopmentEnvironmentOwnerResult>;
   sandboxPreviewOwner(
     tenantId: string,
@@ -231,6 +234,7 @@ export interface WorkspaceRuntimeStateRepository {
       failureCode?: string;
       runtimeCapsule?: string | null;
       agentActive?: boolean;
+      settleResume?: boolean;
     },
   ): Promise<void>;
   claimRecoverableDevelopmentEnvironments(
@@ -242,10 +246,6 @@ export interface WorkspaceRuntimeStateRepository {
     identity: DevelopmentEnvironmentReservation,
     imageRevision: string,
   ): Promise<EnvironmentRuntimeSnapshot>;
-  replaceDevelopmentEnvironmentAllocation(
-    identity: DevelopmentEnvironmentReservation,
-    spec: SandboxCreateSpec,
-  ): Promise<DevelopmentEnvironmentReservation>;
   setTerminalState(
     terminalId: string,
     state: WorkspaceTerminalState,
@@ -842,6 +842,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
                 "ready",
                 "releasing",
                 "reconciling",
+                "failed",
               ])
               .executeTakeFirst();
       let borrowedDevelopmentEnvironmentId: string | undefined;
@@ -1362,6 +1363,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
     tenantId: string,
     userId: string,
     environmentId: string,
+    includeCapsule = false,
   ): Promise<DevelopmentEnvironmentOwnerResult> {
     this.assertLocalOwnership();
     const row = await this.#database
@@ -1386,6 +1388,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         "agent_activation_id",
         "terminal_active",
       ])
+      .$if(includeCapsule, (query) => query.select("runtime_capsule"))
       .where("tenant_id", "=", tenantId)
       .where("owner_user_id", "=", userId)
       .where("id", "=", environmentId)
@@ -1429,6 +1432,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
       },
       agentActive: row.agent_activation_id !== null,
       terminalActive: row.terminal_active,
+      ...(row.runtime_capsule ? { runtimeCapsule: row.runtime_capsule } : {}),
     };
   }
 
@@ -1492,6 +1496,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
       failureCode?: string;
       runtimeCapsule?: string | null;
       agentActive?: boolean;
+      settleResume?: boolean;
     } = {},
   ): Promise<void> {
     if (detail.handle && detail.handle.activationId !== identity.allocationId)
@@ -1501,7 +1506,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
       );
     const now = validDate(this.#clock);
     const updated = await this.#ownedTransaction(async (transaction) => {
-      return transaction
+      const result = await transaction
         .updateTable("development_environments")
         .set({
           state,
@@ -1535,6 +1540,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
         .where("intent_revision", "=", String(identity.intentRevision))
         .where("owner_instance_id", "=", this.#instanceId)
         .where("state", "!=", "released")
+        .$if(state !== "failed" && state !== "released", (q) => q.where("state", "!=", "failed"))
         .$if(["ready", "provisioning"].includes(state), (q) =>
           q.where("allocation_closed", "=", false),
         )
@@ -1544,6 +1550,20 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
           ),
         )
         .executeTakeFirst();
+      if (
+        result.numUpdatedRows === 1n &&
+        detail.settleResume &&
+        (state === "ready" || state === "failed")
+      )
+        await transaction
+          .updateTable("development_environment_operations")
+          .set({ result_state: state === "ready" ? "running" : "failed" })
+          .where("environment_id", "=", identity.environmentId)
+          .where("intent_revision", "=", String(identity.intentRevision))
+          .where("action", "=", "resume")
+          .where("result_state", "in", ["requested", "unknown"])
+          .execute();
+      return result;
     });
     if (updated.numUpdatedRows !== 1n) {
       throw new WorkspaceRuntimeStateRepositoryError(
@@ -1705,58 +1725,6 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
     });
   }
 
-  async replaceDevelopmentEnvironmentAllocation(
-    identity: DevelopmentEnvironmentReservation,
-    spec: SandboxCreateSpec,
-  ): Promise<DevelopmentEnvironmentReservation> {
-    return this.#ownedTransaction(async (tx) => {
-      const allocationId = spec.activationId;
-      const result = await tx
-        .updateTable("development_environments")
-        .set({
-          allocation_id: allocationId,
-          generation: sql<string>`generation+1`,
-          state: "provisioning",
-          allocation_closed: false,
-          allocation_absent: false,
-          creation_spec: spec as unknown as Record<string, unknown>,
-          provider_create_started_at: null,
-          provider_receipt: null,
-          runtime_id: null,
-          runtime_name: null,
-          runtime_capsule: null,
-          failure_code: null,
-          updated_at: sql<Date>`clock_timestamp()`,
-        })
-        .where("id", "=", identity.environmentId)
-        .where("allocation_id", "=", identity.allocationId)
-        .where("intent_revision", "=", String(identity.intentRevision))
-        .where("desired_state", "=", "running")
-        .where("owner_instance_id", "=", this.#instanceId)
-        .where("allocation_closed", "=", true)
-        .where("allocation_absent", "=", true)
-        .where("agent_activation_id", "is", null)
-        .where("terminal_active", "=", false)
-        .where(
-          sql<boolean>`not exists(select 1 from sandbox_tool_bindings b where b.snapshot->>'physicalActivationId'=${identity.allocationId} and not b.dispatch_closed)`,
-        )
-        .returning("generation")
-        .executeTakeFirst();
-      if (!result)
-        throw new WorkspaceRuntimeStateRepositoryError(
-          "state_conflict",
-          "Machine replacement is no longer authorized",
-        );
-      return {
-        ...identity,
-        allocationId,
-        generation: Number(result.generation),
-        allocationClosed: false,
-        allocationAbsent: false,
-      };
-    });
-  }
-
   async claimRecoverableWorkspaceRuntimes(
     limit: number,
     excluded: readonly string[],
@@ -1898,6 +1866,10 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
           "environment.runtime_capsule",
           "environment.creation_spec",
           "environment.provider_receipt",
+          sql<boolean>`exists(select from development_environment_operations o
+            where o.tenant_id=environment.tenant_id and o.environment_id=environment.id
+            and o.intent_revision=environment.intent_revision and o.action='resume'
+            and o.result_state in ('requested','unknown'))`.as("resumePending"),
         ])
         .where("environment.sandbox_domain_id", "=", this.#sandboxDomainId)
         .where((eb) =>
@@ -1906,21 +1878,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
             eb("environment.desired_state", "=", "released"),
           ]),
         )
-        .where((eb) =>
-          eb.not(
-            eb.and([
-              eb("environment.desired_state", "=", "paused"),
-              eb("environment.allocation_absent", "=", true),
-            ]),
-          ),
-        )
-        .where("environment.state", "in", [
-          "ready",
-          "reconciling",
-          "provisioning",
-          "failed",
-          "releasing",
-        ])
+        .where("environment.state", "in", ["ready", "reconciling", "provisioning", "releasing"])
         .where("environment.environment_version_id", "is not", null)
         .where((expression) =>
           expression.or([
@@ -1976,6 +1934,7 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
           },
           state: row.state,
           allocationAbsent: row.allocation_absent,
+          resumePending: row.resumePending,
           environment: parseEnvironmentRuntimeSnapshot({
             environmentVersionId: row.environment_version_id!,
             versionNumber: Number(row.configVersion),
@@ -2773,7 +2732,9 @@ export class PostgresWorkspaceRuntimeStateRepository implements WorkspaceRuntime
        where sandbox_domain_id=${this.#sandboxDomainId} and state in ('reserved','materializing','allocated','cleaning','unknown')
       union
       select id from development_environments where sandbox_domain_id=${this.#sandboxDomainId}
-        and state in ('provisioning','ready','releasing','reconciling')
+        and (state in ('provisioning','ready','releasing','reconciling')
+          or (state='failed' and not allocation_absent and
+            (provider_create_started_at is not null or runtime_id is not null or runtime_capsule is not null)))
       union
       select t.terminal_id as id from workspace_terminal_sessions t where t.sandbox_domain_id=${this.#sandboxDomainId}
         and t.state in ('reserved','materializing','active','cleaning','unknown')

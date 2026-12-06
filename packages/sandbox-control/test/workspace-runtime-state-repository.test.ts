@@ -1915,7 +1915,61 @@ describe("PostgreSQL Sandbox control ownership", () => {
       runtime_name: identity.runtime_name,
       state: "reconciling",
     });
-    expect(await repository.claimRecoverableDevelopmentEnvironments(16)).toHaveLength(1);
+    const machine = await database
+      .selectFrom("development_environments")
+      .select(["tenant_id", "owner_user_id", "allocation_id", "intent_revision", "generation"])
+      .where("id", "=", machineId)
+      .executeTakeFirstOrThrow();
+    const operationId = randomUUID();
+    await database
+      .insertInto("development_environment_operations")
+      .values({
+        id: operationId,
+        tenant_id: machine.tenant_id,
+        environment_id: machineId,
+        actor_user_id: machine.owner_user_id,
+        idempotency_key: operationId,
+        intent_revision: machine.intent_revision,
+        action: "resume",
+        request_sha256: "a".repeat(64),
+        result_state: "unknown",
+      })
+      .execute();
+    const [pending] = await repository.claimRecoverableDevelopmentEnvironments(16);
+    expect(pending).toMatchObject({ resumePending: true });
+    await repository.setDevelopmentEnvironmentState(pending!.reservation, "ready", {
+      settleResume: true,
+    });
+    expect(
+      await database
+        .selectFrom("development_environment_operations")
+        .select("result_state")
+        .where("id", "=", operationId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ result_state: "running" });
+    expect((await repository.claimRecoverableDevelopmentEnvironments(16))[0]?.resumePending).toBe(
+      false,
+    );
+    await repository.setDevelopmentEnvironmentState(pending!.reservation, "failed", {
+      failureCode: "development_machine_faulted",
+      runtimeCapsule: identity.runtime_capsule,
+    });
+    expect(await repository.claimRecoverableDevelopmentEnvironments(16)).toEqual([]);
+    await expect(
+      repository.setDevelopmentEnvironmentState(pending!.reservation, "ready"),
+    ).rejects.toMatchObject({ code: "ownership_lost" });
+    expect(
+      await database
+        .selectFrom("development_environments")
+        .select(["allocation_id", "generation", "runtime_capsule", "state"])
+        .where("id", "=", machineId)
+        .executeTakeFirstOrThrow(),
+    ).toEqual({
+      allocation_id: machine.allocation_id,
+      generation: machine.generation,
+      runtime_capsule: identity.runtime_capsule,
+      state: "failed",
+    });
     await database
       .updateTable("workspace_terminal_sessions")
       .set({ state: "cleaning" })

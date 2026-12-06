@@ -278,7 +278,7 @@ export class InMemoryWorkspaceRuntimeStateRepository implements WorkspaceRuntime
     state: Exclude<DevelopmentEnvironmentState, "requested">,
   ): Promise<void> {
     const environmentId = identity.environmentId;
-    if (state === "reconciling") this.onQuarantine?.(identity.allocationId);
+    if (state === "reconciling" || state === "failed") this.onQuarantine?.(identity.allocationId);
     const environment = this.#developmentEnvironments.get(environmentId);
     if (state === "released") {
       this.#developmentEnvironments.delete(environmentId);
@@ -291,6 +291,7 @@ export class InMemoryWorkspaceRuntimeStateRepository implements WorkspaceRuntime
     excluded: readonly string[] = [],
   ): Promise<readonly RecoverableDevelopmentEnvironment[]> {
     return [...this.#developmentEnvironments.values()]
+      .filter((e) => e.state !== "failed")
       .filter((e) => !excluded.includes(e.reservation.environmentId) || e.state !== "ready")
       .map((e) => ({
         ...e,
@@ -315,26 +316,6 @@ export class InMemoryWorkspaceRuntimeStateRepository implements WorkspaceRuntime
   ) {
     const spec = this.creations.get(identity.allocationId)!.spec;
     return { ...spec.environment, imageRevision };
-  }
-  async replaceDevelopmentEnvironmentAllocation(
-    identity: DevelopmentEnvironmentReservation,
-    spec: SandboxCreateSpec,
-  ): Promise<DevelopmentEnvironmentReservation> {
-    if (!this.closedAllocations.has(identity.allocationId))
-      throw new Error("Old allocation must be closed");
-    const next = {
-      ...identity,
-      allocationId: spec.activationId,
-      generation: identity.generation + 1,
-      allocationClosed: false,
-      allocationAbsent: false,
-    };
-    this.#developmentEnvironments.set(identity.environmentId, {
-      reservation: next,
-      state: "provisioning",
-    });
-    this.creations.set(spec.activationId, { spec, issued: false });
-    return next;
   }
   setMachineIntent(id: string, desiredState: "running" | "paused" | "released"): number {
     const machine = this.#developmentEnvironments.get(id)!;

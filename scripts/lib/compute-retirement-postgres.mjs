@@ -58,13 +58,17 @@ function target(row, kind) {
 }
 
 function tableFor(value) {
-  assert(["machine", "elastic"].includes(value.kind), "Invalid retirement table");
-  return value.kind === "machine" ? "development_environments" : "workspace_runtimes";
+  assert.equal(
+    value.kind,
+    "elastic",
+    "Compute maintenance must preserve dedicated development machine instances",
+  );
+  return "workspace_runtimes";
 }
 
 function matching(query, value) {
   const fields = {
-    [value.kind === "machine" ? "id" : "workspace_runtime_id"]: value.id,
+    workspace_runtime_id: value.id,
     tenant_id: value.tenantId,
     project_id: value.projectId,
     workspace_id: value.workspaceId,
@@ -75,17 +79,6 @@ function matching(query, value) {
     runtime_name: value.runtimeName,
     runtime_capsule: value.capsule,
     provider_receipt: value.providerReceipt,
-    ...(value.kind === "machine"
-      ? {
-          allocation_id: value.allocationId,
-          desired_state: value.desiredState,
-          intent_revision: value.intentRevision,
-          generation: value.generation,
-          environment_version_id: value.environmentVersionId,
-          agent_activation_id: null,
-          terminal_active: false,
-        }
-      : {}),
   };
   for (const [name, field] of Object.entries(fields))
     query = query.where(name, field === null ? "is" : "=", field);
@@ -140,7 +133,7 @@ export function createComputeRetirementRepository(database) {
         const result = await matching(tx.updateTable(tableFor(value)), value)
           .set({
             allocation_closed: true,
-            state: value.kind === "machine" ? "reconciling" : "cleaning",
+            state: "cleaning",
             updated_at: sql`clock_timestamp()`,
           })
           .where("state", "=", value.state)
@@ -159,7 +152,7 @@ export function createComputeRetirementRepository(database) {
         value,
       )
         .where("allocation_closed", "=", true)
-        .where("state", "=", value.kind === "machine" ? "reconciling" : "cleaning")
+        .where("state", "=", "cleaning")
         .executeTakeFirst();
       assert(row, "Compute closure ownership changed before the native effect");
     },
@@ -167,23 +160,16 @@ export function createComputeRetirementRepository(database) {
       await transaction(async (tx) => {
         const result = await matching(tx.updateTable(tableFor(value)), value)
           .set({
-            state: value.kind === "machine" ? "reconciling" : "released",
+            state: "released",
             runtime_id: null,
             runtime_name: null,
             runtime_capsule: null,
             provider_receipt: null,
             failure_code: null,
             updated_at: sql`clock_timestamp()`,
-            ...(value.kind === "machine"
-              ? {
-                  allocation_absent: true,
-                  agent_activation_id: null,
-                  terminal_active: false,
-                }
-              : {}),
           })
           .where("allocation_closed", "=", true)
-          .where("state", "=", value.kind === "machine" ? "reconciling" : "cleaning")
+          .where("state", "=", "cleaning")
           .executeTakeFirst();
         assert.equal(
           result.numUpdatedRows,

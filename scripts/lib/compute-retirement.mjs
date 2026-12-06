@@ -237,9 +237,12 @@ export async function retireComputeForMaintenance({
   };
   await cold();
   // Reject unsupported ownership before touching any allocation in this batch.
-  const targets = (await repository.listTargets()).map((target) =>
-    validateRetirementTarget(target, openCapsule),
+  const inventory = await repository.listTargets();
+  assert(
+    inventory.every((target) => target.kind === "elastic"),
+    "Compute maintenance must preserve dedicated development machine instances",
   );
+  const targets = inventory.map((target) => validateRetirementTarget(target, openCapsule));
   const completed = [];
   for (const target of targets) {
     await cold();

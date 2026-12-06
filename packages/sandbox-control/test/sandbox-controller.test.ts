@@ -1083,11 +1083,8 @@ describe("provider-backed Sandbox controller", () => {
         if (mode === "fresh") {
           expect(absence).toHaveBeenCalledOnce();
           expect(repository.absentAllocations.has(ACTIVATION_ID)).toBe(true);
-          expect(await manager.recoverPersistentDevelopmentEnvironments()).toBe(1);
-          expect(create.mock.calls.map(([s]) => s.activationId)).toEqual([
-            ACTIVATION_ID,
-            SECOND_ACTIVATION_ID,
-          ]);
+          expect(await manager.recoverPersistentDevelopmentEnvironments()).toBe(0);
+          expect(create.mock.calls.map(([s]) => s.activationId)).toEqual([ACTIVATION_ID]);
           const owner = await repository.developmentEnvironmentOwner(
             identity.tenantId,
             identity.userId,
@@ -1095,7 +1092,8 @@ describe("provider-backed Sandbox controller", () => {
           );
           expect(owner).toMatchObject({
             status: "owned",
-            reservation: { allocationId: SECOND_ACTIVATION_ID, allocationAbsent: false },
+            state: "failed",
+            reservation: { allocationId: ACTIVATION_ID, allocationAbsent: true },
           });
           expect(destroy).not.toHaveBeenCalled();
         } else {
@@ -1603,6 +1601,109 @@ describe("provider-backed Sandbox controller", () => {
     await manager.close();
     expect(fixture.destroyed).toBe(false);
   });
+
+  it.each(["absent", "paused"] as const)(
+    "retains the dedicated allocation on %s and destroys it only on release",
+    async (fault) => {
+      const fixture = providerFixture();
+      const repository = new InMemoryWorkspaceRuntimeStateRepository();
+      const bindings = new InMemorySandboxBindings();
+      const manager = testBroker({
+        provider: fixture.provider,
+        stateRepository: repository,
+        bindings,
+      });
+      const userId = "77777777-7777-4777-8777-777777777777";
+      const identity = {
+        environmentId: ACTIVATION_ID,
+        tenantId: assignment.tenantId,
+        userId,
+      };
+      const owner = () =>
+        repository.developmentEnvironmentOwner(assignment.tenantId, userId, ACTIVATION_ID);
+      const update = vi.spyOn(repository, "setDevelopmentEnvironmentState");
+      await manager.provisionDevelopmentEnvironment({
+        developmentEnvironmentProtocolVersion: 1,
+        type: "development_environment.provision",
+        requestId: randomUUID(),
+        ...identity,
+        allocationId: ACTIVATION_ID,
+        intentRevision: 1,
+        projectId: assignment.projectId,
+        workspaceId: assignment.workspaceId,
+        generation: 1,
+        profileKey: "standard",
+        environment,
+        workspaceSeed: { kind: "sample_java" },
+      });
+      const binding = await manager.create({
+        ...createRequest,
+        executionMode: "development_environment",
+      });
+      await manager.quarantineExecutionTarget({
+        apiUrl: "http://cube.test",
+        sandboxId: `pi-cloud-tool-${ACTIVATION_ID}`.slice(0, 63),
+        nodeId: "node-test",
+        bootId: "11111111-1111-4111-8111-111111111111",
+      });
+      const observation = vi.spyOn(fixture.provider, "observeRuntime");
+      observation.mockResolvedValue({
+        runtimeName: "machine",
+        nodeId: "node-test",
+        presence: "unavailable",
+        state: "unknown",
+      });
+      await manager.recoverPersistentDevelopmentEnvironments();
+      expect(await owner()).toMatchObject({ state: "reconciling" });
+      observation.mockResolvedValue(
+        fault === "absent"
+          ? { runtimeName: "machine", nodeId: "node-test", presence: "absent", state: "unknown" }
+          : { runtimeName: "machine", nodeId: "node-test", presence: "present", state: "paused" },
+      );
+      await manager.recoverPersistentDevelopmentEnvironments();
+      expect(await owner()).toMatchObject({
+        state: "failed",
+        reservation: { allocationId: ACTIVATION_ID, generation: 1, desiredState: "running" },
+      });
+      expect(update).toHaveBeenCalledWith(
+        expect.objectContaining({ allocationId: ACTIVATION_ID }),
+        "failed",
+        { failureCode: "development_machine_faulted", agentActive: false },
+      );
+      expect(bindings.rows.get(binding.activationId)?.dispatchClosed).toBe(true);
+      expect(manager.ownsToolBinding(binding.activationId)).toBe(false);
+      expect(fixture.resume).not.toHaveBeenCalled();
+      expect(fixture.createCount).toBe(1);
+      expect(fixture.destroyed).toBe(false);
+      await manager.close();
+      expect(await owner()).toMatchObject({ state: "failed" });
+      const next = testBroker({
+        provider: fixture.provider,
+        stateRepository: repository,
+        bindings,
+      });
+      expect(await next.recoverPersistentDevelopmentEnvironments()).toBe(0);
+      const destroy = vi.spyOn(fixture.provider, "destroyRuntime");
+      vi.spyOn(repository, "closeAllocation").mockResolvedValueOnce({ status: "issued" });
+      await expect(
+        machineAction(next, {
+          developmentEnvironmentProtocolVersion: 1,
+          type: "development_environment.lifecycle",
+          requestId: randomUUID(),
+          ...identity,
+          action: "release",
+        }),
+      ).resolves.toMatchObject({ state: "released" });
+      expect(destroy).toHaveBeenCalledWith(
+        ACTIVATION_ID,
+        expect.anything(),
+        expect.anything(),
+        undefined,
+      );
+      expect(fixture.createCount).toBe(1);
+      await next.close();
+    },
+  );
 
   it("returns a borrowed development KVM to machine authority before Broker shutdown", async () => {
     const fixture = providerFixture();

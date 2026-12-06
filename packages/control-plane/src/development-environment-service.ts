@@ -612,6 +612,8 @@ export class DevelopmentEnvironmentService {
           "conflict",
           "Development machine release has been requested",
         );
+      if (machine.state === "failed" && request.action !== "release")
+        throw new ControlPlaneStoreError("conflict", "The original development machine has failed");
       if (machine.creation_pending)
         throw new ControlPlaneStoreError(
           "development_environment_creation_pending",
@@ -695,6 +697,7 @@ export class DevelopmentEnvironmentService {
           .where("environment_id", "=", environmentId)
           .where("idempotency_key", "=", idempotencyKey)
           .where("intent_revision", "=", String(accepted.revision))
+          .where("result_state", "in", ["requested", "unknown"])
           .execute();
       } catch {
         /* The committed current intent is completed by the controller, never forgotten. */

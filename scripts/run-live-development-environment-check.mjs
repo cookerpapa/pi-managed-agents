@@ -607,64 +607,6 @@ try {
     "EXCLUSIVE_RESUME_OK",
   );
 
-  console.log(JSON.stringify({ event: "development_acceptance_stage", stage: "cold_replacement" }));
-  const allocationBeforeLoss = JSON.parse(
-    await psql(`select json_build_object('id',allocation_id,'generation',generation)::text
-    from development_environments where id=${sqlLiteral(development.environmentId)}`),
-  );
-  await cube.destroy(runtimeName);
-  const recoveryEnd = Date.now() + 5 * 60_000;
-  let replacementRuntime;
-  while (Date.now() < recoveryEnd) {
-    const value = JSON.parse(
-      await psql(`select json_build_object('id',allocation_id,'runtimeName',runtime_name,'generation',generation,'phase',state)::text
-      from development_environments where id=${sqlLiteral(development.environmentId)}`),
-    );
-    if (value.id !== allocationBeforeLoss.id && value.phase === "ready" && value.runtimeName) {
-      replacementRuntime = value;
-      break;
-    }
-    await wait(500);
-  }
-  assert(replacementRuntime, "Dedicated machine did not replace its lost physical instance");
-  assert.equal(replacementRuntime.generation, allocationBeforeLoss.generation + 1);
-  assert.notEqual(replacementRuntime.runtimeName, runtimeName);
-  await waitForEnvironment(development.environmentId, "running");
-  await fixtureCommand(
-    replacementRuntime.runtimeName,
-    'test "$(cat /home/user/exclusive.txt)" = EXCLUSIVE_FILE_OK && cd /home/user/empty-project && ./test.sh && test ! -e /etc/pi-cloud-exclusive-marker && echo EXCLUSIVE_COLD_RECOVERY_OK',
-    "EXCLUSIVE_COLD_RECOVERY_OK",
-  );
-  const recoveredRun = await api.acceptTurn(
-    session.sessionId,
-    "只用 bash 运行 pwd 和 ./test.sh，确认原项目文件仍然可用，然后简短回复。不要重新写入文件。",
-    newIdempotencyKey("machine-recovery"),
-    "low",
-  );
-  await waitForRun(recoveredRun.runId);
-  const afterRecovery = await api.getConversation(session.sessionId);
-  const recoveredTurn = afterRecovery.turns.find((turn) => turn.runId === recoveredRun.runId);
-  assert(
-    recoveredTurn?.transcript.items.some(
-      (item) => item.kind === "tool" && item.status === "completed",
-    ),
-    "Cold recovery requires an actual completed native Tool, not only a model answer",
-  );
-  assert(
-    Number(
-      await psql(`select count(*) from pi_durable_records where kind='entry'
-    and tenant_id=${sqlLiteral(bootstrapTenantId)}
-    and session_id=(select pi_session_id from sessions where id=${sqlLiteral(session.sessionId)})
-    and fields->>'turn'=${sqlLiteral(recoveredRun.turnId)}
-    and fields->>'nativeKind'='"pi-cloud.sandbox_reset"'`),
-    ) > 0,
-    "New physical compute must reach native environment continuity",
-  );
-  assert.equal(
-    (await api.getConversation(session.sessionId)).session.workspaceId,
-    development.workspaceId,
-  );
-
   await api.deleteConversation(session.sessionId);
   replacementSession = await api.createSession(
     development.projectId,
@@ -679,6 +621,29 @@ try {
     replacementSession.sessionId,
   );
 
+  console.log(
+    JSON.stringify({ event: "development_acceptance_stage", stage: "failed_instance_preserved" }),
+  );
+  const allocationBeforeLoss = await psql(
+    `select allocation_id || ':' || generation from development_environments where id=${sqlLiteral(development.environmentId)}`,
+  );
+  await cube.destroy(runtimeName);
+  const failed = await waitForEnvironment(development.environmentId, "failed");
+  assert.equal(failed.failureCode, "development_machine_faulted");
+  assert.equal(
+    await psql(
+      `select allocation_id || ':' || generation from development_environments where id=${sqlLiteral(development.environmentId)}`,
+    ),
+    allocationBeforeLoss,
+  );
+  assert.equal(
+    (await api.getConversation(replacementSession.sessionId)).session.workspaceId,
+    development.workspaceId,
+  );
+  await assert.rejects(
+    machineAction(development.environmentId, "resume", newIdempotencyKey("environment")),
+  );
+
   const released = await machineAction(
     development.environmentId,
     "release",
@@ -686,7 +651,6 @@ try {
   );
   assert.equal(released.state, "released");
   assert.equal(await cube.read(runtimeName), undefined);
-  assert.equal(await cube.read(replacementRuntime.runtimeName), undefined);
   assert(
     !(await api.listWorkspaces()).workspaces.some(
       (workspace) => workspace.workspaceId === development.workspaceId,

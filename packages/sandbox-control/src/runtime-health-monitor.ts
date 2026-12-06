@@ -5,6 +5,7 @@ export type RuntimeHealthTarget = {
   id: string;
   observe(): Promise<SandboxRuntimeObservation>;
   fail(): Promise<void>;
+  pausedIsUnexpected?: () => boolean;
 };
 type Target = {
   target: RuntimeHealthTarget;
@@ -173,6 +174,7 @@ export class RuntimeHealthMonitor {
     if (
       observation.presence === "absent" ||
       observation.execution === "unsafe" ||
+      (observation.state === "paused" && entry.target.pausedIsUnexpected?.()) ||
       (observation.presence === "present" && ["stopped", "error"].includes(observation.state))
     ) {
       await entry.target.fail();

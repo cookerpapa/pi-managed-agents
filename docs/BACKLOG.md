@@ -2,9 +2,11 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Keep the original dedicated development machine instance through pause and resume, quarantine confirmed faults without replacement, and prevent implicit deletion during matched maintenance. [Dedicated lifecycle](adr/0395-development-machine-system-disk.md).
+
 - [x] Describe the actual retained directory in the independent Worker system context and in a confirmed Guest allocation-change result. Exercise both compute-mode switches and a directory-only change. [Workspace contract](adr/0395-development-machine-system-disk.md).
 
-- [ ] Qualify system-disk reattachment after dedicated compute loss on Cube and BoxLite, then migrate existing dedicated home volumes and retire the old mount. [Storage decision and acceptance](adr/0395-development-machine-system-disk.md).
+- [ ] Qualify dedicated pause and resume on the original Cube and BoxLite instances, then migrate existing dedicated home volumes and retire the old mount. [Storage decision and acceptance](adr/0395-development-machine-system-disk.md).
 
 - [x] Retire the independent Session's public native conversation column and validate the calling Agent's root at Skill and MCP admission. [v57 review](reports/independent-session-schema-review-20261203.zh.md#v57-公开-session-的-pi-对话编号退役).
 

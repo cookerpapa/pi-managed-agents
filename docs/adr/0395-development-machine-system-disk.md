@@ -1,10 +1,10 @@
 # ADR-0395. Development-machine system disk and elastic Workspace
 
-Accepted for the #52 target on 2026-12-06. The system-disk cutover is pending provider qualification. The existing dedicated-machine recovery contract remains in force until that cutover.
+Accepted for the #52 target on 2026-12-06. A dedicated machine keeps its original provider instance. This supersedes the automatic replacement policy in ADR-0273 for dedicated machines.
 
 ## Workspace and working directory
 
-A dedicated development machine owns one persistent system disk and serves as one Workspace. Its stable machine and Workspace identities survive compute replacement. A Session choosing that machine selects its initial working directory. Other directories remain accessible through the Guest under the same execution identity and Linux permissions.
+A dedicated development machine owns one persistent system disk and serves as one Workspace. Its machine and Workspace identities refer to the same provider instance through pause and resume. A Session choosing that machine selects its initial working directory. Other directories remain accessible through the Guest under the same execution identity and Linux permissions.
 
 An elastic Workspace owns its volume at `/workspace`. It can be mounted into replacement elastic compute. The rest of the Guest system disk belongs to that physical allocation. A process starts in the selected working directory and can use other paths within its existing Guest permissions. Only files on the Workspace volume carry forward across replacement.
 
@@ -12,7 +12,7 @@ The control side freezes the logical workspace and directory in the Turn. The tr
 
 ## Storage ownership and release
 
-Resource management must hold an opaque disk reference independent of its disposable physical allocation. A replacement opens the same disk after the previous allocation is positively fenced. Release closes physical admission before deleting the disk and settles ownership only on verified deletion. A lost provider reply must never silently substitute an empty disk. The retained image must not carry old provider route or completion authority into the new boot.
+Resource management reattaches to an existing instance after its own restart. Confirmed absence, stopped or failed execution, or an unsafe instance marks the dedicated machine failed and revokes its tool routes. The resource manager preserves the original allocation and its evidence for explicit release. An unavailable observation leaves the machine temporarily unavailable. The user's pause and resume intents apply to the original instance. Explicit release closes admission and retires that instance with verified deletion. Automatic allocation replacement belongs to elastic compute.
 
 Reuse the existing Workspace identity, resource lifecycle, allocation evidence and file-browsing entry points. Migrate any existing dedicated home volume into the retained disk under drained writers and verify the migrated bytes before removing the old mount and dedicated home capacity option. Elastic volumes and their existing capacity and deletion paths continue to own the corresponding files. The flow of conversation history remains independent.
 
@@ -20,9 +20,9 @@ Reuse the existing Workspace identity, resource lifecycle, allocation evidence a
 
 The pinned Cube source `4411c96ba8658a959de34693f54f4918db2a432f` exposes snapshots as point-in-time objects. Its create-snapshot endpoint delegates to the snapshot service with a name and backend. [Cube snapshot contract](https://docs.cubesandbox.com/guide/snapshot-rollback-clone). BoxLite 0.12.0 retains a local writable disk over stop/start, and documents archive export/import. The maintained adapter removes the disk when deleting the box. [BoxLite 0.12.0 contract](https://docs.rs/crate/boxlite/0.12.0).
 
-Qualify a supported provider operation that lets a new physical allocation open the old writable system disk after sudden loss of the original host. A periodically exported snapshot can restore a saved point. That operation alone does not satisfy the required durability for writes that reached the disk before host loss. The existing `/home/user` data mount remains necessary until actual system-disk recovery and home migration pass.
+For each backend, acceptance preserves files in the home directory and `/etc` across the supported pause/resume operation on the same instance. BoxLite pause/resume stops and starts its VM. Cube pause/resume preserves its memory snapshot. A dedicated instance that has permanently failed stays failed with its allocation identity. Explicit deletion verifies provider cleanup. Test controller restart, temporarily unavailable observation, confirmation of closed routes, and an elastic replacement that still retains its Workspace. Matched maintenance must preserve dedicated instances or refuse the cutover before retiring compute.
 
-For each managed backend, acceptance writes files in the home directory and `/etc`, installs a system-wide executable, loses the original compute host, and opens the same disk on a fresh allocation. Verify contents, Linux permissions, that old processes are gone and that a late old writer cannot regain disk access. Exercise release and an uncertain create or delete result. Separately verify two Sessions sharing a machine with different working directories, both directions of switching between elastic and dedicated compute, and rapid directory-only changes. Until qualification, the system section must describe the actual home volume guarantee for dedicated allocations and the `/workspace` guarantee for elastic allocations.
+The existing `/home/user` data mount continues to hold pre-existing user files until a separate, verified migration into the original writable disk. The fixed providers currently qualify this home mount independently of the system disk. The model context describes the actual retained directories and same-instance lifecycle.
 
 ## Candidate evidence
 

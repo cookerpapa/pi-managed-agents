@@ -9,7 +9,7 @@ import {
   validateRetirementTarget,
 } from "./compute-retirement.mjs";
 
-function fixture(desiredState = "running", kind = "machine") {
+function fixture(desiredState = "running", kind = "elastic") {
   const allocationId = randomUUID(),
     tenantId = randomUUID(),
     projectId = randomUUID(),
@@ -119,34 +119,13 @@ function fixture(desiredState = "running", kind = "machine") {
 }
 
 it.each(["running", "paused"])(
-  "preserves stable machine and Workspace intent for %s",
+  "rejects maintenance retirement of a %s dedicated development machine",
   async (desired) => {
-    const f = fixture(desired);
-    expect(await f.run()).toHaveLength(1);
-    expect(f.events).toEqual(["pg-close", "native-close", "pg-absent"]);
-    for (const name of [
-      "id",
-      "workspaceId",
-      "tenantId",
-      "projectId",
-      "desiredState",
-      "intentRevision",
-      "generation",
-      "allocationId",
-      "creationSpec",
-      "ownerId",
-    ])
-      expect(f.row[name]).toEqual(f.original[name]);
-    expect(f.row).toMatchObject({
-      state: "reconciling",
-      allocationClosed: true,
-      allocationAbsent: true,
-      runtimeId: null,
-      runtimeName: null,
-      capsule: null,
-    });
-    expect(await f.run()).toEqual([]);
-    expect(f.native.destroy).toHaveBeenCalledTimes(1);
+    const f = fixture(desired, "machine");
+    await expect(f.run()).rejects.toThrow("must preserve dedicated development machine instances");
+    expect(f.repository.beginClose).not.toHaveBeenCalled();
+    expect(f.native.destroy).not.toHaveBeenCalled();
+    expect(f.row).toEqual(f.original);
   },
 );
 
@@ -336,7 +315,10 @@ it("rejects a bad capsule or user Release before any allocation mutation", async
   await expect(f.run()).rejects.toThrow("Capsule allocation changed");
   expect(f.repository.beginClose).not.toHaveBeenCalled();
   expect(() =>
-    validateRetirementTarget({ ...f.original, desiredState: "released" }, () => {}),
+    validateRetirementTarget(
+      { ...f.original, kind: "machine", desiredState: "released" },
+      () => {},
+    ),
   ).toThrow("User Release");
 });
 

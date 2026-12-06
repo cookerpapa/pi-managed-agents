@@ -651,7 +651,7 @@ describe("user-owned development environments", () => {
           supervisorId: "worker",
           bootId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
           sandboxId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-          runId: "run",
+          runId: "ffffffff-ffff-4fff-8fff-ffffffffffff",
           sessionId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
           turnId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
           executionReference: createExecutionReference(
@@ -1231,65 +1231,48 @@ describe("user-owned development environments", () => {
     }
   });
 
-  it("replaces a confirmed stopped instance while preserving the machine and Workspace", async () => {
+  it("keeps a confirmed stopped machine failed across controller replacement", async () => {
     const machine = await service.create(identity, "stopped-recovery", {
-      name: "Stopped recovery",
+      name: "Stopped machine",
       profileKey: "starter",
     });
     const original = await database
       .selectFrom("development_environments")
-      .select(["allocation_id", "intent_revision"])
+      .select(["allocation_id", "runtime_capsule", "generation", "intent_revision"])
       .where("id", "=", machine.environmentId)
       .executeTakeFirstOrThrow();
+    const creations = physicalCreations;
     machineStates.set(original.allocation_id, "stopped");
     try {
       await server.close();
       await startController();
+      await controller.recoverPersistentDevelopmentEnvironments();
       expect(await service.get(identity, machine.environmentId)).toMatchObject({
-        state: "running",
+        state: "failed",
+        failureCode: "development_machine_faulted",
         workspaceId: machine.workspaceId,
-        generation: 2,
+        generation: 1,
       });
-      const replacement = await database
-        .selectFrom("development_environments")
-        .selectAll()
-        .where("id", "=", machine.environmentId)
-        .executeTakeFirstOrThrow();
-      expect(replacement.allocation_id).not.toBe(original.allocation_id);
-      expect(retiredAllocations.has(original.allocation_id)).toBe(true);
+      expect(
+        await database
+          .selectFrom("development_environments")
+          .select(["allocation_id", "runtime_capsule", "generation", "intent_revision"])
+          .where("id", "=", machine.environmentId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual(original);
+      expect(physicalCreations).toBe(creations);
+      expect(retiredAllocations.has(original.allocation_id)).toBe(false);
       expect(
         await stateRepository.reserveDevelopmentEnvironmentTerminal(
           machine.environmentId,
-          replacement.allocation_id,
+          original.allocation_id,
         ),
-      ).toBe(true);
-      await stateRepository.releaseDevelopmentEnvironmentTerminal(
-        machine.environmentId,
-        original.allocation_id,
-      );
-      expect(
-        (
-          await database
-            .selectFrom("development_environments")
-            .select("terminal_active")
-            .where("id", "=", machine.environmentId)
-            .executeTakeFirstOrThrow()
-        ).terminal_active,
-      ).toBe(true);
-      await stateRepository.releaseDevelopmentEnvironmentTerminal(
-        machine.environmentId,
-        replacement.allocation_id,
-      );
-      expect(machineHandles.has(original.allocation_id)).toBe(false);
-      expect(
-        (
-          await database
-            .selectFrom("workspaces")
-            .select("deleted_at")
-            .where("id", "=", machine.workspaceId)
-            .executeTakeFirstOrThrow()
-        ).deleted_at,
-      ).toBeNull();
+      ).toBe(false);
+      await expect(
+        service.action(identity, machine.environmentId, "resume-failed", {
+          action: "resume",
+        }),
+      ).rejects.toMatchObject({ code: "conflict" });
       await expect(
         stateRepository.setDevelopmentEnvironmentState(
           {
@@ -1297,20 +1280,15 @@ describe("user-owned development environments", () => {
             allocationId: original.allocation_id,
             intentRevision: Number(original.intent_revision),
           },
-          "reconciling",
+          "ready",
         ),
       ).rejects.toMatchObject({ code: "ownership_lost" });
-      await expect(
-        stateRepository.closeAllocation(original.allocation_id, "development_environment"),
-      ).rejects.toMatchObject({ code: "ownership_lost" });
-      expect(await service.get(identity, machine.environmentId)).toMatchObject({
-        state: "running",
-      });
     } finally {
       await service.action(identity, machine.environmentId, "cleanup-stopped-recovery", {
         action: "release",
       });
     }
+    expect(retiredAllocations.has(original.allocation_id)).toBe(true);
   });
 
   it("retains an unreachable allocation without replacement or physical deletion", async () => {
@@ -1402,40 +1380,41 @@ describe("user-owned development environments", () => {
     }
   });
 
-  it("waits for confirmed old cleanup before creating replacement compute", async () => {
+  it("keeps explicit deletion pending when old-instance cleanup is unconfirmed", async () => {
     const machine = await service.create(identity, "unconfirmed-cleanup", {
       name: "Unconfirmed cleanup",
       profileKey: "starter",
     });
     const original = await database
       .selectFrom("development_environments")
-      .select("allocation_id")
+      .select(["allocation_id", "runtime_capsule"])
       .where("id", "=", machine.environmentId)
       .executeTakeFirstOrThrow();
-    const before = physicalCreations;
+    const creations = physicalCreations;
     machineStates.set(original.allocation_id, "stopped");
-    destroys.mockRejectedValueOnce(new Error("Original node cleanup is not confirmed"));
     try {
       await server.close();
       await startController();
-      expect(physicalCreations).toBe(before);
+      expect((await service.get(identity, machine.environmentId)).state).toBe("failed");
+      destroys.mockRejectedValueOnce(new Error("Original node cleanup is not confirmed"));
+      await service.action(identity, machine.environmentId, "explicit-failed-release", {
+        action: "release",
+      });
       expect(
         await database
           .selectFrom("development_environments")
-          .select(["allocation_id", "allocation_closed", "allocation_absent"])
+          .select(["allocation_id", "runtime_capsule", "allocation_closed", "allocation_absent"])
           .where("id", "=", machine.environmentId)
           .executeTakeFirstOrThrow(),
       ).toEqual({
-        allocation_id: original.allocation_id,
+        ...original,
         allocation_closed: true,
         allocation_absent: false,
       });
       await controller.recoverPersistentDevelopmentEnvironments();
-      expect(physicalCreations).toBe(before + 1);
-      expect(await service.get(identity, machine.environmentId)).toMatchObject({
-        state: "running",
-        generation: 2,
-      });
+      expect((await service.get(identity, machine.environmentId)).state).toBe("released");
+      expect(retiredAllocations.has(original.allocation_id)).toBe(true);
+      expect(physicalCreations).toBe(creations);
     } finally {
       await service.action(identity, machine.environmentId, "cleanup-confirmed-cleanup", {
         action: "release",
@@ -1443,7 +1422,7 @@ describe("user-owned development environments", () => {
     }
   });
 
-  it("uses a newly published image version when replacing exited compute", async () => {
+  it("retains the original image identity of an exited machine across a revision change", async () => {
     const machine = await service.create(identity, "image-recovery", {
       name: "Image recovery",
       profileKey: "starter",
@@ -1457,22 +1436,16 @@ describe("user-owned development environments", () => {
     try {
       await server.close();
       await startController(`${IMAGE_REVISION}-next`);
-      const replacement = await database
-        .selectFrom("development_environments")
-        .selectAll()
-        .where("id", "=", machine.environmentId)
-        .executeTakeFirstOrThrow();
-      expect(replacement.state).toBe("ready");
-      expect(replacement.environment_version_id).not.toBe(original.environment_version_id);
-      const handle = machineHandles.get(replacement.allocation_id)!;
-      expect(handle.environment.imageRevision).toBe(`${IMAGE_REVISION}-next`);
-      expect(handle.environment.environmentVersionId).toBe(replacement.environment_version_id);
-      const old = await database
-        .selectFrom("environment_versions")
-        .select(["image_revision", "active"])
-        .where("id", "=", original.environment_version_id!)
-        .executeTakeFirstOrThrow();
-      expect(old).toEqual({ image_revision: IMAGE_REVISION, active: false });
+      expect(
+        await database
+          .selectFrom("development_environments")
+          .select(["allocation_id", "environment_version_id", "creation_spec", "state"])
+          .where("id", "=", machine.environmentId)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ ...original, state: "failed" });
+      expect(machineHandles.get(original.allocation_id)?.environment.imageRevision).toBe(
+        IMAGE_REVISION,
+      );
     } finally {
       await service.action(identity, machine.environmentId, "cleanup-image-recovery", {
         action: "release",

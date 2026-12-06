@@ -264,7 +264,11 @@ export async function verifyTurnSettings({ rt, pool, db, tenant, token, until, n
     assert.equal(answer.cwd, "/home/user/server");
     assert(answer.systemPrompt.includes("Current working directory: /home/user/server"));
     assert(answer.systemPrompt.includes("Workspace changed"));
-    assert(answer.systemPrompt.includes("volume at /home/user survive machine replacement"));
+    assert(
+      answer.systemPrompt.includes(
+        "keeps its system disk when its original sandbox is paused and resumed",
+      ),
+    );
     await where(t18, "completed");
     for (const [id, model] of [
       [t17, pickA],

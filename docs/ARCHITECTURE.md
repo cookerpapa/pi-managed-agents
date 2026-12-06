@@ -621,17 +621,18 @@ reconciliation grace. Diagnostic probes do not renew resources.
 
 PG stores a dedicated machine's stable identity, desired running/paused/released
 intent and lifecycle completion. Cube supplies disposable physical observations.
-Recovery respects deliberate pause and replaces an allocation only after old
-physical absence is confirmed. A lost API reply or unreachable node does not
-justify replacement. Direct lifecycle management uses the Cube API; Session
+The controller can reattach to the original instance after its own restart.
+A failed dedicated instance retains its allocation record and is shown as
+failed. Automatic replacement applies to elastic instances. Direct lifecycle management uses the Cube API; Session
 binding changes still travel through Kafka.
 See [ADR-0273](adr/0273-resource-intent-and-machine-recovery.md).
 
 Volume deletion closes attachment admission and requires the supported Volume
 Plugin to release its exact persisted attachment receipts. Missing/late replies,
-unknown holders or a missing Master route do not prove storage is unused. Workspace bytes survive compute replacement;
-process memory and system-disk changes are not promised to survive cold recovery.
-Machine Release deletes its Workspace, while conversation history has its own lifetime.
+unknown holders or a missing Master route do not prove storage is unused. Elastic
+Workspace bytes survive compute replacement. The dedicated instance keeps its
+writable disk over its supported pause/resume operation. Machine Release deletes
+the instance and its Workspace; conversation history has its own lifetime.
 
 The #52 Worker supplies the selected directory and the actual retained volume
 scope in its model context. The fixed Guest Tool Result identifies the retained

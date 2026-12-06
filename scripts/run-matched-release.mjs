@@ -631,8 +631,11 @@ async function assertDrained(includeWriters, includeCompute = true) {
     .where("state", "!=", "released")
     .execute();
   assert(
+    !physicalMaintenance || machines.every(matchedMachineDrained),
+    "This physical maintenance cannot preserve the original dedicated development machine instances",
+  );
+  assert(
     Object.entries(rest).every(([key, n]) => n === 0 || (!includeCompute && key === "vms")) &&
-      (!includeCompute || machines.every(matchedMachineDrained)) &&
       (!includeWriters || (writers === 0 && bindings === 0)),
     "Drain Runs/seals, Tool bindings and native VM/terminal/machine lifetimes before matched replacement",
   );
