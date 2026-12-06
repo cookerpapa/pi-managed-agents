@@ -44,6 +44,26 @@
 
 **与下一组工作区字段的交叉依赖。** 工作区列表也用 Session 的 `last_active_at` 算最近活动。在第二套 v53 实例上，把唯一的会话从工作区 X 迁到原本为空的 Y，详情立即显示 Y，工作区列表却仍报 X 有 1 个会话、Y 有 0 个。该查询按 `public.sessions.workspace_id` 分组，重绑改的是 `pma_segments.sessions.desired_workspace`。因此活动时间也被归到了 X。后续应让工作区列表的计数和最近活动都按同一个有效工作区聚合。[工作区列表](../../packages/control-plane/src/control-plane-store.ts) · [重绑事务](../../scripts/experiments/minimal-session-storage/session-defaults.mjs)
 
+### v53 工作区归属
+
+隔离安装使用提交 `9aa5beb1` 上的 v53 配套入口。会话先在项目 PX 的工作区 X 完成一轮，然后改绑到另一个项目 PY 的工作区 Y，工作目录改为 `/workspace/review`。分别检查一般会话、独立 Fork、待领与运行中工作，以及删除后的读取。这里的 X、Y 都是同一租户内的测试工作区。
+
+| 入口 | 改绑后实际使用的工作区或项目 |
+| --- | --- |
+| Session 默认配置、详情 | `pma_segments.sessions.desired_workspace` 保存 Y 和新目录。详情返回 PY/Y。公开行仍为 PX/X、`/workspace`。 |
+| 本轮执行 | 改绑前的 Turn 仍冻结 X；改绑后的 Turn 冻结 Y、新目录和 PY 的环境版本。首信已登记且尚未被领取，以及 Bash 在途时，改绑均返回 409。真实 Tool host 发出获准调用，资源侧的首次绑定解析器对该调用返回 PY/Y、新目录和新 Turn 的环境版本。测试执行端确认调用并回包，未创建物理 VM。[冻结](../../scripts/experiments/minimal-session-storage/control-turn-admission.sql) · [执行解析](../../packages/sandbox-control/src/granted-workspace-environment.ts) |
+| 工作区列表 | 原会话及其新 Fork 的详情均是 Y，列表却计为 X 有 2 个、Y 有 0 个。最近活动也按公开行的工作区聚合。[统计 SQL](../../packages/control-plane/src/control-plane-store.ts) |
+| 用户手动 Fork | 选中的是原会话还在 X 时产生的回答；实际复制的是用户点击 Fork 当时的有效默认值 Y。首次回执和原键重试均返回 PX/X、旧目录，打开同一个目标 Session 则返回 PY/Y、新目录。[生成回执](../../packages/control-plane/src/conversation-tree-service.ts) · [复制默认值](../../packages/control-plane/src/segment-history-transactions.ts) |
+| 网页文件浏览 | 候选 HTTP 接口的存储后端在本次测试中返回 503。用同一个浏览服务和相同的公开库连接，换成记录请求的文件后端，捕获到目标为 X、根路径为旧目录。将 Y 标记为已删除后，详情显示 Y 已缺失，浏览服务仍请求 X。这里验证的是请求地址，未读取真实用户文件。文件上传、传输和预览也有读取公开工作区或目录的路径，切换时需要两端核对。[浏览服务](../../packages/control-plane/src/workspace-browser-service.ts) · [上传](../../packages/control-plane/src/workspace-upload-service.ts) · [预览](../../packages/control-plane/src/sandbox-preview-gateway.ts) |
+| 活跃执行视图 | 同一次 Bash 在 `public.active_execution_scopes` 上的工作区为 Y、项目却为 PX，项目来自会话族根的公开行。本次 Bash 的实际资源解析仍取得 PY。[视图来源](../../scripts/serving/independent-session/execution-scopes.sql) |
+| 删除保护与回执 | v53 候选普通工作区的公开 DELETE 返回 501。直接调用候选配置下的控制面存储方法，Y 上有活跃 Turn 时会拒绝删除；Turn 结束后删除成功，回执却称影响 0 个会话。忙碌保护按 Turn 授权查，回执按旧公开行计数。开发机的删除计数也有同类读取。[删除入口](../../packages/control-plane/src/control-plane-store.ts) · [占用查询](../../packages/control-plane/src/resource-admission.ts) |
+
+**没有工作区的会话。** 在另一套 v53 安装中，让已改绑 Y 的父 Agent 通过正式工具创建三个孩子。两个 `context=branch` 的孩子分别请求共享计算和独立计算，两者的默认值和 Turn 授权都指向 Y，工作目录相同；前者沿用父计算身份，后者使用孩子的计算身份。第三个孩子使用 `context=fresh, workspace=null`，它的默认值和 Turn 授权确实为空，但详情显示 PX/X。用 Worker 的目录加载器读取该孩子的冻结授权时，项目订阅也落在 PX。手动 Fork 这个无授权孩子，所得独立根会话仍然没有工作区授权，详情也仍显示 PX/X。历史继承、项目目录归属、工作区文件权限和共享计算各有实际消费者。[子授权](../../packages/subagent-control/src/delegated-workspace-grant.ts) · [登记](../../scripts/experiments/minimal-session-storage/fork-storage.mjs) · [Worker 的目录范围](../../scripts/serving/independent-session/directories.mjs)
+
+**建议的归属和迁移顺序。** 会话现在选了什么，从逻辑 Session 的有效设置读取；某次调用可用什么，从对应 Turn 的冻结授权读取；实际分到了哪台 VM，仍由资源管理器记录。先对齐文件浏览等文件入口、Fork 首次与重试回执、工作区统计、删除计数和执行视图的项目来源。按工作区统计时应支持按租户及工作区索引查询。公开行的 `project_id`、`workspace_id`、`development_environment_id` 各有租户范围外键，旧字段的迁移还涉及新建会话的初始化、授权为空时的展示和目录订阅。物理删列前应把这些约束和调用方迁到明确的归属处，避免长期双写两份配置。[默认值与改绑](../../scripts/experiments/minimal-session-storage/session-defaults.mjs) · [工作区校验](../../packages/control-plane/src/workspace-binding-target.ts)
+
+建议保留一份明确的 Session 项目归属，并允许工作区为空。按当前“改绑后详情显示目标项目”的产品行为，一个在 PY 中创建的无工作区孩子可继承创建时的 PY，项目级 Skill 取 PY，工具授权为空。这样也能表达从这个孩子手动 Fork 的根会话。此项属于产品建议，尚待确认。目录缺失状态也要对应所检查的工作区和路径；旧路径上的检查结果不能充作新路径的证据。
+
 ## v52 已完成的字段清理
 
 此次配套升级物理删除 13 列，并以 `parent_call_flow_id` 记录子 Agent 创建调用的原始 Flow。v52 的 `public.sessions` 有 28 列，`pma_segments.sessions` 有 19 列。来源 Topic、分区、offset 和同一条记录内的 slot 用于网页游标，游标仍校验租户可见范围、逻辑 Session 和当前可写 Flow。原生 Entry 的 slot 是原始 ordinal，中断正文使用保留的 2147483647。点中一批的第 0 项时，同批第 1 项留在分支之外。

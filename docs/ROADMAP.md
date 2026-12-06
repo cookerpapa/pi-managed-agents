@@ -1,6 +1,6 @@
 # Implementation roadmap
 
-The #52 v53 candidate removes the public Session display and mailbox counters. The status and row-version audit compares public reads with ordered seal observation and the input queue. The timestamp audit compares sidebar order with accepted mail, settings changes, prune observation and deletion. [Current schema review](reports/independent-session-schema-review-20261203.zh.md#v53-的创建修改活动与裁剪时间).
+The #52 v53 candidate removes the public Session display and mailbox counters. The status and row-version audit compares public reads with ordered seal observation and the input queue. The timestamp audit compares sidebar order with accepted mail, settings changes, prune observation and deletion. The workspace review traces a cross-project rebind through Fork, file browsing, tool admission and deletion. [Current schema review](reports/independent-session-schema-review-20261203.zh.md#v53-工作区归属).
 
 The #52 v49 candidate schedules managed elastic reclamation from observed terminal history and uses one logical route per Turn across writer changes. Review the final revocation boundary before removing the execution-side binding read. [Accepted scope](adr/0394-observed-compute-and-session-defaults.md).
 
