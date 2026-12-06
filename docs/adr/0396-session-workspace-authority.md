@@ -15,3 +15,7 @@ Acceptance compares the installed schema, one-row writes, authorization and payl
 ## Session state and visibility
 
 In #52 v61 the Session row drops `state`, `row_version`, `updated_at` and `pruned_at`. The latest Turn of the writable Flow supplies the public work state. The public activity timestamp comes from `last_active_at`. Mailbox revisions keep their existing authority. A visible Session has a live registration row. The drained upgrade retires any previously hidden rows through the existing Flow detach and collection path so shared Fork prefixes retain their references. Shared readers of the public projection can continue to filter its derived visibility field during the cutover.
+
+## Delegation call identity
+
+In #52 v62 the child Session stores the founding call's source Flow, Entry and block position. The creation transaction checks the native call ID against the assistant's committed tool block. That block retains the ID, so the Session row drops `parent_call_id` after earlier upgrades have resolved the exact position. Navigation, name reuse, and prune selection continue to use the existing positions and request identity.

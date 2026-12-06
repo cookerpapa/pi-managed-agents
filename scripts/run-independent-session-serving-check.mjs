@@ -261,6 +261,7 @@ try {
       !process.argv.includes("--dedicated-identity-upgrade") &&
       !process.argv.includes("--session-merge-upgrade") &&
       !process.argv.includes("--session-state-upgrade") &&
+      !process.argv.includes("--parent-call-id-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -368,7 +369,21 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 60 && process.argv.includes("--session-state-upgrade")) {
+      if (before === 61 && process.argv.includes("--parent-call-id-upgrade")) {
+        const { checkParentCallIdUpgrade } =
+          await import("./experiments/minimal-session-storage/check-session-merge-upgrade.mjs");
+        await checkParentCallIdUpgrade({
+          c,
+          identity,
+          owner,
+          migrate: (label) => {
+            const name = role(label, "migrate", {}, []);
+            const status = docker(["wait", name]).trim();
+            if (label === "drained-v61" && status !== "0") console.error(docker(["logs", name]));
+            return status;
+          },
+        });
+      } else if (before === 60 && process.argv.includes("--session-state-upgrade")) {
         const { checkSessionStateUpgrade } =
           await import("./experiments/minimal-session-storage/check-session-merge-upgrade.mjs");
         await checkSessionStateUpgrade({

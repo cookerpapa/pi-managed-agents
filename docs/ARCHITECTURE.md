@@ -1,5 +1,7 @@
 # Architecture
 
+In #52 v62 the founding native tool call ID stays in the assistant's committed tool block. The child Session stores the source position and can be located with it. [Delegation call identity](adr/0396-session-workspace-authority.md#delegation-call-identity).
+
 In #52 v61 the Session row holds 24 columns. The public reader derives work state from the current Flow's Turn and maps activity to the existing timestamp response. Hidden Session registrations retire through the same Flow detach path as deletion. [Session state and visibility](adr/0396-session-workspace-authority.md#session-state-and-visibility).
 
 In #52 v60 a Session has one physical row in `pma_segments.sessions`. The public projection derives product fields from that row. Workspace owns its name and storage ID, and environment versions reference Workspace. Child Agents receive a Workspace grant at creation. [Ownership and matched upgrade](adr/0396-session-workspace-authority.md).

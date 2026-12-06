@@ -426,7 +426,7 @@ export class ForkStorage extends SegmentHistoryReader {
         );
       const placed =
         await sql`update sessions s set parent_call_entry=m.entry_id,parent_call_seq=m.commit_seq,
-        parent_call_id=${o.call},parent_call_block=b.ordinality,parent_input_entry=i.entry_id
+        parent_call_block=b.ordinality,parent_input_entry=i.entry_id
         from messages m cross join lateral (
           select entry_id from messages where tenant_id=m.tenant_id and flow_id=m.flow_id
             and conversation_id=m.conversation_id and input_display is not null

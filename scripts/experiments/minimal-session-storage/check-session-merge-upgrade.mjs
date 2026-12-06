@@ -62,7 +62,7 @@ export async function checkSessionMergeUpgrade({ c, db, identity, owner, migrate
   assert.deepEqual(schema, {
     base: "r",
     projection: "v",
-    session_columns: 24,
+    session_columns: 23,
     projects: null,
     workspace_project_column: false,
   });
@@ -169,7 +169,7 @@ export async function checkSessionStateUpgrade({ c, identity, owner, migrate }) 
     exists(select from pg_attribute where attrelid='pma_segments.sessions'::regclass
       and attname in ('state','updated_at','row_version','pruned_at') and not attisdropped) as retired_present,
     has_column_privilege('session_state_reader','pma_session_reads.sessions','title','select') as read_title`);
-  assert.deepEqual(schema, { stored: 24, retired_present: false, read_title: true });
+  assert.deepEqual(schema, { stored: 23, retired_present: false, read_title: true });
   const { rows } = await c.query(
     "select s.id,s.title,s.state,s.updated_at=s.last_active_at as activity from public.sessions s where tenant_id=$1",
     [tenantId],
@@ -202,5 +202,76 @@ export async function checkSessionStateUpgrade({ c, identity, owner, migrate }) 
   );
   console.log(
     "v60 upgrade removed four stored columns, retired hidden registration and preserved the Fork pin and reader grant.",
+  );
+}
+
+export async function checkParentCallIdUpgrade({ c, identity, owner, migrate }) {
+  const { tenantId, ownerUserId } = identity;
+  const parent = randomUUID(),
+    child = randomUUID(),
+    callId = "call_founding_delegation";
+  await c.query("insert into flows(tenant_id,flow_id) select $1,unnest($2::uuid[])", [
+    tenantId,
+    [parent, child],
+  ]);
+  await c.query(
+    `insert into sessions(tenant_id,id,flow_id,family_id,agent_name,owner_user_id)
+    values($1,$2,$2,$2,'root',$3)`,
+    [tenantId, parent, ownerUserId],
+  );
+  const body = {
+    model: [{ role: "assistant", content: [{ type: "toolCall", name: "subagent", id: callId }] }],
+  };
+  await c.query(
+    `insert into messages(tenant_id,flow_id,conversation_id,entry_id,role,commit_seq,ordinal,content,
+    source_topic,source_partition,source_offset) values($1,$2,1,12,'assistant',5,0,$3,'retained-source',0,16)`,
+    [tenantId, parent, JSON.stringify(body)],
+  );
+  await c.query(
+    `insert into sessions(tenant_id,id,flow_id,family_id,parent_session_id,agent_name,owner_user_id,
+    parent_call_flow_id,parent_call_entry,parent_call_seq,parent_call_block,parent_call_id,context_mode)
+    values($1,$2,$2,$3,$3,'child',$4,$3,12,5,1,$5,'fresh')`,
+    [tenantId, child, parent, ownerUserId, callId],
+  );
+  await c.query(
+    "create role delegation_position_reader; grant select(parent_call_block,parent_call_id) on flow_session_tips to delegation_position_reader",
+  );
+  await c.query(
+    "update public.supervisor_connections set expires_at=clock_timestamp()+interval '2 minutes' where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.notEqual(migrate("undrained-v61"), "0");
+  assert.equal((await c.query("select version from installation")).rows[0].version, 61);
+  await c.query(
+    "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
+    [owner],
+  );
+  assert.equal(migrate("drained-v61"), "0");
+  assert.equal(
+    (await c.query("select version from installation")).rows[0].version,
+    installationVersion,
+  );
+  const {
+    rows: [position],
+  } = await c.query(
+    `select s.parent_call_flow_id flow,s.parent_call_entry entry,
+    s.parent_call_seq seq,s.parent_call_block block,
+    m.content::jsonb#>>array['model','0','content',(s.parent_call_block-1)::text,'id'] call_id
+    from sessions s join messages m on m.tenant_id=s.tenant_id and m.flow_id=s.parent_call_flow_id
+      and m.conversation_id=1 and m.entry_id=s.parent_call_entry where s.tenant_id=$1 and s.id=$2`,
+    [tenantId, child],
+  );
+  assert.deepEqual(position, { flow: parent, entry: "12", seq: "5", block: "1", call_id: callId });
+  const {
+    rows: [schema],
+  } =
+    await c.query(`select count(*) filter(where attrelid='pma_segments.sessions'::regclass)::int stored,
+    count(*) filter(where attname='parent_call_id')::int retired,
+    has_column_privilege('delegation_position_reader','pma_segments.flow_session_tips','parent_call_block','select') position_readable
+    from pg_attribute where attrelid in ('pma_segments.sessions'::regclass,'pma_segments.flow_session_tips'::regclass)
+      and attnum>0 and not attisdropped`);
+  assert.deepEqual(schema, { stored: 23, retired: 0, position_readable: true });
+  console.log(
+    "v61 upgrade preserved the exact founding call and column grant with 23 stored Session columns.",
   );
 }

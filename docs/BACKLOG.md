@@ -2,6 +2,8 @@
 
 ## Minimal Session storage feasibility
 
+- [x] Retire the duplicate native call ID from the child Session in v62. A drained v61 upgrade preserves the call position and reader grants. Serving checks cover navigation, subtree pruning and retained Fork history. [Delegation call identity](adr/0396-session-workspace-authority.md#delegation-call-identity).
+
 - [x] Retire four redundant columns from the independent Session relation in v61. Verify the drained v60 upgrade, derived work state, hidden Session retirement, reader grants and preserved Fork history. [Session state and visibility](adr/0396-session-workspace-authority.md#session-state-and-visibility).
 
 - [x] Consolidate the two Session rows and retire Project identity from Workspace ownership in the v60 candidate. The v58 upgrade preserves Session, Flow, Workspace and environment IDs. Isolated serving checks cover child admission, Fork, prune, Workspace rebinding, first Tool dispatch and deletion. [Session and Workspace ownership](adr/0396-session-workspace-authority.md).

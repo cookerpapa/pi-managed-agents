@@ -379,3 +379,14 @@ export async function retireSessionState(c) {
     create index sessions_visible_activity_page on sessions(tenant_id,last_active_at desc,id desc)
       where parent_session_id is null`);
 }
+
+export async function retireParentCallId(c) {
+  const view = "flow_session_tips";
+  const {
+    rows: [{ ddl }],
+  } = await c.query("select pg_get_viewdef($1::regclass,true) ddl", [view]);
+  const reads = ddl.replace(/^\s+(?:s\.)?parent_call_id(?: AS parent_call_id)?,\n/m, "");
+  if (reads === ddl) throw Error("Missing retired call ID in " + view);
+  await replaceView(c, view, ["parent_call_id"], reads);
+  await c.query("alter table sessions drop column parent_call_id restrict");
+}
