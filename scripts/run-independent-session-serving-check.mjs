@@ -26,7 +26,6 @@ import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { testPostgres } from "./lib/test-postgres.mjs";
 import { distribution } from "./lib/runtime-load-scheduler.mjs";
 import { createUnsettledTurnIndex } from "./experiments/minimal-session-storage/independent-session-leases.mjs";
-import { checkScheduleBehavior } from "./experiments/minimal-session-storage/check-schedule-behavior.mjs";
 import { checkTerminalOrder } from "./experiments/minimal-session-storage/check-terminal-order.mjs";
 import { defaultSessionClaimBatch } from "./experiments/minimal-session-storage/segment-wake.mjs";
 import {
@@ -54,17 +53,13 @@ if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 64)
   throw Error("Invalid load Worker capacity");
 const mixed = load && process.argv.includes("--mixed");
 const cutoverCheck = process.argv.includes("--verify-observer-cutover");
-const legacyOffersCheck = ["--command-releases", "--schedule-behaviors"].some((arg) =>
-  process.argv.includes(arg),
-);
-const usesPredecessor = cutoverCheck || legacyOffersCheck;
 const observerPredecessor = process.env.PI_CLOUD_CHECK_OBSERVER_PREVIOUS_IMAGE;
-if (usesPredecessor && !/^[a-z0-9][a-z0-9_.-]{0,90}$/.test(observerPredecessor ?? ""))
+if (cutoverCheck && !/^[a-z0-9][a-z0-9_.-]{0,90}$/.test(observerPredecessor ?? ""))
   throw Error(
     "Specify PI_CLOUD_CHECK_OBSERVER_PREVIOUS_IMAGE for checks that exercise the v66 predecessor",
   );
-let servingTag = usesPredecessor ? observerPredecessor : tag;
-let unified = !usesPredecessor;
+let servingTag = cutoverCheck ? observerPredecessor : tag;
+let unified = !cutoverCheck;
 const profileClaims = load && process.argv.includes("--profile-claims");
 const probe = "scripts/experiments/minimal-session-storage/claim-timing-probe.mjs";
 let provider = process.env.PI_CLOUD_PROVIDER_GATEWAY_URL,
@@ -1433,8 +1428,7 @@ try {
   let external;
   if (load) {
     const remote = await httpMcpFixture(
-      process.argv.includes("--schedule-history-only") ||
-        process.argv.includes("--schedule-steer") ||
+      process.argv.includes("--schedule-steer") ||
         process.argv.includes("--unified-mcp-order") ||
         process.argv.includes("--mcp-inflight-handoff")
         ? { holdCallNumber: 1 }
@@ -1490,9 +1484,8 @@ try {
     });
     const selected = await response.json();
     assert.equal(response.status, 200, JSON.stringify(selected));
-    return { generation: selected.generation, releaseId: manifest.releaseId };
   }
-  const initialCommands = await selectCommands(executorPort);
+  await selectCommands(executorPort);
   const readerProbe =
     "scripts/experiments/minimal-session-storage/" +
     (profileMessages
@@ -1726,7 +1719,7 @@ try {
       "Existing installation accepted a concurrent Turn insert, recovered the interrupted index build and retained the valid index on retry.",
     );
   }
-  let mixedFile, tapeHash, measuredFrames;
+  let mixedFile, mixedSessionsFile, tapeHash, measuredFrames;
   const mixedEntry = "scripts/experiments/minimal-session-storage/claim-mixed-probe.mjs";
   if (mixed) {
     assert(!profileClaims);
@@ -1842,6 +1835,7 @@ try {
         ...(mixed
           ? [
               ...mount(mixedFile, "mixed-trace"),
+              ...mount(mixedSessionsFile, "mixed-sessions"),
               "--mount",
               "type=bind,src=" +
                 fileURLToPath(new URL("../" + mixedEntry, import.meta.url)) +
@@ -2651,35 +2645,6 @@ try {
       retryText,
       retryInputs,
     });
-  } else if (load && process.argv.includes("--command-releases")) {
-    const { checkCommandReleases } =
-      await import("./experiments/minimal-session-storage/check-command-releases.mjs");
-    const second = await port();
-    role(
-      "commands-v2",
-      "subagents",
-      { ...mgEnv, PORT: second, PI_CLOUD_COMMAND_RELEASE_ID: tag + "-v2" },
-      mount(management, "management"),
-    );
-    await until("V2 command executor ready", () => health(second), 45000);
-    await checkCommandReleases({
-      api,
-      pool,
-      topic,
-      brokers: kafka.brokers,
-      partitions,
-      session,
-      fake,
-      until,
-      startWorker,
-      kill: (name) => docker(["kill", name]),
-      initial: initialCommands,
-      project,
-      headers,
-      executor: url(executorPort),
-      host: url(toolPort),
-      activate: () => selectCommands(second),
-    });
   } else if (load && process.argv.includes("--wedged-worker")) {
     const { checkWedgedWorker } =
       await import("./experiments/minimal-session-storage/check-wedged-worker.mjs");
@@ -2769,27 +2734,6 @@ try {
     const { checkImmutableOpener } =
       await import("./experiments/minimal-session-storage/check-immutable-opener.mjs");
     await checkImmutableOpener({ api, session, identity, pool, fake, startWorker, until, docker });
-  } else if (load && process.argv.includes("--schedule-behaviors")) {
-    const readUrl = new URL(pgFix.url);
-    readUrl.searchParams.set("options", "-c search_path=pma_session_reads,pma_segments,public");
-    const scheduleReads = createDatabase({ connectionString: readUrl.href });
-    clean.push(() => scheduleReads.destroy());
-    await checkScheduleBehavior({
-      api,
-      executor: url(executorPort),
-      host: url(toolPort),
-      headers,
-      version: initialCommands,
-      db: scheduleReads,
-      pool,
-      project,
-      identity,
-      fake,
-      startWorker,
-      until,
-      tool: external.name,
-      remote: external.remote,
-    });
   } else if (load && process.argv.includes("--terminal-order")) {
     assert(!mixed && !profileClaims);
     await checkTerminalOrder({
@@ -2822,9 +2766,11 @@ try {
             await pool.query(
               `select m.source_offset as answer, endrow.source_offset as seal,
           octet_length(m.content::json#>>'{model,0,content,0,text}')::int as bytes,md5(m.content::json#>>'{model,0,content,0,text}') as body_hash from pma_segments.messages m
-          join pma_segments.messages endrow on endrow.run_id=m.run_id and endrow.sealed_writer_id is not null
-          join pma_segments.turns t on t.id=m.run_id and t.state='completed'
-          where t.session_id=$1 and m.role='assistant' and octet_length(m.content)>=$2
+          join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and t.state='completed'
+          join pma_segments.messages endrow on endrow.tenant_id=t.tenant_id and endrow.flow_id=t.flow_id
+            and endrow.sealed_writer_id=t.lease_id and endrow.source_offset=t.output_seal_offset
+          where m.source_session_id=$1 and m.source_offset<endrow.source_offset
+            and m.role='assistant' and octet_length(m.content)>=$2
           and octet_length(m.content::json#>>'{model,0,content,0,text}')=$2`,
               [session, size],
             )
@@ -3129,7 +3075,6 @@ try {
       parallel = 64;
     assert(Number.isSafeInteger(count) && count >= 1 && count <= 4096);
     assert(Number.isSafeInteger(rate) && rate >= 0 && rate <= 1000);
-    const workerName = await startWorker(0);
     const sessions = [];
     for (let at = 0; at < count; at += 16)
       sessions.push(
@@ -3144,13 +3089,12 @@ try {
           ),
         )),
       );
-    // Use the same images, admission stream, constraints and indexes for A/B.
-    // This override affects only the disposable load database.
-    if (mixed && process.argv.includes("--reference-sql-append")) {
-      const { restoreReferenceAppend } =
-        await import("./experiments/minimal-session-storage/projection-window-profile.mjs");
-      await restoreReferenceAppend(pool);
-    }
+    if (mixed)
+      mixedSessionsFile = await file(
+        "mixed-sessions",
+        JSON.stringify(sessions.map(({ sessionId }) => sessionId)),
+      );
+    const workerName = await startWorker(0);
     async function pgCpu() {
       const {
         rows: [r],
@@ -3270,7 +3214,9 @@ try {
         async () =>
           (
             await pool.query(
-              "select count(*)::int n from pma_segments.turns where tenant_id=$2 and session_id=any($1::uuid[]) and output_sealed_at is not null",
+              `select count(*)::int n from pma_segments.sessions s join pma_segments.turns t
+              on t.tenant_id=s.tenant_id and t.flow_id=s.flow_id
+              where s.tenant_id=$2 and s.id=any($1::uuid[]) and t.output_sealed_at is not null`,
               [windows, identity.tenantId],
             )
           ).rows[0].n === count,
@@ -3279,8 +3225,9 @@ try {
     } catch (error) {
       clearInterval(timer);
       const states = await pool.query(
-        `select state,(pma_segments.segment_fault_cutoff(tenant_id,id)>0) as recovering,count(*)::int as turns
-        from pma_segments.turns where tenant_id=$2 and session_id=any($1::uuid[]) group by 1,2 order by 1,2`,
+        `select t.state,(pma_segments.segment_fault_cutoff(t.tenant_id,t.id)>0) as recovering,count(*)::int as turns
+        from pma_segments.sessions s join pma_segments.turns t on t.tenant_id=s.tenant_id and t.flow_id=s.flow_id
+        where s.tenant_id=$2 and s.id=any($1::uuid[]) group by 1,2 order by 1,2`,
         [windows, identity.tenantId],
       );
       console.error(
@@ -3298,7 +3245,9 @@ try {
     clearInterval(timer);
     ids = (
       await pool.query(
-        "select id from pma_segments.turns where tenant_id=$1 and session_id=any($2::uuid[])",
+        `select t.id from pma_segments.sessions s join pma_segments.turns t
+        on t.tenant_id=s.tenant_id and t.flow_id=s.flow_id
+        where s.tenant_id=$1 and s.id=any($2::uuid[])`,
         [identity.tenantId, windows],
       )
     ).rows.map((r) => r.id);
@@ -3355,8 +3304,9 @@ try {
         max(spread_ms) grant_spread_max_ms
       from (select p.xmin::text,count(*) n,
         extract(epoch from max(t.started_at)-min(t.started_at))*1000 as spread_ms
-        from pma_segments.turns t join public.pi_sessions p on p.tenant_id=t.tenant_id
-          and p.id::text=t.session_id::text where t.id=any($1::uuid[]) group by p.xmin::text) b`,
+        from pma_segments.turns t join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.flow_id
+        join public.pi_sessions p on p.tenant_id=s.tenant_id and p.id=s.id::text
+        where t.id=any($1::uuid[]) group by p.xmin::text) b`,
       [ids],
     );
     if (timing.completed !== count) {
@@ -3377,13 +3327,14 @@ try {
     if (mixed) {
       const { rows } = await pool.query(
         `with outputs as (
-        select run_id,commit_seq,role,content::jsonb#>'{model,0}' as msg from pma_segments.messages
-        where run_id=any($1::uuid[]) and role in ('assistant','toolResult'))
-        select run_id,count(distinct commit_seq)::int n,
+        select t.id as turn_id,m.commit_seq,m.role,m.content::jsonb#>'{model,0}' as msg
+        from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+        where t.id=any($1::uuid[]) and m.role in ('assistant','toolResult'))
+        select turn_id,count(distinct commit_seq)::int n,
           array_agg(msg#>>'{content,0,id}' order by commit_seq) filter(where msg#>>'{content,0,type}'='toolCall') calls,
           array_agg(msg->>'toolCallId' order by commit_seq) filter(where role='toolResult') results,
           count(*) filter(where msg#>>'{content,0,text}'='ok')::int finals
-        from outputs group by run_id`,
+        from outputs group by turn_id`,
         [ids],
       );
       assert.equal(rows.length, count);
@@ -3397,8 +3348,9 @@ try {
       [nativeRows] = (
         await pool.query(
           `select count(*)::int as batches,
-        coalesce(sum(octet_length(content)),0)::bigint::text as content_bytes
-        from pma_segments.messages where run_id=any($1::uuid[]) and role='pi.native'`,
+        coalesce(sum(octet_length(m.content)),0)::bigint::text as content_bytes
+        from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+        where t.id=any($1::uuid[]) and m.role='pi.native'`,
           [ids],
         )
       ).rows;
@@ -3406,7 +3358,9 @@ try {
       const {
         rows: [answer],
       } = await pool.query(
-        "select count(*)::int n from pma_segments.messages where run_id=any($1::uuid[]) and role='assistant' and navigation_caption is not null",
+        `select count(*)::int n from pma_segments.turns t
+        join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+        where t.id=any($1::uuid[]) and m.role='assistant' and m.navigation_caption is not null`,
         [ids],
       );
       assert.equal(answer.n, count);
@@ -3483,8 +3437,9 @@ try {
       const {
         rows: [evidence],
       } = await pool.query(
-        `select count(*)::int stamps,count(distinct run_id)::int turns from pma_segments.messages
-        where run_id=any($1::uuid[]) and source_writer_id is not null`,
+        `select count(*)::int stamps,count(distinct t.id)::int turns from pma_segments.turns t
+        join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+        where t.id=any($1::uuid[]) and m.source_writer_id is not null`,
         [ids],
       );
       assert.deepEqual(evidence, { stamps: count, turns: count });
@@ -3648,7 +3603,7 @@ try {
         (
           await pool.query(
             `
-      select from pma_segments.turns t join pma_segments.messages m on m.run_id=t.id and m.tenant_id=t.tenant_id
+      select from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.tenant_id=t.tenant_id
       where t.id=$1 and t.state='completed' and m.role='toolResult' and (m.content::jsonb#>>'{model,0,isError}')::boolean=false
       and m.content like '%PMA_TOOL remote_echo%'`,
             [call.turnId],
@@ -3681,7 +3636,7 @@ try {
             rows: [r],
           } = await pool.query(
             `select t.state as parent,
-          (select ct.state from pma_segments.sessions c join pma_segments.turns ct on ct.session_id=c.flow_id and ct.tenant_id=c.tenant_id
+          (select ct.state from pma_segments.sessions c join pma_segments.turns ct on ct.flow_id=c.flow_id and ct.tenant_id=c.tenant_id
            where c.tenant_id=t.tenant_id and c.parent_session_id=$2 and c.agent_name='child-0') as child
           from pma_segments.turns t where t.id=$1`,
             [delegated.turnId, session],
@@ -3700,16 +3655,14 @@ try {
         status.context.estimatedTokens > 0 && status.context.window > 0,
         "Status must read the child's own history",
       );
-      const {
-        rows: [anchor],
-      } = await pool.query(
-        `select entry_id from pma_segments.messages where run_id=$1 and role='assistant' order by commit_seq desc,ordinal desc limit 1`,
-        [delegated.turnId],
-      );
-      const forked = await api.forkConversation(
+      const view = await api.getConversation(session);
+      const anchor = view.turns
+        .flatMap((turn) => turn.transcript.items)
+        .findLast((item) => item.kind === "text" && item.historyCursor);
+      assert(anchor, "The completed parent has a visible position");
+      const forked = await api.forkAtPosition(
         session,
-        delegated.turnId,
-        String(anchor.entry_id),
+        anchor.historyCursor,
         undefined,
         "fork:" + randomUUID(),
       );
@@ -3736,7 +3689,7 @@ try {
           (
             await pool.query(
               `select c.id as session,t.id as turn from pma_segments.sessions c
-        join pma_segments.turns t on t.session_id=c.flow_id and t.tenant_id=c.tenant_id where c.parent_session_id=$1 and t.state='running'`,
+        join pma_segments.turns t on t.flow_id=c.flow_id and t.tenant_id=c.tenant_id where c.parent_session_id=$1 and t.state='running'`,
               [fresh],
             )
           ).rows[0],

@@ -232,7 +232,7 @@ Pi Durable 1.0.0 在准备模型请求时固定 `cutoff`（Entry ID），按该�
 | 第一轮提议已落库、意图未发时终止 Worker，换机派生 | E9，系统条目，(4, 0) | 5 | 6 | 9 |
 | 父会话已有一轮历史，下一轮正常派生 | E12，用户输入，(9, 0) | 12 | 13 | 15 |
 
-三例按锚点源坐标截取的 Entry 集合都与现行继承段一致。子模型收到了父输入和自己的任务，创建自己的工具调用未进入请求。第一例的第 6 批只有文档状态变化；第二例恢复出的原请求 checkpoint 位于第 5 批。因此相同正文不代表正常和接手两条路径取到的发表上限总是相等。现行 branch 在这些例子里得到的 `cut_offset` 均为空，登记时可从已投影的来源行解析坐标。系统条目可以是内部请求锚点，网页手动 Fork 仍须检查可见性和所选回答资格。[子任务意图](../../scripts/experiments/minimal-session-storage/segment-worker-tools.mjs) · [现有真实接手验收](../../scripts/experiments/minimal-session-storage/check-command-releases.mjs)
+三例按锚点源坐标截取的 Entry 集合都与现行继承段一致。子模型收到了父输入和自己的任务，创建自己的工具调用未进入请求。第一例的第 6 批只有文档状态变化；第二例恢复出的原请求 checkpoint 位于第 5 批。因此相同正文不代表正常和接手两条路径取到的发表上限总是相等。现行 branch 在这些例子里得到的 `cut_offset` 均为空，登记时可从已投影的来源行解析坐标。系统条目可以是内部请求锚点，网页手动 Fork 仍须检查可见性和所选回答资格。[子任务意图](../../scripts/experiments/minimal-session-storage/segment-worker-tools.mjs) · [现有真实接手验收](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-command-releases.mjs)
 
 另在 v51 隔离库与原生 MemoryStorage 做了低层存储对照。预先分配 ID，依次发布 E40（offset 100）、E50（101）、E39（102），在此时读取 Entry 上限为 40 的快照，然后发布 E38（103）。Pi 存储在请求时读到 39、40，v51 子会话冷加载也读到 39、40。只按 E40 的 (100, 0) 截取会漏掉 39；只按 (102, 0) 截取会多出 50；按 (102, 0) 再限制 `entry_id <= 40` 得到正确集合。这个顺序由测试直接构造。另用原生公开的 `Session.commit` 与 `tx.appendEntry` 并发写入 66 条 Entry，后一个提交等待前一个完成，Entry ID 与追加顺序一致。[既有预留 ID 回归](../../scripts/experiments/minimal-session-storage/segment-fork.integration.spec.mjs)
 

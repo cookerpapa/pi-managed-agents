@@ -11,6 +11,7 @@ import { SegmentMailReader } from "./segment-mail-reader.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";
 import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 const { frames, requestId } = JSON.parse(await readFile("/run/pma/mixed-trace", "utf8"));
+const sessions = new Set(JSON.parse(await readFile("/run/pma/mixed-sessions", "utf8")));
 const start = KafkaWorkerProducer.prototype.start,
   serve = SegmentWorker.prototype.serve;
 let producer,
@@ -26,7 +27,7 @@ SegmentWorker.prototype.serve = function (options) {
   return serve.call(this, {
     ...options,
     execute: async (job) => {
-      if (job.initial_input !== "Run the fixed test tool.") return options.execute(job);
+      if (!sessions.has(job.scope.sessionId)) return options.execute(job);
       const mail = await inputs.selectAt(job.scope, "start");
       assert(mail);
       const scope = job.scope,

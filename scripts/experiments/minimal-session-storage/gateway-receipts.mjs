@@ -7,10 +7,10 @@ import { execFileSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createDatabase } from "@pi-cloud/database";
+import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { ModelMeteringService } from "@pi-cloud/accounting";
 import { parseModelBillingPage } from "@pi-cloud/protocol";
-import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
+import { configureReceiptWriter } from "../../../packages/control-plane/src/model-receipt-writer.ts";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 
 const source = process.argv[2];
@@ -40,18 +40,14 @@ try {
   const password = randomBytes(48).toString("base64url");
   const receiptPasswordFile = join(cwd, "fixture-password");
   await writeFile(receiptPasswordFile, password, { mode: 0o600 });
-  const config = {
-    url: fixture.url,
-    topic: "pma.segment.fixture",
-    partitions: 4,
-    receiptPasswordFile,
-  };
+  await runMigrations(db, "up");
+  const provision = () => configureReceiptWriter(db, receiptPasswordFile);
   // A preexisting login of the same name must keep its authority and password.
   await sql`create role pma_model_receipts nologin`.execute(db);
-  await assert.rejects(migrate(config), /already managed outside this installation/);
+  await assert.rejects(provision(), /already managed outside this installation/);
   await sql`drop role pma_model_receipts`.execute(db);
-  await migrate(config);
-  await migrate(config);
+  await provision();
+  await provision();
   const writer = new URL(fixture.url);
   writer.username = "pma_model_receipts";
   writer.password = password;

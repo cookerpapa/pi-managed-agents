@@ -99,7 +99,7 @@ JS 队列的进入点是 `PartitionPrefetch.push`。每个分区同一时刻运�
 
 ## 复现
 
-在仓库根目录按当前提交构建 #52 基础角色镜像。以下构建只替换隔离环境里的 Projector。传入的编译镜像需要 Debian Bookworm、g++、make 和 Python 3，Node 24 的头文件和 npm 随本地 Node 安装提供。试验使用本机三副本明文 PLAINTEXT Kafka。生产 TLS、认证、压缩能力及多平台打包须单独验证。
+历史回环命令从 [Git 提交 1a3ec83e](https://github.com/cookerpapa/pi-managed-agents/tree/1a3ec83e) 复现。使用同一提交构建 #52 基础角色镜像。以下构建只替换隔离环境里的 Projector。传入的编译镜像需要 Debian Bookworm、g++、make 和 Python 3，Node 24 的头文件和 npm 随本地 Node 安装提供。试验使用本机三副本明文 PLAINTEXT Kafka。生产 TLS、认证、压缩能力及多平台打包须单独验证。
 
 ```bash
 trial=scripts/experiments/minimal-session-storage/native-queues

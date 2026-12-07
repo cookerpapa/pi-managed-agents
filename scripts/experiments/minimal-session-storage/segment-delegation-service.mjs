@@ -22,8 +22,6 @@ export function createSegmentCommandService(
   if (manifest) api.get(commandManifestPath, async () => manifest);
   api.get("/health/ready", async () => ({ ready: true }));
   return {
-    api,
-    dispatcher,
     manifest,
     async listen({ host = "127.0.0.1", port = 0 }) {
       const url = await api.listen({ host, port });

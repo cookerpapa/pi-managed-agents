@@ -1,5 +1,7 @@
 # Minimal Session lifecycle load test
 
+The retired dispatch and settlement fixtures are available at [Git revision 1a3ec83e](https://github.com/cookerpapa/pi-managed-agents/tree/1a3ec83e/scripts/experiments/minimal-session-storage). Use the [current serving acceptance](../../run-independent-session-serving-check.mjs) for unified observation and matched upgrades.
+
 For disk-backed continuation see the [SSD cache test and configuration](../../../docs/reports/worker-ssd-continuation-20261127.md).
 
 The independent Session [warm continuation acceptance](../../../docs/reports/warm-image-continuation-20261127.md) compares cold and hot Pi input for image-heavy history, including bounded scheduling delay and fallback.

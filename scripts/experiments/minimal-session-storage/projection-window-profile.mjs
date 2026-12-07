@@ -1,4 +1,3 @@
-import { insertSourceMessages } from "./projection-statements.mjs";
 // Optional instrumentation on a disposable load DB. SQL times are inclusive
 // elapsed times; top-level and nested values must not be added as CPU seconds.
 export async function projectionWindowProfile(pool) {
@@ -47,21 +46,4 @@ export async function projectionWindowProfile(pool) {
       client.release();
     },
   };
-}
-
-// The control changes only the function language in a disposable installation.
-export async function restoreReferenceAppend(pool) {
-  const client = await pool.connect();
-  try {
-    await client.query("begin");
-    await client.query("set local search_path=pma_segments,public");
-    await client.query(`create or replace function append_source_messages(uuid,uuid,uuid,bigint,text,text,int,bigint)
-      returns setof bigint language sql volatile as $fn$ ${insertSourceMessages} $fn$`);
-    await client.query("commit");
-  } catch (error) {
-    await client.query("rollback");
-    throw error;
-  } finally {
-    client.release();
-  }
 }

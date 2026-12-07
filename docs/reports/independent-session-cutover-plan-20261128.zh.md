@@ -88,7 +88,7 @@ Kafka 最早可读位置推进后，观察器继续按各 Session 游标查 PG�
 
 ### v67 退役旧派发与结算
 
-独立 Session 的新版安装统一从 PG 观察并派发。Projector 移除了旧的工具派发分支，工具进程移除了旧 Workspace 转发入口，独立命令 HTTP 接单角色退出构建清单。打包时一并移除基础镜像中的旧入口文件。历史版本的普通工具仍按固定版本调用。早期 schema 的回环实验使用独立夹具，配套服务镜像只启动统一观察器。
+独立 Session 的新版安装统一从 PG 观察并派发。Projector 移除了旧的工具派发分支，工具进程移除了旧 Workspace 转发入口，独立命令 HTTP 接单角色退出构建清单。打包时一并移除基础镜像中的旧入口文件。历史版本的普通工具仍按固定版本调用。配套服务验收运行统一观察器。旧架构的回环实验源码留在 [Git 提交 1a3ec83e](https://github.com/cookerpapa/pi-managed-agents/tree/1a3ec83e/scripts/experiments/minimal-session-storage)，迁移验收通过上一版镜像复现。
 
 匹配迁移利用排空的 v66 安装验证切换位置，再移除旧 `control_seal_positions` 表和分区结算函数。此前已结算的 Agent 输入在保留的历史及 Fork 中仍可展示。新版同时处理临时回包错误和确定的投信拒绝。前者沿原 Topic 与操作 ID 重发同一结果，后者把错误回包与观察位置一起提交。已预留故障封口 ID 的 Turn 仍可结算排在实际封口之前的命令。
 
@@ -209,7 +209,7 @@ v44 安装升级时仍有 Worker 在线，迁移被拒绝；排空后重试，�
 
 公开入信回执可立即给出独立开轮的 Turn ID。本轮中的普通后续信入队时仍可没有 Turn ID。聊天中的“待领取”仅表示该工作尚无 Worker。空闲手动压缩也有 Turn ID，领取前撤回会保留已取消的控制记录。后续上下文与缓存跳过从未执行的这类工作。若用户 Stop 抢在第一笔 Pi 提交前，冷启动也能按有序封口确认本代原生截止为零；已保存的中断文字仍保留。用户改变默认模型只影响以后建立的 Turn，待领取时也已锁定工作目录和计算目标。实际弹性 VM 继续按需分配。项目配置、信件和租约各保留原有持久化归属。
 
-配套实测覆盖了入信后、首次领取前切换模型或激活新环境版本；已登记的一轮沿用旧配置，下一轮采用新配置。v43 升级测试保留暂停信，给合格旧信只建立一轮，重跑安装不重复。集成测试用同一封未读 Agent 信停止再恢复，控制面建立第二个 Turn，旧 Stop 仍指向第一个。在真实 Worker 和三副本 Kafka 上验证了首信附件退回和换机原信仅采用一次。计划在已登记的用户 Turn 期间触发时只写信箱，steer 与 follow-up 按各自边界进入同一轮。空闲手动压缩、领取前撤回、真实摘要和随后续聊从配套 Session API、历史与 SSE 验证。[升级与服务检查](../../scripts/run-independent-session-serving-check.mjs) · [开场与恢复](../../scripts/experiments/minimal-session-storage/segment-inputs.integration.spec.mjs)
+配套实测覆盖了入信后、首次领取前切换模型或激活新环境版本；已登记的一轮沿用旧配置，下一轮采用新配置。v43 升级测试保留暂停信，给合格旧信只建立一轮，重跑安装不重复。集成测试用同一封未读 Agent 信停止再恢复，控制面建立第二个 Turn，旧 Stop 仍指向第一个。在真实 Worker 和三副本 Kafka 上验证了首信附件退回和换机原信仅采用一次。计划在已登记的用户 Turn 期间触发时只写信箱，steer 与 follow-up 按各自边界进入同一轮。空闲手动压缩、领取前撤回、真实摘要和随后续聊从配套 Session API、历史与 SSE 验证。[升级与服务检查](../../scripts/run-independent-session-serving-check.mjs) · [开场与恢复](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/segment-inputs.integration.spec.mjs)
 
 ## 12 月 4 日 Stop 实施与验收
 
@@ -217,7 +217,7 @@ v44 安装升级时仍有 Worker 在线，迁移被拒绝；排空后重试，�
 
 v43 已切换四态信箱。调度初选、锁后的领取复核、运行中取信与通知读取相同的投递资格。控制观察器结算生效的用户取消才暂停 Agent 信，先到的正常封口保留待发信。隔离 PG 检查了 v42 异常暂停归属触发事务回滚、修正后升级及重复安装，核对原信 ID、到达和投递顺序、正文和去重键。真实服务的竞争测试中，正常结束在 offset 7、同代故障封口在 8，重放故障封口后仍只有一个生效边界。Stop 的控制面 Kafka 发布和侧栏批量动作仍待接通。
 
-同一候选 Worker 收到聊天中断时取消本地等待，保留既有的显式工具取消路径。Cube 实机顺序完成 write、edit、read、bash；第五个长 Bash 在聊天已停止后仍以同一操作 ID 回报成功，Guest 收到的聊天取消次数为零。复现使用配套服务验收的 `--load --owned-cube-files`、`--load --terminal-order --with-stop` 以及 PG 信箱集成测试。[信箱验收](../../scripts/experiments/minimal-session-storage/segment-inputs.integration.spec.mjs) · [真实 Guest 验收](../../scripts/experiments/minimal-session-storage/check-serving-cube-files.mjs)
+同一候选 Worker 收到聊天中断时取消本地等待，保留既有的显式工具取消路径。Cube 实机顺序完成 write、edit、read、bash；第五个长 Bash 在聊天已停止后仍以同一操作 ID 回报成功，Guest 收到的聊天取消次数为零。复现使用配套服务验收的 `--load --owned-cube-files`、`--load --terminal-order --with-stop` 以及 PG 信箱集成测试。[信箱验收](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/segment-inputs.integration.spec.mjs) · [真实 Guest 验收](../../scripts/experiments/minimal-session-storage/check-serving-cube-files.mjs)
 
 v42 已通过按消息位置读取网页历史、托管 Cube Guest 执行，以及按分区同步结算已读和封口的候选验收。Stop 自身还没有进入 Session 分区。隔离测试中，正常结束已经在 Kafka，稍后点击 Stop，结果是 Turn 正常完成，待发用户信却被退回。仅改变 PG 投影到达时间，信又可以开启下一轮。下面各项使用同一个 #52 候选安装。[复现与入口](independent-session-schema-review-20261203.zh.md#12-月-4-日复核-stop) · [行为约定](../adr/0391-session-mail-adoption-and-work-scoped-stop.md#停止当前工作)
 
@@ -584,7 +584,7 @@ Session API 从逻辑会话定位当前 Flow，按祖先段的原生条目范围
 | 最新页 | 411 ms | 18 ms | 0.32 ms | 0.50 ms |
 | 中间页 | 451 ms | 22 ms | 0.55 ms | 0.55 ms |
 
-每种位置预热一次、连续测 12 次。整页指读端函数返回，包括数据库连接往返和构造客户端响应，不含浏览器渲染。SQL 执行时间取自另一次 `EXPLAIN ANALYZE`。回归检查每个实际消息扫描节点的行数；未测生产高峰容量。配套镜像也复验了物理回收与 Kafka 轮转：同分区保留的 PG 位置从 26 经 18 回到 9，Kafka 下界为 23，冷启动从 23 读取余下的 3 条、4,037 字节。[执行计划验收](../../scripts/experiments/minimal-session-storage/check-visible-message-plan.mjs)。
+每种位置预热一次、连续测 12 次。整页指读端函数返回，包括数据库连接往返和构造客户端响应，不含浏览器渲染。SQL 执行时间取自另一次 `EXPLAIN ANALYZE`。回归检查每个实际消息扫描节点的行数；未测生产高峰容量。配套镜像也复验了物理回收与 Kafka 轮转：同分区保留的 PG 位置从 26 经 18 回到 9，Kafka 下界为 23，冷启动从 23 读取余下的 3 条、4,037 字节。[执行计划验收](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-visible-message-plan.mjs)。
 
 ### v24 用户 Stop 后的续聊
 
@@ -594,7 +594,7 @@ Session API 从逻辑会话定位当前 Flow，按祖先段的原生条目范围
 
 ### v24 网页分页的定时来源核对
 
-通过会话 API 创建一个会话，让模拟时钟到达真实计划的触发时间，Worker 领取其输入并回答。在回答处手动 Fork，通过 API 删除原会话，再读取保留的分支。原会话的信箱记录与计划记录各剩 0 行。分支仍显示原计划名和原定时间。此时保留的首条正文有 `input_display.source`、`text` 和 `initial`，没有结构化计划标识或到期时间。候选版的 Session API 还读 Turn 的 `scheduled_origin` 并返回给浏览器。ADR-0388 已要求将普通翻页切换至可见历史。是否保留完整计划标签由产品确认，复现本身不增加任何业务存储。[真实路径验收](../../scripts/experiments/minimal-session-storage/check-schedule-behavior.mjs)。
+通过会话 API 创建一个会话，让模拟时钟到达真实计划的触发时间，Worker 领取其输入并回答。在回答处手动 Fork，通过 API 删除原会话，再读取保留的分支。原会话的信箱记录与计划记录各剩 0 行。分支仍显示原计划名和原定时间。此时保留的首条正文有 `input_display.source`、`text` 和 `initial`，没有结构化计划标识或到期时间。候选版的 Session API 还读 Turn 的 `scheduled_origin` 并返回给浏览器。ADR-0388 已要求将普通翻页切换至可见历史。是否保留完整计划标签由产品确认，复现本身不增加任何业务存储。[真实路径验收](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-schedule-behavior.mjs)。
 
 ### v21 分支冷读
 
@@ -655,7 +655,7 @@ v17 使用相同的 960 Turn、四分区、64 个 Worker 槽、2 核 PG 和原�
 
 本轮分别运行 55 项 PG/Kafka 传输集成和 32 项定向流式/客户端测试，另有真实角色组合验收。替换测试中的旧 SSE 配置和重复安装公共计量函数后，原有 Fork 历史和子 Agent 结果断言继续通过。生产切换仍需完成控制侧观察结算、Worker 冷恢复对旧交接包的剩余依赖，以及共享草稿 changelog 在真实保留窗口下的恢复验证。
 
-[线上式角色验收](../../scripts/run-independent-session-serving-check.mjs) · [冷草稿与分区交接](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs) · [新 API 链路测试](../../packages/control-plane/test/session-live-service.test.ts)
+[线上式角色验收](../../scripts/run-independent-session-serving-check.mjs) · [冷草稿与分区交接](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs) · [新 API 链路测试](../../packages/control-plane/test/session-live-service.test.ts)
 
 ## 控制侧读取已处理的封口位置
 
@@ -681,7 +681,7 @@ PG 语句统计单独一轮为 401.0 条/秒、收尾 p99 671 ms、最终 lag �
 
 控制侧接结算时须在同一主库事务内核对 PG 启动时间，并覆盖尚未结算的全部范围。若控制进度早于证明的留存下界，中间仍需单独核对。线上式双 Projector 验收通过鉴权接口核对实际 PG 封口与所属分区；八个观看者仍共用两条上游连接。
 
-[处理和恢复入口](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs) · [PG 故障和换主验收](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs) · [角色联调](../../scripts/run-independent-session-serving-check.mjs)
+[处理和恢复入口](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs) · [PG 故障和换主验收](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs) · [角色联调](../../scripts/run-independent-session-serving-check.mjs)
 
 ### 压测启动时的目录冲突
 
@@ -712,7 +712,7 @@ PG 语句统计单独一轮为 401.0 条/秒、收尾 p99 671 ms、最终 lag �
 
 原生 Pi 将两项工具分别标为 `execute` 和 `call`。当前发信工具没有承诺安全重发。若保留这种行为，发送侧需要能从已接受的执行历史识别获准的具体调用；只查询收件方不能区分「还没发」和「派发途中」。其他可评审的语义包括跨 Worker 使用稳定的投信编号并在收件方去重，或把未得到结果的两次调用都交由 Agent 查证。收件方现有去重键使用操作 UUID，且指纹包括原执行者的信息；跨 Worker 重投需要调整该合同。此处记录的是上线前的设计选择。
 
-复现命令为 `TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs`。[对照与冷接手断言](../../scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs)
+复现命令为 `TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs`。[对照与冷接手断言](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs)
 
 ### v18 工具获准记录和定时命令
 
@@ -726,7 +726,7 @@ PG 语句统计单独一轮为 401.0 条/秒、收尾 p99 671 ms、最终 lag �
 
 历史清理器也检查当前 writer 的生效封口是否已由控制侧结算。PG 故障与分区移交测试中，封口在历史里但原租约仍开放，已到期的清理工作保持挂起；结算后同一工作可继续。控制侧独立按范围结算仍是后续切换项。
 
-[设计决定](../adr/0385-sender-tool-admission-and-schedule-execution.md) · [冷接手对照](../../scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs) · [定时命令与投信验收](../../scripts/experiments/minimal-session-storage/check-schedule-behavior.mjs)
+[设计决定](../adr/0385-sender-tool-admission-and-schedule-execution.md) · [冷接手对照](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-unsettled-send-source.mjs) · [定时命令与投信验收](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-schedule-behavior.mjs)
 
 ### v19 空闲会话的压缩回执
 
@@ -738,7 +738,7 @@ PG 语句统计单独一轮为 401.0 条/秒、收尾 p99 671 ms、最终 lag �
 
 空历史维护 Turn 实测没有聊天 Entry，原生截止序号为 5，压缩任务 ID 为 7，Pi 的下一可用 ID 为 10。v19 的下一轮从 `turns.history_head` 得到原生分配位置和保留历史信息。后续按[配套切换方案](#手动压缩和删除记录的配套切换)在任务记录上保留压缩恢复所需信息。
 
-[公开合同](../SESSION_CLIENT.md) · [服务联验](../../scripts/experiments/minimal-session-storage/check-compact-mail.mjs) · [原选区与模型重试](../../scripts/experiments/minimal-session-storage/check-compact-recovery-source.mjs)
+[公开合同](../SESSION_CLIENT.md) · [服务联验](../../scripts/experiments/minimal-session-storage/check-compact-mail.mjs) · [原选区与模型重试](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-compact-recovery-source.mjs)
 
 ## #52 已选定的 Projector 取数方式
 
@@ -899,7 +899,7 @@ PG 语句统计单独一轮为 401.0 条/秒、收尾 p99 671 ms、最终 lag �
 
 ### 两台 Projector 交接的实测边界
 
-在 d0b27ad5 的实际消费入口启动 A，给四个源分区各投一条真实 writer 开始标记和一笔 Pi 原生提交，然后在同一消费组启动空机器条件的 B。A 保留 0、1，B 取得 2、3。A 的撤销回调清掉四份内存视图，对 0、1 再次调用恢复，原生提交在 A 上各读两次。B 对 2、3 各读一次，PG 最终仍只有四条开始记录。此实验测重读范围，尚未测网页停顿或草稿写放大。[复现实验](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs)。
+在 d0b27ad5 的实际消费入口启动 A，给四个源分区各投一条真实 writer 开始标记和一笔 Pi 原生提交，然后在同一消费组启动空机器条件的 B。A 保留 0、1，B 取得 2、3。A 的撤销回调清掉四份内存视图，对 0、1 再次调用恢复，原生提交在 A 上各读两次。B 对 2、3 各读一次，PG 最终仍只有四条开始记录。此实验测重读范围，尚未测网页停顿或草稿写放大。[复现实验](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs)。
 
 该次对照的消费者使用 range 分配和进程级 epoch，撤销同时退休所有派发许可。若扩容要求 A 保留的分区继续服务，需要按分区撤销和恢复，覆盖预取回调、在途 PG 事务、工具派发和 SSE 订阅，再验证双所有者竞态。Kafka 的协作式分配提供增量交接，应用需要相应实现增量 assign/unassign。[Kafka KIP-429](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/103090108/KIP-429+Kafka+Consumer+Incremental+Rebalance+Protocol)。
 
@@ -918,7 +918,7 @@ PG 语句统计单独一轮为 401.0 条/秒、收尾 p99 671 ms、最终 lag �
 
 八次均得到一条与原生 Entry 相同的目标回答。B 重读了先前的工具意图，回环 HTTP 服务每轮只收到一个 POST。测试向 Kafka 连发两份相同的正常结束事实，最终各有一条生效封口，Turn 均为 completed。PG 触发器分别计数 INSERT 尝试与已提交的行变更。唯一键冲突走 `DO UPDATE SET ordinal = excluded.ordinal` 时，确实提交一次 UPDATE。工具回包在测试端计数；此场景没有覆盖 PG 丢失未刷盘 WAL、裁剪回收或所有执行器。
 
-这些结果支持暂缓额外分区任期表。删除展示进度 UPDATE 会改变最后一行的保护条件，届时在目标布局重跑该场景。复现时从仓库根目录运行 [交接检查](../../scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs)，依次传入 `before-read`、`after-read`、`replacement-first`、`after-seal`，加 `--derived` 切换到来源推导。例如运行 `TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs after-read --derived`。
+这些结果支持暂缓额外分区任期表。删除展示进度 UPDATE 会改变最后一行的保护条件，届时在目标布局重跑该场景。复现时从仓库根目录运行 [交接检查](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs)，依次传入 `before-read`、`after-read`、`replacement-first`、`after-seal`，加 `--derived` 切换到来源推导。例如运行 `TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/check-projector-partition-transfer.mjs after-read --derived`。
 
 ### v10 展示覆盖与执行接手
 
@@ -928,7 +928,7 @@ v10 物理 turns 不再有 output_display_seq、output_display_native_seq。历�
 
 **手动压缩的恢复输入。** 运行中的聊天接受手动压缩时，Pi 的任务与命令回执出现在同一次原生提交。Projector 同事务追加一条内部 pma.compact-request，保留原命令 ID、任务 ID、指纹、可选原文与来源位置。这条命令没有聊天 Entry 和导航锚点；它不会进入普通模型输入。原指令已从旧交接包的手动任务参数中去除。新 Worker 读到已封口的 Turn 后，按命令 ID 取回原文、核对任务和指纹，恢复原摘要任务。空闲时独立压缩 Turn 的网页收件及调度接入仍属后续公开 API 验收。
 
-实测 A 在聊天和摘要请求都已发出时失联，B 冷接同一 Turn。A、B 的摘要请求均包含原始多行指令，B 的普通聊天请求不含该指令。两任处理的是同一项原生任务，重复提交命令 ID 得到原回执，最终状态 applied，PG 中内部命令仅一条。[真实 PG/Kafka、Pi Harness 和本地模拟模型的复现入口](../../scripts/experiments/minimal-session-storage/check-compact-recovery-source.mjs)。此结果证明了手动命令参数的来源；其他原生运行状态仍在逐项脱离旧交接包。
+实测 A 在聊天和摘要请求都已发出时失联，B 冷接同一 Turn。A、B 的摘要请求均包含原始多行指令，B 的普通聊天请求不含该指令。两任处理的是同一项原生任务，重复提交命令 ID 得到原回执，最终状态 applied，PG 中内部命令仅一条。[真实 PG/Kafka、Pi Harness 和本地模拟模型的复现入口](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/check-compact-recovery-source.mjs)。此结果证明了手动命令参数的来源；其他原生运行状态仍在逐项脱离旧交接包。
 
 **压缩已选范围的边界。** 使用固定时钟和相同原生命令，在 Pi 已将压缩任务标为 running 后并发追加两条消息。只改变读取上下文与追加消息的先后，观察钩子不修改 Pi 的决策。在第 6 笔原生提交，两个现场选定的 tail / firstKept 分别为 11 / 11 和 16 / 16。前者的摘要请求不含新增结果，后者包含。剔除这两个坐标后，两份截至选区完成的原生提交逐项相等；实际投影的正文、指令、任务状态及进度也相同。v11 按原生任务保存 A 的选区。Pi 第一次选好时，Projector 在同一事务向 messages 追加内部 pma.compact-range 行，记录 firstKept 和 tail。重放保留第一次选区的来源位置。摘要和模型重试期的接手都从故障封口之前读取该记录。未选定时由 B 正常选择；已经选定而记录缺失时，冷加载报错。[固定 Pi 时序实验](../../scripts/experiments/minimal-session-storage/check-compact-selection.mjs)。
 

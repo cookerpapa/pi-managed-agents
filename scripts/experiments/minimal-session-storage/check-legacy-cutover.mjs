@@ -12,13 +12,15 @@ import {
   legacyInventory,
   retireLegacyAndInstall,
 } from "../../serving/independent-session/legacy-retirement.mjs";
-import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { testKafka } from "../../lib/test-kafka.mjs";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 
 const fixture = await testPostgres({});
 const dir = await mkdtemp(join(tmpdir(), "pma-retirement-"));
 const db = createDatabase({ connectionString: fixture.url });
 const c = new pg.Client({ connectionString: fixture.url });
+let kafka;
 try {
   await c.connect();
   await runMigrations(db, "up");
@@ -50,7 +52,9 @@ try {
   );
   const path = join(dir, "legacy.json");
   await writeFile(path, JSON.stringify(plan), { mode: 0o600 });
+  kafka = await testKafka({});
   const config = {
+    brokers: kafka.brokers,
     url: fixture.url,
     topic: "pma.segment.cutover-check",
     partitions: 4,
@@ -78,7 +82,6 @@ try {
     ["workspaces", project.workspaceId],
     ["users", identity.ownerUserId],
     ["model_profiles", identity.defaultModelProfileId],
-    ["projects", project.projectId],
   ]) {
     assert.equal((await c.query(`select from public.${table} where id=$1`, [id])).rowCount, 1);
   }
@@ -114,5 +117,5 @@ try {
   await c.end();
   await db.destroy();
   await rm(dir, { recursive: true });
-  await fixture.close();
+  await Promise.all([fixture.close(), kafka?.close()]);
 }

@@ -128,7 +128,6 @@
     "production:install": "node scripts/run-production-install.mjs",
     "boxlite:release": "node --import tsx scripts/run-boxlite-release.mjs",
     "browser:mcp:check": "node scripts/run-browser-mcp-check.mjs",
-    "test:segment-mcp": "TSX_TSCONFIG_PATH=packages/control-plane/tsconfig.json node --import tsx scripts/experiments/minimal-session-storage/run-mcp-acceptance.mjs",
     "production:mcp-check": "node --import tsx scripts/run-live-mcp-check.mjs"
   },
   "devDependencies": {

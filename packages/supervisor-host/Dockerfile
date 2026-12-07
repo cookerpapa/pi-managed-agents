@@ -109,7 +109,6 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/moving-checkpoint.mjs \
   scripts/experiments/minimal-session-storage/native-recovery.mjs \
   scripts/experiments/minimal-session-storage/independent-workspace-projection.mjs \
-  scripts/experiments/minimal-session-storage/seal-observer.mjs \
   scripts/experiments/minimal-session-storage/open-segment-native.mjs \
   scripts/experiments/minimal-session-storage/projection-statements.mjs \
   scripts/experiments/minimal-session-storage/ready-projection-sql.mjs \

@@ -2,7 +2,7 @@
 // Keep only numerical timings per open Turn. Emit them in one line at its seal.
 import { PartitionPrefetch } from "../../../packages/event-log/src/partition-prefetch.ts";
 import { KafkaPartitionReader } from "../../../packages/event-log/src/kafka-partition-reader.ts";
-import { IndependentSessionRuntime } from "./historical-session-fixture.mjs";
+import { SessionHistoryProjector } from "./independent-session-runtime.mjs";
 
 const topic = process.env.PI_CLOUD_SEGMENT_TOPIC;
 const partitionRecords = Number(process.env.PMA_FIXTURE_QUEUE_RECORDS);
@@ -40,8 +40,8 @@ KafkaPartitionReader.prototype.run = function (input) {
     },
   });
 };
-const consume = IndependentSessionRuntime.prototype.consume;
-IndependentSessionRuntime.prototype.consume = function (record, ...args) {
+const consume = SessionHistoryProjector.prototype.consume;
+SessionHistoryProjector.prototype.consume = function (record, ...args) {
   const { fact, partition, offset } = record;
   const turn = fact.scope.turnId;
   const view = active.get(partition),

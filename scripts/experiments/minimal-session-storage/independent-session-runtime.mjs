@@ -280,15 +280,7 @@ export class SessionHistoryProjector {
     }
     throw Error("Draft assignment revoked during retirement");
   }
-  reader({
-    brokers,
-    clientId,
-    groupId,
-    onError,
-    readPartitionOwners,
-    makeConsumer = (options) => new KafkaLogConsumer(options),
-    consume = (record, current, edits) => this.consume(record, current, edits),
-  }) {
+  reader({ brokers, clientId, groupId, onError, readPartitionOwners }) {
     this.brokers = brokers;
     this.store.pool.on("error", () => this.consumer?.reloadRecoveryState());
     const failed = (error, current) => {
@@ -296,7 +288,7 @@ export class SessionHistoryProjector {
       onError?.(error);
       throw error;
     };
-    return (this.consumer = makeConsumer({
+    return (this.consumer = new KafkaLogConsumer({
       brokers,
       topic: this.topic,
       clientId,
@@ -322,13 +314,13 @@ export class SessionHistoryProjector {
           throw error;
         }
       },
-      handler: async (record, current, grant) => {
+      handler: async (record, current) => {
         try {
           const term = this.#assignments.get(record.partition),
             drafts = term?.drafts,
             edits = drafts ? [] : undefined,
             beforeObservation = term?.throughObservationOffset;
-          const result = await consume(record, current, edits, grant);
+          const result = await this.consume(record, current, edits);
           if (drafts && current()) {
             if (record.offset === term.draftCut) {
               const owners = [...this.#owners.values()].filter(

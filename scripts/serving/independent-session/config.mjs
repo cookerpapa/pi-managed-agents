@@ -38,10 +38,7 @@ export async function installation() {
     throw Error("Use a dedicated segmented Session topic");
   return { url, ...paths(url), topic, partitions, brokers };
 }
-export async function openStore(
-  config,
-  { historyProjection = false, schemaVersion = installationVersion } = {},
-) {
+export async function openStore(config, { historyProjection = false } = {}) {
   const url = new URL(config.write);
   if (historyProjection)
     url.searchParams.set(
@@ -55,7 +52,7 @@ export async function openStore(
       rows: [v],
     } = await pool.query("select version,topic,partitions from pma_segments.installation");
     if (
-      v?.version !== schemaVersion ||
+      v?.version !== installationVersion ||
       v.topic !== config.topic ||
       v.partitions !== config.partitions
     )

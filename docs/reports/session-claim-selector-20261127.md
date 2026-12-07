@@ -25,7 +25,7 @@ Adding 4,096 newly queued Sessions exposed an independent issue in the SELECT li
 | Partial index for unfinished Turns only | 10.67 ms | 1,594 | 0 |
 | Both | 0.79 ms | 451 | 0 |
 
-On a single warm connection the named and unnamed SELECTs took 3.53 and 3.77 ms at 192 fresh Sessions; at 4,105 ready Sessions with completed history they took 33.11 and 32.71 ms with the original indexes. PG counted 18 custom plans and zero generic plans for each named statement in these arms. Reusing the parsed statement can still require planning at Bind. [Plan fixture and comparison SQL](../../scripts/experiments/minimal-session-storage/claim-selector-study.mjs).
+On a single warm connection the named and unnamed SELECTs took 3.53 and 3.77 ms at 192 fresh Sessions; at 4,105 ready Sessions with completed history they took 33.11 and 32.71 ms with the original indexes. PG counted 18 custom plans and zero generic plans for each named statement in these arms. Reusing the parsed statement can still require planning at Bind. [Plan fixture and comparison SQL](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/claim-selector-study.mjs).
 
 ## Live query timing and pool contention
 

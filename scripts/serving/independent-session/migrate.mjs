@@ -592,16 +592,7 @@ async function retireFamilyRelations(c) {
       public.subagent_conversations, public.runs restrict`);
 }
 
-export function migrate(config) {
-  return migrateInstallation(config, installationVersion);
-}
-
-// Reconstruct earlier schemas for the SQL and loopback experiments.
-export function migrateHistoricalFixture(config) {
-  return migrateInstallation(config, 66);
-}
-
-async function migrateInstallation(config, targetVersion) {
+export async function migrate(config) {
   const c = new pg.Client({ connectionString: config.url });
   await c.connect();
   try {
@@ -618,7 +609,7 @@ async function migrateInstallation(config, targetVersion) {
       if (
         !Number.isInteger(row?.version) ||
         row.version < 1 ||
-        row.version > targetVersion ||
+        row.version > installationVersion ||
         (row.version >= 18 && row.topic !== config.topic) ||
         row.partitions !== config.partitions
       )
@@ -1353,7 +1344,7 @@ async function migrateInstallation(config, targetVersion) {
         await c.query("update installation set version=66");
         await c.query("commit");
       }
-      if (row.version < 67 && targetVersion >= 67) {
+      if (row.version < 67) {
         await c.query("begin");
         await lockDrainedWriters(c);
         await retirePartitionSettlement(c, config);
@@ -1432,9 +1423,9 @@ async function migrateInstallation(config, targetVersion) {
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,
-        targetVersion,
+        installationVersion,
       ]);
-      if (targetVersion >= 67) await retirePartitionSettlement(c, config);
+      await retirePartitionSettlement(c, config);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});

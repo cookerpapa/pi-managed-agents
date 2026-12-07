@@ -11,7 +11,8 @@ import { visibleMessagePage } from "../../../packages/control-plane/src/visible-
 import { placedInputNavigation } from "../../../packages/control-plane/src/placed-input-navigation.ts";
 import { segmentHistoryTransactions } from "../../../packages/control-plane/src/segment-history-transactions.ts";
 import { SegmentHistoryReader } from "./segment-history-reader.mjs";
-import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { testKafka } from "../../lib/test-kafka.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
 
 const endpoint = process.env.PI_CLOUD_FLOW_POSITION_TEST_URL;
@@ -24,19 +25,21 @@ it.skipIf(!endpoint)(
       child = randomUUID(),
       first = randomUUID(),
       source = "pma.segment.fixture." + randomUUID();
+    const kafka = await testKafka();
     const config = {
+      brokers: kafka.brokers,
       url: endpoint,
       ...paths(endpoint),
       topic: "pma.segment.position-test",
       partitions: 4,
     };
-    await migrate(config);
     const pool = new pg.Pool({ connectionString: config.write }),
       db = createDatabase({ connectionString: config.write });
-    const reader = new SegmentHistoryReader(pool),
+    const reader = new SegmentHistoryReader(pool, true),
       mutations = segmentHistoryTransactions("pma_segments", true);
     const page = (id, flow, query = {}) => visibleMessagePage(db, t, id, flow, query, {});
     try {
+      await migrate(config);
       await pool.query("insert into flows(tenant_id,flow_id) values($1,$2)", [t, f]);
       await pool.query(
         "insert into sessions(tenant_id,id,flow_id,family_id,agent_name) values($1,$2,$3,$2,'root')",
@@ -227,9 +230,8 @@ it.skipIf(!endpoint)(
       assert.deepEqual(bash.input, { command: "pwd" });
       assert(JSON.stringify(bash).includes("/workspace"));
     } finally {
-      await db.destroy();
-      await reader.db.destroy();
+      await Promise.all([reader.db.destroy(), db.destroy(), kafka.close()]);
     }
   },
-  60000,
+  120000,
 );

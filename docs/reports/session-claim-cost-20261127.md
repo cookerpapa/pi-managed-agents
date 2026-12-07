@@ -4,7 +4,7 @@ The candidate grants physical leases in one PG transaction per selected batch. E
 
 ## Cost of the claim itself
 
-Both Worker implementations used the same disposable PG instance with a two-CPU quota. Each arm claimed the same number of fresh, already queued Turns and waited for its confirmed authorities and input bootstrap. Queue population and settlement were outside the timer. No model, Kafka or Projector competed for the machine. After one warm-up, the test alternated arm and batch order over five samples per cell. SQL counts include transaction control and post-commit reads. [Reproducible claim study](../../scripts/experiments/minimal-session-storage/claim-only-study.mjs).
+Both Worker implementations used the same disposable PG instance with a two-CPU quota. Each arm claimed the same number of fresh, already queued Turns and waited for its confirmed authorities and input bootstrap. Queue population and settlement were outside the timer. No model, Kafka or Projector competed for the machine. After one warm-up, the test alternated arm and batch order over five samples per cell. SQL counts include transaction control and post-commit reads. [Reproducible claim study](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/claim-only-study.mjs).
 
 | Sessions | Baseline SQL | Candidate SQL | Baseline median | Candidate median |
 | ---: | ---: | ---: | ---: | ---: |
@@ -61,7 +61,7 @@ At 64 slots the two-CPU PG consumed 1.87–1.91 cores on average. Raising the PG
 
 ## Correctness checks
 
-Two eight-slot Workers raced for thirteen independent Sessions with different initial epochs. They claimed eight and five distinct leases and each advanced its own Session’s epoch by exactly one. Both an expired management connection and an exhausted epoch rolled back all grants, Turn changes and queue removals. Sixteen focused PG/Kafka and authority tests passed, including a successor waiting for the predecessor’s ordered seal, independent parent/child ownership, direct renewal, Stop, and refusal of obsolete writers. This slice changes no durable schema. [Concurrent and rollback checks](../../scripts/experiments/minimal-session-storage/segment-wake.integration.spec.mjs) · [Handoff suite](../../scripts/experiments/minimal-session-storage/independent-session-leases.integration.spec.mjs).
+Two eight-slot Workers raced for thirteen independent Sessions with different initial epochs. They claimed eight and five distinct leases and each advanced its own Session’s epoch by exactly one. Both an expired management connection and an exhausted epoch rolled back all grants, Turn changes and queue removals. Sixteen focused PG/Kafka and authority tests passed, including a successor waiting for the predecessor’s ordered seal, independent parent/child ownership, direct renewal, Stop, and refusal of obsolete writers. This slice changes no durable schema. [Concurrent and rollback checks](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/segment-wake.integration.spec.mjs) · [Handoff suite](https://github.com/cookerpapa/pi-managed-agents/blob/1a3ec83e/scripts/experiments/minimal-session-storage/independent-session-leases.integration.spec.mjs).
 
 ## Reproduction
 

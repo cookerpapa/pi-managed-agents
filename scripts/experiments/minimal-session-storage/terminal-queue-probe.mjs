@@ -5,7 +5,7 @@ import pg from "pg";
 import { performance } from "node:perf_hooks";
 import { PartitionPrefetch } from "../../../packages/event-log/src/partition-prefetch.ts";
 import { KafkaPartitionReader } from "../../../packages/event-log/src/kafka-partition-reader.ts";
-import { IndependentSessionRuntime } from "./historical-session-fixture.mjs";
+import { SessionHistoryProjector } from "./independent-session-runtime.mjs";
 const arrival = new WeakMap(),
   batches = new Map();
 const now = () => performance.timeOrigin + performance.now();
@@ -63,8 +63,8 @@ KafkaPartitionReader.prototype.run = function (input) {
     },
   });
 };
-const consume = IndependentSessionRuntime.prototype.consume;
-IndependentSessionRuntime.prototype.consume = function (record, ...args) {
+const consume = SessionHistoryProjector.prototype.consume;
+SessionHistoryProjector.prototype.consume = function (record, ...args) {
   if (record.fact.kind !== "work_finished") return consume.call(this, record, ...args);
   const handler = now(),
     active = batches.get(record.partition);

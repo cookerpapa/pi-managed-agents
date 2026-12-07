@@ -121,7 +121,6 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/normal-root-projection.mjs \
   scripts/experiments/minimal-session-storage/native-recovery.mjs \
   scripts/experiments/minimal-session-storage/independent-workspace-projection.mjs \
-  scripts/experiments/minimal-session-storage/seal-observer.mjs \
   scripts/experiments/minimal-session-storage/open-segment-native.mjs \
   scripts/experiments/minimal-session-storage/project-record.mjs \
   scripts/experiments/minimal-session-storage/projection-statements.mjs \
@@ -133,6 +132,7 @@ COPY scripts/experiments/minimal-session-storage/agent-configuration.mjs \
   scripts/experiments/minimal-session-storage/root-projection-handoff.mjs \
   scripts/experiments/minimal-session-storage/schema.sql \
   scripts/experiments/minimal-session-storage/segment-delegation-service.mjs \
+  scripts/experiments/minimal-session-storage/segment-session-commands.mjs \
   scripts/experiments/minimal-session-storage/segment-disk-history.mjs \
   scripts/experiments/minimal-session-storage/segment-history-reader.mjs \
   scripts/experiments/minimal-session-storage/segment-input-api.mjs \
@@ -182,6 +182,23 @@ COPY scripts/serving/independent-session/execution-scopes.sql \
   scripts/serving/independent-session/granted-resource-binding.sql \
   scripts/serving/independent-session/workspace-compute-grants.sql \
   scripts/serving/independent-session/legacy-retirement.mjs \
+  scripts/serving/independent-session/merge-sessions.mjs \
+  scripts/serving/independent-session/retire-projects.mjs \
+  scripts/serving/independent-session/observer-cutover.mjs \
+  scripts/serving/independent-session/observation-mode.mjs \
+  scripts/serving/independent-session/projection-notices.mjs \
+  scripts/serving/independent-session/projection-bounds.mjs \
+  scripts/serving/independent-session/observed-session-control.mjs \
+  scripts/serving/independent-session/observed-session-facts.mjs \
+  scripts/serving/independent-session/observed-tool-delivery.mjs \
+  scripts/serving/independent-session/observed-tool-execution.mjs \
+  scripts/serving/independent-session/session-observation-store.mjs \
+  scripts/serving/independent-session/session-observers.mjs \
+  scripts/serving/independent-session/session-observer-routing.mjs \
+  scripts/serving/independent-session/observed-tool-delivery.sql \
+  scripts/serving/independent-session/session-observation.sql \
+  scripts/serving/independent-session/unified-observation.sql \
+  scripts/serving/independent-session/retire-partition-settlement.sql \
   scripts/serving/independent-session/compact-admission.mjs \
   scripts/serving/independent-session/api.mjs \
   scripts/serving/independent-session/config.mjs \
