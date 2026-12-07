@@ -181,13 +181,19 @@ export class SandboxControlClient {
   }
 
   async offerWorkspace(grant: GrantedWorkspaceTool, dispatchToken: string) {
+    const observed = grant.source.observation !== undefined;
+    const handoffBudget =
+      grant.operation.action === "execute" ? grant.operation.reply.deadlineAt - Date.now() : 5000;
+    if (observed && handoffBudget <= 0) return false;
     const response = await internalFetch(
       new URL(EXECUTE_GRANTED_WORKSPACE_TOOL_PATH, this.#baseUrl),
       {
         dispatcher: internalDispatcher,
         method: "POST",
         redirect: "error",
-        signal: AbortSignal.timeout(2000),
+        signal: AbortSignal.timeout(
+          observed ? Math.min(handoffBudget, this.#requestTimeoutMs) : 2000,
+        ),
         headers: {
           authorization: "Bearer " + dispatchToken,
           "content-type": "application/json",
@@ -196,7 +202,7 @@ export class SandboxControlClient {
       },
     );
     await response.body?.cancel();
-    return response.status === 202;
+    return response.status === (observed ? 200 : 202);
   }
   async prepareEnvironmentImages(
     environment: import("@pi-cloud/protocol").ToolEnvironmentRequest,

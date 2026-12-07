@@ -1,4 +1,5 @@
 import { retireProjects } from "./retire-projects.mjs";
+import { installObservedSessionControl } from "./observed-session-control.mjs";
 import { mergeSessions } from "./merge-sessions.mjs";
 import { mcpSessionGrantDdl } from "../../../packages/database/src/migrations/241_mcp_session_grants.ts";
 import { installReviewedWorkspaceTargets } from "./accepted-review.mjs";
@@ -1328,6 +1329,13 @@ export async function migrate(config) {
         await c.query("update installation set version=64");
         await c.query("commit");
       }
+      if (row.version < 65) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installSessionObservation(c);
+        await c.query("update installation set version=65");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1395,6 +1403,7 @@ export async function migrate(config) {
       await retireParentCallId(c);
       await installDirectoryRecovery(c);
       await installMachineFaultRecovery(c);
+      await installSessionObservation(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,
@@ -1407,6 +1416,12 @@ export async function migrate(config) {
   } finally {
     await c.end();
   }
+}
+
+async function installSessionObservation(db) {
+  for (const name of ["observed-tool-delivery.sql", "session-observation.sql"])
+    await db.query(await readFile(new URL("./" + name, import.meta.url), "utf8"));
+  await installObservedSessionControl(db);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

@@ -1,5 +1,6 @@
 import { executionWorkId } from "@pi-cloud/protocol";
 import type {
+  GrantedWorkspaceTool,
   SupervisorRuntimeAssignment,
   ToolSandboxAssignment,
   ToolSandboxCreateRequest,
@@ -20,7 +21,7 @@ import {
   type TraceCarrier,
 } from "@pi-cloud/observability";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import WebSocket, { type RawData } from "ws";
 import {
   SANDBOX_CONTROL_TERMINAL_PATH,
@@ -34,6 +35,87 @@ import {
 } from "../src/index.ts";
 
 const SERVICE_TOKEN = `service-${"s".repeat(48)}`;
+
+it("confirms an observed workspace grant only at the handoff boundary", async () => {
+  const dispatchToken = randomUUID() + randomUUID();
+  const scope = {
+    tenantId: randomUUID(),
+    sessionId: randomUUID(),
+    turnId: randomUUID(),
+    writerId: randomUUID(),
+    fencingToken: 4,
+  };
+  const grant: GrantedWorkspaceTool = {
+    source: {
+      topic: "session-log",
+      partition: 2,
+      offset: "100",
+      observation: {
+        tenantId: scope.tenantId,
+        sessionId: scope.sessionId,
+        sourceId: "fixture-source",
+        ordinal: 2,
+        term: "4",
+      },
+    },
+    operation: {
+      scope,
+      operationId: randomUUID(),
+      taskId: 11,
+      conversationId: 1,
+      action: "execute",
+      args: { command: "pwd" },
+      timeoutMs: 1000,
+      maximumOutputBytes: 4096,
+      reply: {
+        topic: "pi-cloud.tool-replies.v4." + randomUUID(),
+        partition: 0,
+        offset: "0",
+        deadlineAt: Date.now() + 10_000,
+        toolName: "bash",
+        toolCallId: "call-1",
+      },
+    },
+  };
+  const entered = Promise.withResolvers<void>(),
+    accepted = Promise.withResolvers<void>();
+  const fast = vi.fn(() => true);
+  let done = false;
+  const server = new SandboxControlServer({
+    host: "127.0.0.1",
+    port: 0,
+    serviceToken: SERVICE_TOKEN,
+    dispatchToken,
+    broker: backend(),
+    workspaceGrant: fast,
+    workspaceHandoff: async () => {
+      entered.resolve();
+      await accepted.promise;
+    },
+  });
+  servers.push(server);
+  const baseUrl = await server.listen();
+  const client = new SandboxControlClient({
+    baseUrl,
+    serviceToken: SERVICE_TOKEN,
+    allowInsecureHttp: true,
+  });
+  const pending = client.offerWorkspace(grant, dispatchToken).finally(() => {
+    done = true;
+  });
+  try {
+    await entered.promise;
+    expect(done).toBe(false);
+    expect(fast).not.toHaveBeenCalled();
+    const legacy = { ...grant, source: { topic: "session-log", partition: 2, offset: "101" } };
+    expect(await client.offerWorkspace(legacy, dispatchToken)).toBe(true);
+    expect(fast).toHaveBeenCalledOnce();
+    expect(done).toBe(false);
+  } finally {
+    accepted.resolve();
+    expect(await pending).toBe(true);
+  }
+});
 
 it("routes bounded resource usage to management without invoking a provider operation", async () => {
   const retainResources = vi.fn(async () => 1),

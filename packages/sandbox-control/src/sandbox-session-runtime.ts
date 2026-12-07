@@ -430,6 +430,11 @@ export async function createSandboxSessionRuntime(options: {
         await client.probeExecution(binding.descriptor.target, crypto.randomUUID());
       },
     });
+    const validWorkspaceGrant = (grant: import("@pi-cloud/protocol").GrantedWorkspaceTool) =>
+      transport &&
+      grant.source.topic === transport.topic &&
+      grant.source.partition ===
+        kafkaProducerLane(grant.operation.scope.sessionId, transport.partitions);
     const server = new SandboxControlServer({
       ...(dispatchToken ? { dispatchToken } : {}),
       ...(workspaceGrants && transport && dispatchToken
@@ -437,11 +442,15 @@ export async function createSandboxSessionRuntime(options: {
             workspaceGrant: (
               grant: import("@pi-cloud/protocol").GrantedWorkspaceTool,
               bytes: number,
-            ) =>
-              grant.source.topic === transport.topic &&
-              grant.source.partition ===
-                kafkaProducerLane(grant.operation.scope.sessionId, transport.partitions) &&
-              workspaceGrants!.offer(grant, bytes),
+            ) => Boolean(validWorkspaceGrant(grant) && workspaceGrants!.offer(grant, bytes)),
+            workspaceHandoff: async (
+              grant: import("@pi-cloud/protocol").GrantedWorkspaceTool,
+              bytes: number,
+            ) => {
+              if (!validWorkspaceGrant(grant))
+                throw Error("Workspace grant belongs to another source");
+              await workspaceGrants!.handoff(grant, bytes);
+            },
           }
         : {}),
       host: config.host,

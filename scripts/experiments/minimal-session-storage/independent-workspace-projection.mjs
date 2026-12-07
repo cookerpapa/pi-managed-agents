@@ -54,6 +54,7 @@ export class IndependentWorkspaceProjection {
       ...record,
       rootPresentation: true,
       workspaceBatch: true,
+      decodedOperations: operations,
       nativeDispatches: record.fact.tools,
       fact: { ...record.fact, tools, cancellations },
     };

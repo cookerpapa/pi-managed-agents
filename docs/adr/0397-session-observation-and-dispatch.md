@@ -10,6 +10,8 @@ The Projector admits writer generations, appends ordered history with transactio
 
 The observer owns a durable progress position per logical Session and source log incarnation, expressed as Kafka partition, offset and a stable within-record ordinal. One partition ownership term is shared by its Session loops. The term changes on observer takeover. Worker writer fencing continues to govern output admission in the Projector. An observer transaction holds a shared lock on its ownership row through commit so takeover and cursor movement serialize. Cursor movement also requires the stored position to equal the expected predecessor and be strictly less than the next eligible fact.
 
+Observer replicas advertise their short-lived membership in PG and deterministically assign the source partitions over that live membership. The owner lease and its term grant admission during membership changes. A replica that no longer has a partition stops reading new facts for it and drains accepted handoffs while renewing the lease. Periodic discovery scans certified pending facts independently of notification delivery.
+
 The loop dispatches workspace tools and MCP calls through in-process execution handlers. It also handles Session commands, input adoption, terminal seals, Stop and prune through in-process control handlers. Keep untrusted file and shell work in the fixed Guest. Resource management owns physical sandbox allocation and retirement. The HTTPS completion endpoint delivers Guest results to the original Worker reply Topic for Pi settlement.
 
 ## Durable decisions and external effects
@@ -27,3 +29,5 @@ The fixed Guest keys ordering by logical Session and source log, checks the full
 ## Matched installation
 
 Qualify admitted fact retention, observer ownership, Guest admission, reply routing and control settlement together. The drained cutover proves the old route and observation work through a fixed source boundary before enabling the new observers. Retire direct Projector dispatch and the displaced standalone Tool host and Session command executor after that boundary. The observer role takes over the existing command, maintenance and catalog publication ports used by the cutover.
+
+The Projector stores the delivery descriptor on the admitted tool intent row, in the same commit as the native task. That descriptor retains the original delivery scope, reply route and version selection. The task still owns the arguments. Native cancellations and delegation recovery references have their own source positions. A historical intent written before this contract has no descriptor. Replaying such an intent preserves its historical row and does not create new eligibility for dispatch. The enabled observers start after the verified drained boundary.

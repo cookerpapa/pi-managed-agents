@@ -150,23 +150,28 @@ export class GrantedWorkspaceExecution {
     const abort = new AbortController();
     const current = () =>
       !this.#closed && !abort.signal.aborted && Date.now() < op.reply.deadlineAt;
+    const canPrepare = () => {
+      const active = current();
+      if (!active && observation) throw Error("Workspace handoff ended before admission");
+      return active;
+    };
     this.#bytes += bytes;
     const previous = this.#tails.get(id);
     const done = (async () => {
       let submittedTo: SandboxBinding | undefined;
       try {
         await previous?.catch(() => {});
-        if (!current()) return;
+        if (!canPrepare()) return;
         let binding = await this.ports.original(op.scope, id, true);
-        if (!current()) return;
+        if (!canPrepare()) return;
         if (!binding) {
           const env = await this.ports.environment(op, id);
-          if (!current()) return;
+          if (!canPrepare()) return;
           if (!env.allowedTools.some((name) => name === op.reply.toolName))
             throw Error("Tool not granted");
           binding = await this.ports.ensure(op.scope, env, current, abort.signal);
         }
-        if (!current()) return;
+        if (!canPrepare()) return;
         if (
           !belongs(binding, op.scope, id) ||
           binding.dispatchClosed ||
@@ -204,6 +209,7 @@ export class GrantedWorkspaceExecution {
         );
       } catch (error) {
         if (current()) await this.ports.failed(op, error, submittedTo);
+        else if (observation) throw error;
       }
     })().finally(() => {
       if (this.#tails.get(id) === done) this.#tails.delete(id);
@@ -217,7 +223,7 @@ export class GrantedWorkspaceExecution {
   async close() {
     this.#closed = true;
     for (const { abort } of this.#work.values()) abort.abort();
-    await Promise.all(
+    await Promise.allSettled(
       [...this.#work.values()].map((p) => p.done).concat([...this.#cancels.values()]),
     );
     this.#cancelTargets.clear();

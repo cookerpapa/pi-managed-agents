@@ -7,6 +7,27 @@ export class SessionObservationStore {
     this.db = db;
   }
 
+  async heartbeat(sourceId, replicaId, lifetimeMs) {
+    return this.db.transaction().execute(async (tx) => {
+      await sql`insert into session_observer_replicas(source_id,replica_id,valid_until)
+        values(${sourceId},${replicaId}::uuid,clock_timestamp() + ${lifetimeMs}::int * interval '1 millisecond')
+        on conflict(source_id,replica_id) do update set valid_until=excluded.valid_until`.execute(
+        tx,
+      );
+      const { rows } = await sql`select replica_id as id from session_observer_replicas
+        where source_id=${sourceId} and valid_until>clock_timestamp()
+        order by replica_id`.execute(tx);
+      return rows.map((row) => row.id);
+    });
+  }
+
+  async removeReplica(sourceId, replicaId) {
+    await sql`delete from session_observer_replicas
+      where source_id=${sourceId} and (replica_id=${replicaId}::uuid or valid_until<=clock_timestamp())`.execute(
+      this.db,
+    );
+  }
+
   async acquire(sourceId, partition, ownerId, lifetimeMs) {
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
@@ -62,6 +83,7 @@ export class SessionObservationStore {
   async advance(owner, session, expected, next, databaseStart, settle) {
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
+      await sql`set local lock_timeout='500ms'`.execute(tx);
       const {
         rows: [authority],
       } = await sql`

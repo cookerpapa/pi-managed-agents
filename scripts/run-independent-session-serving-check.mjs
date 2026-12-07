@@ -1,5 +1,5 @@
 import { browserPosition } from "./experiments/minimal-session-storage/check-stop-position.mjs";
-import { installationVersion } from "./serving/independent-session/config.mjs";
+import { installationVersion, paths } from "./serving/independent-session/config.mjs";
 import WebSocket from "ws";
 import { independentSessionImages } from "./lib/independent-session-images.mjs";
 // Isolated database and RF3 brokers; the only external dependency is the
@@ -269,6 +269,7 @@ try {
       !process.argv.includes("--parent-call-id-upgrade") &&
       !process.argv.includes("--directory-recovery-upgrade") &&
       !process.argv.includes("--machine-fault-upgrade") &&
+      !process.argv.includes("--observer-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -376,7 +377,22 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 63 && process.argv.includes("--machine-fault-upgrade")) {
+      if (before === 64 && process.argv.includes("--observer-upgrade")) {
+        const { checkObservedDeliveryUpgrade } =
+          await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
+        await checkObservedDeliveryUpgrade({
+          c,
+          topic,
+          owner,
+          tenant: identity.tenantId,
+          migrate: () => {
+            const name = role("observer-v65", "migrate", {}, []);
+            const status = docker(["wait", name]).trim();
+            if (status !== "0") console.error(docker(["logs", name]));
+            assert.equal(status, "0");
+          },
+        });
+      } else if (before === 63 && process.argv.includes("--machine-fault-upgrade")) {
         await c.query(
           "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
           [owner],
@@ -2067,6 +2083,19 @@ try {
   } else if (load && workspacePeer) {
     const { checkServingWorkspaceGrant } =
       await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
+    let observation;
+    if (process.argv.includes("--observed-tool-delivery")) {
+      const db = createDatabase({ connectionString: paths(pgFix.url).write });
+      clean.push(() => db.destroy());
+      observation = {
+        db,
+        async pull() {
+          const res = await fetch(runtimeUrl + "/internal/session/seal-bounds", { headers });
+          assert(res.ok);
+          return res.json();
+        },
+      };
+    }
     await checkServingWorkspaceGrant({
       observedRequests: offeredDirectories,
       killWorker: (name) => docker(["kill", name]),
@@ -2081,6 +2110,7 @@ try {
       startWorker,
       until,
       claimedInput,
+      observation,
     });
   } else if (load && process.argv.includes("--input-read-before-seal")) {
     const { checkLiveReadReceipt } =
@@ -2160,6 +2190,12 @@ try {
   } else if (load && process.argv.includes("--scoped-directories")) {
     const { checkScopedDirectories } =
       await import("./experiments/minimal-session-storage/check-scoped-directories.mjs");
+    let observation;
+    if (process.argv.includes("--observed-tool-delivery")) {
+      const db = createDatabase({ connectionString: paths(pgFix.url).write });
+      clean.push(() => db.destroy());
+      observation = { db, topic };
+    }
     await checkScopedDirectories({
       pool,
       api,
@@ -2171,6 +2207,7 @@ try {
       startWorker,
       until,
       offeredDirectories,
+      observation,
     });
   } else if (load && process.argv.includes("--mcp-inflight-handoff")) {
     const first = await startWorker(0);

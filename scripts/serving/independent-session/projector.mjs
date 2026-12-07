@@ -43,6 +43,7 @@ export async function startIndependentProjector() {
     pool,
     topic: config.topic,
     partitions: config.partitions,
+    captureToolDelivery: true,
   });
   const logTopic = new ExecutionLogTopic(
     {

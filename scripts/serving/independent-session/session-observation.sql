@@ -7,6 +7,13 @@ create table session_observer_partitions (
   primary key (source_id, partition)
 );
 
+create table session_observer_replicas (
+  source_id text not null,
+  replica_id uuid not null,
+  valid_until timestamptz not null,
+  primary key (source_id, replica_id)
+);
+
 create table session_observation_positions (
   source_id text not null,
   partition integer not null check (partition >= 0),

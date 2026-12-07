@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createDatabase } from "@pi-cloud/database";
 import { SkillMarketService } from "../../../packages/control-plane/src/skill-market-service.ts";
 import { paths } from "../../serving/independent-session/config.mjs";
+import { ObservedToolDeliveries } from "../../serving/independent-session/observed-tool-delivery.mjs";
 
 export async function checkScopedDirectories({
   pool,
@@ -15,6 +16,7 @@ export async function checkScopedDirectories({
   startWorker,
   until,
   offeredDirectories,
+  observation,
 }) {
   const { remote, id } = external;
   const echo = remote.state.tools[0];
@@ -368,6 +370,60 @@ export async function checkScopedDirectories({
   assert((await api.skillInstallationTargets()).sessions.some((s) => s.sessionId === child.id));
   await configure(false);
   assert.equal((await rights(child.id)).length, 0);
+  if (observation) {
+    const deliveries = new ObservedToolDeliveries(observation.db, observation.topic);
+    const collect = async (sessionId) => {
+      const {
+        rows: [source],
+      } = await pool.query(
+        `select m.source_partition as partition,
+        m.content::jsonb#>>'{delivery,sourceId}' as source, max(m.source_offset)::text as through
+        from pma_segments.messages m where m.tenant_id=$1 and m.role in ('pma.tool-intent','pma.delegation')
+          and m.content::jsonb#>>'{delivery,scope,sessionId}'=$2 group by 1,2`,
+        [identity.tenantId, sessionId],
+      );
+      assert(source);
+      const facts = [];
+      const scope = { tenantId: identity.tenantId, sessionId };
+      const owner = { sourceId: source.source, partition: source.partition, term: "1" };
+      for (;;) {
+        const fact = await deliveries.readNext(owner, scope, facts.at(-1), {
+          firstOffset: "0",
+          throughOffset: source.through,
+        });
+        if (!fact) return facts;
+        facts.push(fact);
+      }
+    };
+    const facts = [
+      ...(await collect(session)),
+      ...(await collect(child.id)),
+      ...(await collect(edited)),
+    ];
+    assert(
+      facts.some(
+        (f) => f.kind === "session-command" && f.offer.tool === "subagent" && f.offer.requestEntry,
+      ),
+    );
+    assert(
+      facts.some(
+        (f) => f.kind === "session-command" && f.offer.tool === "skill" && f.offer.implementation,
+      ),
+    );
+    const mcp = facts.find(
+      (f) => f.kind === "hosted-tool" && f.command.implementation?.catalogScope,
+    );
+    assert(mcp);
+    assert.equal(mcp.command.replyRecovery.toolCallId, mcp.command.nativeCallId);
+    assert.equal(mcp.command.replyRecovery.topic, mcp.command.replyTopic);
+    console.log(
+      JSON.stringify({
+        event: "session.observed_directory_deliveries",
+        persistedMcpReply: true,
+        commandsDecoded: true,
+      }),
+    );
+  }
   console.log(
     "Session-local Skill, inherited snapshot, remote child MCP and subsequent revocation verified.",
   );

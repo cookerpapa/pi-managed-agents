@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { SessionObservationStore } from "./session-observation-store.mjs";
 import { SessionObservers } from "./session-observers.mjs";
+import { SessionObserverRouting } from "./session-observer-routing.mjs";
 
 let fixture, root, db, store, databaseStart;
 const schema = "observer_" + randomUUID().replaceAll("-", "");
@@ -283,5 +284,115 @@ it("never claims a fact beyond the Projector's certified bound", async () => {
     expect(attempted).toBe(false);
   } finally {
     await observer.close();
+  }
+});
+
+it("reassigns real PG leases between replicas and resumes their Session position by polling", async () => {
+  const source = sourceId + "-routing";
+  const keys = Array.from({ length: 12 }, (_, n) => n);
+  const firstOffsets = new Map(keys.map((n) => [n, "90"]));
+  const sessions = new Map(keys.map((n) => [n, session()]));
+  const failures = [];
+  let through = "100";
+  let expiredPartition;
+  const pull = () => ({
+    sourceId: source,
+    databaseStart,
+    partitions: keys.map((partition) => ({
+      partition,
+      assignment: "source-owner",
+      replayFrom: partition === expiredPartition ? "95" : "0",
+      throughObservationOffset: through,
+    })),
+  });
+  const snapshots = async () =>
+    (
+      await sql`select partition,owner_id as id,term::text from session_observer_partitions
+    where source_id=${source} and valid_until>clock_timestamp() order by partition`.execute(db)
+    ).rows;
+  const create = (replicaId) => {
+    const facts = {
+      async discover(owner, bound) {
+        const work = sessions.get(owner.partition);
+        const progress = await store.position(owner, work);
+        return progress?.offset === bound.throughOffset ? [] : [work];
+      },
+    };
+    const observers = new SessionObservers({
+      positions: store,
+      capacity: keys.length,
+      async readNext(_owner, _session, previous, bound) {
+        return previous?.offset === bound.throughOffset ? undefined : position(bound.throughOffset);
+      },
+      control: async () => {},
+      onError: (error) => failures.push(error),
+    });
+    return new SessionObserverRouting({
+      sourceId: source,
+      replicaId,
+      firstOffsets,
+      store,
+      facts,
+      observers,
+      pull,
+      onError: (error) => failures.push(error),
+    });
+  };
+  const a = create("72bde160-1c0a-4671-8071-ab221f188101");
+  const b = create("72bde160-1c0a-4671-8071-ab221f188102");
+  try {
+    await a.sweep();
+    expect(await snapshots()).toEqual(
+      keys.map((partition) => ({ partition, id: a.replicaId, term: "1" })),
+    );
+    await expect
+      .poll(
+        async () =>
+          (
+            await sql`select count(*)::int as count from session_observation_positions
+      where source_id=${source} and source_offset=100`.execute(db)
+          ).rows[0].count,
+      )
+      .toBe(keys.length);
+    await b.sweep();
+    expect((await snapshots()).every((p) => p.id === a.replicaId)).toBe(true);
+    through = "101";
+    await a.sweep();
+    await expect.poll(async () => (await snapshots()).length).toBeLessThan(keys.length);
+    await b.sweep();
+    const moved = (await snapshots()).filter((p) => p.id === b.replicaId);
+    expect(moved.length).toBeGreaterThan(0);
+    expect(moved.every((p) => p.term === "2")).toBe(true);
+    await expect
+      .poll(
+        async () =>
+          (
+            await sql`select count(*)::int as count from session_observation_positions
+      where source_id=${source} and source_offset=101`.execute(db)
+          ).rows[0].count,
+      )
+      .toBe(keys.length);
+    expiredPartition = moved[0].partition;
+    through = "102";
+    await a.sweep();
+    await expect(b.sweep()).rejects.toThrow("retained source no longer covers");
+    await expect
+      .poll(
+        async () =>
+          (
+            await sql`select count(*)::int as count from session_observation_positions
+      where source_id=${source} and source_offset=102`.execute(db)
+          ).rows[0].count,
+      )
+      .toBe(keys.length - 1);
+    expect(
+      await store.position(
+        { sourceId: source, partition: expiredPartition },
+        sessions.get(expiredPartition),
+      ),
+    ).toEqual(position(101));
+    expect(failures).toEqual([]);
+  } finally {
+    await Promise.all([a.close(), b.close()]);
   }
 });

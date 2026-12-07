@@ -4,6 +4,14 @@ import { randomUUID } from "node:crypto";
 import { KafkaToolReplyPublisher } from "@pi-cloud/event-log";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { SandboxControlServer } from "../../../packages/sandbox-control/src/sandbox-control-server.ts";
+import { SandboxControlClient } from "../../../packages/sandbox-control/src/sandbox-control-client.ts";
+import {
+  ObservedSessionFacts,
+  applyObservedSessionFact,
+} from "../../serving/independent-session/observed-session-facts.mjs";
+import { SessionObservationStore } from "../../serving/independent-session/session-observation-store.mjs";
+import { SessionObserverRouting } from "../../serving/independent-session/session-observer-routing.mjs";
+import { SessionObservers } from "../../serving/independent-session/session-observers.mjs";
 
 // The private execution endpoint acknowledges the grant and deliberately holds
 // physical work. The Worker, Tool host, API, Projector, database and both Kafka
@@ -15,10 +23,27 @@ export async function heldWorkspaceExecution(
 ) {
   const grants = [];
   const replies = new KafkaToolReplyPublisher(brokers, "workspace-grant-check-" + randomUUID());
+  const service = randomUUID() + randomUUID();
+  const publishResult = (
+    { operation: op },
+    content = [{ type: "text", text: "GRANTED_WORKSPACE_RESULT" }],
+    details,
+  ) =>
+    replies.publish(op.reply.topic, {
+      kind: "tool_result",
+      operationId: op.operationId,
+      sequence: 1,
+      result: {
+        toolCallId: op.reply.toolCallId,
+        toolName: op.reply.toolName,
+        result: { content, ...(details ? { details } : {}) },
+        isError: details !== undefined,
+      },
+    });
   const server = new SandboxControlServer({
     host: "127.0.0.1",
     port: 0,
-    serviceToken: randomUUID() + randomUUID(),
+    serviceToken: service,
     workspaceServiceToken: serviceToken,
     dispatchToken: token,
     broker: { checkHealth: async () => {}, close: async () => {}, listWorkspaceDirectory },
@@ -26,12 +51,20 @@ export async function heldWorkspaceExecution(
       grants.push(g);
       return true;
     },
+    workspaceHandoff: (grant) => publishResult(grant),
   });
   try {
     await replies.start();
+    const url = await server.listen();
+    const client = new SandboxControlClient({
+      baseUrl: url,
+      serviceToken: service,
+      allowInsecureHttp: true,
+    });
     return {
-      url: await server.listen(),
+      url,
       grants,
+      handoff: (grant) => client.offerWorkspace(grant, token),
       fail: ({ operation: op }, failure) =>
         replies.publish(op.reply.topic, {
           kind: "execution_failure",
@@ -41,22 +74,7 @@ export async function heldWorkspaceExecution(
           toolName: op.reply.toolName,
           failure,
         }),
-      reply: (
-        { operation: op },
-        content = [{ type: "text", text: "GRANTED_WORKSPACE_RESULT" }],
-        details,
-      ) =>
-        replies.publish(op.reply.topic, {
-          kind: "tool_result",
-          operationId: op.operationId,
-          sequence: 1,
-          result: {
-            toolCallId: op.reply.toolCallId,
-            toolName: op.reply.toolName,
-            result: { content, ...(details ? { details } : {}) },
-            isError: details !== undefined,
-          },
-        }),
+      reply: publishResult,
       async close() {
         try {
           await server.close();
@@ -85,6 +103,7 @@ export async function checkServingWorkspaceGrant({
   until,
   claimedInput,
   killWorker,
+  observation,
 }) {
   const firstWorker = await startWorker(0);
   const first = await claimedInput(
@@ -163,7 +182,8 @@ export async function checkServingWorkspaceGrant({
   );
 
   assert.equal((await inspect()).source_offset, grant.source.offset);
-  await peer.reply(grant);
+  if (observation) await replyThroughObservation({ ...observation, pool, peer, grant, until });
+  else await peer.reply(grant);
   await until(
     "original Bash result in completed Turn",
     async () =>
@@ -257,6 +277,167 @@ export async function checkServingWorkspaceGrant({
       nextModelSawUnknown: true,
       lostBash: "unknown without redelivery",
       projectorRouteTable: false,
+    }),
+  );
+}
+
+async function replyThroughObservation({ db, pull, pool, peer, grant, until }) {
+  const { topic, partition, offset } = grant.source;
+  const snapshot = await until("Projector certifies the admitted Bash", async () => {
+    const value = await pull();
+    const proof = value.partitions.find((p) => p.partition === partition);
+    return (
+      proof?.throughObservationOffset != null &&
+      BigInt(proof.throughObservationOffset) >= BigInt(offset) &&
+      value
+    );
+  });
+  const facts = new ObservedSessionFacts(db, topic);
+  const store = new SessionObservationStore(db);
+  const errors = [];
+  let processed;
+  const observers = new SessionObservers({
+    positions: store,
+    capacity: 2,
+    readNext: (...args) => facts.readNext(...args),
+    onError: (error) => errors.push(error),
+    control: (tx, session, fact) => applyObservedSessionFact(tx, { topic }, session, fact),
+    async external(_owner, _session, work) {
+      const { source, operation } = work.command;
+      const { observation: position, ...base } = source;
+      assert.deepEqual(base, grant.source);
+      assert.deepEqual(operation, grant.operation);
+      assert.equal(position.sourceId, snapshot.sourceId);
+      assert(await peer.handoff(work.command));
+      processed = position;
+    },
+  });
+  const routing = new SessionObserverRouting({
+    store,
+    observers,
+    facts,
+    pull,
+    sourceId: snapshot.sourceId,
+    firstOffsets: new Map([[partition, offset]]),
+    intervalMs: 100,
+    onError: (error) => errors.push(error),
+  });
+  const probe = await pool.connect();
+  try {
+    await probe.query("begin");
+    await probe.query("lock table pma_segments.control_seal_positions in access exclusive mode");
+    routing.start(); // Deliberately no notification for the archived Bash.
+    await until("periodic Session observer read the original Bash reply route", () => {
+      if (errors.length) throw errors[0];
+      return processed;
+    });
+    const terminal = await until(
+      "Session observer settles the seal with the old observer locked",
+      async () => {
+        if (errors.length) throw errors[0];
+        return (
+          await pool.query(
+            `select t.output_seal_offset::text as offset,p.source_offset::text as observed
+        from pma_segments.turns t join pma_segments.session_observation_positions p on p.source_id=$1 and p.partition=$2
+          and p.tenant_id=t.tenant_id and p.session_id=$3 where t.id=$4 and t.state='completed'`,
+            [
+              snapshot.sourceId,
+              partition,
+              grant.operation.scope.sessionId,
+              grant.operation.scope.turnId,
+            ],
+          )
+        ).rows[0];
+      },
+    );
+    assert.equal(terminal.observed, terminal.offset);
+    const {
+      rows: [old],
+    } = await probe.query(
+      `select through_offset::text as at from pma_segments.control_seal_positions
+      where topic=$1 and partition=$2`,
+      [topic, partition],
+    );
+    assert(!old || BigInt(old.at) < BigInt(terminal.offset));
+  } finally {
+    try {
+      await routing.close();
+    } finally {
+      await probe.query("rollback");
+      probe.release();
+    }
+  }
+  console.log(
+    JSON.stringify({
+      event: "session.observed_tool_delivery",
+      replyMatched: true,
+      recoveredWithoutHint: true,
+      settledWithoutLegacyObserver: true,
+      ordinal: processed.ordinal,
+    }),
+  );
+}
+
+export async function checkObservedDeliveryUpgrade({ c, topic, owner, tenant, migrate }) {
+  const flow = randomUUID();
+  const intent = { toolName: "bash", operationId: randomUUID(), nativeCallId: "prior" };
+  await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [tenant, flow]);
+  const append = (seq, value, offset) =>
+    c.query(`select append_flow_entries($1,$2,$3,$4,$5,0,$6)`, [
+      tenant,
+      flow,
+      seq,
+      JSON.stringify([
+        {
+          conversation: 1,
+          ordinal: 0,
+          role: "pma.tool-intent",
+          task: seq + 1,
+          assistant: 1,
+          content: JSON.stringify(value),
+        },
+      ]),
+      topic,
+      offset,
+    ]);
+  await append(1, intent, "100");
+  await c.query(
+    `update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp()
+    where worker_id=$1 and state='active'`,
+    [owner],
+  );
+  await migrate();
+  const enriched = {
+    ...intent,
+    delivery: { kind: "workspace", sourceId: "fixture", scope: { sessionId: flow } },
+  };
+  await append(1, enriched, "100");
+  assert.deepEqual(
+    (
+      await c.query(
+        `select content::jsonb as content from messages where tenant_id=$1 and flow_id=$2 and commit_seq=1`,
+        [tenant, flow],
+      )
+    ).rows[0]?.content,
+    intent,
+  );
+  const current = { ...enriched, operationId: randomUUID() };
+  await append(2, current, "110");
+  await append(2, current, "110");
+  await assert.rejects(
+    append(2, { ...current, delivery: { ...current.delivery, sourceId: "changed" } }, "110"),
+    { code: "PZ002" },
+  );
+  // These fixture coordinates test the SQL replay contract without publishing
+  // Kafka records. Remove them before the serving Projector validates history.
+  await c.query("delete from messages where tenant_id=$1 and flow_id=$2", [tenant, flow]);
+  await c.query("delete from flows where tenant_id=$1 and flow_id=$2", [tenant, flow]);
+  console.log(
+    JSON.stringify({
+      event: "session.observed_tool_delivery_upgrade",
+      historicalGrantReactivated: false,
+      newGrantReplay: "unchanged",
+      changedDelivery: "refused",
     }),
   );
 }

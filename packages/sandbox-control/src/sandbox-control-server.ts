@@ -67,6 +67,7 @@ export { SANDBOX_CONTROL_TERMINAL_PATH };
 export type SandboxControlServerOptions = {
   dispatchToken?: string;
   workspaceGrant?(grant: GrantedWorkspaceTool, bytes: number): boolean;
+  workspaceHandoff?(grant: GrantedWorkspaceTool, bytes: number): Promise<void>;
   confirmToolRetention?(targets: ToolRetentionTarget[]): Promise<ToolRetentionCoverage>;
   retainResources?(uses: readonly PhysicalResourceUse[]): Promise<number>;
   environmentRecovery?: {
@@ -256,7 +257,7 @@ export class SandboxControlServer {
       if (timingSafeEqual(this.#serviceDigest, this.#dispatchDigest))
         throw Error("Resource dispatch credential must be separate");
     }
-    if (options.workspaceGrant && !this.#dispatchDigest)
+    if ((options.workspaceGrant || options.workspaceHandoff) && !this.#dispatchDigest)
       throw Error("Workspace dispatch requires its service credential");
     this.#workspaceServiceDigest =
       options.workspaceServiceToken === undefined
@@ -361,7 +362,7 @@ export class SandboxControlServer {
     this.#capacityMetrics = setInterval(() => this.#recordCapacityMetrics(), 1_000);
     this.#capacityMetrics.unref();
     this.#installRoutes();
-    if (options.workspaceGrant)
+    if (options.workspaceGrant || options.workspaceHandoff)
       this.#server.post(EXECUTE_GRANTED_WORKSPACE_TOOL_PATH, async (request, reply) => {
         if (!this.#dispatchAuthorized(request.headers.authorization)) return reply.code(401).send();
         if (options.managementOnly || this.#readiness?.() === false) return reply.code(503).send();
@@ -372,7 +373,16 @@ export class SandboxControlServer {
           return reply.code(400).send();
         }
         const bytes = Buffer.byteLength(JSON.stringify(grant));
-        return reply.code(options.workspaceGrant!(grant, bytes) ? 202 : 503).send();
+        if (grant.source.observation) {
+          if (!options.workspaceHandoff) return reply.code(503).send();
+          try {
+            await options.workspaceHandoff(grant, bytes);
+            return reply.code(200).send();
+          } catch {
+            return reply.code(503).send();
+          }
+        }
+        return reply.code(options.workspaceGrant?.(grant, bytes) ? 202 : 503).send();
       });
     if (options.environmentRecovery)
       this.#server.post(RECOVER_TOOL_ENVIRONMENT_PATH, async (request, reply) => {

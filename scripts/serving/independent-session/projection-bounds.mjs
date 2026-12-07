@@ -2,7 +2,7 @@ import { projectorAddress } from "../../../packages/runtime-core/src/projector-a
 
 // Resolve bounds against group ownership both before and after fetching them.
 // A response from a previous member or a previous PG boot cannot be reused.
-export async function pullProjectionBounds({ log, pool, topic, token, signal }) {
+export async function pullProjectionBounds({ log, pool, topic, token, signal, sourceId }) {
   const group = topic + "-projector";
   const members = await log.partitionOwners(group);
   const results = await Promise.allSettled(
@@ -19,7 +19,11 @@ export async function pullProjectionBounds({ log, pool, topic, token, signal }) 
         throw Error("Projection certificate unavailable");
       }
       const snapshot = await response.json();
-      if (snapshot.topic !== topic || !Array.isArray(snapshot.partitions))
+      if (
+        snapshot.topic !== topic ||
+        !Array.isArray(snapshot.partitions) ||
+        (sourceId !== undefined && snapshot.sourceId !== sourceId)
+      )
         throw Error("Wrong Session projection certificate");
       return { member, snapshot };
     }),
@@ -39,5 +43,10 @@ export async function pullProjectionBounds({ log, pool, topic, token, signal }) 
       if (members.get(bound.partition) === member && current.get(bound.partition) === member)
         partitions.push(bound);
   }
-  return { topic, databaseStart: db.started, partitions };
+  return {
+    topic,
+    databaseStart: db.started,
+    partitions,
+    ...(sourceId !== undefined && { sourceId }),
+  };
 }

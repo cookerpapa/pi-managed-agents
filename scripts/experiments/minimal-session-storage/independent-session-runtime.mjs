@@ -72,10 +72,11 @@ export class SessionHistoryProjector {
     p.catch(() => {});
     term.drafts = undefined;
   }
-  constructor({ pool, topic, partitions = 1 }) {
+  constructor({ pool, topic, partitions = 1, captureToolDelivery = false }) {
     this.store = new ForkStorage(pool);
     this.topic = topic;
     this.partitions = partitions;
+    this.captureToolDelivery = captureToolDelivery;
     this.projection = normalRootProjection(pool, topic, undefined, undefined, undefined, {
       offerWorkspace: (grant) => {
         if (!this.workspaceHost) throw Error("Workspace Tool host is not connected");
@@ -241,7 +242,10 @@ export class SessionHistoryProjector {
     for (const [partition, term] of terms) {
       if (
         this.#assignments.get(partition) !== term ||
-        !this.consumer?.initialReplayComplete(partition, term.throughControlOffset ?? undefined)
+        !this.consumer?.initialReplayComplete(
+          partition,
+          term.throughObservationOffset ?? term.throughControlOffset ?? undefined,
+        )
       )
         continue;
       if (databaseStart !== term.databaseStart) {
@@ -255,6 +259,10 @@ export class SessionHistoryProjector {
         ...(term.certifiedFrom !== undefined ? { certifiedFrom: String(term.certifiedFrom) } : {}),
         throughSealOffset: term.throughSealOffset?.toString() ?? null,
         throughControlOffset: term.throughControlOffset?.toString() ?? null,
+        ...(this.captureToolDelivery && {
+          throughObservationOffset:
+            (term.throughObservationOffset ?? term.throughControlOffset)?.toString() ?? null,
+        }),
         ...(term.drafts
           ? {
               draftThrough: term.drafts.durableThrough?.toString() ?? null,
@@ -267,7 +275,12 @@ export class SessionHistoryProjector {
           : {}),
       });
     }
-    return { topic: this.topic, databaseStart, partitions };
+    return {
+      topic: this.topic,
+      databaseStart,
+      ...(this.captureToolDelivery && { sourceId: this.sourceIdentity }),
+      partitions,
+    };
   }
   // An async history commit may still be lost on primary restart. Observe its
   // WAL durability before dropping the broker's previous recoverable text.
@@ -657,8 +670,13 @@ export class SessionHistoryProjector {
   #noteControlEvidence(term, offset) {
     if (term && (term.throughControlOffset == null || offset > term.throughControlOffset)) {
       term.throughControlOffset = offset;
+      if (this.captureToolDelivery) this.#noteObservationEvidence(term, offset);
       this.onControlEvidence?.();
     }
+  }
+  #noteObservationEvidence(term, offset) {
+    if (term && (term.throughObservationOffset == null || offset > term.throughObservationOffset))
+      term.throughObservationOffset = offset;
   }
   async #observeClosedWriter({ fact, topic, partition, offset }) {
     const s = fact.scope;
@@ -809,6 +827,10 @@ export class SessionHistoryProjector {
     if (offset < owner.firstOffset) return false;
     const sourceRecord = record;
     record = { ...record, firstSourceOffset: owner.firstOffset, stampedAt: owner.stampedAt };
+    if (this.captureToolDelivery) {
+      if (!this.sourceIdentity) throw Error("Missing Session source incarnation for tool delivery");
+      record.observationSource = this.sourceIdentity;
+    }
     if (!owner.restored && fact.kind !== "execution_seal" && Number(owner.predecessor_cutoff) > 0) {
       const restored = await reopenIndependentProjection(
         this.store.db,
@@ -957,6 +979,8 @@ export class SessionHistoryProjector {
       owner.nativeSequence = Math.max(owner.nativeSequence ?? 0, fact.commit.seq);
       if (hasInputEvidence(fact))
         this.#noteControlEvidence(this.#assignments.get(partition), offset);
+      if (this.captureToolDelivery && (fact.tools.length || ops.length))
+        this.#noteObservationEvidence(this.#assignments.get(partition), offset);
       for (const d of mapped.display) {
         owner.displayThrough = Math.max(
           owner.displayThrough,

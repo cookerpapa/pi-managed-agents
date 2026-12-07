@@ -1,5 +1,10 @@
-import { executionWorkId } from "@pi-cloud/protocol";
-import { isSessionCommandTool, durableControlIntent } from "@pi-cloud/protocol";
+import {
+  durableControlIntent,
+  durableControlRecovery,
+  executionWorkId,
+  isSessionCommandTool,
+  sessionTurnScope,
+} from "@pi-cloud/protocol";
 import { isMcpReference, isOrdinaryHostReference } from "./workspace-operations.mjs";
 import { bashLogFrames, foldBashProposals } from "./bash-intent-log.mjs";
 import { projectWorld } from "./conversation-world.mjs";
@@ -167,7 +172,7 @@ function flowFrames(frames) {
           conversation: intent.conversationId,
           ordinal: a[3],
           role: op.kind === "tool-admission" ? "pma.tool-intent" : "pma.delegation",
-          content: JSON.stringify(intent),
+          content: JSON.stringify(op.delivery ? { ...intent, delivery: op.delivery } : intent),
           task: intent.taskId,
           assistant: intent.assistantEntry,
           display_through: a[5],
@@ -194,6 +199,9 @@ function flowFrames(frames) {
           case "compact-transition":
             Object.assign(row, { role: a[7], compact_task_id: a[6], content: a[8] });
             if (a[7] === "pma.compact-submission") manualTask = a[6];
+            break;
+          case "tool-delivery":
+            Object.assign(row, { role: a[6], content: JSON.stringify({ delivery: op.delivery }) });
             break;
           default:
             throw Error("Unrecognized independent history operation: " + op.kind);
@@ -577,6 +585,48 @@ export class ReadyProjection {
         view?.writer === f.scope.writerId
       ) {
         const admitted = new Map((r.nativeDispatches ?? []).map((ref) => [ref.taskId, ref]));
+        const workspace = new Map((r.decodedOperations ?? []).map((op) => [op.taskId, op]));
+        const delivery = (kind, original) => {
+          const { scope, args: _args, ...reference } = original;
+          const sessionId = r.partitionKey ?? f.scope.sessionId;
+          return {
+            kind,
+            sourceId: r.observationSource,
+            scope: sessionTurnScope(scope ?? { ...f.scope, sessionId, piSessionId: sessionId }),
+            reference,
+          };
+        };
+        const appendDelivery = (role, ordinal, conversationId, info) => {
+          assert(ordinal >= 0, "Tool delivery requires a native write position");
+          draft.frame.ops.push({
+            kind: "tool-delivery",
+            args: [
+              f.scope.tenantId,
+              f.scope.piSessionId,
+              workId,
+              conversationId,
+              f.commit.seq,
+              ordinal,
+              role,
+            ],
+            delivery: info,
+            count: 1,
+          });
+        };
+        if (r.observationSource) {
+          for (const op of workspace.values()) {
+            if (op.action !== "cancel") continue;
+            const ordinal = f.commit.writes.findLastIndex(
+              (w) => w.type === "task" && w.value.id === op.taskId,
+            );
+            appendDelivery(
+              "pma.tool-cancel",
+              ordinal,
+              op.conversationId,
+              delivery("workspace", op),
+            );
+          }
+        }
         for (const item of f.tools ?? []) {
           if (item.target === "cube" && !(this.bashLog && item.request.toolName === "bash"))
             admitted.set(item.taskId, {
@@ -588,6 +638,18 @@ export class ReadyProjection {
             });
         }
         for (const ref of admitted.values()) {
+          if (ref.recovery && r.observationSource) {
+            durableControlRecovery(f.commit, ref);
+            const ordinal = f.commit.writes.findIndex(
+              (w) => w.type === "document.create" && w.record.id === ref.recovery.documentId,
+            );
+            appendDelivery(
+              "pma.tool-recovery",
+              ordinal,
+              ref.conversationId,
+              delivery("control", ref),
+            );
+          }
           const point = ref.delegationPoint;
           if (
             ref.recovery ||
@@ -637,6 +699,11 @@ export class ReadyProjection {
               intent,
               stableDisplayCoverage(f),
             ],
+            ...(r.observationSource && {
+              delivery: ref.guest
+                ? delivery("workspace", workspace.get(ref.taskId))
+                : delivery("control", ref),
+            }),
             count: 1,
           });
           if (
