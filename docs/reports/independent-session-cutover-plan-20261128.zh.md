@@ -82,7 +82,9 @@ Kafka 最早可读位置推进后，观察器继续按各 Session 游标查 PG�
 
 观察器本地执行当前普通工具。MCP `tools/call` 请求体完整交给传输端后，同一 Session 可以继续观察下一条。Workspace 工具等 Guest 接单或故障回报。已领取操作出现不确定结果时沿原回包标识结算，接替副本从 Session 游标续读。隔离的配套进程已通过 Bash、Skill、子 Agent、MCP 权限、定时计划和并行 MCP 的回归。第一个 MCP 回包被刻意扣住时，第二个调用仍能抵达远端。旧入口有活跃 Worker 时切换被拒绝，排空后写入切换位置，同一会话由统一观察器处理下一轮。隔离远端只收到切换前后各一次 MCP 调用。
 
-隔离入口使用 `run-independent-session-serving-check.mjs <tag> --load --unified-observer --workspace-first-binding`，`--scoped-directories` 可复验目录与子 Agent，`--unified-mcp-order` 验证同一 Session 的发送边界，`--flow-history` 验证裁剪、子树、邮件和 Kafka 轮转后的物理回收。排空切换入口在同一候选镜像上运行 `--load --verify-observer-cutover`。迁移程序仅在显式设置 `PI_CLOUD_ENABLE_SESSION_OBSERVER=1` 时登记切换。统一进程的命令端口使用 `PI_CLOUD_SESSION_COMMAND_PORT`，默认 4320，工具清单继续使用配套 Tool host 端口。生产部署及真实托管 Guest 的配套验收仍待完成。
+隔离入口使用 `run-independent-session-serving-check.mjs <tag> --load --unified-observer --workspace-first-binding`，`--scoped-directories` 可复验目录与子 Agent，`--unified-mcp-order` 验证同一 Session 的发送边界，`--flow-history` 验证裁剪、子树、邮件和 Kafka 轮转后的物理回收。排空切换入口在同一候选镜像上运行 `--load --verify-observer-cutover`。迁移程序仅在显式设置 `PI_CLOUD_ENABLE_SESSION_OBSERVER=1` 时登记切换。统一进程的命令端口使用 `PI_CLOUD_SESSION_COMMAND_PORT`，默认 4320，工具清单继续使用配套 Tool host 端口。生产切换仍待完成。
+
+`7953a5e9` 构建的配套镜像通过 `--load --unified-observer --owned-cube-files` 实机验收。通过 `PI_CLOUD_RUNTIME_DIRECTORY` 使用现有 K3s 部署配置，由 `PI_CLOUD_CHECK_COMPLETION_ADDRESS` 指定一次性 Guest 可达的测试 HTTPS 接收地址。观察器为真实 Cube Guest 派发 write、edit、read、bash，读回修改后的文件。按 Stop 后，已接单的第五个 Bash 继续完成。共收到五份 HTTPS 工具回包，测试确认 VM 删除、临时卷和测试 Workspace 清理完成。该验收使用临时物理绑定和隔离 PG、Kafka，正式资源管理器的分配和生产切换另行验收。
 
 ## v55 用户投信与侧栏顺序
 
