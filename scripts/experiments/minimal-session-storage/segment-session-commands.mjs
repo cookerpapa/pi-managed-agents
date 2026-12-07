@@ -5,6 +5,7 @@ import { sql } from "kysely";
 import { historyScope, readDelegationIntentIn } from "./open-segment-native.mjs";
 import { ChildNameConflict, ChildWorkspaceRequired } from "./fork-storage.mjs";
 import { SubagentAdmissionRefused } from "../../../packages/control-plane/src/named-subagent-store.ts";
+import { InputConflict } from "./segment-inputs.mjs";
 
 // Keep a previously accepted result on redelivery, including when the catalog
 // has since been revoked. The guard and refusal commit together.
@@ -16,12 +17,13 @@ async function refuseOffer(db, o, call, message) {
       jsonb_build_object('isError',true,'text',${message}::text),clock_timestamp()
     from (select t.id from turns t join sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.flow_id
       where t.id=${o.root}::uuid and t.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and t.state='running'
-        and t.lease_id=${o.writer}::uuid and t.fencing_token=${o.epoch} and t.output_seal_id is null for share of t) r
+        and t.lease_id=${o.writer}::uuid and t.fencing_token=${o.epoch} and t.output_sealed_at is null for share of t) r
     on conflict(operation_id) do update set operation_hash=d.operation_hash
       where (d.root_id,d.writer,d.caller_task,d.caller_lane,d.destination,d.call_id,d.tool)=
         (excluded.root_id,excluded.writer,excluded.caller_task,excluded.caller_lane,excluded.destination,excluded.call_id,excluded.tool)
       returning operation_id`.execute(db);
   if (!rows.length) throw new SubagentAdmissionRefused("Stale or conflicting delivery");
+  await sql`select pg_notify('pma_named_children','')`.execute(db);
 }
 
 export async function applySessionCommand(tx, { store, inputs, topic, manifest }, o) {
@@ -51,7 +53,15 @@ export async function applySessionCommand(tx, { store, inputs, topic, manifest }
     }
   }
   if (o.tool === "send_message" && "args" in o.input) {
-    await inputs.sendAgentIn(tx, o);
+    await sql`savepoint observe_agent_send`.execute(tx);
+    try {
+      await inputs.sendAgentIn(tx, o);
+    } catch (error) {
+      if (!(error instanceof InputConflict)) throw error;
+      await sql`rollback to savepoint observe_agent_send`.execute(tx);
+      await refuseOffer(tx, o, o.input.call, error.message);
+    }
+    await sql`release savepoint observe_agent_send`.execute(tx);
     return;
   }
   if (o.tool !== "subagent") throw new SubagentAdmissionRefused("Expected independent delegation");
@@ -60,7 +70,9 @@ export async function applySessionCommand(tx, { store, inputs, topic, manifest }
   } =
     await sql`select s.flow_id,r.model_snapshot from sessions s join turns r on r.tenant_id=s.tenant_id and r.flow_id=s.flow_id
     where s.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and r.id=${o.root}::uuid and r.lease_id=${o.writer}::uuid
-    and r.fencing_token=${o.epoch} and r.state='running' and r.output_seal_id is null`.execute(tx);
+    and r.fencing_token=${o.epoch} and r.state='running' and r.output_sealed_at is null`.execute(
+      tx,
+    );
   if (!caller) throw new SubagentAdmissionRefused("Caller writer closed");
   const s = {
     tenantId: o.tenant,

@@ -19,15 +19,12 @@ export async function checkVisiblePositions({
   restartCollector,
   restartProjector,
   partitions,
-  unified = false,
 }) {
   const originalWorker = await startWorker(0);
   const holdObservation = async (lock, part) => {
     const held = await lock.query(
-      unified
-        ? `select p.term from pma_segments.session_observer_partitions p join pma_segments.installation i
-          on p.source_id=i.observer_cutover->>'sourceId' where i.topic=$1 and p.partition=$2 for update of p`
-        : "select through_offset from pma_segments.control_seal_positions where topic=$1 and partition=$2 for update",
+      `select p.term from pma_segments.session_observer_partitions p join pma_segments.installation i
+        on p.source_id=i.observer_cutover->>'sourceId' where i.topic=$1 and p.partition=$2 for update of p`,
       [topic, part],
     );
     assert.equal(held.rowCount, 1);
@@ -258,11 +255,7 @@ export async function checkVisiblePositions({
   });
   try {
     assert.equal(
-      await cold.consume(
-        { topic, partition: part, offset: BigInt(high), fact },
-        () => true,
-        () => assert.fail("Old writer obtained dispatch permission"),
-      ),
+      await cold.consume({ topic, partition: part, offset: BigInt(high), fact }, () => true),
       false,
     );
   } finally {

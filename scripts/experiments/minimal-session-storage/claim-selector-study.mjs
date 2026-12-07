@@ -10,7 +10,7 @@ import { Kysely, PostgresDialect } from "kysely";
 import { createDatabase, runMigrations } from "@pi-cloud/database";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { testPostgres } from "../../lib/test-postgres.mjs";
-import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { IndependentSessionRuntime } from "./historical-session-fixture.mjs";
 import { createUnsettledTurnIndex, SegmentWorker } from "./independent-session-leases.mjs";
 import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";

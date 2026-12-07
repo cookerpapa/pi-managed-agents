@@ -86,6 +86,16 @@ Kafka 最早可读位置推进后，观察器继续按各 Session 游标查 PG�
 
 `7953a5e9` 构建的配套镜像通过 `--load --unified-observer --owned-cube-files` 实机验收。通过 `PI_CLOUD_RUNTIME_DIRECTORY` 使用现有 K3s 部署配置，由 `PI_CLOUD_CHECK_COMPLETION_ADDRESS` 指定一次性 Guest 可达的测试 HTTPS 接收地址。观察器为真实 Cube Guest 派发 write、edit、read、bash，读回修改后的文件。按 Stop 后，已接单的第五个 Bash 继续完成。共收到五份 HTTPS 工具回包，测试确认 VM 删除、临时卷和测试 Workspace 清理完成。该验收使用临时物理绑定和隔离 PG、Kafka，正式资源管理器的分配和生产切换另行验收。
 
+### v67 退役旧派发与结算
+
+独立 Session 的新版安装统一从 PG 观察并派发。Projector 移除了旧的工具派发分支，工具进程移除了旧 Workspace 转发入口，独立命令 HTTP 接单角色退出构建清单。打包时一并移除基础镜像中的旧入口文件。历史版本的普通工具仍按固定版本调用。早期 schema 的回环实验使用独立夹具，配套服务镜像只启动统一观察器。
+
+匹配迁移利用排空的 v66 安装验证切换位置，再移除旧 `control_seal_positions` 表和分区结算函数。此前已结算的 Agent 输入在保留的历史及 Fork 中仍可展示。新版同时处理临时回包错误和确定的投信拒绝。前者沿原 Topic 与操作 ID 重发同一结果，后者把错误回包与观察位置一起提交。已预留故障封口 ID 的 Turn 仍可结算排在实际封口之前的命令。
+
+升级验证使用 `run-independent-session-serving-check.mjs <v67-tag> --load --verify-observer-cutover` 和 `PI_CLOUD_CHECK_OBSERVER_PREVIOUS_IMAGE=<v66-tag>`，在隔离环境先运行 v66、排空并升级，再启动 v67。新版并行 MCP、计划和拒绝回包使用 `--load --unified-mcp-order`，PG 崩溃后的控制结算使用 `--load --control-seal-observation`，真实 Cube Workspace 工具使用 `--load --owned-cube-files`。
+
+隔离验收在升版后核对旧表与旧结算函数已删除。旧入口和新观察器分别完成一次 MCP 调用，远端共收到两次。两次 PG 崩溃后，正式采用和封口仍从 Session 游标结算。另验证了回包重试时工具只执行一次，以及预留故障封口时投信拒绝能够先落库。真实 Cube Guest 收到 v67 观察器派发，完成四种 Workspace 工具及 Stop 前已接单的第五个 Bash，共交付五份 HTTPS 回包。
+
 ## v55 用户投信与侧栏顺序
 
 在同一笔 PG 事务里，新插入的用户 input、steer 或 follow-up 用信件的 `accepted_at` 推进 `public.sessions.last_active_at`。带附件和纯文字的用户投信都先锁公开 Session，再锁逻辑 Session，和裁剪的锁顺序一致。重试复用原回执。裁剪观察仍更新 `updated_at`；活动时间只由用户投信维护。升级根据保留的用户信件及创建时间初始化已有行。

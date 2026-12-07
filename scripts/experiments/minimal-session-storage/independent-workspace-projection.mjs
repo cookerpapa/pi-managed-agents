@@ -1,13 +1,12 @@
 // The independent writer publishes the native task and its logical operation
-// together. Record the original waiter before granting the external effect.
-import { sessionTurnScope } from "@pi-cloud/protocol";
+// together. Store the original waiter for observation.
 import { isHistoryOnlyCommit } from "../../../packages/runtime-core/src/accepted-fact.ts";
 import { projectRecord } from "./project-record.mjs";
 import { isMcpReference, operationsFor } from "./workspace-operations.mjs";
 
 export class IndependentWorkspaceProjection {
-  constructor(view, env, offer) {
-    Object.assign(this, { view, env, offer });
+  constructor(view, env) {
+    Object.assign(this, { view, env });
   }
   async prepareHistory(records, current) {
     let n = 0;
@@ -22,7 +21,6 @@ export class IndependentWorkspaceProjection {
     return this.view.apply(records.slice(0, n), current, (r, d) => projectRecord(r, d, this.env));
   }
   async projectOperation(record, current) {
-    const covered = record.offset < this.view.next.get(record.partition);
     const operations = record.decodedOperations ?? operationsFor(record.fact);
     const tools = record.fact.tools.filter(isMcpReference),
       cancellations = [];
@@ -59,19 +57,5 @@ export class IndependentWorkspaceProjection {
       fact: { ...record.fact, tools, cancellations },
     };
     await this.view.apply([candidate], current, (r, d) => projectRecord(r, d, this.env));
-    if (!covered && operations.length && current() && this.view.canDeliver(record))
-      return operations;
-  }
-  async dispatch(operations, record, current, grant) {
-    if (!current() || !(await grant()) || !current()) return;
-    const source = {
-      topic: record.topic,
-      partition: record.partition,
-      offset: String(record.offset),
-    };
-    for (const op of operations) {
-      if (!current()) return;
-      await this.offer({ source, operation: { ...op, scope: sessionTurnScope(op.scope) } });
-    }
   }
 }

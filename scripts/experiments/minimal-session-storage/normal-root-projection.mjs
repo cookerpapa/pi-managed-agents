@@ -51,7 +51,6 @@ export function normalRootProjection(
   {
     delegatedRuns = false,
     independentSessions = false,
-    offerWorkspace,
     partitions = 1,
     bashLog = false,
     namedExecutor = Boolean(process.env.PI_CLOUD_SUBAGENT_EXECUTOR_URL),
@@ -102,7 +101,7 @@ export function normalRootProjection(
     send() {},
   };
   const router = independentSessions
-    ? new IndependentWorkspaceProjection(view, env, offerWorkspace)
+    ? new IndependentWorkspaceProjection(view, env)
     : new WorkspaceOperationRouter({ pool, view, env, select, resolve });
   const deliveries = new WeakMap(),
     childDisplays = new Map();

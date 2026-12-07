@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { createDatabase } from "@pi-cloud/database";
 import { ModelMeteringService } from "@pi-cloud/accounting";
 import { parseModelBillingPage } from "@pi-cloud/protocol";
-import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 
 const source = process.argv[2];

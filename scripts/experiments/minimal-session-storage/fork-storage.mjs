@@ -311,7 +311,7 @@ export class ForkStorage extends SegmentHistoryReader {
         rows: [receipt],
       } =
         await sql`select id from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and ${this.inputs ? sql`flow_id` : sql`session_id`}=(select flow_id from sessions where tenant_id=${t}::uuid and id=${source}::uuid)
-          and lease_id=${child.caller.writer}::uuid and state='running' and output_seal_id is null for share`.execute(
+          and lease_id=${child.caller.writer}::uuid and state='running' and ${this.inputs ? sql`output_sealed_at` : sql`output_seal_id`} is null for share`.execute(
           tx,
         );
       assert(receipt, "Calling Turn is no longer active");
@@ -381,7 +381,7 @@ export class ForkStorage extends SegmentHistoryReader {
     if (child) {
       const caller =
         await sql`select id,workspace_grant${this.inputs ? sql`,model_snapshot` : sql``} from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and ${this.inputs ? sql`flow_id` : sql`session_id`}=${parent.flow_id}::uuid
-          and lease_id=${child.caller.writer}::uuid and state='running' and output_seal_id is null for share`.execute(
+          and lease_id=${child.caller.writer}::uuid and state='running' and ${this.inputs ? sql`output_sealed_at` : sql`output_seal_id`} is null for share`.execute(
           tx,
         );
       assert(caller.rows.length, "Calling Turn is no longer active");

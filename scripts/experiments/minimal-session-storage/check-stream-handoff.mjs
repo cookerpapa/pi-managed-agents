@@ -129,7 +129,7 @@ export async function checkStreamHandoff({
       if (controlLock) {
         await controlLock.query("begin");
         await controlLock.query(
-          "lock table pma_segments.control_seal_positions in access exclusive mode",
+          "lock table pma_segments.session_observer_partitions in exclusive mode",
         );
       }
       await kill(first);

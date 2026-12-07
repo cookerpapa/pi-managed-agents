@@ -12,7 +12,7 @@ import {
   legacyInventory,
   retireLegacyAndInstall,
 } from "../../serving/independent-session/legacy-retirement.mjs";
-import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 
 const fixture = await testPostgres({});

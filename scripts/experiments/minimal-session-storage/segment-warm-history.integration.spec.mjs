@@ -28,7 +28,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
-import { IndependentSessionRuntime, openSegmentNative } from "./independent-session-runtime.mjs";
+import { IndependentSessionRuntime, openSegmentNative } from "./historical-session-fixture.mjs";
 import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installPagingProjection } from "./flow-paging-fixture.mjs";

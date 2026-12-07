@@ -25,9 +25,9 @@ import {
 } from "../../../packages/sandbox-supervisor/src/durable/manual-compaction.ts";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { testKafka } from "../../lib/test-kafka.mjs";
-import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
-import { IndependentSessionRuntime, openSegmentNative } from "./independent-session-runtime.mjs";
+import { IndependentSessionRuntime, openSegmentNative } from "./historical-session-fixture.mjs";
 import { encodeWorkspaceFact } from "./workspace-operations.mjs";
 import { collectAfterGrace } from "./fork-gc-fixture.mjs";
 import { FamilyPresentation } from "./family-presentation.mjs";

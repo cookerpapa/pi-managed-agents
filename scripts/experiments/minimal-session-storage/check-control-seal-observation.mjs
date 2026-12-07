@@ -26,29 +26,31 @@ export async function checkControlSealObservation({
   await pool.query(`create function pma_segments.check_seal_durability() returns trigger language plpgsql as $$
     begin
       if (tg_table_name='messages' and current_setting('synchronous_commit')<>'off')
-      or (tg_table_name='control_seal_positions' and current_setting('synchronous_commit')<>'on') then
+      or (tg_table_name='session_observation_positions' and current_setting('synchronous_commit')<>'on') then
         raise exception 'wrong durability on %',tg_table_name; end if;
       return new;
     end $$;
     create trigger verify_async_seal before insert on pma_segments.messages for each row when (new.sealed_writer_id is not null or new.role in ('assistant','toolResult','pi.native'))
     execute function pma_segments.check_seal_durability();
-    create trigger verify_sync_control before insert or update on pma_segments.control_seal_positions for each row execute function pma_segments.check_seal_durability()`);
+    create trigger verify_sync_control before insert or update on pma_segments.session_observation_positions for each row execute function pma_segments.check_seal_durability()`);
   await startWorker(0);
   const inspect = async (id) =>
     (
       await pool.query(
         `select t.state,t.stop_request is not null as stopped,b.sealed_writer_id as writer,
-    b.content::jsonb->>'sealId' as seal,b.source_offset,l.released_at is not null as released,c.through_offset
+    b.content::jsonb->>'sealId' as seal,b.source_offset,l.released_at is not null as released,c.source_offset as through_offset
     from pma_segments.turns t join pma_segments.messages b on b.flow_id=t.flow_id and b.tenant_id=t.tenant_id and b.sealed_writer_id=t.lease_id
     join public.session_leases l on l.lease_id=b.sealed_writer_id
-    left join pma_segments.control_seal_positions c on c.topic=b.source_topic and c.partition=b.source_partition where t.id=$1`,
+    join pma_segments.installation i on i.topic=b.source_topic
+    left join pma_segments.session_observation_positions c on c.source_id=i.observer_cutover->>'sourceId'
+      and c.partition=b.source_partition and c.tenant_id=b.tenant_id and c.session_id=l.pi_session_id::uuid where t.id=$1`,
         [id],
       )
     ).rows[0];
   let first;
   try {
     await probe.query("begin");
-    await probe.query("lock table pma_segments.control_seal_positions in access exclusive mode");
+    await probe.query("lock table pma_segments.session_observer_partitions in exclusive mode");
     first = await claimedInput(session, fake.prompt("observe_control"), randomUUID());
     // Do not read the locked observer table on the history connection.
     await until(

@@ -1,4 +1,5 @@
 import { parsePackedToolResultPayload } from "@pi-cloud/protocol";
+import { setTimeout as delay } from "node:timers/promises";
 
 function failure(text) {
   return { isError: true, result: { content: [{ type: "text", text }] } };
@@ -19,13 +20,13 @@ export class ObservedToolExecution {
     }
     if (fact.kind !== "hosted-tool") throw Error("Unsupported observed tool");
     const { command } = fact;
-    const remaining = command.replyRecovery
-      ? command.replyRecovery.deadlineAt - Date.now()
-      : 300_000;
+    const deadline = command.replyRecovery?.deadlineAt ?? Date.now() + 300_000;
+    const remaining = deadline - Date.now();
     if (remaining <= 0 || this.#pending.size >= this.maximum) {
       await this.#reply(
         command,
         failure("tool_unavailable: The invocation could not start within its dispatch budget."),
+        deadline,
       );
       return;
     }
@@ -43,7 +44,7 @@ export class ObservedToolExecution {
           "tool_result_unknown: The tool result could not be confirmed. Inspect effects before repeating the operation.",
         );
       }
-      await this.#reply(command, outcome);
+      await this.#reply(command, outcome, deadline);
     })()
       .catch(this.onError)
       .finally(() => {
@@ -56,7 +57,7 @@ export class ObservedToolExecution {
     await sent.promise;
   }
 
-  async #reply(command, outcome) {
+  async #reply(command, outcome, deadline) {
     const result = parsePackedToolResultPayload(
       "packed" in outcome
         ? outcome.packed
@@ -67,12 +68,23 @@ export class ObservedToolExecution {
             result: outcome.result,
           },
     );
-    await this.publish(command.replyTopic, {
+    const reply = {
       kind: "tool_result",
       operationId: command.operationId,
       sequence: 1,
       result,
-    });
+    };
+    for (;;) {
+      try {
+        await this.publish(command.replyTopic, reply);
+        return;
+      } catch (error) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0 || this.#shutdown.signal.aborted) throw error;
+        await delay(Math.min(remaining, 1000), undefined, { signal: this.#shutdown.signal });
+        if (Date.now() >= deadline) throw error;
+      }
+    }
   }
 
   async close() {

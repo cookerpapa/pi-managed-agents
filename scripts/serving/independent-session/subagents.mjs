@@ -5,11 +5,11 @@ import { SessionScheduleController } from "../../../packages/control-plane/src/s
 import { segmentSchedules } from "./schedules.mjs";
 import { randomUUID } from "node:crypto";
 import { KafkaToolReplyPublisher } from "@pi-cloud/event-log";
-import { serveSegmentDelegations } from "../../experiments/minimal-session-storage/segment-delegation-service.mjs";
+import { createSegmentCommandService } from "../../experiments/minimal-session-storage/segment-delegation-service.mjs";
 import { ForkStorage } from "../../experiments/minimal-session-storage/fork-storage.mjs";
 import { SegmentInputs } from "../../experiments/minimal-session-storage/segment-inputs.mjs";
 import { installation, openStore, integer, secret, required } from "./config.mjs";
-import { sessionObservationMode } from "./observation-mode.mjs";
+import { readObserverCutover } from "./observation-mode.mjs";
 import { ObservedSessionFacts, applyObservedSessionFact } from "./observed-session-facts.mjs";
 import { SessionObservationStore } from "./session-observation-store.mjs";
 import { SessionObservers } from "./session-observers.mjs";
@@ -17,7 +17,7 @@ import { SessionObserverRouting } from "./session-observer-routing.mjs";
 import { ObservedToolExecution } from "./observed-tool-execution.mjs";
 import { watchProjectionNotices } from "./projection-notices.mjs";
 
-export async function startSessionCommandController(host) {
+export async function startSessionObserver(host) {
   const config = await installation();
   const token = await secret("PI_CLOUD_SUPERVISOR_MANAGEMENT_TOKEN");
   const store = new ForkStorage(await openStore(config));
@@ -40,74 +40,64 @@ export async function startSessionCommandController(host) {
     }
   }
   try {
-    const mode = await sessionObservationMode(store.db, config);
-    if (Boolean(mode) !== Boolean(host))
-      throw Error("Session command role does not match the observation cutover");
+    const cutover = await readObserverCutover(store.db, config);
     await replies.start();
-    service = await serveSegmentDelegations(
-      { store, inputs, topic: config.topic },
-      {
-        connectionString: config.write,
-        token,
-        executable: required("PI_CLOUD_COMMAND_RELEASE_ID"),
-        publish: (destination, reply) => replies.publish(destination, reply),
-        host: process.env.HOST ?? "127.0.0.1",
-        port: integer(mode ? "PI_CLOUD_SESSION_COMMAND_PORT" : "PORT", 4320),
-        receiveOffers: !mode,
-      },
-    );
-    settlement = await startControlSettlement(
-      config,
-      store,
+    const commands = createSegmentCommandService(store, {
+      connectionString: config.write,
       token,
-      mode &&
-        (async ({ log, pull }) => {
-          if ((await log.identity()) !== mode.sourceId)
-            throw Error("Session observation cutover source changed");
-          const onError = (error) =>
-            console.warn("session.observation.retry", { code: error.code ?? error.name });
-          const execution = new ObservedToolExecution({
-            host,
-            publish: (destination, reply) => replies.publish(destination, reply),
-            onError,
-          });
-          const facts = new ObservedSessionFacts(store.db, config.topic);
-          const positions = new SessionObservationStore(store.db);
-          const observers = new SessionObservers({
-            positions,
-            readNext: (...args) => facts.readNext(...args),
-            control: (tx, session, fact) =>
-              applyObservedSessionFact(
-                tx,
-                { store, inputs, topic: config.topic, manifest: service.manifest },
-                session,
-                fact,
-              ),
-            external: (_owner, _session, fact) => execution.handoff(fact),
-            onError,
-            capacity: integer("PI_CLOUD_SESSION_OBSERVER_CAPACITY", 128),
-          });
-          const routing = new SessionObserverRouting({
-            ...mode,
-            store: positions,
-            observers,
-            facts,
-            pull: () => pull(mode.sourceId),
-            onError,
-          });
-          const stopNotices = watchProjectionNotices(config.write, () => routing.hint());
-          routing.start();
-          return {
-            async close() {
-              try {
-                await stopNotices().finally(() => routing.close());
-              } finally {
-                await execution.close();
-              }
-            },
-          };
-        }),
-    );
+      executable: required("PI_CLOUD_COMMAND_RELEASE_ID"),
+      publish: (destination, reply) => replies.publish(destination, reply),
+    });
+    service = await commands.listen({
+      host: process.env.HOST ?? "127.0.0.1",
+      port: integer("PI_CLOUD_SESSION_COMMAND_PORT", 4320),
+    });
+    settlement = await startControlSettlement(config, store, token, async ({ log, pull }) => {
+      if ((await log.identity()) !== cutover.sourceId)
+        throw Error("Session observation cutover source changed");
+      const onError = (error) =>
+        console.warn("session.observation.retry", { code: error.code ?? error.name });
+      const execution = new ObservedToolExecution({
+        host,
+        publish: (destination, reply) => replies.publish(destination, reply),
+        onError,
+      });
+      const facts = new ObservedSessionFacts(store.db, config.topic);
+      const positions = new SessionObservationStore(store.db);
+      const observers = new SessionObservers({
+        positions,
+        readNext: (...args) => facts.readNext(...args),
+        control: (tx, session, fact) =>
+          applyObservedSessionFact(
+            tx,
+            { store, inputs, topic: config.topic, manifest: service.manifest },
+            session,
+            fact,
+          ),
+        external: (_owner, _session, fact) => execution.handoff(fact),
+        onError,
+        capacity: integer("PI_CLOUD_SESSION_OBSERVER_CAPACITY", 128),
+      });
+      const routing = new SessionObserverRouting({
+        ...cutover,
+        store: positions,
+        observers,
+        facts,
+        pull: () => pull(cutover.sourceId),
+        onError,
+      });
+      const stopNotices = watchProjectionNotices(config.write, () => routing.hint());
+      routing.start();
+      return {
+        async close() {
+          try {
+            await stopNotices().finally(() => routing.close());
+          } finally {
+            await execution.close();
+          }
+        },
+      };
+    });
     collection = startHistoryCollection(store.pool, settlement.source);
     timer.start();
     return { close, failed: settlement.failed };

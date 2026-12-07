@@ -7,7 +7,6 @@ import { randomUUID } from "node:crypto";
 import { KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
 import { SessionLeaseExpiry } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
-import { observeSessionSeals } from "../../experiments/minimal-session-storage/seal-observer.mjs";
 import { encodeWorkspaceFact } from "../../experiments/minimal-session-storage/workspace-operations.mjs";
 import { integer } from "./config.mjs";
 import { pullProjectionBounds } from "./projection-bounds.mjs";
@@ -73,17 +72,7 @@ export async function startControlSettlement(config, store, token, startObservat
         signal: abort.signal,
         sourceId,
       });
-    observer = startObservation
-      ? await startObservation({ log, pull })
-      : observeSessionSeals({
-          db: store.db,
-          current: () => !abort.signal.aborted,
-          onError: (error) => {
-            if (!abort.signal.aborted)
-              console.warn("session.control_observation.retry", { code: error.code ?? error.name });
-          },
-          pull: () => pull(),
-        });
+    observer = await startObservation({ log, pull });
     return { close, failed: reconcile, source: log };
   } catch (error) {
     await close();

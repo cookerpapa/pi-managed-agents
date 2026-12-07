@@ -5,9 +5,11 @@ import {
   workspaceToolBindingId,
 } from "../../../packages/sandbox-control/src/granted-workspace-execution.ts";
 import { grantedWorkspaceEnvironment } from "../../../packages/sandbox-control/src/granted-workspace-environment.ts";
-import { installWorkspaceToolAdmission } from "../../../packages/control-plane/src/workspace-tool-admission.ts";
+import {
+  installWorkspaceToolAdmission,
+  offerHistoricalWorkspace,
+} from "./historical-workspace-admission.ts";
 import { ToolHostResourceClient } from "../../../packages/control-plane/src/tool-host-resource-client.ts";
-import { ToolHostClient } from "../../../packages/control-plane/src/tool-host-client.ts";
 import { nativeBashTrace, nativeBashFact } from "./native-bash-trace.mjs";
 import {
   encodeWorkspaceFact,
@@ -26,12 +28,12 @@ import pg from "pg";
 import { createDatabase } from "@pi-cloud/database";
 import { observeFixtureSeal } from "./seal-observation-fixture.mjs";
 import { createExecutionReference, sessionTurnScope } from "@pi-cloud/protocol";
-import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
 import { openStore, paths } from "../../serving/independent-session/config.mjs";
 import {
-  SessionHistoryProjector,
+  FixtureSessionProjector,
   IndependentSessionRuntime,
-} from "./independent-session-runtime.mjs";
+} from "./historical-session-fixture.mjs";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { ControlPlaneStore } from "../../../packages/control-plane/src/control-plane-store.ts";
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
@@ -59,7 +61,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
     url.pathname = "/" + name;
     const topic = "pma.segment.turn-binding-test",
       domain = "sandbox-domain-0001";
-    let db, rt, projector, worker, repo, job, server, host, hostClient, receiver;
+    let db, rt, projector, worker, repo, job, server, host, receiver;
     const allowCreate = Promise.withResolvers();
     await admin.connect();
     try {
@@ -74,9 +76,9 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
       });
       const projectionPool = await openStore(
         { ...paths(url.href), topic, partitions },
-        { historyProjection: true },
+        { historyProjection: true, schemaVersion: 66 },
       );
-      projector = new SessionHistoryProjector({ pool: projectionPool, topic, partitions });
+      projector = new FixtureSessionProjector({ pool: projectionPool, topic, partitions });
       for (const table of ["turns", "public.session_leases"])
         for (const statement of [
           "select * from " + table + " limit 0",
@@ -376,13 +378,7 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
         (grant) => peer.offerWorkspace(grant),
       );
       const hostUrl = await host.listen({ port: 0, host: "127.0.0.1" });
-      hostClient = new ToolHostClient({
-        baseUrl: hostUrl,
-        token,
-        dispatchToken,
-        catalog: () => undefined,
-      });
-      projector.workspaceHost = (grant) => hostClient.offerWorkspace(grant);
+      projector.workspaceHost = (grant) => offerHistoricalWorkspace(hostUrl, dispatchToken, grant);
       await projector.replayOffsets(
         Array.from({ length: partitions }, (_, partition) => ({ partition, low: 0n, high: 0n })),
       );
@@ -878,7 +874,6 @@ it.skipIf(!endpoint).each(["normal", "takeover", "stop-before-create"])(
       ).toBe(v2);
     } finally {
       allowCreate.resolve();
-      await hostClient?.close();
       await host?.close();
       await receiver?.close();
       await server?.close();

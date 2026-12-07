@@ -592,7 +592,16 @@ async function retireFamilyRelations(c) {
       public.subagent_conversations, public.runs restrict`);
 }
 
-export async function migrate(config) {
+export function migrate(config) {
+  return migrateInstallation(config, installationVersion);
+}
+
+// Reconstruct earlier schemas for the SQL and loopback experiments.
+export function migrateHistoricalFixture(config) {
+  return migrateInstallation(config, 66);
+}
+
+async function migrateInstallation(config, targetVersion) {
   const c = new pg.Client({ connectionString: config.url });
   await c.connect();
   try {
@@ -609,7 +618,7 @@ export async function migrate(config) {
       if (
         !Number.isInteger(row?.version) ||
         row.version < 1 ||
-        row.version > installationVersion ||
+        row.version > targetVersion ||
         (row.version >= 18 && row.topic !== config.topic) ||
         row.partitions !== config.partitions
       )
@@ -1337,17 +1346,18 @@ export async function migrate(config) {
         await c.query("update installation set version=65");
         await c.query("commit");
       }
-      if (row.version < 66 || config.unifiedObservation) {
+      if (row.version < 66) {
         await c.query("begin");
-        if (row.version < 66) {
-          await lockDrainedWriters(c);
-          await installUnifiedObservation(c);
-          await c.query("update installation set version=66");
-        }
-        if (config.unifiedObservation && !row.observer_cutover) {
-          if (row.version >= 66) await lockDrainedWriters(c);
-          await recordObserverCutover(c, config);
-        }
+        await lockDrainedWriters(c);
+        await installUnifiedObservation(c);
+        await c.query("update installation set version=66");
+        await c.query("commit");
+      }
+      if (row.version < 67 && targetVersion >= 67) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retirePartitionSettlement(c, config);
+        await c.query("update installation set version=67");
         await c.query("commit");
       }
       if (row.version >= 59) await migratePublicStore(config);
@@ -1422,9 +1432,9 @@ export async function migrate(config) {
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,
-        installationVersion,
+        targetVersion,
       ]);
-      if (config.unifiedObservation) await recordObserverCutover(c, config);
+      if (targetVersion >= 67) await retirePartitionSettlement(c, config);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1443,6 +1453,13 @@ async function installSessionObservation(db) {
 async function installUnifiedObservation(db) {
   await db.query(await readFile(new URL("./unified-observation.sql", import.meta.url), "utf8"));
 }
+
+async function retirePartitionSettlement(db, config) {
+  await recordObserverCutover(db, config);
+  await db.query(
+    await readFile(new URL("./retire-partition-settlement.sql", import.meta.url), "utf8"),
+  );
+}
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();
   if (process.argv[2] === "--inventory" && process.argv[3]) {
@@ -1460,7 +1477,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv.length !== 2) throw Error("Unknown Session migration option");
     await migrate({
       ...config,
-      unifiedObservation: process.env.PI_CLOUD_ENABLE_SESSION_OBSERVER === "1",
       retirementPlanFile: process.env.PI_CLOUD_SEGMENT_RETIREMENT_PLAN_FILE,
     });
   }

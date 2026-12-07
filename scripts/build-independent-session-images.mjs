@@ -18,6 +18,13 @@ const dirty = !!execFileSync("git", ["status", "--porcelain"], { encoding: "utf8
 const revision = commit + (dirty ? "-dirty" : "");
 const lock = JSON.parse(await readFile("package-lock.json", "utf8"));
 const verified = new Set();
+const retiredSources = [
+  "packages/control-plane/src/independent-session-subagents-main.mjs",
+  "packages/control-plane/src/workspace-tool-admission.ts",
+  "scripts/experiments/minimal-session-storage/seal-observer.mjs",
+  "scripts/experiments/minimal-session-storage/historical-session-fixture.mjs",
+  "scripts/experiments/minimal-session-storage/historical-workspace-admission.ts",
+];
 for (const [role, family, entry, assets] of independentSessionImages) {
   const base = family === "worker" ? worker : control;
   const out = await mkdtemp(join(tmpdir(), "pma-role-"));
@@ -62,6 +69,9 @@ for (const [role, family, entry, assets] of independentSessionImages) {
       "tsconfig.base.json",
       "deploy/helm/pi-cloud-platform/files/model-catalog.json",
     ]);
+    for (const path of retiredSources)
+      if (files.has(path))
+        throw Error("Retired dispatch source is reachable by " + role + ": " + path);
     for (const path of [...files]) {
       if (path.startsWith("..") || path.startsWith("/") || path.includes("node_modules/"))
         throw Error("Non-workspace role source: " + path);
@@ -90,12 +100,23 @@ for (const [role, family, entry, assets] of independentSessionImages) {
     const version = execFileSync("docker", ["image", "inspect", base, "--format", "{{.Id}}"], {
       encoding: "utf8",
     }).trim();
+    const baseUser = execFileSync(
+      "docker",
+      ["image", "inspect", base, "--format", "{{.Config.User}}"],
+      {
+        encoding: "utf8",
+      },
+    ).trim();
     await writeFile(
       join(out, "Dockerfile"),
       [
         "ARG BASE",
         "FROM ${BASE}",
         "WORKDIR /app",
+        // Earlier bases can carry source outside the current role closure.
+        ...(baseUser ? ["USER 0"] : []),
+        "RUN " + JSON.stringify(["rm", "-f", ...retiredSources.map((path) => "/app/" + path)]),
+        ...(baseUser ? ["USER " + baseUser] : []),
         "COPY src /app",
         "LABEL org.opencontainers.image.revision=" +
           revision +

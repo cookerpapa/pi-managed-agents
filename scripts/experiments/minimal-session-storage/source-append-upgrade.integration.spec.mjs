@@ -5,7 +5,7 @@ import pg from "pg";
 import { createDatabase } from "@pi-cloud/database";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { expect, it } from "vitest";
-import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
 import { ForkStorage } from "./fork-storage.mjs";
 import { restoreReferenceAppend } from "./projection-window-profile.mjs";

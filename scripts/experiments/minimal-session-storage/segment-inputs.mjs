@@ -283,7 +283,7 @@ export class SegmentInputs extends SegmentMailReader {
     } =
       await sql`select s.* from sessions s join turns r on r.tenant_id=s.tenant_id and r.flow_id=s.flow_id
         where s.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and r.id=${o.root}::uuid and r.state='running' and r.lease_id=${o.writer}::uuid
-        and r.fencing_token=${o.epoch} and r.output_seal_id is null`.execute(tx);
+        and r.fencing_token=${o.epoch} and r.output_sealed_at is null`.execute(tx);
     if (!source) throw new InputConflict("Sender Turn closed");
     const hash = fingerprint(o);
     await sql`select pg_advisory_xact_lock(hashtextextended(${o.operation}, 74))`.execute(tx);
@@ -304,6 +304,11 @@ export class SegmentInputs extends SegmentMailReader {
       typeof text !== "string"
     )
       throw new InputConflict("Invalid agent message");
+    try {
+      assertUserInputBudget(text);
+    } catch (error) {
+      throw new InputConflict(error.message);
+    }
     const {
       rows: [target],
     } =
@@ -323,7 +328,7 @@ export class SegmentInputs extends SegmentMailReader {
         text,
       });
     const current =
-      await sql`select id from turns where id=${o.root}::uuid and tenant_id=${o.tenant}::uuid and state='running' and output_seal_id is null and lease_id=${o.writer}::uuid and fencing_token=${o.epoch} for share`.execute(
+      await sql`select id from turns where id=${o.root}::uuid and tenant_id=${o.tenant}::uuid and state='running' and output_sealed_at is null and lease_id=${o.writer}::uuid and fencing_token=${o.epoch} for share`.execute(
         tx,
       );
     if (!current.rows.length) throw new InputConflict("Sender Turn closed");

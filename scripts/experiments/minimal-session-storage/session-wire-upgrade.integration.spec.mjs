@@ -7,7 +7,7 @@ import { it } from "vitest";
 import { Admin } from "@platformatic/kafka";
 import { KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
-import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
 import { KafkaDraftLog } from "./kafka-draft-log.mjs";
 import { encodeWorkspaceFact, decodeWorkspaceFact } from "./workspace-operations.mjs";
 const image = process.env.PI_CLOUD_TEST_V37_IMAGE,
@@ -67,7 +67,7 @@ it.skipIf(!image || !endpoint || !brokers)(
         "tsx",
         "--input-type=module",
         "-e",
-        'import {migrate} from "./scripts/serving/independent-session/migrate.mjs";await migrate(' +
+        'import {migrateHistoricalFixture as migrate} from "./scripts/serving/independent-session/migrate.mjs";await migrate(' +
           JSON.stringify(config) +
           ")",
       ]);

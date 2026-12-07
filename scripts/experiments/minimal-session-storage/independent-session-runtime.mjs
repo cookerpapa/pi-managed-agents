@@ -1,38 +1,16 @@
 import { isControlStop, projectWriterSeal } from "./flow-seal.mjs";
 import { setTimeout as delay } from "node:timers/promises";
-import { observeSessionSeals } from "./seal-observer.mjs";
-import { isSessionCommandTool, durableControlIntent } from "@pi-cloud/protocol";
 import { reopenIndependentProjection } from "./native-recovery.mjs";
 import { WriterText, readWriterText } from "./writer-text.mjs";
-import { serveSegmentDelegations } from "./segment-delegation-service.mjs";
-// Compose the segmented candidate with the ordinary native projection and the
-// existing named return dispatcher. Kafka still orders every writer boundary.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
 
-import { NamedSubagentClient } from "../../../packages/control-plane/src/named-subagent-client.ts";
-import {
-  KafkaLogConsumer,
-  KafkaToolCatalogConsumer,
-  KafkaToolReplyPublisher,
-} from "@pi-cloud/event-log";
-import { ToolHostClient } from "../../../packages/control-plane/src/tool-host-client.ts";
-import { ControlToolDispatcher } from "../../../packages/control-plane/src/control-tool-dispatcher.ts";
-import { ToolCatalogAuthority } from "../../../packages/control-plane/src/tool-catalog-authority.ts";
+import { KafkaLogConsumer } from "@pi-cloud/event-log";
 
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
-import {
-  operationsFor,
-  decodeWorkspaceFact,
-  isMcpReference,
-  isOrdinaryHostReference,
-} from "./workspace-operations.mjs";
+import { operationsFor, decodeWorkspaceFact } from "./workspace-operations.mjs";
 import { ForkStorage } from "./fork-storage.mjs";
-import { installSegmentInputApi } from "./segment-input-api.mjs";
-import { SegmentInputs } from "./segment-inputs.mjs";
-import { serveSegmentScheduler } from "./segment-wake.mjs";
-import { SessionLeaseExpiry, SegmentWorker } from "./independent-session-leases.mjs";
 import { recoveryConnectionError } from "./ready-projection.mjs";
 import { normalRootProjection } from "./normal-root-projection.mjs";
 
@@ -72,17 +50,12 @@ export class SessionHistoryProjector {
     p.catch(() => {});
     term.drafts = undefined;
   }
-  constructor({ pool, topic, partitions = 1, captureToolDelivery = false, directDispatch = true }) {
+  constructor({ pool, topic, partitions = 1, captureToolDelivery = false }) {
     this.store = new ForkStorage(pool);
     this.topic = topic;
     this.partitions = partitions;
     this.captureToolDelivery = captureToolDelivery;
-    this.directDispatch = directDispatch;
     this.projection = normalRootProjection(pool, topic, undefined, undefined, undefined, {
-      offerWorkspace: (grant) => {
-        if (!this.workspaceHost) throw Error("Workspace Tool host is not connected");
-        return this.workspaceHost(grant);
-      },
       partitions,
       namedExecutor: false,
       independentSessions: true,
@@ -307,7 +280,15 @@ export class SessionHistoryProjector {
     }
     throw Error("Draft assignment revoked during retirement");
   }
-  reader({ brokers, clientId, groupId, onError, readPartitionOwners }) {
+  reader({
+    brokers,
+    clientId,
+    groupId,
+    onError,
+    readPartitionOwners,
+    makeConsumer = (options) => new KafkaLogConsumer(options),
+    consume = (record, current, edits) => this.consume(record, current, edits),
+  }) {
     this.brokers = brokers;
     this.store.pool.on("error", () => this.consumer?.reloadRecoveryState());
     const failed = (error, current) => {
@@ -315,7 +296,7 @@ export class SessionHistoryProjector {
       onError?.(error);
       throw error;
     };
-    return (this.consumer = new KafkaLogConsumer({
+    return (this.consumer = makeConsumer({
       brokers,
       topic: this.topic,
       clientId,
@@ -327,9 +308,7 @@ export class SessionHistoryProjector {
         ? { nativeQueuePartitions: this.partitions }
         : {}),
       independentSessionLog: true,
-      ...(this.directDispatch
-        ? { orderedEffects: true, effectPrefixLimit: this.projection.view.width }
-        : { commitMessages: false }),
+      commitMessages: false,
       batchRead: true,
       prepareReady: (records, current) =>
         this.prepareReady(records, current).catch((error) => failed(error, current)),
@@ -349,7 +328,7 @@ export class SessionHistoryProjector {
             drafts = term?.drafts,
             edits = drafts ? [] : undefined,
             beforeObservation = term?.throughObservationOffset;
-          const result = await this.consume(record, current, grant, edits);
+          const result = await consume(record, current, edits, grant);
           if (drafts && current()) {
             if (record.offset === term.draftCut) {
               const owners = [...this.#owners.values()].filter(
@@ -452,103 +431,6 @@ export class SessionHistoryProjector {
   ownsAssignment(partition, id) {
     return this.#assignments.get(partition)?.assignment === id;
   }
-  async connectToolHost({
-    url,
-    dispatchToken,
-    token,
-    brokers,
-    replicas = 3,
-    versioned = false,
-    database = this.store.db,
-  }) {
-    if (this.hostTools) throw Error("MCP dispatcher already connected");
-    const instanceId = randomUUID(),
-      authority = new ToolCatalogAuthority(database);
-    const catalog = new KafkaToolCatalogConsumer({
-      brokers,
-      replicas,
-      instanceId,
-      minimumGenerations: () => authority.minimumGenerations(true),
-    });
-    let currentRoute;
-    const resolveVersion = async (releaseId, generation) => {
-      const latest = catalog.view.snapshot;
-      if (
-        currentRoute &&
-        currentRoute.generation === generation &&
-        currentRoute.releaseId === releaseId &&
-        latest?.generation === generation
-      )
-        return currentRoute.endpoint;
-      const endpoint = await authority.versionEndpoint(generation, releaseId);
-      if (endpoint && latest?.generation === generation && latest.releaseId === releaseId)
-        currentRoute = { releaseId, generation, endpoint };
-      return endpoint;
-    };
-    const client = new ToolHostClient({
-      baseUrl: url,
-      scopedMcpAtHost: true,
-      dispatchToken,
-      token,
-      catalog: (name) => catalog.view.publicationFor(name),
-      ...(versioned
-        ? {
-            resolveVersion,
-            revokedVersion: async (generation, releaseId, name) =>
-              (await authority.admitOrdinary(generation, releaseId, name)) === "disabled",
-            currentEndpoint: async () => {
-              const p = catalog.view.snapshot;
-              return p && resolveVersion(p.releaseId, p.generation);
-            },
-          }
-        : {}),
-    });
-    const replies = new KafkaToolReplyPublisher(brokers, "segment-mcp-" + instanceId);
-    const dispatcher = new ControlToolDispatcher({
-      database,
-      partitions: this.partitions,
-      admittedHostTools: true,
-      ownsPartition: (p) => this.consumer?.ownsPartition(p) === true,
-      execute: (command, current, signal) => client.execute(command, current, signal),
-      publish: (topic, reply) => replies.publish(topic, reply),
-    });
-    const close = async () => {
-      this.hostTools = undefined;
-      this.workspaceHost = undefined;
-      try {
-        await dispatcher.close();
-      } finally {
-        await Promise.all([client.close(), replies.close(), catalog.close()]);
-      }
-    };
-    try {
-      await catalog.start();
-      await replies.start();
-      this.hostTools = dispatcher;
-      this.workspaceHost = async (grant) => {
-        try {
-          await client.offerWorkspace(grant);
-        } catch {
-          console.warn("session.workspace_tool.delivery_unconfirmed");
-        }
-      };
-      return { close, catalog: catalog.view };
-    } catch (error) {
-      await close();
-      throw error;
-    }
-  }
-  connectDelegations(url, token, database = this.store.db) {
-    if (this.subagents) throw Error("Subagent admission endpoint already configured");
-    const releases = new ToolCatalogAuthority(database);
-    this.subagents = new NamedSubagentClient(
-      url,
-      token,
-      (g, r) => releases.commandEndpoint(g, r),
-      true,
-    );
-    return this.subagents;
-  }
   reset(partitions) {
     const moved = new Set(partitions ?? this.#assignments.keys());
     for (const p of moved) {
@@ -573,12 +455,9 @@ export class SessionHistoryProjector {
         this.projection.view.effects.delete(p);
         this.projection.view.next.delete(p);
       }
-      this.hostTools?.revokePartitions(moved);
       this.browser?.revokeSessions?.(matches);
       return;
     }
-    this.hostTools?.reset();
-    this.subagents?.reset();
     this.#owners.clear();
     this.#closedFences.clear();
     this.#prepared = new WeakMap();
@@ -746,7 +625,7 @@ export class SessionHistoryProjector {
   }
   // Call once per record in the assigned partition, with the group's existing
   // dispatch grant. Revocation must call reset before another assignment.
-  async consume(record, current, grant, draftEdits) {
+  async consume(record, current, draftEdits) {
     const { fact, topic, partition, offset } = record,
       s = fact.scope;
     if (
@@ -945,7 +824,6 @@ export class SessionHistoryProjector {
           owner,
           current,
         );
-      await this.hostTools?.consume(record, current);
       if (!current()) return false;
       this.#noteEffectiveSeal(term, partition, offset, current);
       draftEdits?.push({ kind: "close", owner });
@@ -1019,106 +897,7 @@ export class SessionHistoryProjector {
       for (const cover of result.covers)
         this.browser.cover(s.tenantId, s.sessionId, cover.through, owner.flow_id);
     }
-    if (!this.directDispatch) return true;
-    let permit;
-    const admit = () => (permit ??= grant());
-    await this.projection.dispatch({ ...record, fact: mapped }, current, admit);
-    const skillMutations = new Set(
-      fact.tools.filter((ref) => {
-        if (ref.toolName !== "skill" || !isOrdinaryHostReference(ref)) return false;
-        const { arguments: args } = durableControlIntent(fact.commit, ref);
-        return args.action === "install" || args.action === "uninstall";
-      }),
-    );
-    const hosted = fact.tools.filter(
-      (ref) => !skillMutations.has(ref) && (isMcpReference(ref) || isOrdinaryHostReference(ref)),
-    );
-    if (hosted.length && !this.hostTools) throw Error("Tool host is not connected");
-    if (hosted.length || this.hostTools?.hasPending)
-      await this.hostTools.consume({ ...record, fact: { ...fact, tools: hosted } }, current, admit);
-    for (const ref of fact.tools) {
-      if (!isSessionCommandTool(ref.toolName) && !skillMutations.has(ref)) continue;
-      if (!this.subagents) throw Error("Independent subagent admission endpoint is unavailable");
-      let through, origin;
-      if (!ref.recovery && ref.toolName === "subagent") {
-        const point = ref.delegationPoint;
-        if (!point) throw Error("Missing accepted delegation request point");
-        through = point.through;
-        const task = fact.commit.writes.find((w) => w.type === "task" && w.value.id === ref.taskId);
-        const assistantEntry = task?.value.input?.assistant;
-        if (!Number.isSafeInteger(assistantEntry) || !Number.isSafeInteger(point.requestEntry))
-          throw Error("Missing founding delegation coordinates");
-        origin = {
-          assistantEntry,
-          requestEntry: point.requestEntry,
-          ...(point.directoryDigest && { directoryDigest: point.directoryDigest }),
-        };
-      }
-      if (current() && (await admit()) && current())
-        this.subagents.offer(
-          fact,
-          ref,
-          through,
-          origin,
-          this.#assignments.get(partition)?.controller.signal,
-        );
-    }
+
     return true;
   }
 }
-
-// Composition for single-process integration fixtures; the serving Projector
-// has only the history role. Production scheduling runs in the command service.
-export class IndependentSessionRuntime extends SessionHistoryProjector {
-  constructor(options) {
-    super(options);
-    this.inputs = this.store.inputs = new SegmentInputs(this.store.db, options.publishStopFact);
-    this.leases = new SessionLeaseExpiry(this.store.db, this.topic, this.partitions);
-    this.onControlEvidence = () => this.sealObserver?.hint();
-  }
-  installInputApi(app, authorize) {
-    installSegmentInputApi(app, this.inputs, authorize);
-  }
-  startSealObserver(options = {}) {
-    if (this.sealObserver) throw Error("Session seals already have a local observer");
-    this.sealObserver = observeSessionSeals({
-      db: this.store.db,
-      pull: () => this.sealBounds(),
-      current: (b) =>
-        this.ownsAssignment(b.partition, b.assignment) &&
-        this.consumer?.initialReplayComplete(
-          b.partition,
-          BigInt(b.throughControlOffset ?? b.throughSealOffset),
-        ),
-      onError: (error, partition) =>
-        console.warn("session.seal_observer.retry", {
-          partition,
-          reason: error.code === "PZS01" ? "unproven_retained_prefix" : (error.code ?? error.name),
-        }),
-      ...options,
-    });
-    return this.sealObserver;
-  }
-  async serveScheduler({ sealControl, ...options }) {
-    const scheduler = await serveSegmentScheduler(this.store.pool, {
-      ...options,
-      onDatabaseLost: () => this.consumer?.reloadRecoveryState(),
-    });
-    const observer = this.sealObserver ? undefined : this.startSealObserver(sealControl);
-    return {
-      ...scheduler,
-      close: async () => {
-        await observer?.close();
-        if (observer) this.sealObserver = undefined;
-        await scheduler.close();
-      },
-    };
-  }
-  worker(registration) {
-    return new SegmentWorker({ database: this.store.db, ...registration });
-  }
-  serveDelegations(options) {
-    return serveSegmentDelegations(this, options);
-  }
-}
-export { openSegmentNative } from "./open-segment-native.mjs";

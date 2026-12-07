@@ -53,7 +53,18 @@ const tag = process.argv[2],
 if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 64)
   throw Error("Invalid load Worker capacity");
 const mixed = load && process.argv.includes("--mixed");
-const unified = process.argv.includes("--unified-observer");
+const cutoverCheck = process.argv.includes("--verify-observer-cutover");
+const legacyOffersCheck = ["--command-releases", "--schedule-behaviors"].some((arg) =>
+  process.argv.includes(arg),
+);
+const usesPredecessor = cutoverCheck || legacyOffersCheck;
+const observerPredecessor = process.env.PI_CLOUD_CHECK_OBSERVER_PREVIOUS_IMAGE;
+if (usesPredecessor && !/^[a-z0-9][a-z0-9_.-]{0,90}$/.test(observerPredecessor ?? ""))
+  throw Error(
+    "Specify PI_CLOUD_CHECK_OBSERVER_PREVIOUS_IMAGE for checks that exercise the v66 predecessor",
+  );
+let servingTag = usesPredecessor ? observerPredecessor : tag;
+let unified = !usesPredecessor;
 const profileClaims = load && process.argv.includes("--profile-claims");
 const probe = "scripts/experiments/minimal-session-storage/claim-timing-probe.mjs";
 let provider = process.env.PI_CLOUD_PROVIDER_GATEWAY_URL,
@@ -211,7 +222,7 @@ try {
   const matchedControl = process.env.PI_CLOUD_CHECK_CONTROL_IMAGE;
   const matchedWorker = process.env.PI_CLOUD_CHECK_WORKER_IMAGE;
   assert(Boolean(matchedControl) === Boolean(matchedWorker), "Specify both matched role images");
-  function role(name, roleName, env, files, command = [], imageTag = tag) {
+  function role(name, roleName, env, files, command = [], imageTag = servingTag) {
     const spec = independentSessionImages.find(([role]) => role === roleName);
     const matched =
       spec && imageTag === tag && (spec[1] === "worker" ? matchedWorker : matchedControl);
@@ -270,7 +281,6 @@ try {
       !process.argv.includes("--parent-call-id-upgrade") &&
       !process.argv.includes("--directory-recovery-upgrade") &&
       !process.argv.includes("--machine-fault-upgrade") &&
-      !process.argv.includes("--observer-upgrade") &&
       !process.argv.includes("--sidebar-activity") &&
       !process.argv.includes("--mailbox-upgrade") &&
       !process.argv.includes("--binding-upgrade") &&
@@ -278,12 +288,10 @@ try {
       !process.argv.includes("--retired-fence-upgrade") &&
       !process.argv.includes("--attachment-read-upgrade")
       ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" }
-      : unified && !priorImage
-        ? { PI_CLOUD_ENABLE_SESSION_OBSERVER: "1" }
-        : {},
+      : {},
     [],
     [],
-    priorImage ?? tag,
+    priorImage ?? servingTag,
   );
   const exit = docker(["wait", migration]).trim();
   assert.equal(exit, "0", "migration failed");
@@ -380,22 +388,7 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 64 && process.argv.includes("--observer-upgrade")) {
-        const { checkObservedDeliveryUpgrade } =
-          await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
-        await checkObservedDeliveryUpgrade({
-          c,
-          topic,
-          owner,
-          tenant: identity.tenantId,
-          migrate: () => {
-            const name = role("observer-v65", "migrate", {}, []);
-            const status = docker(["wait", name]).trim();
-            if (status !== "0") console.error(docker(["logs", name]));
-            assert.equal(status, "0");
-          },
-        });
-      } else if (before === 63 && process.argv.includes("--machine-fault-upgrade")) {
+      if (before === 63 && process.argv.includes("--machine-fault-upgrade")) {
         await c.query(
           "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
           [owner],
@@ -1372,7 +1365,6 @@ try {
       (await readFile(dispatchFile, "utf8")).trim(),
       kafka.brokers,
       {
-        observeHandoffs: unified,
         ...(workspacePickerFixture
           ? {
               serviceToken: (await readFile(management, "utf8")).trim(),
@@ -1409,32 +1401,34 @@ try {
     clean.push(() => workspacePeer.close());
   }
   const executorPort = await port();
-  const toolRole = role(
-    "tool-host",
-    "tool-host",
-    {
-      ...mgEnv,
-      ...(workspacePeer ? { PI_CLOUD_SESSION_EXECUTION_BASE_URL: workspacePeer.url } : {}),
-      PI_CLOUD_RESOURCE_DISPATCH_TOKEN_FILE: "/run/pma/dispatch",
-      PI_CLOUD_TOOL_HOST_PORT: toolPort,
-      PI_CLOUD_IMAGE_REVISION: tag,
-      PI_CLOUD_TOOL_RELEASE_ID: tag,
-      PI_CLOUD_TOOL_HOST_VERSION_URL: url(toolPort),
-      ...((unified || process.argv.includes("--verify-observer-cutover")) && {
-        PI_CLOUD_SESSION_COMMAND_PORT: executorPort,
-        PI_CLOUD_COMMAND_RELEASE_ID: tag,
-      }),
-      PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
-      PI_CLOUD_SANDBOX_CONTROL_TOKEN_FILE: "/run/pma/resources",
-      NO_PROXY: "localhost,127.0.0.1",
-    },
-    [
-      ...mount(management, "management"),
-      ...mount(vaultFile, "vault"),
-      ...mount(resourceFile, "resources"),
-      ...mount(dispatchFile, "dispatch"),
-    ],
-  );
+  const launchTools = (name) =>
+    role(
+      name,
+      "tool-host",
+      {
+        ...mgEnv,
+        ...(workspacePeer ? { PI_CLOUD_SESSION_EXECUTION_BASE_URL: workspacePeer.url } : {}),
+        PI_CLOUD_RESOURCE_DISPATCH_TOKEN_FILE: "/run/pma/dispatch",
+        PI_CLOUD_TOOL_HOST_PORT: toolPort,
+        PI_CLOUD_IMAGE_REVISION: tag,
+        PI_CLOUD_TOOL_RELEASE_ID: tag,
+        PI_CLOUD_TOOL_HOST_VERSION_URL: url(toolPort),
+        ...((unified || process.argv.includes("--verify-observer-cutover")) && {
+          PI_CLOUD_SESSION_COMMAND_PORT: executorPort,
+          PI_CLOUD_COMMAND_RELEASE_ID: tag,
+        }),
+        PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
+        PI_CLOUD_SANDBOX_CONTROL_TOKEN_FILE: "/run/pma/resources",
+        NO_PROXY: "localhost,127.0.0.1",
+      },
+      [
+        ...mount(management, "management"),
+        ...mount(vaultFile, "vault"),
+        ...mount(resourceFile, "resources"),
+        ...mount(dispatchFile, "dispatch"),
+      ],
+    );
+  const toolRole = launchTools("tool-host");
   await until("Tool host ready", () => health(toolPort), 45000);
   let external;
   if (load) {
@@ -1552,29 +1546,32 @@ try {
     );
   const projectorRole = launchProjector("projector", projectorPort, wakePort);
   await until("Projector ready", () => health(projectorPort), 45000);
-  const apiRole = role(
-    "api",
-    "api",
-    {
-      ...mgEnv,
-      PORT: apiPort,
-      PI_CLOUD_PLATFORM_MODEL_SOURCE_TENANT_ID: identity.tenantId,
-      PI_CLOUD_PLATFORM_OPERATOR_TENANT_ID: operator.tenantId,
-      PI_CLOUD_CUBE_EGRESS_CONFIG_TOKEN_FILE: "/run/pma/management",
-      PI_CLOUD_WORKSPACE_SERVICE_TOKEN_FILE: "/run/pma/management",
-      PI_CLOUD_WORKSPACE_TERMINAL_TOKEN_FILE: "/run/pma/management",
-      PI_CLOUD_ALLOW_INSECURE_INTERNAL_HTTP: "true",
-      PI_CLOUD_IMAGE_REVISION: tag,
-      PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
-      PI_CLOUD_PREVIEW_ORIGIN_BASE_URL: url(apiPort),
-      PI_CLOUD_PREVIEW_PORT: await port(),
-      PI_CLOUD_SANDBOX_CONTROL_URLS: runtimeUrl,
-      PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
-      ...(workspacePickerFixture ? { PI_CLOUD_SESSION_EXECUTION_URL: workspacePeer.url } : {}),
-      PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
-    },
-    [...mount(management, "management"), ...mount(vaultFile, "vault")],
-  );
+  const previewPort = await port();
+  const launchApi = (name) =>
+    role(
+      name,
+      "api",
+      {
+        ...mgEnv,
+        PORT: apiPort,
+        PI_CLOUD_PLATFORM_MODEL_SOURCE_TENANT_ID: identity.tenantId,
+        PI_CLOUD_PLATFORM_OPERATOR_TENANT_ID: operator.tenantId,
+        PI_CLOUD_CUBE_EGRESS_CONFIG_TOKEN_FILE: "/run/pma/management",
+        PI_CLOUD_WORKSPACE_SERVICE_TOKEN_FILE: "/run/pma/management",
+        PI_CLOUD_WORKSPACE_TERMINAL_TOKEN_FILE: "/run/pma/management",
+        PI_CLOUD_ALLOW_INSECURE_INTERNAL_HTTP: "true",
+        PI_CLOUD_IMAGE_REVISION: tag,
+        PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
+        PI_CLOUD_PREVIEW_ORIGIN_BASE_URL: url(apiPort),
+        PI_CLOUD_PREVIEW_PORT: previewPort,
+        PI_CLOUD_SANDBOX_CONTROL_URLS: runtimeUrl,
+        PI_CLOUD_SESSION_RUNTIME_URL: runtimeUrl,
+        ...(workspacePickerFixture ? { PI_CLOUD_SESSION_EXECUTION_URL: workspacePeer.url } : {}),
+        PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
+      },
+      [...mount(management, "management"), ...mount(vaultFile, "vault")],
+    );
+  const apiRole = launchApi("api");
   await until("API ready", () => health(apiPort), 45000);
   async function startWeb() {
     const [webPort, adminPort, unusedProviderPort] = await Promise.all([port(), port(), port()]);
@@ -1954,7 +1951,6 @@ try {
     const { checkVisiblePositions } =
       await import("./experiments/minimal-session-storage/check-visible-positions.mjs");
     await checkVisiblePositions({
-      unified,
       killWorker: process.argv.includes("--prune-worker-loss")
         ? (name) => docker(["kill", name])
         : undefined,
@@ -2102,19 +2098,6 @@ try {
   } else if (load && workspacePeer) {
     const { checkServingWorkspaceGrant } =
       await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
-    let observation;
-    if (process.argv.includes("--observed-tool-delivery")) {
-      const db = createDatabase({ connectionString: paths(pgFix.url).write });
-      clean.push(() => db.destroy());
-      observation = {
-        db,
-        async pull() {
-          const res = await fetch(runtimeUrl + "/internal/session/seal-bounds", { headers });
-          assert(res.ok);
-          return res.json();
-        },
-      };
-    }
     await checkServingWorkspaceGrant({
       observedRequests: offeredDirectories,
       killWorker: (name) => docker(["kill", name]),
@@ -2129,7 +2112,6 @@ try {
       startWorker,
       until,
       claimedInput,
-      observation,
     });
   } else if (load && process.argv.includes("--input-read-before-seal")) {
     const { checkLiveReadReceipt } =
@@ -2253,7 +2235,7 @@ try {
       return row?.state === "completed" && row.results === 1;
     });
     const migrateObserver = (name) => {
-      const container = role(name, "migrate", { PI_CLOUD_ENABLE_SESSION_OBSERVER: "1" }, []);
+      const container = role(name, "migrate", {}, [], [], tag);
       return { container, exit: docker(["wait", container]).trim() };
     };
     assert.notEqual(migrateObserver("observer-before-drain").exit, "0");
@@ -2298,14 +2280,24 @@ try {
       recorded.observer_cutover.offsets,
       Object.fromEntries(ends.map((p) => [p.partition, p.high])),
     );
+    assert.deepEqual(
+      (
+        await pool.query(`select to_regclass('pma_segments.control_seal_positions') as cursor,
+      to_regprocedure('pma_segments.settle_session_seals(text,integer,bigint,bigint,text,integer)') as settle`)
+      ).rows[0],
+      { cursor: null, settle: null },
+    );
     assert.equal(external.remote.state.calls.length, 1);
-    docker(["start", toolRole]);
+    servingTag = tag;
+    unified = true;
+    launchTools("unified-tools");
     await until(
       "unified command and tool ports ready",
       async () => (await health(toolPort)) && (await health(executorPort)),
       45000,
     );
-    docker(["start", projectorRole, apiRole]);
+    launchProjector("unified-projector", projectorPort, wakePort);
+    launchApi("unified-api");
     await until(
       "restored Projector and Session API ready",
       async () => (await health(projectorPort)) && (await health(apiPort)),
@@ -2402,12 +2394,80 @@ try {
           )
         ).rowCount,
     );
+    const holdObserver = await pool.connect();
+    let refused;
+    try {
+      await holdObserver.query("begin");
+      const held = await holdObserver.query(
+        `select partition from pma_segments.session_observer_partitions
+        where partition=$1 for update`,
+        [partition],
+      );
+      assert.equal(held.rowCount, 1);
+      refused = await claimedInput(
+        session,
+        fake.prompt("refused_mail", {
+          kind: "mail",
+          rounds: 1,
+          refuseMail: true,
+        }),
+        "turn:" + randomUUID(),
+      );
+      await until(
+        "mail intent precedes a reserved fault seal",
+        async () =>
+          (
+            await pool.query(
+              `select from pma_segments.messages where tenant_id=$1 and flow_id=$2
+          and role='pma.tool-intent' and content::jsonb->>'toolName'='send_message'`,
+              [identity.tenantId, session],
+            )
+          ).rowCount,
+      );
+      await pool.query("update pma_segments.turns set output_seal_id=$2 where id=$1", [
+        refused.turnId,
+        randomUUID(),
+      ]);
+    } finally {
+      await holdObserver.query("rollback");
+      holdObserver.release();
+    }
+    await until(
+      "observer records the refusal while only the fault seal ID is reserved",
+      async () =>
+        (
+          await pool.query(
+            `select from pma_segments.subagent_deliveries d join pma_segments.turns t on t.id=d.root_id
+        where d.root_id=$1 and d.tool='send_message' and d.value->>'isError'='true'
+          and t.output_seal_id is not null and t.output_sealed_at is null`,
+            [refused.turnId],
+          )
+        ).rowCount,
+    );
+    await pool.query(
+      "update pma_segments.turns set output_seal_id=null where id=$1 and output_sealed_at is null",
+      [refused.turnId],
+    );
+    await until(
+      "definite mail refusal returned and its Turn settled",
+      async () =>
+        (
+          await pool.query(
+            `select from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id
+        and m.flow_id=t.flow_id where t.id=$1 and t.state='completed' and m.role='toolResult'
+        and m.content::jsonb#>>'{model,0,toolName}'='send_message'
+        and m.content::jsonb#>>'{model,0,isError}'='true'`,
+            [refused.turnId],
+          )
+        ).rowCount,
+    );
     console.log(
       JSON.stringify({
         event: "session.observer_mcp_order",
         remoteCalls: 2,
         startedWhileFirstReplyHeld: true,
         scheduleSettled: true,
+        refusedMailSettled: true,
       }),
     );
   } else if (load && process.argv.includes("--mcp-inflight-handoff")) {

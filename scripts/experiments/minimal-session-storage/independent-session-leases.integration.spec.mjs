@@ -9,7 +9,7 @@ import { once } from "node:events";
 import nativeKafka from "@confluentinc/kafka-javascript";
 import { KafkaWorkerProducer, KafkaToolReplyPublisher } from "@pi-cloud/event-log";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { IndependentSessionRuntime } from "./historical-session-fixture.mjs";
 import { readIndependentRecovery } from "./native-recovery.mjs";
 import { verifyTurnSettings } from "./turn-settings-acceptance.mjs";
 import { waitingDelegation, resumeParent } from "./direct-delegation-worker.mjs";

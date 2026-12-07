@@ -3,7 +3,7 @@
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { observePgPoolErrors } from "@pi-cloud/database";
-export const installationVersion = 66;
+export const installationVersion = 67;
 export const schema = "pma_segments",
   readSchema = "pma_session_reads";
 export function required(name) {
@@ -38,7 +38,10 @@ export async function installation() {
     throw Error("Use a dedicated segmented Session topic");
   return { url, ...paths(url), topic, partitions, brokers };
 }
-export async function openStore(config, { historyProjection = false } = {}) {
+export async function openStore(
+  config,
+  { historyProjection = false, schemaVersion = installationVersion } = {},
+) {
   const url = new URL(config.write);
   if (historyProjection)
     url.searchParams.set(
@@ -52,7 +55,7 @@ export async function openStore(config, { historyProjection = false } = {}) {
       rows: [v],
     } = await pool.query("select version,topic,partitions from pma_segments.installation");
     if (
-      v?.version !== installationVersion ||
+      v?.version !== schemaVersion ||
       v.topic !== config.topic ||
       v.partitions !== config.partitions
     )

@@ -18,6 +18,7 @@ export type BenchmarkPlan = {
   outputBytes?: number;
   rounds?: number;
   mcpBatch?: number;
+  refuseMail?: boolean;
   toolName?: string;
   skillName?: string;
   skillAction?: "install" | "uninstall";
@@ -660,7 +661,9 @@ export class FakeResponsesServer {
           if (plan.kind === "mail")
             await tool(
               "send_message",
-              { to: "parent", priority: "normal", text: "report delivered" },
+              plan.refuseMail
+                ? { to: "root", priority: "normal", text: " " }
+                : { to: "parent", priority: "normal", text: "report delivered" },
               n,
             );
           else if (plan.kind === "schedule")

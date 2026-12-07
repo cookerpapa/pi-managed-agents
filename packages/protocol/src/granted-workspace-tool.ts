@@ -10,7 +10,6 @@ import {
   MAX_TOOL_EXECUTION_TIMEOUT_MS,
 } from "./tool-sandbox.ts";
 
-export const GRANTED_WORKSPACE_TOOL_PATH = "/internal/v1/session/granted-workspace-tool";
 const strict = { additionalProperties: false };
 const scope = Type.Object(
   {

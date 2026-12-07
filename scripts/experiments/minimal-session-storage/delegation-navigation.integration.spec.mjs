@@ -11,7 +11,7 @@ import {
 } from "../../../packages/control-plane/src/index.ts";
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
 import { PiCloudApi } from "../../../packages/web-ui/src/api.ts";
-import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { IndependentSessionRuntime } from "./historical-session-fixture.mjs";
 import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installPositionTestMetadata, installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";

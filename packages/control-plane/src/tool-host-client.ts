@@ -1,9 +1,7 @@
 import { Agent, fetch as internalFetch } from "undici";
 import {
   MAX_TOOL_RESPONSE_BYTES,
-  GRANTED_WORKSPACE_TOOL_PATH,
   sessionTurnScope,
-  type GrantedWorkspaceTool,
   parsePackedToolResultPayload,
   type ImagePacked,
   type ToolResultPayload,
@@ -42,7 +40,6 @@ export class ToolHostClient {
     readonly options: {
       baseUrl: string;
       token: string;
-      dispatchToken?: string;
       revokedVersion?(generation: number, releaseId: string, name: string): Promise<boolean>;
       scopedMcpAtHost?: boolean;
       currentEndpoint?(): Promise<string | undefined>;
@@ -51,25 +48,6 @@ export class ToolHostClient {
     },
   ) {}
 
-  async offerWorkspace(grant: GrantedWorkspaceTool): Promise<void> {
-    if (!this.options.dispatchToken) throw Error("Missing resource dispatch credential");
-    const response = await internalFetch(
-      new URL(GRANTED_WORKSPACE_TOOL_PATH, this.options.baseUrl),
-      {
-        method: "POST",
-        redirect: "error",
-        dispatcher: this.#dispatcher,
-        signal: AbortSignal.timeout(3000),
-        headers: {
-          authorization: "Bearer " + this.options.dispatchToken,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(grant),
-      },
-    );
-    await response.body?.cancel();
-    if (response.status !== 202) throw Error("Workspace tool admission unconfirmed");
-  }
   async execute(
     command: AcceptedControlToolCommand,
     current: () => boolean,

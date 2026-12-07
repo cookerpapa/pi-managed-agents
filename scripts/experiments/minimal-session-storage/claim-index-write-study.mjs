@@ -14,7 +14,7 @@ import { registerTestWorker } from "../../../packages/control-plane/test/fixture
 import { installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";
 import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
-import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { IndependentSessionRuntime } from "./historical-session-fixture.mjs";
 
 const size = 64,
   topic = "index-cost",

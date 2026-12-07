@@ -143,7 +143,7 @@ export async function checkSessionManagement({
     const seen = [];
     try {
       await control.query("begin");
-      await control.query("lock table pma_segments.control_seal_positions in share mode");
+      await control.query("lock table pma_segments.session_observer_partitions in exclusive mode");
       const resume = act(randomUUID(), "resume");
       const response = await api.manageSessions(b, resume);
       assert.deepEqual(response.targets.map((t) => t.sessionId).sort(), [c, d].sort());

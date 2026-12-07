@@ -33,7 +33,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { createPrivateTenant } from "../../../packages/control-plane/src/tenant-administration.ts";
 import { registerTestWorker } from "../../../packages/control-plane/test/fixtures/registered-worker.ts";
 import { PiCloudApi } from "../../../packages/web-ui/src/api.ts";
-import { IndependentSessionRuntime, openSegmentNative } from "./independent-session-runtime.mjs";
+import { IndependentSessionRuntime, openSegmentNative } from "./historical-session-fixture.mjs";
 import { installIndependentFixture } from "./independent-session-schema-fixture.mjs";
 import { installPositionTestMetadata, installPagingProjection } from "./flow-paging-fixture.mjs";
 import { installForkTables, setForkLayout } from "./fork-storage.mjs";

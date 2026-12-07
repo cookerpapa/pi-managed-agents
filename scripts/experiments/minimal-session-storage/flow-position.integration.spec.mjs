@@ -11,7 +11,7 @@ import { visibleMessagePage } from "../../../packages/control-plane/src/visible-
 import { placedInputNavigation } from "../../../packages/control-plane/src/placed-input-navigation.ts";
 import { segmentHistoryTransactions } from "../../../packages/control-plane/src/segment-history-transactions.ts";
 import { SegmentHistoryReader } from "./segment-history-reader.mjs";
-import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
 
 const endpoint = process.env.PI_CLOUD_FLOW_POSITION_TEST_URL;

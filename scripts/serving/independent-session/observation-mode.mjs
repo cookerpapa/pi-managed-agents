@@ -1,13 +1,12 @@
 import { sql } from "kysely";
 
-export async function sessionObservationMode(db, config) {
+export async function readObserverCutover(db, config) {
   const {
     rows: [row],
   } = await sql`select observer_cutover as cutover from pma_segments.installation
     where topic=${config.topic} and partitions=${config.partitions}`.execute(db);
-  if (!row) throw Error("Missing Session observation installation");
-  const cutover = row.cutover;
-  if (cutover === null) return;
+  const cutover = row?.cutover;
+  if (!cutover) throw Error("Session observation cutover has not been recorded");
   const { sourceId, offsets } = cutover;
   if (
     typeof sourceId !== "string" ||

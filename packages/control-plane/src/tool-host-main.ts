@@ -1,7 +1,5 @@
 import { resourceDispatchToken } from "@pi-cloud/sandbox-control/config";
-import { GRANTED_WORKSPACE_TOOL_PATH } from "@pi-cloud/protocol";
 import { executionWorkId } from "@pi-cloud/protocol";
-import { installWorkspaceToolAdmission } from "./workspace-tool-admission.ts";
 import { loadSessionCommandRoute } from "./session-command-publication.ts";
 import { McpToolHostRuntime, McpInvocationRefused } from "./mcp/tool-host-runtime.ts";
 import { McpCredentialVault } from "./mcp/credential-vault.ts";
@@ -76,7 +74,7 @@ export async function startToolHost(
   } = {},
 ) {
   const config = await loadToolHostConfig();
-  const dispatchToken = options.independentWorkspaceGrants
+  const dispatchToken = options.startObservation
     ? await resourceDispatchToken(config.supervisorManagementToken, config.sandboxControlToken)
     : undefined;
   const executableId = process.env.PI_CLOUD_TOOL_RELEASE_ID;
@@ -247,22 +245,13 @@ export async function startToolHost(
       selected = snapshot;
       publicationPending = false;
     };
-    const grantCredential = dispatchToken ? Buffer.from(`Bearer ${dispatchToken}`) : undefined;
     const credentials = Buffer.from(`Bearer ${config.supervisorManagementToken}`);
     app.addHook("onRequest", async (request, reply) => {
       if (request.url.startsWith("/health/")) return;
       const supplied = Buffer.from(request.headers.authorization ?? "");
-      const required =
-        request.routeOptions.url === GRANTED_WORKSPACE_TOOL_PATH ? grantCredential : credentials;
-      if (!required || supplied.length !== required.length || !timingSafeEqual(supplied, required))
+      if (supplied.length !== credentials.length || !timingSafeEqual(supplied, credentials))
         return reply.code(401).send({ error: "unauthorized" });
     });
-    if (options.independentWorkspaceGrants && !options.startObservation)
-      installWorkspaceToolAdmission(
-        app,
-        () => accepting,
-        (grant) => data.offerWorkspace(grant),
-      );
     app.get("/health/live", async () => ({ live: true }));
     app.get("/health/ready", async (_request, reply) => {
       const retention = versioned

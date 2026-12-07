@@ -5,7 +5,7 @@ import pg from "pg";
 import { performance } from "node:perf_hooks";
 import { PartitionPrefetch } from "../../../packages/event-log/src/partition-prefetch.ts";
 import { KafkaPartitionReader } from "../../../packages/event-log/src/kafka-partition-reader.ts";
-import { IndependentSessionRuntime } from "./independent-session-runtime.mjs";
+import { IndependentSessionRuntime } from "./historical-session-fixture.mjs";
 const arrival = new WeakMap(),
   batches = new Map();
 const now = () => performance.timeOrigin + performance.now();

@@ -61,14 +61,7 @@ export async function checkWholeSessionGc({
       ),
     });
   const refuse = async (p, offset) =>
-    assert.equal(
-      await p.consume(
-        { topic, partition: part, offset, fact },
-        () => true,
-        () => assert.fail("Deleted writer acquired dispatch permission"),
-      ),
-      false,
-    );
+    assert.equal(await p.consume({ topic, partition: part, offset, fact }, () => true), false);
   const warm = await reader();
   try {
     await refuse(warm, await end());

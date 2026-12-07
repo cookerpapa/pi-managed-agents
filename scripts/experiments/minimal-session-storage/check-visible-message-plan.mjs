@@ -1,6 +1,6 @@
 // Exercise the same reader as the serving Session API on a long, synthetic history.
 import { testPostgres } from "../../lib/test-postgres.mjs";
-import { migrate } from "../../serving/independent-session/migrate.mjs";
+import { migrateHistoricalFixture as migrate } from "../../serving/independent-session/migrate.mjs";
 import { paths } from "../../serving/independent-session/config.mjs";
 import { visibleMessagePage } from "../../../packages/control-plane/src/visible-message-page.ts";
 import { createDatabase } from "@pi-cloud/database";
