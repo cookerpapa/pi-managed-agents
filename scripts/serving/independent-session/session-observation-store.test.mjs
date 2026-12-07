@@ -287,21 +287,22 @@ it("never claims a fact beyond the Projector's certified bound", async () => {
   }
 });
 
-it("reassigns real PG leases between replicas and resumes their Session position by polling", async () => {
+it("resumes Session positions after replica transfer and Kafka retention advances", async () => {
   const source = sourceId + "-routing";
   const keys = Array.from({ length: 12 }, (_, n) => n);
   const firstOffsets = new Map(keys.map((n) => [n, "90"]));
   const sessions = new Map(keys.map((n) => [n, session()]));
   const failures = [];
+  const settledAfterRotation = [];
   let through = "100";
-  let expiredPartition;
+  let rotatedPartition;
   const pull = () => ({
     sourceId: source,
     databaseStart,
     partitions: keys.map((partition) => ({
       partition,
-      assignment: "source-owner",
-      replayFrom: partition === expiredPartition ? "95" : "0",
+      assignment: partition === rotatedPartition ? "replacement-owner" : "source-owner",
+      replayFrom: partition === rotatedPartition ? "103" : "0",
       throughObservationOffset: through,
     })),
   });
@@ -321,10 +322,19 @@ it("reassigns real PG leases between replicas and resumes their Session position
     const observers = new SessionObservers({
       positions: store,
       capacity: keys.length,
-      async readNext(_owner, _session, previous, bound) {
-        return previous?.offset === bound.throughOffset ? undefined : position(bound.throughOffset);
+      async readNext(owner, _session, previous, bound) {
+        if (previous?.offset === bound.throughOffset) return;
+        if (
+          owner.partition === rotatedPartition &&
+          previous?.offset === "101" &&
+          BigInt(bound.firstOffset) <= 102n
+        )
+          return position(102);
+        return position(bound.throughOffset);
       },
-      control: async () => {},
+      control: async (_tx, work, fact) => {
+        if (work === sessions.get(rotatedPartition)) settledAfterRotation.push(fact.offset);
+      },
       onError: (error) => failures.push(error),
     });
     return new SessionObserverRouting({
@@ -372,25 +382,20 @@ it("reassigns real PG leases between replicas and resumes their Session position
           ).rows[0].count,
       )
       .toBe(keys.length);
-    expiredPartition = moved[0].partition;
-    through = "102";
+    rotatedPartition = moved[0].partition;
+    through = "103";
     await a.sweep();
-    await expect(b.sweep()).rejects.toThrow("retained source no longer covers");
+    await b.sweep();
     await expect
       .poll(
         async () =>
           (
             await sql`select count(*)::int as count from session_observation_positions
-      where source_id=${source} and source_offset=102`.execute(db)
+      where source_id=${source} and source_offset=103`.execute(db)
           ).rows[0].count,
       )
-      .toBe(keys.length - 1);
-    expect(
-      await store.position(
-        { sourceId: source, partition: expiredPartition },
-        sessions.get(expiredPartition),
-      ),
-    ).toEqual(position(101));
+      .toBe(keys.length);
+    expect(settledAfterRotation).toEqual(["102", "103"]);
     expect(failures).toEqual([]);
   } finally {
     await Promise.all([a.close(), b.close()]);

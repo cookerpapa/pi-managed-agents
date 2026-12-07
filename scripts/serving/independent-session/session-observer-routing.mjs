@@ -125,13 +125,10 @@ export class SessionObserverRouting {
         const current = () => !this.#closed && !entry.draining && entry.proof === proofId;
         const bound = {
           databaseStart: snapshot.databaseStart,
+          // PG can retain unobserved facts from before Kafka's replay start.
           firstOffset: this.firstOffsets.get(owner.partition),
           throughOffset: proof.throughObservationOffset,
         };
-        if (BigInt(proof.certifiedFrom ?? proof.replayFrom) > BigInt(bound.firstOffset)) {
-          entry.proof = undefined;
-          throw Error("The retained source no longer covers the Session observation boundary");
-        }
         if (BigInt(bound.throughOffset) < BigInt(bound.firstOffset)) return;
         for (const session of await this.facts.discover(owner, bound, this.discoverLimit))
           this.observers.wake({ owner, session, bound, current });
