@@ -1,5 +1,7 @@
 # #52 Projector 原生分区队列实验
 
+后续 v68 的配套 Projector 镜像已使用完整特性的原生分区队列构建。当前制品和历史合批的独立对照见 [v68 验收](independent-session-cutover-plan-20261128.zh.md#v68-原生分区队列与历史合批)。以下为当时实验的数据和复现条件。
+
 同一台 Projector 上的一个 Kafka 消费者可以持有多个分区。实验配置为每个分区保留 librdkafka 自己的取数队列。JS 一次从有余量的分区读至多 32 条，每取一条就按实际字节计入该分区和进程的预算。分区用完额度时，跳过该队列，继续读其他分区。整个进程的额度用尽时，所有队列都要等。原 group member 继续 poll 公共队列，负责入组、移交和确认。派发许可及事务性发布继续使用这同一个 member。
 
 采用 librdkafka 2.15.1 公开的分区队列能力。锁定的 Confluent Node 客户端 1.10.1 没有公开对应的 JS 方法，因此在隔离镜像给同一个原生客户端增加了三个方法，用于取得队列、非阻塞读取、释放队列。原生预取的字节目标按 Topic 总分区数分摊；单次 broker fetch、活跃批次、V8 和原生库都会另外占用内存。生产依赖和发布镜像继续走现有配置。[librdkafka 的分区队列说明](https://github.com/confluentinc/librdkafka/wiki/FAQ#what-are-partition-queues-and-why-are-some-partitions-slower-than-others)

@@ -2,6 +2,8 @@
 
 The #52 target after v64 gives each logical Session one ordered observation loop inside a replicated observer service. Projector history remains asynchronously committed. The observer owns synchronous control settlement and external dispatch admission, while the fixed Guest owns sandbox execution. [Session observation and dispatch](adr/0397-session-observation-and-dispatch.md).
 
+The v68 candidate enables native partition queues in the verified Projector image and groups adjacent history appends in one PostgreSQL statement. Each row keeps its native and Kafka coordinates. The batch splits at dependent operations and repeated commit identities. [Implementation and measurements](reports/independent-session-cutover-plan-20261128.zh.md#v68-原生分区队列与历史合批).
+
 The v67 independent installation uses the unified observer for all serving dispatch and settlement. The old Projector dispatch, standalone command intake, partition settlement functions and partition cursor are retired from the serving roles. The matched migration reads the previous cutover and preserves the remaining Session observation positions. [v67 retirement](reports/independent-session-cutover-plan-20261128.zh.md#v67-退役旧派发与结算).
 
 The shared PostgreSQL channel wakes named Sessions in the observer replica that owns their partition. Each Projector batch retains the latest hint for each Session, and each observer verifies the projection bound before waking that Session. The periodic sweep renews ownership and discovers missed or deferred work. [Session wake and recovery](adr/0397-session-observation-and-dispatch.md#ownership-and-order).
