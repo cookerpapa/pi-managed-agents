@@ -2048,6 +2048,7 @@ try {
     const { checkOwnedCubeFiles } =
       await import("./experiments/minimal-session-storage/check-serving-cube-files.mjs");
     await checkOwnedCubeFiles({
+      unified,
       peer: workspacePeer,
       api,
       session,

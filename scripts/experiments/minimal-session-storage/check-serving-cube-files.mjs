@@ -117,6 +117,7 @@ export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, 
               turn: command.scope.turnId,
               operation: command.request.operationId,
               boot: binding.descriptor.target.bootId,
+              observation: position.observation,
             });
           },
           async cancel(target, request) {
@@ -135,6 +136,7 @@ export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, 
         dispatchToken,
         broker: { checkHealth: async () => {}, close: async () => {} },
         workspaceGrant: (g, n) => work.offer(g, n),
+        workspaceHandoff: (g, n) => work.handoff(g, n),
       });
       try {
         ready.resolve({
@@ -186,6 +188,7 @@ export async function checkOwnedCubeFiles({
   startWorker,
   claimedInput,
   until,
+  unified = false,
 }) {
   await startWorker(0);
   const { turnId } = await claimedInput(
@@ -264,6 +267,8 @@ export async function checkOwnedCubeFiles({
     false,
   );
   assert.equal(peer.bindingReads(), reads);
+  if (unified)
+    assert(peer.submissions.every((submitted) => submitted.observation?.sessionId === session));
   console.log(
     JSON.stringify({
       event: "workspace.cube_file_tools",
