@@ -2769,7 +2769,8 @@ try {
           join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and t.state='completed'
           join pma_segments.messages endrow on endrow.tenant_id=t.tenant_id and endrow.flow_id=t.flow_id
             and endrow.sealed_writer_id=t.lease_id and endrow.source_offset=t.output_seal_offset
-          where m.source_session_id=$1 and m.source_offset<endrow.source_offset
+          join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.flow_id
+          where s.id=$1 and m.source_offset<endrow.source_offset
             and m.role='assistant' and octet_length(m.content)>=$2
           and octet_length(m.content::json#>>'{model,0,content,0,text}')=$2`,
               [session, size],
