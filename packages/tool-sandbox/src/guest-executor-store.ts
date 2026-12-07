@@ -33,10 +33,16 @@ export class GuestExecutorStore {
     this.db
       .exec(`create table if not exists identity (id integer primary key check(id=1),kernel text not null,boot text not null,topic text,owner_pid integer,owner_start text,blocked integer not null default 0);
       create table if not exists positions(partition integer primary key,offset text not null);
+      create table if not exists session_positions(
+        tenant text not null, session text not null, source text not null, topic text not null,
+        partition integer not null, term text not null, offset text not null, ordinal integer not null,
+        primary key(tenant,session));
       create table if not exists operations(id text primary key,scope text not null,writer text not null,fingerprint text not null,token text not null,deadline integer not null,cancelled integer not null default 0,finished integer not null default 0,pid integer,start text);`);
     const row = this.db.prepare("select * from identity where id=1").get();
     if (row && row.kernel !== kernelBootId)
-      this.db.exec("delete from operations;delete from positions;delete from identity;");
+      this.db.exec(
+        "delete from operations;delete from positions;delete from session_positions;delete from identity;",
+      );
     this.db
       .prepare("insert or ignore into identity(id,kernel,boot) values(1,?,?)")
       .run(kernelBootId, randomUUID());
@@ -77,8 +83,49 @@ export class GuestExecutorStore {
     if (admission && this.blocked) throw new Error("runtime_quarantined");
   }
   #position(source: GuestPosition, fresh: boolean): void {
-    const offset = checkedGuestPosition(source),
-      identity = this.db.prepare("select topic from identity where id=1").get()!;
+    const offset = checkedGuestPosition(source);
+    const observation = source.observation;
+    if (observation) {
+      const { tenantId, sessionId, sourceId, term, ordinal } = observation;
+      const old = this.db
+        .prepare(
+          "select source,topic,partition,term,offset,ordinal from session_positions where tenant=? and session=?",
+        )
+        .get(tenantId, sessionId);
+      if (
+        old &&
+        (old.source !== sourceId ||
+          old.topic !== source.topic ||
+          old.partition !== source.partition)
+      )
+        throw new Error("execution_stream_changed");
+      if (old && BigInt(term) < BigInt(old.term as string))
+        throw new Error("execution_position_stale");
+      const newer =
+        !old ||
+        offset > BigInt(old.offset as string) ||
+        (offset === BigInt(old.offset as string) && ordinal > Number(old.ordinal));
+      if (fresh && !newer) throw new Error("execution_position_stale");
+      if (newer)
+        this.db
+          .prepare(
+            `insert into session_positions(tenant,session,source,topic,partition,term,offset,ordinal)
+          values(?,?,?,?,?,?,?,?) on conflict(tenant,session) do update
+          set term=excluded.term,offset=excluded.offset,ordinal=excluded.ordinal`,
+          )
+          .run(
+            tenantId,
+            sessionId,
+            sourceId,
+            source.topic,
+            source.partition,
+            term,
+            source.offset,
+            ordinal,
+          );
+      return;
+    }
+    const identity = this.db.prepare("select topic from identity where id=1").get()!;
     if (identity.topic !== null && identity.topic !== source.topic)
       throw new Error("execution_stream_changed");
     const old = this.db

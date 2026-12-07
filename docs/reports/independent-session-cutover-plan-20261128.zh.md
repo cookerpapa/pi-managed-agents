@@ -22,7 +22,7 @@
 | `durable_commit` 中的 `pma.compact-request` 与 `compact_request_id` | 同步结算手动 `/compact` 的信箱采用。选区、重试和摘要继续由 Pi 历史记录重建。网页依据正式摘要或原生任务的终局证据显示压缩结果。 |
 | `work_finished` 的完成或失败，形成有效 `pma.writer-seal` | 同步结算 Turn、释放租约、按信箱资格接续工作。沿用缺失目录、开发机确诊故障及弹性沙箱回收计划的处理。 |
 | `execution_seal` 的故障封口，形成有效 `pma.writer-seal` | 关闭原代际，释放旧租约，同步安排同一 Turn 的接手。继续保留原工作环境授权和已获准工具的结果未知语义。 |
-| 可信 Stop 以 `work_finished` 刊登，形成有效 `pma.writer-seal`，或故障封口后的有效 `pma.late-seal` | 按原工作和信箱截止结算 Stop、退回未采用的用户信、暂挂 Agent 信、跳过对应计划信。正常结束后的迟到 Stop 沿用原裁决。诊断性的迟到封口留在历史，事件选择器只取有效的控制事实。 |
+| 可信 Stop 以 `execution_seal` 刊登，携带 `turn.cancelled(user_request)`，形成有效 `pma.writer-seal`，或故障封口后的有效 `pma.late-seal` | 按原工作和信箱截止结算 Stop、退回未采用的用户信、暂挂 Agent 信、跳过对应计划信。正常结束后的迟到 Stop 沿用原裁决。诊断性的迟到封口留在历史，事件选择器只取有效的控制事实。 |
 | `history_prune`，形成目标 Flow 上的 `pma.history-prune` | 同步切换可写 Flow，退休受管后继子树，登记历史 GC 和成功回执，解除裁剪预留并复核待发信。GC 继续核对共享引用、七天宽限和 Kafka 最早可读位置。 |
 
 表内依据为 [Worker 消息封装](../../scripts/experiments/minimal-session-storage/workspace-operations.mjs#L98)、[工具意图投影](../../scripts/experiments/minimal-session-storage/ready-projection.mjs#L590)、[会话命令路由](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs#L989)、[输入和压缩结算](../../scripts/experiments/minimal-session-storage/seal-settlement.sql#L12)、[Stop 结算](../../scripts/experiments/minimal-session-storage/ordered-stop.sql#L89)及[裁剪接入](../../scripts/serving/independent-session/migrate.mjs#L143)。
@@ -61,6 +61,12 @@ while 当前副本拥有 S 的观察权:
 2. **一起打通观察循环和执行边界。** 提取现有控制事务、操作回执和执行适配器到服务内处理函数。并行观察时，Guest 的 SQLite 接单顺序按逻辑 Session 和来源日志保存任期与 `(offset, 批内序号)`。现有 Tool host 的 `202` 只确认其队列接收，验收使用实际 Guest 接单或明确失败。绑定缓存沿用有界执行侧缓存，派发前的绑定修订核对按既有撤销合同处理。执行分支直接使用受控 Guest、MCP 和资源适配器。测真实 Cube、BoxLite 和固定 HTTPS 回包。
 3. **整版替换旧路径。** 从同一 #52 分支构建配套镜像。排空旧 writer、外部派发、回包和分区观察，记录可以证明已处理的旧源边界，再迁移为 Session 进度的起点。旧的已批准外部操作不得因迁移被重新领取。完成新角色切换后，移除 Projector 的旧派发连接和外部效果确认，退役独立 Tool host、旧会话命令进程与其控制观察游标。同步更换部署、权限和路由。投影恢复与 Kafka 源位置仍按自己的协议工作。历史共享、已有回执、账号、配置和工作区保留。
 4. **故障验收通过后测吞吐和长尾。** 先交错同一 Session 的 Bash、MCP、subagent、schedule、已读、封口和裁剪，再让同分区另一 Session 的 Guest 接单刻意变慢。验证同一 Session 的派发边界有序，其他 Session 能继续，停止和裁剪的控制结算正确。复现最后一次提醒丢失、PG 崩溃及异步投影回滚、旧副本延迟唤醒、领前崩溃、领后未发、Guest 已接单但回执丢失、旧新任期的两种到达顺序、同记录多次调用以及独立 Fork 的共享引用。覆盖 v64 排空升级和回收临界点。用现有配套基线比较可见消息每秒、同分区健康会话的 P95/P99、PG 同步事务与 CPU 成本，以及恢复时需要重扫的范围。验证后再进入 #52 的匹配发布流程。
+
+### 观察器基础的首批验收
+
+隔离 PG 已验证 Session 游标的条件更新、批内序号和旧观察器任期拒绝。业务处理失败时进度随事务回滚。一个 Session 等待工具接单时，同分区的另一个 Session 能继续提交。正常移交先让原循环交付当前调用，新任期从下一条继续。Guest SQLite 已验证按租户与 Session 保存任期和来源位置，同一 offset 的不同调用按批内序号接单，旧任期在新任期接单后被挡住。资源执行端提供等到 Guest 接单或失败回包处理完成的调用入口。子 Agent、发信、计划及 Skill 安装处理可在调用方的 PG 事务里结算。双 Worker 的配套镜像回归通过 Skill 目录更新、子 Agent 继承及 MCP 撤权。
+
+继续接入持久化工具意图的完整交付引用、观察器服务的分区归属和漏通知补查，再将封口、已读、裁剪和所有工具一起切到观察器。配套切换后退役原派发与控制角色。现阶段运行入口仍用 v64。
 
 ## v55 用户投信与侧栏顺序
 

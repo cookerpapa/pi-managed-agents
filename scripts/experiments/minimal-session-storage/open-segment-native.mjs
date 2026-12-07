@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable";
+import { CompiledQuery } from "kysely";
 import { hydrateNativeHistory } from "@pi-cloud/pi-session-postgres/durable";
 import { readIndependentRecovery } from "./native-recovery.mjs";
 import { record } from "./session-prefix.mjs";
@@ -11,10 +12,22 @@ export const historyScope = (s, flow) => ({
   sessionId: flow,
   leaseSessionId: s.sessionId,
 });
-export async function readDelegationIntent(pool, s, topic, lane, task) {
+export function readDelegationIntent(pool, s, topic, lane, task) {
+  return readSealedDelegation((text, values) => pool.query(text, values), s, topic, lane, task);
+}
+export function readDelegationIntentIn(tx, s, topic, lane, task) {
+  return readSealedDelegation(
+    (text, values) => tx.executeQuery(CompiledQuery.raw(text, values)),
+    s,
+    topic,
+    lane,
+    task,
+  );
+}
+async function readSealedDelegation(query, s, topic, lane, task) {
   const {
     rows: [r],
-  } = await pool.query(
+  } = await query(
     `select i.content from messages i
     join messages b on b.tenant_id=i.tenant_id and b.flow_id=i.flow_id and b.source_topic=i.source_topic
       and b.source_partition=i.source_partition and b.sealed_writer_id is not null and b.source_offset>i.source_offset

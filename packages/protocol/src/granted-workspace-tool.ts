@@ -61,7 +61,23 @@ const reply = Type.Object(
 const grantSchema = Type.Object(
   {
     source: Type.Object(
-      { topic: Type.String(), partition: Type.Integer(), offset: Type.String() },
+      {
+        topic: Type.String(),
+        partition: Type.Integer(),
+        offset: Type.String(),
+        observation: Type.Optional(
+          Type.Object(
+            {
+              tenantId: UuidSchema,
+              sessionId: UuidSchema,
+              sourceId: Type.String(),
+              ordinal: Type.Integer(),
+              term: Type.String(),
+            },
+            strict,
+          ),
+        ),
+      },
       strict,
     ),
     operation: Type.Union([
@@ -88,9 +104,14 @@ const grantSchema = Type.Object(
 export type GrantedWorkspaceTool = Static<typeof grantSchema>;
 export function parseGrantedWorkspaceTool(value: unknown): GrantedWorkspaceTool {
   if (!Value.Check(grantSchema, value)) throw Error("Invalid granted workspace tool");
-  parseExecutionLogPosition(value.source);
+  const { observation } = parseExecutionLogPosition(value.source);
   const op = value.operation;
-  if (op.conversationId !== 1) throw Error("Invalid independent Session identity");
+  if (
+    op.conversationId !== 1 ||
+    (observation &&
+      (observation.tenantId !== op.scope.tenantId || observation.sessionId !== op.scope.sessionId))
+  )
+    throw Error("Invalid independent Session identity");
   if (op.action === "execute") parseToolReplyRecovery(op.reply);
   return value;
 }

@@ -276,68 +276,66 @@ export class SegmentInputs extends SegmentMailReader {
     return { request, replayed: false };
   }
 
-  async sendAgent(o) {
-    return this.db.transaction().execute(async (tx) => {
-      await sql`set local synchronous_commit=on`.execute(tx);
-      const {
-        rows: [source],
-      } =
-        await sql`select s.* from sessions s join turns r on r.tenant_id=s.tenant_id and r.flow_id=s.flow_id
+  async sendAgentIn(tx, o) {
+    await sql`set local synchronous_commit=on`.execute(tx);
+    const {
+      rows: [source],
+    } =
+      await sql`select s.* from sessions s join turns r on r.tenant_id=s.tenant_id and r.flow_id=s.flow_id
         where s.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and r.id=${o.root}::uuid and r.state='running' and r.lease_id=${o.writer}::uuid
         and r.fencing_token=${o.epoch} and r.output_seal_id is null`.execute(tx);
-      if (!source) throw new InputConflict("Sender Turn closed");
-      const hash = fingerprint(o);
-      await sql`select pg_advisory_xact_lock(hashtextextended(${o.operation}, 74))`.execute(tx);
-      const {
-        rows: [prior],
-      } =
-        await sql`select operation_hash from subagent_deliveries where operation_id=${o.operation}::uuid`.execute(
-          tx,
-        );
-      if (prior) {
-        if (prior.operation_hash !== hash) throw new InputConflict("Message operation changed");
-        return;
-      }
-      const { to, priority, text } = o.input.args;
-      if (
-        typeof to !== "string" ||
-        !["urgent", "normal"].includes(priority) ||
-        typeof text !== "string"
-      )
-        throw new InputConflict("Invalid agent message");
-      const {
-        rows: [target],
-      } =
-        await sql`select id from sessions where tenant_id=${o.tenant}::uuid and family_id=${source.family_id}::uuid and
+    if (!source) throw new InputConflict("Sender Turn closed");
+    const hash = fingerprint(o);
+    await sql`select pg_advisory_xact_lock(hashtextextended(${o.operation}, 74))`.execute(tx);
+    const {
+      rows: [prior],
+    } =
+      await sql`select operation_hash from subagent_deliveries where operation_id=${o.operation}::uuid`.execute(
+        tx,
+      );
+    if (prior) {
+      if (prior.operation_hash !== hash) throw new InputConflict("Message operation changed");
+      return;
+    }
+    const { to, priority, text } = o.input.args;
+    if (
+      typeof to !== "string" ||
+      !["urgent", "normal"].includes(priority) ||
+      typeof text !== "string"
+    )
+      throw new InputConflict("Invalid agent message");
+    const {
+      rows: [target],
+    } =
+      await sql`select id from sessions where tenant_id=${o.tenant}::uuid and family_id=${source.family_id}::uuid and
         (case when ${to}='parent' then id=${source.parent_session_id}::uuid when ${to} in ('main','root') then id=${source.family_id}::uuid
         else id::text=${to} or (parent_session_id=${o.session}::uuid and agent_name=${to}) end) limit 1`.execute(
-          tx,
-        );
-      if (target)
-        await this.admitIn(tx, {
-          tenant: o.tenant,
-          session: target.id,
-          sender: o.session,
-          source: "agent",
-          mode: priority === "urgent" ? "steer" : "follow_up",
-          id: o.operation,
-          text,
-        });
-      const current =
-        await sql`select id from turns where id=${o.root}::uuid and tenant_id=${o.tenant}::uuid and state='running' and output_seal_id is null and lease_id=${o.writer}::uuid and fencing_token=${o.epoch} for share`.execute(
-          tx,
-        );
-      if (!current.rows.length) throw new InputConflict("Sender Turn closed");
-      const ack =
-        await sql`insert into subagent_deliveries(operation_id,root_id,writer,caller_task,caller_lane,operation_hash,destination,call_id,tool,kind,value,due_at)
+        tx,
+      );
+    if (target)
+      await this.admitIn(tx, {
+        tenant: o.tenant,
+        session: target.id,
+        sender: o.session,
+        source: "agent",
+        mode: priority === "urgent" ? "steer" : "follow_up",
+        id: o.operation,
+        text,
+      });
+    const current =
+      await sql`select id from turns where id=${o.root}::uuid and tenant_id=${o.tenant}::uuid and state='running' and output_seal_id is null and lease_id=${o.writer}::uuid and fencing_token=${o.epoch} for share`.execute(
+        tx,
+      );
+    if (!current.rows.length) throw new InputConflict("Sender Turn closed");
+    const ack =
+      await sql`insert into subagent_deliveries(operation_id,root_id,writer,caller_task,caller_lane,operation_hash,destination,call_id,tool,kind,value,due_at)
         values(${o.operation}::uuid,${o.root}::uuid,${o.writer}::uuid,${o.task},${o.lane},${hash},${o.destination},${o.input.call},'send_message','fixed',
         ${JSON.stringify(target ? { text: "已投递。" } : { text: "目标 Agent 不存在。", isError: true })}::jsonb,clock_timestamp())
         on conflict(operation_id) do update set operation_hash=excluded.operation_hash where subagent_deliveries.operation_hash=excluded.operation_hash returning operation_id`.execute(
-          tx,
-        );
-      if (!ack.rows.length) throw new InputConflict("Message operation changed");
-      await sql`select pg_notify('pma_named_children','')`.execute(tx);
-    });
+        tx,
+      );
+    if (!ack.rows.length) throw new InputConflict("Message operation changed");
+    await sql`select pg_notify('pma_named_children','')`.execute(tx);
   }
   async version(tx, tenant, session, sender) {
     return String(

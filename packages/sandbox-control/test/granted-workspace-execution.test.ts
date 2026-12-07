@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { it, expect, vi } from "vitest";
 import type { GrantedWorkspaceTool, ToolEnvironmentRequest } from "@pi-cloud/protocol";
-import { sessionTurnScope, createExecutionReference } from "@pi-cloud/protocol";
+import {
+  sessionTurnScope,
+  createExecutionReference,
+  parseGrantedWorkspaceTool,
+} from "@pi-cloud/protocol";
 import {
   GrantedWorkspaceExecution,
   workspaceToolBindingId,
@@ -100,7 +104,18 @@ it("retains the original boot for hot cancellation and rechecks new grants after
     writerId: writer,
     fencingToken: 4,
   };
-  const source = { topic: "grants", partition: 0, offset: "20" };
+  const source = {
+    topic: "grants",
+    partition: 0,
+    offset: "20",
+    observation: {
+      tenantId: scope.tenantId,
+      sessionId: session,
+      sourceId: "fixture",
+      ordinal: 1,
+      term: "7",
+    },
+  };
   const target = {
     apiUrl: "https://sandbox.invalid",
     nodeId: "original",
@@ -155,12 +170,27 @@ it("retains the original boot for hot cancellation and rechecks new grants after
     maximumOutputBytes: 4096,
   } as const;
   try {
+    const grant = parseGrantedWorkspaceTool({ source, operation: execute });
+    expect(() =>
+      parseGrantedWorkspaceTool({
+        ...grant,
+        source: { ...source, observation: { ...source.observation, sessionId: randomUUID() } },
+      }),
+    ).toThrow("Invalid independent Session identity");
+    const replyCommitted = Promise.withResolvers<void>();
+    failed.mockImplementationOnce(() => replyCommitted.promise);
     submit.mockRejectedValueOnce(
       new Error("Guest accepted the command but the transport lost its ACK"),
     );
-    expect(receiver.offer({ source, operation: execute }, 100)).toBe(true);
+    let completed = false;
+    const handoff = receiver.handoff(grant, 100).then(() => {
+      completed = true;
+    });
     await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce());
+    expect(completed).toBe(false);
+    replyCommitted.resolve();
+    await handoff;
     expect(failed.mock.calls[0]?.[2].descriptor.target).toEqual(target);
     failed.mockClear();
     activeTarget = { ...target, bootId: randomUUID(), sandboxId: randomUUID() };

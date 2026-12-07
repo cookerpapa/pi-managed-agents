@@ -61,8 +61,43 @@ export class GrantedWorkspaceExecution {
   #bytes = 0;
   #closed = false;
   constructor(readonly ports: GrantedWorkspacePorts) {}
-  offer({ source, operation }: GrantedWorkspaceTool, bytes: number): boolean {
+  offer(grant: GrantedWorkspaceTool, bytes: number): boolean {
+    const pending = this.#enqueue(grant, bytes);
+    if (!pending) return false;
+    void pending.catch(() =>
+      console.warn(
+        grant.operation.action === "cancel"
+          ? "workspace_tool.cancel_unconfirmed"
+          : "workspace_tool.handoff_unconfirmed",
+      ),
+    );
+    return true;
+  }
+
+  // The observer waits through admission at the fixed Guest. A normal
+  // execution can keep running after this promise resolves.
+  async handoff(grant: GrantedWorkspaceTool, bytes: number): Promise<void> {
+    const pending = this.#enqueue(grant, bytes);
+    if (pending) {
+      await pending;
+    } else if (grant.operation.action === "execute") {
+      await this.ports.failed(
+        { ...grant.operation, scope: readSessionTurnScope(grant.operation.scope) },
+        new Error("Workspace handoff was not admitted"),
+      );
+    } else {
+      throw new Error("Workspace cancellation was not admitted");
+    }
+  }
+
+  #enqueue({ source, operation }: GrantedWorkspaceTool, bytes: number): Promise<void> | undefined {
     const op = { ...operation, scope: readSessionTurnScope(operation.scope) };
+    const { observation } = source;
+    if (
+      observation &&
+      (observation.tenantId !== op.scope.tenantId || observation.sessionId !== op.scope.sessionId)
+    )
+      throw new Error("Workspace handoff belongs to another Session");
     const key = JSON.stringify([
       op.scope.tenantId,
       op.scope.turnId,
@@ -70,11 +105,12 @@ export class GrantedWorkspaceExecution {
       op.operationId,
     ]);
     const id = workspaceToolBindingId(op.scope);
-    if (this.#closed) return false;
+    if (this.#closed) return;
     if (op.action === "cancel") {
       this.#work.get(key)?.abort.abort();
-      if (this.#cancels.has(key)) return true;
-      if (this.#cancels.size >= maxPending) return false;
+      const cancelling = this.#cancels.get(key);
+      if (cancelling) return cancelling;
+      if (this.#cancels.size >= maxPending) return;
       const done = (async () => {
         let target = this.#cancelTargets.get(key);
         if (!target) {
@@ -98,19 +134,19 @@ export class GrantedWorkspaceExecution {
           writerId: op.scope.writerId,
           operationId: op.operationId,
         });
-      })()
-        .catch(() => console.warn("workspace_tool.cancel_unconfirmed"))
-        .finally(() => this.#cancels.delete(key));
+      })().finally(() => this.#cancels.delete(key));
       this.#cancels.set(key, done);
-      return true;
+      return done;
     }
-    if (this.#work.has(key) || this.#cancelTargets.has(key)) return true;
+    const work = this.#work.get(key);
+    if (work) return work.done;
+    if (this.#cancelTargets.has(key)) return Promise.resolve();
     if (
       this.#work.size >= maxPending ||
       this.#bytes + bytes > maxBytes ||
       Date.now() >= op.reply.deadlineAt
     )
-      return false;
+      return;
     const abort = new AbortController();
     const current = () =>
       !this.#closed && !abort.signal.aborted && Date.now() < op.reply.deadlineAt;
@@ -119,7 +155,7 @@ export class GrantedWorkspaceExecution {
     const done = (async () => {
       let submittedTo: SandboxBinding | undefined;
       try {
-        await previous;
+        await previous?.catch(() => {});
         if (!current()) return;
         let binding = await this.ports.original(op.scope, id, true);
         if (!current()) return;
@@ -169,16 +205,14 @@ export class GrantedWorkspaceExecution {
       } catch (error) {
         if (current()) await this.ports.failed(op, error, submittedTo);
       }
-    })()
-      .catch(() => console.warn("workspace_tool.handoff_unconfirmed"))
-      .finally(() => {
-        if (this.#tails.get(id) === done) this.#tails.delete(id);
-        this.#work.delete(key);
-        this.#bytes -= bytes;
-      });
+    })().finally(() => {
+      if (this.#tails.get(id) === done) this.#tails.delete(id);
+      this.#work.delete(key);
+      this.#bytes -= bytes;
+    });
     this.#tails.set(id, done);
     this.#work.set(key, { abort, done });
-    return true;
+    return done;
   }
   async close() {
     this.#closed = true;

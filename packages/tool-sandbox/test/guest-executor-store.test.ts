@@ -142,3 +142,37 @@ it("does not take over a live Guest service based on elapsed time", () => {
   expect(f.store.own(124, "new", () => true)).toBe(false);
   expect(f.store.own(124, "new", () => false)).toBe(true);
 });
+
+it("orders observer commands by Session, record ordinal and durable term", () => {
+  const f = fixture();
+  const tenantId = randomUUID();
+  const a = randomUUID();
+  const b = randomUUID();
+  const command = (
+    sessionId: string,
+    offset: string,
+    ordinal: number,
+    term: string,
+  ): GuestSubmit => ({
+    ...f.request,
+    operationId: randomUUID(),
+    source: {
+      ...f.request.source,
+      offset,
+      observation: { tenantId, sessionId, sourceId: "test-source", ordinal, term },
+    },
+  });
+
+  expect(f.store.admit(command(b, "101", 0, "7"), 105000).fresh).toBe(true);
+  expect(f.store.admit(command(a, "100", 0, "7"), 105000).fresh).toBe(true);
+  expect(f.store.admit(command(a, "100", 1, "7"), 105000).fresh).toBe(true);
+  expect(() => f.store.admit(command(a, "100", 1, "7"), 105000)).toThrow(
+    "execution_position_stale",
+  );
+  expect(f.store.admit(command(a, "102", 0, "8"), 105000).fresh).toBe(true);
+  f.reopen();
+  expect(() => f.store.admit(command(a, "103", 0, "7"), 105000)).toThrow(
+    "execution_position_stale",
+  );
+  expect(f.store.admit(command(b, "102", 0, "7"), 105000).fresh).toBe(true);
+});

@@ -3,6 +3,7 @@
 ## Minimal Session storage feasibility
 
 - [ ] Integrate the unified Session observer on the #52 branch. Qualify ordered execution and control facts, missed notifications, observer takeover, actual Guest admission, and the drained v64 cutover. Compare same-partition isolation, visible messages per second and synchronous PG cost. [Observation and dispatch plan](reports/independent-session-cutover-plan-20261128.zh.md#按-session-统一观察与派发).
+- [x] Establish Session observer cursor transactions, bounded Session loops, Guest term and ordinal checks, and transaction-aware Session command handlers. [Initial acceptance](reports/independent-session-cutover-plan-20261128.zh.md#观察器基础的首批验收).
 
 - [x] Integrate confirmed dedicated-machine fault settlement and rebinding in #52 v64. Verify v63 upgrade, unknown tool effects, unchanged allocation ownership, queued input preservation, Worker handoff, and Chrome recovery. [Session recovery after a confirmed machine fault](adr/0395-development-machine-system-disk.md#session-recovery-after-a-confirmed-machine-fault).
 

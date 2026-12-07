@@ -194,7 +194,20 @@ export class ForkStorage extends SegmentHistoryReader {
   async fork(t, source, point, key = randomUUID()) {
     return this.createBranch(t, source, point, key, null);
   }
-  async delegate(t, source, point, key, name, task, model, caller, workspace, returnRoute, origin) {
+  async delegate(
+    t,
+    source,
+    point,
+    key,
+    name,
+    task,
+    model,
+    caller,
+    workspace,
+    returnRoute,
+    origin,
+    tx,
+  ) {
     const normalized = subagentName(name);
     assert(
       normalized !== "root" && task.trim() && model && caller?.run && caller?.writer,
@@ -210,7 +223,7 @@ export class ForkStorage extends SegmentHistoryReader {
               ...(workspace.cwd ? { cwd: workspace.cwd } : {}),
               ...(workspace.tools ? { tools: workspace.tools.toSorted() } : {}),
             };
-    return this.createBranch(t, source, point, key, {
+    const child = {
       name: normalized,
       task,
       model,
@@ -218,11 +231,14 @@ export class ForkStorage extends SegmentHistoryReader {
       workspace: requested,
       returnRoute,
       origin,
-    });
+    };
+    return tx
+      ? this.createBranchIn(tx, t, source, point, key, child)
+      : this.createBranch(t, source, point, key, child);
   }
   // Input has already passed the native call/checkpoint matching in
   // nativeDelegationIntent. Only the candidate storage consumes this adapter.
-  async delegateFromIntent(t, source, caller, intent, model, delivery) {
+  async delegateFromIntent(t, source, caller, intent, model, delivery, tx) {
     if (
       delivery &&
       (!TOOL_REPLY_TOPIC_PATTERN.test(delivery.topic) ||
@@ -279,49 +295,53 @@ export class ForkStorage extends SegmentHistoryReader {
           }
         : undefined,
       origin,
+      tx,
     );
   }
   async createBranch(t, source, point, key, child) {
-    return this.db.transaction().execute(async (tx) => {
-      const target = await this.registerBranch(tx, t, source, point, key, child);
-      const route = child?.returnRoute;
-      if (route) {
-        const {
-          rows: [receipt],
-        } =
-          await sql`select id from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and ${this.inputs ? sql`flow_id` : sql`session_id`}=(select flow_id from sessions where tenant_id=${t}::uuid and id=${source}::uuid)
+    return this.db
+      .transaction()
+      .execute((tx) => this.createBranchIn(tx, t, source, point, key, child));
+  }
+  async createBranchIn(tx, t, source, point, key, child) {
+    const target = await this.registerBranch(tx, t, source, point, key, child);
+    const route = child?.returnRoute;
+    if (route) {
+      const {
+        rows: [receipt],
+      } =
+        await sql`select id from ${this.inputs ? sql`turns` : sql`runs`} where tenant_id=${t}::uuid and id=${child.caller.run}::uuid and ${this.inputs ? sql`flow_id` : sql`session_id`}=(select flow_id from sessions where tenant_id=${t}::uuid and id=${source}::uuid)
           and lease_id=${child.caller.writer}::uuid and state='running' and output_seal_id is null for share`.execute(
-            tx,
-          );
-        assert(receipt, "Calling Turn is no longer active");
-        const fingerprint = createHash("sha256")
-          .update(
-            JSON.stringify([
-              t,
-              source,
-              child.caller.run,
-              child.caller.writer,
-              target,
-              route.source,
-              route.topic,
-              route.call,
-              route.task,
-              route.lane,
-            ]),
-          )
-          .digest("hex");
-        const ack =
-          await sql`insert into subagent_deliveries(operation_id,root_id,writer,caller_task,caller_lane,operation_hash,destination,call_id,tool,child_id,kind,value,due_at)
+          tx,
+        );
+      assert(receipt, "Calling Turn is no longer active");
+      const fingerprint = createHash("sha256")
+        .update(
+          JSON.stringify([
+            t,
+            source,
+            child.caller.run,
+            child.caller.writer,
+            target,
+            route.source,
+            route.topic,
+            route.call,
+            route.task,
+            route.lane,
+          ]),
+        )
+        .digest("hex");
+      const ack =
+        await sql`insert into subagent_deliveries(operation_id,root_id,writer,caller_task,caller_lane,operation_hash,destination,call_id,tool,child_id,kind,value,due_at)
           values(${key}::uuid,${child.caller.run}::uuid,${child.caller.writer}::uuid,${route.task},${route.lane},${fingerprint},${route.topic},${route.call},'subagent',null,'fixed',
             jsonb_build_object('text',jsonb_build_object('name',${child.name}::text,'sessionId',${target}::uuid,'status','created')::text),clock_timestamp())
           on conflict(operation_id) do update set operation_hash=excluded.operation_hash where subagent_deliveries.operation_hash=excluded.operation_hash returning operation_id`.execute(
-            tx,
-          );
-        assert.equal(ack.rows.length, 1, "Original child Turn or delivery identity changed");
-        await sql`select pg_notify('pma_named_children','')`.execute(tx);
-      }
-      return target;
-    });
+          tx,
+        );
+      assert.equal(ack.rows.length, 1, "Original child Turn or delivery identity changed");
+      await sql`select pg_notify('pma_named_children','')`.execute(tx);
+    }
+    return target;
   }
   async registerBranch(tx, t, source, point, key, child) {
     await this.lock(tx, t);

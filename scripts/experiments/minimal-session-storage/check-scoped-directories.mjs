@@ -313,7 +313,10 @@ export async function checkScopedDirectories({
       ).rows[0],
     60000,
   );
-  assert.equal((await api.getConversation(child.id)).session.workspaceState, "unassigned");
+  const childSession = (await api.getConversation(child.id)).session;
+  const parentSession = (await api.getConversation(session)).session;
+  assert.equal(childSession.workspaceState, "attached");
+  assert.equal(childSession.workspaceId, parentSession.workspaceId);
   assert.match(child.digest, /^[a-f0-9]{64}$/);
   assert((await currentSkills(child.id)).includes(version));
   assert.equal((await rights(child.id))[0].grantor, session);
