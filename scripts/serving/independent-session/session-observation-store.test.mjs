@@ -119,7 +119,12 @@ it("waits for one Session's handoff while a peer in the same partition settles",
     onError: (error) => errors.push(error),
   });
   const wake = (work) =>
-    observer.wake({ owner, session: work, bound: { databaseStart }, current: () => true });
+    observer.wake({
+      owner,
+      session: work,
+      bound: { databaseStart, throughOffset: "102" },
+      current: () => true,
+    });
   try {
     expect(wake(a)).toBe(true);
     expect(await handedOff.promise).toEqual(position(100));
@@ -170,7 +175,7 @@ it("drains the current handoff before a new term resumes", async () => {
     observer.wake({
       owner,
       session: work,
-      bound: { databaseStart },
+      bound: { databaseStart, throughOffset: "102" },
       current: () => owner.term === currentTerm,
     });
   try {
@@ -227,7 +232,12 @@ it("does not hand off an operation again after its receipt was lost", async () =
     nextHandoff.resolve(fact.offset);
   });
   const wake = (observer, owner) =>
-    observer.wake({ owner, session: work, bound: { databaseStart }, current: () => true });
+    observer.wake({
+      owner,
+      session: work,
+      bound: { databaseStart, throughOffset: "102" },
+      current: () => true,
+    });
   try {
     expect(wake(original, a)).toBe(true);
     expect(await errorSeen.promise).toBe(unknown);
@@ -240,5 +250,38 @@ it("does not hand off an operation again after its receipt was lost", async () =
     expect(attempts).toEqual(["100", "101"]);
   } finally {
     await Promise.all([original.close(), replacement.close()]);
+  }
+});
+
+it("never claims a fact beyond the Projector's certified bound", async () => {
+  const owner = await grant(5);
+  const work = session();
+  const errorSeen = Promise.withResolvers();
+  let attempted = false;
+  const observer = new SessionObservers({
+    positions: store,
+    capacity: 1,
+    async readNext() {
+      return { ...position(103), external: true };
+    },
+    async external() {
+      attempted = true;
+    },
+    onError: errorSeen.resolve,
+  });
+  try {
+    expect(
+      observer.wake({
+        owner,
+        session: work,
+        bound: { databaseStart, throughOffset: "102" },
+        current: () => true,
+      }),
+    ).toBe(true);
+    expect((await errorSeen.promise).message).toContain("beyond the certified projection range");
+    expect(await store.position(owner, work)).toBeNull();
+    expect(attempted).toBe(false);
+  } finally {
+    await observer.close();
   }
 });

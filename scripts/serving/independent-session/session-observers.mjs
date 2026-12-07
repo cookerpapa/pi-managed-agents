@@ -47,6 +47,8 @@ export class SessionObservers {
         continue;
       }
       if (this.#closed || entry.draining || !wake.current()) return;
+      if (BigInt(fact.offset) > BigInt(wake.bound.throughOffset))
+        throw new Error("Observation is beyond the certified projection range");
       const position = { offset: fact.offset, ordinal: fact.ordinal };
       const moved = await this.positions.advance(
         owner,
