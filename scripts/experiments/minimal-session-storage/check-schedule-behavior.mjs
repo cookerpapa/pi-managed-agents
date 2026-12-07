@@ -2,6 +2,7 @@ import { browserPosition } from "./check-stop-position.mjs";
 import { readyTextUpload } from "./check-serving-turn-references.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { displaySections } from "@pi-cloud/protocol";
 import { SessionScheduleService } from "../../../packages/control-plane/src/session-schedule-service.ts";
 import { segmentSchedules } from "../../serving/independent-session/schedules.mjs";
 import { SegmentInputs } from "./segment-inputs.mjs";
@@ -97,7 +98,7 @@ export async function checkScheduleBehavior({
   assert.equal(draft.turnId, null);
   assert.equal(await pinCount(), 1);
   const queue = await api.getInputQueue(draftSession);
-  assert.equal(queue.items.find((i) => i.inputId === draft.inputId).turnId, null);
+  assert(queue.items.some((item) => item.inputId === draft.inputId));
   await api.mutateQueuedInput(
     draftSession,
     draft.inputId,
@@ -160,15 +161,18 @@ export async function checkScheduleBehavior({
   for (const plan of plans) {
     const [m] = await mail(plan);
     const detail = await api.getConversation(plan.sessionId);
-    const turn = detail.turns.find((t) => t.turnId === m.turn_id);
-    assert.equal(turn?.scheduledOrigin, undefined);
+    const group = displaySections(detail).find((section) =>
+      section.transcript?.items.some((item) => item.kind === "user" && item.inputId === m.id),
+    );
+    assert(group);
+    assert.equal(group.scheduledOrigin, undefined);
     await assert.rejects(
       api.stopSession(plan.sessionId, await browserPosition(api, plan.sessionId), {
         scheduleId: plan.id,
       }),
-      /schedule did not open the Turn/i,
+      { status: 409, message: "This Session position cannot be stopped" },
     );
-    const item = turn?.transcript?.items.find((i) => i.kind === "user" && i.inputId === m.id);
+    const item = group.transcript.items.find((i) => i.kind === "user" && i.inputId === m.id);
     assert.equal(item?.scheduledOrigin?.scheduleId, plan.id);
     assert.equal(item.scheduledOrigin.name, plan.behavior);
   }

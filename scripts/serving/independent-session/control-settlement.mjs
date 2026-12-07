@@ -6,17 +6,16 @@ import { retryPrunes } from "./ordered-prune.mjs";
 import { randomUUID } from "node:crypto";
 import { KafkaWorkerProducer } from "@pi-cloud/event-log";
 import { ExecutionLogTopic } from "../../../packages/runtime-core/src/execution-log-topic.ts";
-import { projectorAddress } from "../../../packages/runtime-core/src/projector-address.ts";
 import { SessionLeaseExpiry } from "../../experiments/minimal-session-storage/independent-session-leases.mjs";
 import { observeSessionSeals } from "../../experiments/minimal-session-storage/seal-observer.mjs";
 import { encodeWorkspaceFact } from "../../experiments/minimal-session-storage/workspace-operations.mjs";
 import { integer } from "./config.mjs";
+import { pullProjectionBounds } from "./projection-bounds.mjs";
 
 // A control replica reads certificates from the current members of the existing
 // group. It does not join the group or consume Session records. SQL serializes
 // control decisions with their cursor and verifies the PG incarnation again.
 export async function startControlSettlement(config, store, token) {
-  const group = config.topic + "-projector";
   const identity = randomUUID();
   const log = new ExecutionLogTopic(
     {
@@ -72,45 +71,14 @@ export async function startControlSettlement(config, store, token) {
         if (!abort.signal.aborted)
           console.warn("session.control_observation.retry", { code: error.code ?? error.name });
       },
-      async pull() {
-        const members = await log.partitionOwners(group);
-        const owners = [...new Set(members.values())];
-        const results = await Promise.allSettled(
-          owners.map(async (member) => {
-            const address = projectorAddress(member);
-            if (!address) throw Error("Missing Session projection owner");
-            const r = await fetch(new URL("/internal/session/seal-bounds", address), {
-              headers: { authorization: "Bearer " + token },
-              redirect: "error",
-              signal: AbortSignal.any([abort.signal, AbortSignal.timeout(1500)]),
-            });
-            if (!r.ok) {
-              await r.body?.cancel();
-              throw Error("Projection certificate unavailable");
-            }
-            const snap = await r.json();
-            if (snap.topic !== config.topic || !Array.isArray(snap.partitions))
-              throw Error("Wrong Session projection certificate");
-            return { member, snap };
-          }),
-        );
-        const {
-          rows: [db],
-        } = await store.pool.query(
-          "select (extract(epoch from pg_postmaster_start_time())*1000000)::bigint::text as started",
-        );
-        const current = await log.partitionOwners(group);
-        const partitions = [];
-        for (const result of results) {
-          if (result.status !== "fulfilled") continue;
-          const { member, snap } = result.value;
-          if (snap.databaseStart !== db.started) continue;
-          for (const bound of snap.partitions)
-            if (members.get(bound.partition) === member && current.get(bound.partition) === member)
-              partitions.push(bound);
-        }
-        return { topic: config.topic, databaseStart: db.started, partitions };
-      },
+      pull: () =>
+        pullProjectionBounds({
+          log,
+          pool: store.pool,
+          topic: config.topic,
+          token,
+          signal: abort.signal,
+        }),
     });
     return { close, failed: reconcile, source: log };
   } catch (error) {
