@@ -18,6 +18,9 @@ const dirty = !!execFileSync("git", ["status", "--porcelain"], { encoding: "utf8
 const revision = commit + (dirty ? "-dirty" : "");
 const lock = JSON.parse(await readFile("package-lock.json", "utf8"));
 const verified = new Set();
+const nativePatch =
+  "scripts/experiments/minimal-session-storage/native-queues/kafka-javascript-1.10.1.patch";
+const nativeDockerfile = "scripts/projector-kafka-native.Dockerfile";
 const retiredSources = [
   "packages/control-plane/src/independent-session-subagents-main.mjs",
   "packages/control-plane/src/workspace-tool-admission.ts",
@@ -97,6 +100,13 @@ for (const [role, family, entry, assets] of independentSessionImages) {
       await mkdir(dirname(dest), { recursive: true });
       await cp(resolve(root, path), dest);
     }
+    let dockerBase = "ARG BASE\nFROM ${BASE}";
+    if (role === "projector") {
+      const patch = await readFile(nativePatch);
+      dockerBase = (await readFile(nativeDockerfile, "utf8")).trimEnd();
+      digest.update(nativePatch).update(patch).update(nativeDockerfile).update(dockerBase);
+      await writeFile(join(out, "kafka-partition-queues.patch"), patch);
+    }
     const version = execFileSync("docker", ["image", "inspect", base, "--format", "{{.Id}}"], {
       encoding: "utf8",
     }).trim();
@@ -110,8 +120,7 @@ for (const [role, family, entry, assets] of independentSessionImages) {
     await writeFile(
       join(out, "Dockerfile"),
       [
-        "ARG BASE",
-        "FROM ${BASE}",
+        dockerBase,
         "WORKDIR /app",
         // Earlier bases can carry source outside the current role closure.
         ...(baseUser ? ["USER 0"] : []),

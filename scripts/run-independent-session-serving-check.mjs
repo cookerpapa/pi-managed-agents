@@ -1502,8 +1502,10 @@ try {
         PI_CLOUD_RESOURCE_DISPATCH_TOKEN_FILE: "/run/pma/dispatch",
         ...enEnv,
         ...(process.argv.includes("--native-partition-queues")
-          ? { PI_CLOUD_TRIAL_NATIVE_PARTITION_QUEUES: "1" }
-          : {}),
+          ? { PI_CLOUD_NATIVE_PARTITION_QUEUES: "1" }
+          : process.argv.includes("--shared-projector-queue")
+            ? { PI_CLOUD_NATIVE_PARTITION_QUEUES: "0" }
+            : {}),
 
         ...(profileMessages ? { PMA_FIXTURE_QUEUE_RECORDS: queueRecords } : {}),
         PORT: httpPort,

@@ -199,6 +199,7 @@ COPY scripts/serving/independent-session/execution-scopes.sql \
   scripts/serving/independent-session/session-observation.sql \
   scripts/serving/independent-session/unified-observation.sql \
   scripts/serving/independent-session/retire-partition-settlement.sql \
+  scripts/serving/independent-session/batched-flow-append.sql \
   scripts/serving/independent-session/compact-admission.mjs \
   scripts/serving/independent-session/api.mjs \
   scripts/serving/independent-session/config.mjs \

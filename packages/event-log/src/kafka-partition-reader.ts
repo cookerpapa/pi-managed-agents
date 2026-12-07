@@ -9,7 +9,7 @@ import type {
   Producer,
 } from "@confluentinc/kafka-javascript";
 
-// Opt-in #52 trial. All queues belong to the same native group member as
+// All queues belong to the same native group member as
 // commitOffset and sendOffsetsToTransaction.
 type NativePartitionQueues = {
   splitQueue(topic: string, partition: number): void;
@@ -200,7 +200,7 @@ export class KafkaPartitionReader {
     if (options.nativeQueuePartitions) {
       this.#queues = this.#client.getClient() as NativePartitionQueues;
       if (typeof this.#queues.splitQueue !== "function")
-        throw new Error("The split-queue trial needs the pinned experimental native binding");
+        throw new Error("Partition queues require the matched Projector Kafka binding");
     }
     this.#client.setDefaultConsumeTimeout(this.#queues ? 0 : 25);
     if (options.onStatistics)

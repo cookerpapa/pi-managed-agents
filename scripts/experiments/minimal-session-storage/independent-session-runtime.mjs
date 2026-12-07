@@ -296,7 +296,7 @@ export class SessionHistoryProjector {
       readPartitionOwners,
       groupRecovery: true,
       cooperative: true,
-      ...(process.env.PI_CLOUD_TRIAL_NATIVE_PARTITION_QUEUES === "1"
+      ...(process.env.PI_CLOUD_NATIVE_PARTITION_QUEUES === "1"
         ? { nativeQueuePartitions: this.partitions }
         : {}),
       independentSessionLog: true,
