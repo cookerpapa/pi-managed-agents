@@ -76,6 +76,14 @@ while 当前副本拥有 S 的观察权:
 
 Kafka 最早可读位置推进后，观察器继续按各 Session 游标查 PG，从切换位置扫描到当前 Projector 确认的上界。回归用真实 PG 游标模拟换副本后 Kafka 从 103 起可读，待办的 102 和 103 仍按顺序结算。生产切换还要接上普通工具与 MCP 的发送路径，验证整组控制及工具处理，再停用原派发入口。v65 目前仍由原角色服务，实际观察循环在隔离验收中启用。
 
+### v66 统一观察器配套运行
+
+安装器在排空的安装上登记一次切换位置。Projector 与控制进程在启动时读取同一条 PG 配置。启用后，Projector 继续投影、发送网页事件和合并的唤醒提示。统一观察器通过原 Tool host 的进程运行，同时承载命令清单、目录管理、计划触发及命令回包。会话派发从已投影事实读取，原 Projector 派发和旧控制观察入口退出运行路径。
+
+观察器本地执行当前普通工具。MCP `tools/call` 请求体完整交给传输端后，同一 Session 可以继续观察下一条。Workspace 工具等 Guest 接单或故障回报。已领取操作出现不确定结果时沿原回包标识结算，接替副本从 Session 游标续读。隔离的配套进程已通过 Bash、Skill、子 Agent、MCP 权限、定时计划和并行 MCP 的回归。第一个 MCP 回包被刻意扣住时，第二个调用仍能抵达远端。旧入口有活跃 Worker 时切换被拒绝，排空后写入切换位置，同一会话由统一观察器处理下一轮。隔离远端只收到切换前后各一次 MCP 调用。
+
+隔离入口使用 `run-independent-session-serving-check.mjs <tag> --load --unified-observer --workspace-first-binding`，`--scoped-directories` 可复验目录与子 Agent，`--unified-mcp-order` 验证同一 Session 的发送边界。排空切换入口在同一候选镜像上运行 `--load --verify-observer-cutover`。迁移程序仅在显式设置 `PI_CLOUD_ENABLE_SESSION_OBSERVER=1` 时登记切换。统一进程的命令端口使用 `PI_CLOUD_SESSION_COMMAND_PORT`，默认 4320，工具清单继续使用配套 Tool host 端口。生产部署及真实托管 Guest 的配套验收仍待完成。
+
 ## v55 用户投信与侧栏顺序
 
 在同一笔 PG 事务里，新插入的用户 input、steer 或 follow-up 用信件的 `accepted_at` 推进 `public.sessions.last_active_at`。带附件和纯文字的用户投信都先锁公开 Session，再锁逻辑 Session，和裁剪的锁顺序一致。重试复用原回执。裁剪观察仍更新 `updated_at`；活动时间只由用户投信维护。升级根据保留的用户信件及创建时间初始化已有行。

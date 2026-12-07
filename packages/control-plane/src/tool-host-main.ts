@@ -16,9 +16,11 @@ import {
   readSessionTurnScope,
   parseControlToolDispatch,
   parseToolResultPayload,
+  type GrantedWorkspaceTool,
   type ToolCatalogPublication,
 } from "@pi-cloud/protocol";
 import type { AcceptedControlToolCommand } from "@pi-cloud/runtime-core/accepted-fact";
+import type { ControlToolOutcome } from "./control-tool-dispatcher.ts";
 import { configuredImageAttachments, encodeSessionImages } from "@pi-cloud/session-attachments";
 import { EnvHttpProxyAgent, fetch as proxyFetch } from "undici";
 import { loadToolHostConfig } from "./production-config.ts";
@@ -35,7 +37,28 @@ import {
   TOOL_HOST_DRAIN_PATH,
   TOOL_HOST_EXECUTE_PATH,
   TOOL_HOST_MANIFEST_PATH,
+  ToolHostClient,
+  toolHostRefusal,
 } from "./tool-host-client.ts";
+
+export type ObservedToolHost = {
+  workspace(grant: GrantedWorkspaceTool): Promise<boolean>;
+  execute(
+    command: AcceptedControlToolCommand,
+    signal: AbortSignal,
+    submitted: () => void,
+  ): Promise<ControlToolOutcome>;
+};
+type ObservationService = { close(): Promise<void>; failed?: Promise<unknown> };
+
+class ToolInvocationRejected extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+  }
+}
 
 /** Trusted platform handlers only. No Pi Harness, Session Kafka consumer,
  * resource owner, native writer, or user extension is constructed here. */
@@ -49,6 +72,7 @@ export async function startToolHost(
     ordinaryTools?: ControlToolRegistry;
     versionRoute?: (serverAddress: string) => string;
     graceMs?: number;
+    startObservation?(host: ObservedToolHost): Promise<ObservationService>;
   } = {},
 ) {
   const config = await loadToolHostConfig();
@@ -59,7 +83,7 @@ export async function startToolHost(
   if (!executableId || !/^[a-zA-Z0-9_.:-]{1,256}$/.test(executableId))
     throw new Error("Tool host requires an immutable code revision");
   const cleanup: Array<() => unknown | Promise<unknown>> = [];
-  const active = new Set<AbortController>();
+  const active = new Set<AbortSignal>();
   const instanceId = randomUUID();
   const quiescence = new ControlPlaneQuiescence(instanceId, () => ({
     active: active.size,
@@ -70,15 +94,20 @@ export async function startToolHost(
   let closing: Promise<void> | undefined;
   let retryTimer: NodeJS.Timeout | undefined;
   let mcp: McpToolHostRuntime | undefined;
+  let observation: ObservationService | undefined;
   const app = Fastify({ logger: false, bodyLimit: MAX_TOOL_RESPONSE_BYTES });
   const close = () =>
     (closing ??= (async () => {
-      accepting = false;
-      quiescence.close();
       clearInterval(retryTimer);
-      // Fastify drains existing requests; no unrelated Session writer is drained.
-      await app.close();
-      for (const stop of cleanup.reverse()) await stop();
+      try {
+        await observation?.close();
+      } finally {
+        accepting = false;
+        quiescence.close();
+        // Fastify drains existing requests, including retained tool versions.
+        await app.close();
+        for (const stop of cleanup.reverse()) await stop();
+      }
     })());
   try {
     const observability = await startServiceObservability({
@@ -228,7 +257,7 @@ export async function startToolHost(
       if (!required || supplied.length !== required.length || !timingSafeEqual(supplied, required))
         return reply.code(401).send({ error: "unauthorized" });
     });
-    if (options.independentWorkspaceGrants)
+    if (options.independentWorkspaceGrants && !options.startObservation)
       installWorkspaceToolAdmission(
         app,
         () => accepting,
@@ -328,6 +357,102 @@ export async function startToolHost(
           }
         },
       );
+    const executeTool = async (
+      call: AcceptedControlToolCommand,
+      requestedRelease: string,
+      signal: AbortSignal,
+      submitted?: () => void,
+    ) => {
+      const retained = versioned && !!call?.implementation && !call.implementation.catalogScope;
+      if (!accepting || (!retained && !selected) || quiescence.status().phase !== "open")
+        throw new ToolInvocationRejected(503, "tool_host_draining");
+      const platform = selected;
+      const combinedMcpAdmission =
+        options.mcpTurnAdmittedByProjector && !!call?.implementation?.catalogScope;
+      if (
+        requestedRelease !== releaseId ||
+        (!retained && !combinedMcpAdmission && !(await authority.current(platform!)))
+      )
+        throw new ToolInvocationRejected(412, "tool_release_changed");
+      try {
+        const {
+          arguments: args,
+          kind,
+          nativeCallId,
+          nativeSequence,
+          invocationEntryId: _entry,
+          ...dispatch
+        } = call;
+        parseControlToolDispatch(dispatch);
+        if (
+          kind !== "control_tool" ||
+          typeof nativeCallId !== "string" ||
+          !nativeCallId ||
+          !Number.isSafeInteger(nativeSequence) ||
+          nativeSequence < 1 ||
+          !args ||
+          typeof args !== "object"
+        )
+          throw Error("Invalid ordinary Tool invocation");
+      } catch {
+        throw new ToolInvocationRejected(409, "tool_invocation_invalid");
+      }
+      if (
+        call.implementation?.releaseId !== releaseId ||
+        (!call.implementation.catalogScope &&
+          ((!retained && call.implementation.generation !== selected!.generation) ||
+            (call.implementation.replay === "safe") !== replayable().includes(call.toolName)))
+      )
+        throw new ToolInvocationRejected(412, "tool_implementation_changed");
+      if (retained) {
+        const decision = await authority.admitOrdinary(
+          call.implementation.generation,
+          releaseId,
+          call.toolName,
+        );
+        if (decision === "disabled") throw new ToolInvocationRejected(423, "tool_disabled");
+        if (decision !== "accepted") throw new ToolInvocationRejected(410, "tool_version_expired");
+      }
+      // Admission and the active count are synchronous with respect to drain.
+      if (!accepting || quiescence.status().phase !== "open")
+        throw new ToolInvocationRejected(503, "tool_host_draining");
+      if (signal.aborted) throw new ToolInvocationRejected(409, "tool_caller_disconnected");
+      const invocation = AbortSignal.any([signal]);
+      active.add(invocation);
+      try {
+        const outcome = call.implementation.catalogScope
+          ? await mcp!.execute(
+              call,
+              () => !invocation.aborted,
+              invocation,
+              combinedMcpAdmission ? platform : undefined,
+              submitted,
+            )
+          : await tools.execute(call, () => !invocation.aborted, invocation, submitted);
+        const result = parseToolResultPayload({
+          toolName: call.replyMode === "hostcall" ? "subagent-control" : call.toolName,
+          toolCallId: call.nativeCallId,
+          isError: outcome.isError ?? false,
+          result: outcome.result,
+          ...("directoryHint" in outcome && outcome.directoryHint
+            ? { directoryHint: outcome.directoryHint }
+            : {}),
+        });
+        return await encodeSessionImages(
+          images?.codec,
+          options.independentWorkspaceGrants
+            ? { tenantId: call.scope.tenantId, turnId: call.scope.turnId }
+            : { tenantId: call.scope.tenantId, runId: executionWorkId(call.scope) },
+          result,
+        );
+      } catch (error) {
+        if (error instanceof McpInvocationRefused)
+          throw new ToolInvocationRejected(409, "mcp_invocation_not_admitted");
+        throw new ToolInvocationRejected(502, "tool_execution_unconfirmed");
+      } finally {
+        active.delete(invocation);
+      }
+    };
     app.post<{ Body: { releaseId: string; command: AcceptedControlToolCommand } }>(
       TOOL_HOST_EXECUTE_PATH,
       async (request, reply) => {
@@ -339,104 +464,21 @@ export async function startToolHost(
             return reply.code(400).send({ error: "invalid_turn_scope" });
           }
         }
-        const retained = versioned && !!call?.implementation && !call.implementation.catalogScope;
-        if (!accepting || (!retained && !selected) || quiescence.status().phase !== "open")
-          return reply.code(503).send({ error: "tool_host_draining" });
-        const platform = selected;
-        const combinedMcpAdmission =
-          options.mcpTurnAdmittedByProjector && !!call?.implementation?.catalogScope;
-        if (
-          request.body.releaseId !== releaseId ||
-          (!retained && !combinedMcpAdmission && !(await authority.current(platform!)))
-        )
-          return reply.code(412).send({ error: "tool_release_changed" });
-        try {
-          const {
-            arguments: args,
-            kind,
-            nativeCallId,
-            nativeSequence,
-            invocationEntryId: _entry,
-            ...dispatch
-          } = call;
-          parseControlToolDispatch(dispatch);
-          if (
-            call.implementation?.releaseId !== releaseId ||
-            (!call.implementation.catalogScope &&
-              ((!retained && call.implementation.generation !== selected!.generation) ||
-                (call.implementation.replay === "safe") !== replayable().includes(call.toolName)))
-          )
-            return reply.code(412).send({ error: "tool_implementation_changed" });
-          if (
-            kind !== "control_tool" ||
-            typeof nativeCallId !== "string" ||
-            !nativeCallId ||
-            !Number.isSafeInteger(nativeSequence) ||
-            nativeSequence < 1 ||
-            !args ||
-            typeof args !== "object"
-          )
-            throw new Error("Invalid ordinary Tool invocation");
-          // Authenticated Projector admission owns Session/task authority. This host
-          // fixes the implementation release; no duplicate Run lease query here.
-        } catch {
-          return reply.code(409).send({ error: "tool_invocation_invalid" });
-        }
-        if (retained) {
-          const decision = await authority.admitOrdinary(
-            call.implementation!.generation,
-            releaseId,
-            call.toolName,
-          );
-          if (decision === "disabled") return reply.code(423).send({ error: "tool_disabled" });
-          if (decision !== "accepted")
-            return reply.code(410).send({ error: "tool_version_expired" });
-        }
-        // Drain can begin while the selection check is awaiting PG. Admission
-        // and increment are synchronous with respect to the drain endpoint.
-        if (!accepting || quiescence.status().phase !== "open")
-          return reply.code(503).send({ error: "tool_host_draining" });
-        if (request.raw.aborted || reply.raw.destroyed)
-          return reply.code(409).send({ error: "tool_caller_disconnected" });
         const controller = new AbortController();
-        active.add(controller);
         const abort = () => {
-          if (!reply.raw.writableEnded) controller.abort(new Error("Tool caller disconnected"));
+          if (!reply.raw.writableEnded) controller.abort(Error("Tool caller disconnected"));
         };
+        if (request.raw.aborted || reply.raw.destroyed) abort();
         request.raw.once("aborted", abort);
         reply.raw.once("close", abort);
         try {
-          const outcome = call.implementation?.catalogScope
-            ? await mcp!.execute(
-                call,
-                () => !controller.signal.aborted,
-                controller.signal,
-                combinedMcpAdmission ? platform : undefined,
-              )
-            : await tools.execute(call, () => !controller.signal.aborted, controller.signal);
-          const result = parseToolResultPayload({
-            toolName: call.replyMode === "hostcall" ? "subagent-control" : call.toolName,
-            toolCallId: call.nativeCallId,
-            isError: outcome.isError ?? false,
-            result: outcome.result,
-            ...("directoryHint" in outcome && outcome.directoryHint
-              ? { directoryHint: outcome.directoryHint }
-              : {}),
-          });
-          const packed = await encodeSessionImages(
-            images?.codec,
-            options.independentWorkspaceGrants
-              ? { tenantId: call.scope.tenantId, turnId: call.scope.turnId }
-              : { tenantId: call.scope.tenantId, runId: executionWorkId(call.scope) },
-            result,
-          );
-          return { operationId: call.operationId, releaseId, result: packed };
+          const result = await executeTool(call, request.body?.releaseId, controller.signal);
+          return { operationId: call.operationId, releaseId, result };
         } catch (error) {
-          if (error instanceof McpInvocationRefused)
-            return reply.code(409).send({ error: "mcp_invocation_not_admitted" });
-          return reply.code(502).send({ error: "tool_execution_unconfirmed" });
+          if (error instanceof ToolInvocationRejected)
+            return reply.code(error.status).send({ error: error.code });
+          throw error;
         } finally {
-          active.delete(controller);
           request.raw.off("aborted", abort);
           reply.raw.off("close", abort);
         }
@@ -470,6 +512,35 @@ export async function startToolHost(
     };
     await restore();
     mcp.start();
+    if (options.startObservation) {
+      const retained = new ToolHostClient({
+        baseUrl: app.listeningOrigin,
+        token: config.supervisorManagementToken,
+        catalog: () => selected,
+        scopedMcpAtHost: true,
+        resolveVersion: (release, generation) => authority.versionEndpoint(generation, release),
+        revokedVersion: async (generation, release, name) =>
+          (await authority.admitOrdinary(generation, release, name)) === "disabled",
+      });
+      cleanup.push(() => retained.close());
+      observation = await options.startObservation({
+        workspace: (grant) => data.offerWorkspace(grant),
+        async execute(command, signal, submitted) {
+          if (
+            command.implementation &&
+            !command.implementation.catalogScope &&
+            command.implementation.releaseId !== releaseId
+          )
+            return retained.execute(command, () => !signal.aborted, signal, submitted);
+          try {
+            return { packed: await executeTool(command, releaseId, signal, submitted) };
+          } catch (error) {
+            if (error instanceof ToolInvocationRejected) return toolHostRefusal(error.status);
+            throw error;
+          }
+        },
+      });
+    }
     let retrying = false;
     retryTimer = setInterval(() => {
       if (retrying || closing || (selected && !publicationPending)) return;
@@ -492,6 +563,10 @@ export async function startToolHost(
         process.exitCode = 1;
       });
     };
+    observation?.failed?.catch(() => {
+      process.exitCode = 1;
+      stop();
+    });
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
     return { app, close };

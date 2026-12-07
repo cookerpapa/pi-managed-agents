@@ -66,6 +66,7 @@ export class ControlToolRegistry implements ControlToolCatalogSource {
     command: AcceptedControlToolCommand,
     current: () => boolean,
     signal?: AbortSignal,
+    submitted?: () => void,
   ): Promise<Result> {
     const tool = this.#tools.get(command.toolName);
     if (!tool || !current())
@@ -92,7 +93,9 @@ export class ControlToolRegistry implements ControlToolCatalogSource {
           ],
         },
       };
-    const outcome = await tool.execute(command, current, signal);
+    const work = tool.execute(command, current, signal);
+    submitted?.();
+    const outcome = await work;
     return normalizeCompletedControlResult(command, outcome);
   }
 }

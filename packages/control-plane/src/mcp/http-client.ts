@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   McpClient,
   McpHttpError,
@@ -12,6 +13,7 @@ import {
   MCP_TOOL_TIMEOUT_MS,
   type McpConnectionTool,
 } from "@pi-cloud/protocol";
+import { observeToolPost } from "../tool-http-submission.ts";
 
 export function mcpToolName(connectionId: string, remoteName: string): string {
   const label =
@@ -87,6 +89,7 @@ export class HttpMcpConnection {
     requestTimeoutMs: 15_000,
   });
   readonly #lifetime = new AbortController();
+  readonly #observedCall = new AsyncLocalStorage<{ submitted: () => void; signal: AbortSignal }>();
   #active = 0;
   #retired = false;
   #closed: Promise<void> | undefined;
@@ -117,17 +120,31 @@ export class HttpMcpConnection {
           ? { headers: { Authorization: `Bearer ${this.options.token}` } }
           : {}),
         maxMessageBytes: MAX_TOOL_RESPONSE_BYTES,
-        fetch: async (url, init) =>
-          boundedMcpResponse(
-            await this.options.fetch(url, {
-              ...init,
-              redirect: "error",
-              signal: AbortSignal.any([
-                this.#lifetime.signal,
-                ...(init?.signal ? [init.signal] : []),
-              ]),
-            }),
-          ),
+        fetch: async (url, init) => {
+          const observed = this.#observedCall.getStore();
+          const call =
+            observed &&
+            init?.method === "POST" &&
+            typeof init.body === "string" &&
+            JSON.parse(init.body).method === "tools/call"
+              ? observed
+              : undefined;
+          return boundedMcpResponse(
+            await observeToolPost(
+              () =>
+                this.options.fetch(url, {
+                  ...init,
+                  redirect: "error",
+                  signal: AbortSignal.any([
+                    this.#lifetime.signal,
+                    ...(init?.signal ? [init.signal] : []),
+                    ...(call ? [call.signal] : []),
+                  ]),
+                }),
+              call?.submitted,
+            ),
+          );
+        },
       }),
     );
   }
@@ -173,16 +190,25 @@ export class HttpMcpConnection {
     return tools;
   }
 
-  async call(tool: McpConnectionTool, args: Record<string, unknown>, signal: AbortSignal) {
+  async call(
+    tool: McpConnectionTool,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    submitted?: () => void,
+  ) {
     if (!this.usable) throw new Error("MCP connection is not accepting calls");
     if (!Value.Check(tool.parameters as TSchema, args))
       throw new McpDiscoveryError("mcp_tool_arguments_invalid");
     this.#active++;
     try {
-      const result = await this.client.callTool(tool.name, args, {
-        signal,
-        timeoutMs: MCP_TOOL_TIMEOUT_MS,
-      });
+      const invoke = () =>
+        this.client.callTool(tool.name, args, {
+          signal,
+          timeoutMs: MCP_TOOL_TIMEOUT_MS,
+        });
+      const result = await (submitted
+        ? this.#observedCall.run({ submitted, signal }, invoke)
+        : invoke());
       return {
         isError: result.isError === true,
         result: {

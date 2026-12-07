@@ -17,6 +17,7 @@ export type BenchmarkPlan = {
   chunkBytes?: number;
   outputBytes?: number;
   rounds?: number;
+  mcpBatch?: number;
   toolName?: string;
   skillName?: string;
   skillAction?: "install" | "uninstall";
@@ -91,6 +92,11 @@ export function parseBenchmarkPlan(value: unknown): BenchmarkPlan {
   }
   if (p.chunkBytes === 0 || p.children === 0)
     throw new Error("Invalid benchmark chunk/child count");
+  if (
+    p.mcpBatch !== undefined &&
+    (p.kind !== "mcp" || !Number.isInteger(p.mcpBatch) || p.mcpBatch < 1 || p.mcpBatch > 8)
+  )
+    throw Error("Invalid MCP batch size");
   if (
     (p.pauseScheduleId !== undefined || p.pauseScheduleRevision !== undefined) &&
     (p.kind !== "schedule" ||
@@ -695,13 +701,16 @@ export class FakeResponsesServer {
             }
             await tool("skill", args, n);
           } else if (plan.kind === "probe") await tool("catalog_probe", {}, n);
-          else if (plan.kind === "mcp")
-            await tool(
-              plan.toolName!,
-              { text: `PMA_TOOL ${plan.id} ${n} ` + "r".repeat(plan.toolResultBytes ?? 1024) },
-              n,
-            );
-          else if (plan.kind === "guest" && plan.toolName === "workspace_files") {
+          else if (plan.kind === "mcp") {
+            for (const index of remaining.slice(0, plan.mcpBatch ?? 1))
+              await tool(
+                plan.toolName!,
+                {
+                  text: `PMA_TOOL ${plan.id} ${index} ` + "r".repeat(plan.toolResultBytes ?? 1024),
+                },
+                index,
+              );
+          } else if (plan.kind === "guest" && plan.toolName === "workspace_files") {
             const path = "/workspace/pma-check.txt";
             if (n === 0) await tool("write", { path, content: "original-line\n" }, n);
             else if (n === 1)

@@ -72,11 +72,12 @@ export class SessionHistoryProjector {
     p.catch(() => {});
     term.drafts = undefined;
   }
-  constructor({ pool, topic, partitions = 1, captureToolDelivery = false }) {
+  constructor({ pool, topic, partitions = 1, captureToolDelivery = false, directDispatch = true }) {
     this.store = new ForkStorage(pool);
     this.topic = topic;
     this.partitions = partitions;
     this.captureToolDelivery = captureToolDelivery;
+    this.directDispatch = directDispatch;
     this.projection = normalRootProjection(pool, topic, undefined, undefined, undefined, {
       offerWorkspace: (grant) => {
         if (!this.workspaceHost) throw Error("Workspace Tool host is not connected");
@@ -326,9 +327,10 @@ export class SessionHistoryProjector {
         ? { nativeQueuePartitions: this.partitions }
         : {}),
       independentSessionLog: true,
-      orderedEffects: true,
+      ...(this.directDispatch
+        ? { orderedEffects: true, effectPrefixLimit: this.projection.view.width }
+        : { commitMessages: false }),
       batchRead: true,
-      effectPrefixLimit: this.projection.view.width,
       prepareReady: (records, current) =>
         this.prepareReady(records, current).catch((error) => failed(error, current)),
       onRevoked: (partitions) => this.reset(partitions),
@@ -345,7 +347,8 @@ export class SessionHistoryProjector {
         try {
           const term = this.#assignments.get(record.partition),
             drafts = term?.drafts,
-            edits = drafts ? [] : undefined;
+            edits = drafts ? [] : undefined,
+            beforeObservation = term?.throughObservationOffset;
           const result = await this.consume(record, current, grant, edits);
           if (drafts && current()) {
             if (record.offset === term.draftCut) {
@@ -377,6 +380,12 @@ export class SessionHistoryProjector {
             }
             if (current()) await drafts.record(record.offset, edits, edits.duplicateOf);
           }
+          if (current() && term?.throughObservationOffset !== beforeObservation)
+            this.onObservationEvidence?.(
+              record.partition,
+              record.fact.scope,
+              term.throughObservationOffset,
+            );
           return result;
         } catch (error) {
           return failed(error, current);
@@ -1010,6 +1019,7 @@ export class SessionHistoryProjector {
       for (const cover of result.covers)
         this.browser.cover(s.tenantId, s.sessionId, cover.through, owner.flow_id);
     }
+    if (!this.directDispatch) return true;
     let permit;
     const admit = () => (permit ??= grant());
     await this.projection.dispatch({ ...record, fact: mapped }, current, admit);

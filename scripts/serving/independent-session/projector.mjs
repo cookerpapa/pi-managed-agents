@@ -32,6 +32,8 @@ import {
 import { SessionHistoryProjector } from "../../experiments/minimal-session-storage/independent-session-runtime.mjs";
 import { resourceDispatchToken } from "@pi-cloud/sandbox-control/config";
 import { installation, openStore, integer, secret, required } from "./config.mjs";
+import { sessionObservationMode } from "./observation-mode.mjs";
+import { projectionNotices } from "./projection-notices.mjs";
 
 export async function startIndependentProjector() {
   const config = await installation(),
@@ -39,12 +41,16 @@ export async function startIndependentProjector() {
   const wakePool = await openStore(config);
   const db = createDatabase({ connectionString: config.url });
   const browserReads = createDatabase({ connectionString: config.read, maxConnections: 3 });
+  const observation = await sessionObservationMode(db, config);
   const rt = new SessionHistoryProjector({
     pool,
     topic: config.topic,
     partitions: config.partitions,
     captureToolDelivery: true,
+    directDispatch: !observation,
   });
+  const notices = observation && projectionNotices(wakePool);
+  if (notices) rt.onObservationEvidence = notices.note;
   const logTopic = new ExecutionLogTopic(
     {
       ...config,
@@ -268,13 +274,16 @@ export async function startIndependentProjector() {
     token,
   }).install(control.server);
   let scheduler, hosted;
-  const delegations = rt.connectDelegations(required("PI_CLOUD_SUBAGENT_EXECUTOR_URL"), token, db);
+  const delegations = observation
+    ? undefined
+    : rt.connectDelegations(required("PI_CLOUD_SUBAGENT_EXECUTOR_URL"), token, db);
   const close = async () => {
     stop.abort();
     await scheduler?.close();
     await reader.close();
+    await notices?.close();
     await rt.closeDrafts();
-    await delegations.close();
+    await delegations?.close();
     await hosted?.close();
     const { commits, recordsInTransactions, maxRecords, syncTransactions, asyncTransactions } =
       rt.projection.view.stats;
@@ -310,14 +319,17 @@ export async function startIndependentProjector() {
       replicas: integer("PI_CLOUD_KAFKA_REPLICAS", 3),
     });
     rt.sourceIdentity = rt.draftLog.sourceId;
-    hosted = await rt.connectToolHost({
-      url: required("PI_CLOUD_TOOL_HOST_URL"),
-      dispatchToken: await resourceDispatchToken(token),
-      token,
-      brokers: config.brokers,
-      versioned: true,
-      database: db,
-    });
+    if (observation && observation.sourceId !== rt.sourceIdentity)
+      throw Error("Session observation cutover source changed");
+    if (!observation)
+      hosted = await rt.connectToolHost({
+        url: required("PI_CLOUD_TOOL_HOST_URL"),
+        dispatchToken: await resourceDispatchToken(token),
+        token,
+        brokers: config.brokers,
+        versioned: true,
+        database: db,
+      });
     await reader.start();
     await reader.waitForAssignedReplay();
     scheduler = await serveSegmentScheduler(wakePool, {

@@ -53,6 +53,7 @@ const tag = process.argv[2],
 if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > 64)
   throw Error("Invalid load Worker capacity");
 const mixed = load && process.argv.includes("--mixed");
+const unified = process.argv.includes("--unified-observer");
 const profileClaims = load && process.argv.includes("--profile-claims");
 const probe = "scripts/experiments/minimal-session-storage/claim-timing-probe.mjs";
 let provider = process.env.PI_CLOUD_PROVIDER_GATEWAY_URL,
@@ -277,7 +278,9 @@ try {
       !process.argv.includes("--retired-fence-upgrade") &&
       !process.argv.includes("--attachment-read-upgrade")
       ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" }
-      : {},
+      : unified && !priorImage
+        ? { PI_CLOUD_ENABLE_SESSION_OBSERVER: "1" }
+        : {},
     [],
     [],
     priorImage ?? tag,
@@ -1368,41 +1371,45 @@ try {
     workspacePeer = await heldWorkspaceExecution(
       (await readFile(dispatchFile, "utf8")).trim(),
       kafka.brokers,
-      workspacePickerFixture
-        ? {
-            serviceToken: (await readFile(management, "utf8")).trim(),
-            listWorkspaceDirectory: async ({
-              tenantId,
-              workspaceId,
-              sessionId,
-              requestId,
-              rootPath,
-              path,
-            }) => {
-              assert.equal(tenantId, identity.tenantId);
-              assert.equal(sessionId, undefined);
-              assert.equal(rootPath, "");
-              return {
-                type: "workspace.directory_listed",
-                toolBrokerProtocolVersion: 1,
-                requestId,
+      {
+        observeHandoffs: unified,
+        ...(workspacePickerFixture
+          ? {
+              serviceToken: (await readFile(management, "utf8")).trim(),
+              listWorkspaceDirectory: async ({
                 tenantId,
                 workspaceId,
+                sessionId,
+                requestId,
+                rootPath,
                 path,
-                entries: path
-                  ? []
-                  : (fixtureDirectoryMissing ? ["recovered"] : ["src", "recovered"]).map(
-                      (name) => ({ kind: "directory", name, path: name }),
-                    ),
-                truncated: false,
-              };
-            },
-          }
-        : undefined,
+              }) => {
+                assert.equal(tenantId, identity.tenantId);
+                assert.equal(sessionId, undefined);
+                assert.equal(rootPath, "");
+                return {
+                  type: "workspace.directory_listed",
+                  toolBrokerProtocolVersion: 1,
+                  requestId,
+                  tenantId,
+                  workspaceId,
+                  path,
+                  entries: path
+                    ? []
+                    : (fixtureDirectoryMissing ? ["recovered"] : ["src", "recovered"]).map(
+                        (name) => ({ kind: "directory", name, path: name }),
+                      ),
+                  truncated: false,
+                };
+              },
+            }
+          : {}),
+      },
     );
     clean.push(() => workspacePeer.close());
   }
-  role(
+  const executorPort = await port();
+  const toolRole = role(
     "tool-host",
     "tool-host",
     {
@@ -1413,6 +1420,10 @@ try {
       PI_CLOUD_IMAGE_REVISION: tag,
       PI_CLOUD_TOOL_RELEASE_ID: tag,
       PI_CLOUD_TOOL_HOST_VERSION_URL: url(toolPort),
+      ...((unified || process.argv.includes("--verify-observer-cutover")) && {
+        PI_CLOUD_SESSION_COMMAND_PORT: executorPort,
+        PI_CLOUD_COMMAND_RELEASE_ID: tag,
+      }),
       PI_CLOUD_MCP_CREDENTIAL_MASTER_KEY_FILE: "/run/pma/vault",
       PI_CLOUD_SANDBOX_CONTROL_TOKEN_FILE: "/run/pma/resources",
       NO_PROXY: "localhost,127.0.0.1",
@@ -1430,6 +1441,7 @@ try {
     const remote = await httpMcpFixture(
       process.argv.includes("--schedule-history-only") ||
         process.argv.includes("--schedule-steer") ||
+        process.argv.includes("--unified-mcp-order") ||
         process.argv.includes("--mcp-inflight-handoff")
         ? { holdCallNumber: 1 }
         : {},
@@ -1454,13 +1466,14 @@ try {
     );
     external = { name, remote, connections, actor, id };
   }
-  const executorPort = await port();
-  const commandRole = role(
-    "subagents",
-    "subagents",
-    { ...mgEnv, PORT: executorPort, PI_CLOUD_COMMAND_RELEASE_ID: tag },
-    mount(management, "management"),
-  );
+  const commandRole = unified
+    ? toolRole
+    : role(
+        "subagents",
+        "subagents",
+        { ...mgEnv, PORT: executorPort, PI_CLOUD_COMMAND_RELEASE_ID: tag },
+        mount(management, "management"),
+      );
   await until("Subagent executor ready", () => health(executorPort), 45000);
   const headers = {
     authorization: "Bearer " + (await readFile(management, "utf8")).trim(),
@@ -1507,8 +1520,12 @@ try {
 
         ...(profileMessages ? { PMA_FIXTURE_QUEUE_RECORDS: queueRecords } : {}),
         PORT: httpPort,
-        PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
-        PI_CLOUD_TOOL_HOST_URL: url(toolPort),
+        ...(unified
+          ? {}
+          : {
+              PI_CLOUD_SUBAGENT_EXECUTOR_URL: url(executorPort),
+              PI_CLOUD_TOOL_HOST_URL: url(toolPort),
+            }),
         PI_CLOUD_SEGMENT_WAKE_PORT: schedulerPort,
         PI_CLOUD_SUPERVISOR_ID_PREFIX: "pma-segment-",
         PI_CLOUD_SUPERVISOR_MANAGEMENT_URL_TEMPLATES: hostPorts
@@ -1937,6 +1954,7 @@ try {
     const { checkVisiblePositions } =
       await import("./experiments/minimal-session-storage/check-visible-positions.mjs");
     await checkVisiblePositions({
+      unified,
       killWorker: process.argv.includes("--prune-worker-loss")
         ? (name) => docker(["kill", name])
         : undefined,
@@ -2209,6 +2227,188 @@ try {
       offeredDirectories,
       observation,
     });
+  } else if (load && process.argv.includes("--verify-observer-cutover")) {
+    assert(!unified);
+    const worker = await startWorker(0);
+    const previous = await claimedInput(
+      session,
+      fake.prompt("drained_observer", {
+        kind: "mcp",
+        rounds: 1,
+        toolName: external.name,
+      }),
+      "turn:" + randomUUID(),
+    );
+    await until("legacy path settled the original tool and Turn", async () => {
+      const {
+        rows: [row],
+      } = await pool.query(
+        `select t.state,
+        (select count(*)::int from pma_segments.messages m where m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+          and m.role='toolResult' and m.content::jsonb#>>'{model,0,toolName}'=$2) as results
+        from pma_segments.turns t where t.id=$1`,
+        [previous.turnId, external.name],
+      );
+      return row?.state === "completed" && row.results === 1;
+    });
+    const migrateObserver = (name) => {
+      const container = role(name, "migrate", { PI_CLOUD_ENABLE_SESSION_OBSERVER: "1" }, []);
+      return { container, exit: docker(["wait", container]).trim() };
+    };
+    assert.notEqual(migrateObserver("observer-before-drain").exit, "0");
+    assert.equal(
+      (await pool.query("select observer_cutover from pma_segments.installation")).rows[0]
+        .observer_cutover,
+      null,
+    );
+    docker(["stop", "-t", "10", worker]);
+    await until(
+      "old Worker connection and leases drained",
+      async () => {
+        const {
+          rows: [drain],
+        } = await pool.query(`select
+        not exists(select from public.supervisor_connections where state='active' and expires_at>clock_timestamp())
+        and not exists(select from public.session_leases where released_at is null) as ready`);
+        return drain.ready;
+      },
+      45000,
+    );
+    const ends = await until("legacy Projector committed through the source end", async () => {
+      const latest = await admin.fetchTopicOffsets(topic);
+      const [saved] = await admin.fetchOffsets({ groupId: topic + "-projector", topics: [topic] });
+      const offsets = new Map(
+        (saved?.partitions ?? []).map((entry) => [entry.partition, entry.offset]),
+      );
+      return (
+        latest.every(
+          (p) => p.high === p.low || BigInt(offsets.get(p.partition) ?? "-1") >= BigInt(p.high),
+        ) && latest
+      );
+    });
+    docker(["stop", "-t", "10", apiRole, projectorRole, commandRole, toolRole]);
+    const migrated = migrateObserver("observer-after-drain");
+    if (migrated.exit !== "0") console.error(docker(["logs", migrated.container]));
+    assert.equal(migrated.exit, "0");
+    const {
+      rows: [recorded],
+    } = await pool.query("select observer_cutover from pma_segments.installation");
+    assert.deepEqual(
+      recorded.observer_cutover.offsets,
+      Object.fromEntries(ends.map((p) => [p.partition, p.high])),
+    );
+    assert.equal(external.remote.state.calls.length, 1);
+    docker(["start", toolRole]);
+    await until(
+      "unified command and tool ports ready",
+      async () => (await health(toolPort)) && (await health(executorPort)),
+      45000,
+    );
+    docker(["start", projectorRole, apiRole]);
+    await until(
+      "restored Projector and Session API ready",
+      async () => (await health(projectorPort)) && (await health(apiPort)),
+      45000,
+    );
+    await startWorker(1);
+    const next = await claimedInput(
+      session,
+      fake.prompt("after_observer_cutover", {
+        kind: "mcp",
+        rounds: 1,
+        toolName: external.name,
+      }),
+      "turn:" + randomUUID(),
+    );
+    await until(
+      "unified observer settled the next Turn",
+      async () =>
+        (
+          await pool.query("select from pma_segments.turns where id=$1 and state='completed'", [
+            next.turnId,
+          ])
+        ).rowCount,
+    );
+    assert.equal(external.remote.state.calls.length, 2);
+    console.log(
+      JSON.stringify({
+        event: "session.observer_drained_cutover",
+        recorded: true,
+        rejectedLiveWriter: true,
+        remoteCallsAcrossCutover: external.remote.state.calls.length,
+      }),
+    );
+  } else if (load && process.argv.includes("--unified-mcp-order")) {
+    assert(unified);
+    await startWorker(0);
+    const { turnId } = await claimedInput(
+      session,
+      fake.prompt("mcp_order", {
+        kind: "mcp",
+        rounds: 2,
+        mcpBatch: 2,
+        toolName: external.name,
+      }),
+      "turn:" + randomUUID(),
+    );
+    await until(
+      "second MCP reached its server before the first reply",
+      () => external.remote.state.calls.length === 2,
+    );
+    const partition = kafkaProducerLane(session, partitions);
+    const {
+      rows: [paused],
+    } = await pool.query(
+      `select t.state, p.source_offset::text as observed,
+      (select count(*)::int from pma_segments.messages m where m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+        and m.role='pma.tool-intent' and m.content::jsonb->>'toolName'=$3 and m.source_offset<=p.source_offset) as calls
+      from pma_segments.turns t join pma_segments.session_observation_positions p on p.tenant_id=t.tenant_id
+        and p.session_id=$2 and p.partition=$4 where t.id=$1`,
+      [turnId, session, external.name, partition],
+    );
+    assert.equal(paused.state, "running");
+    assert.equal(paused.calls, 2);
+    external.remote.release("MCP_FIRST_AFTER_SECOND_SUBMISSION");
+    await until(
+      "both original MCP replies became canonical and the observer settled the turn",
+      async () => {
+        const {
+          rows: [row],
+        } = await pool.query(
+          `select t.state,
+        (select count(*)::int from pma_segments.messages m where m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+          and m.role='toolResult' and m.content::jsonb#>>'{model,0,toolName}'=$2) as results
+        from pma_segments.turns t where t.id=$1`,
+          [turnId, external.name],
+        );
+        return row?.state === "completed" && row.results === 2;
+      },
+    );
+    assert.equal(external.remote.state.calls.length, 2);
+    const scheduled = await claimedInput(
+      session,
+      fake.prompt("observer_schedule", { kind: "schedule", rounds: 1 }),
+      "turn:" + randomUUID(),
+    );
+    await until(
+      "observer registered a plan and completed its originating Turn",
+      async () =>
+        (
+          await pool.query(
+            `select from public.session_schedules p join pma_segments.turns t on t.tenant_id=p.tenant_id
+        where p.session_id=$1 and p.name='observer_schedule' and t.id=$2 and t.state='completed'`,
+            [session, scheduled.turnId],
+          )
+        ).rowCount,
+    );
+    console.log(
+      JSON.stringify({
+        event: "session.observer_mcp_order",
+        remoteCalls: 2,
+        startedWhileFirstReplyHeld: true,
+        scheduleSettled: true,
+      }),
+    );
   } else if (load && process.argv.includes("--mcp-inflight-handoff")) {
     const first = await startWorker(0);
     const { turnId } = await claimedInput(

@@ -1,6 +1,52 @@
 import { expect, it, vi } from "vitest";
+import { fetch as undiciFetch } from "undici";
 import { HttpMcpConnection, mcpToolName, boundedMcpResponse } from "../../src/mcp/http-client.ts";
 import { httpMcpFixture } from "./http-fixture.ts";
+
+it("confirms submission of one MCP call while its result is still held", async () => {
+  const server = await httpMcpFixture({ holdCallNumber: 1 });
+  const client = new HttpMcpConnection({
+    id: crypto.randomUUID(),
+    name: "Held reply",
+    endpoint: server.url,
+    token: "fixture-token",
+    fetch: undiciFetch as unknown as typeof fetch,
+    changed() {},
+  });
+  const submitted = vi.fn();
+  try {
+    await client.connect();
+    const [tool] = await client.discover();
+    let done = false;
+    const pending = client
+      .call(tool!, { text: "held" }, AbortSignal.timeout(5000), submitted)
+      .finally(() => {
+        done = true;
+      });
+    try {
+      await vi.waitFor(() => {
+        expect(submitted).toHaveBeenCalledOnce();
+        expect(server.state.calls).toEqual(["echo"]);
+      });
+      expect(done).toBe(false);
+    } finally {
+      server.release("reply after submission");
+      await expect(pending).resolves.toHaveProperty(
+        "result.content.0.text",
+        "reply after submission",
+      );
+    }
+    const refused = vi.fn();
+    await expect(client.call(tool!, {}, AbortSignal.timeout(5000), refused)).rejects.toThrow(
+      "mcp_tool_arguments_invalid",
+    );
+    expect(refused).not.toHaveBeenCalled();
+    expect(server.state.calls).toEqual(["echo"]);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
 
 it("uses the pinned Pi HTTP transport for discovery, changes, results and stream resumption without replay", async () => {
   const server = await httpMcpFixture(),

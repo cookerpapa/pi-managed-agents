@@ -15,7 +15,7 @@ export async function checkPreparedPruneFamily({
   session,
   anchor,
   handoff,
-  topic,
+  holdObservation,
   partitions,
   claimedInput,
   fake,
@@ -54,11 +54,7 @@ export async function checkPreparedPruneFamily({
     (await pool.query("select state from pma_segments.turns where id=$1", [id])).rows[0]?.state;
   const hold = async (id) => {
     await lock.query("begin");
-    const held = await lock.query(
-      "select from pma_segments.control_seal_positions where topic=$1 and partition=$2 for update",
-      [topic, kafkaProducerLane(id, partitions)],
-    );
-    assert.equal(held.rowCount, 1);
+    await holdObservation(lock, kafkaProducerLane(id, partitions));
   };
   let prune,
     accepted = [];

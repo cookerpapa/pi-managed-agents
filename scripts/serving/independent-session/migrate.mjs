@@ -1,5 +1,6 @@
 import { retireProjects } from "./retire-projects.mjs";
 import { installObservedSessionControl } from "./observed-session-control.mjs";
+import { recordObserverCutover } from "./observer-cutover.mjs";
 import { mergeSessions } from "./merge-sessions.mjs";
 import { mcpSessionGrantDdl } from "../../../packages/database/src/migrations/241_mcp_session_grants.ts";
 import { installReviewedWorkspaceTargets } from "./accepted-review.mjs";
@@ -1336,6 +1337,19 @@ export async function migrate(config) {
         await c.query("update installation set version=65");
         await c.query("commit");
       }
+      if (row.version < 66 || config.unifiedObservation) {
+        await c.query("begin");
+        if (row.version < 66) {
+          await lockDrainedWriters(c);
+          await installUnifiedObservation(c);
+          await c.query("update installation set version=66");
+        }
+        if (config.unifiedObservation && !row.observer_cutover) {
+          if (row.version >= 66) await lockDrainedWriters(c);
+          await recordObserverCutover(c, config);
+        }
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1404,11 +1418,13 @@ export async function migrate(config) {
       await installDirectoryRecovery(c);
       await installMachineFaultRecovery(c);
       await installSessionObservation(c);
+      await installUnifiedObservation(c);
       await c.query("insert into installation(version,topic,partitions) values($3,$1,$2)", [
         config.topic,
         config.partitions,
         installationVersion,
       ]);
+      if (config.unifiedObservation) await recordObserverCutover(c, config);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1422,6 +1438,10 @@ async function installSessionObservation(db) {
   for (const name of ["observed-tool-delivery.sql", "session-observation.sql"])
     await db.query(await readFile(new URL("./" + name, import.meta.url), "utf8"));
   await installObservedSessionControl(db);
+}
+
+async function installUnifiedObservation(db) {
+  await db.query(await readFile(new URL("./unified-observation.sql", import.meta.url), "utf8"));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();
@@ -1440,6 +1460,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv.length !== 2) throw Error("Unknown Session migration option");
     await migrate({
       ...config,
+      unifiedObservation: process.env.PI_CLOUD_ENABLE_SESSION_OBSERVER === "1",
       retirementPlanFile: process.env.PI_CLOUD_SEGMENT_RETIREMENT_PLAN_FILE,
     });
   }

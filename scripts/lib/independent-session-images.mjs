@@ -64,6 +64,7 @@ export const independentSessionImages = [
       "scripts/serving/independent-session/workspace-compute-grants.sql",
       "scripts/serving/independent-session/observed-tool-delivery.sql",
       "scripts/serving/independent-session/session-observation.sql",
+      "scripts/serving/independent-session/unified-observation.sql",
     ],
   ],
   ["subagents", "control", "packages/control-plane/src/independent-session-subagents-main.mjs", []],

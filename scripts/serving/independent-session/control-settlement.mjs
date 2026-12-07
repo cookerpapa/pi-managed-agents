@@ -15,7 +15,7 @@ import { pullProjectionBounds } from "./projection-bounds.mjs";
 // A control replica reads certificates from the current members of the existing
 // group. It does not join the group or consume Session records. SQL serializes
 // control decisions with their cursor and verifies the PG incarnation again.
-export async function startControlSettlement(config, store, token) {
+export async function startControlSettlement(config, store, token, startObservation) {
   const identity = randomUUID();
   const log = new ExecutionLogTopic(
     {
@@ -64,22 +64,26 @@ export async function startControlSettlement(config, store, token) {
       },
     });
     reconcile.catch(() => abort.abort());
-    observer = observeSessionSeals({
-      db: store.db,
-      current: () => !abort.signal.aborted,
-      onError: (error) => {
-        if (!abort.signal.aborted)
-          console.warn("session.control_observation.retry", { code: error.code ?? error.name });
-      },
-      pull: () =>
-        pullProjectionBounds({
-          log,
-          pool: store.pool,
-          topic: config.topic,
-          token,
-          signal: abort.signal,
-        }),
-    });
+    const pull = (sourceId) =>
+      pullProjectionBounds({
+        log,
+        pool: store.pool,
+        topic: config.topic,
+        token,
+        signal: abort.signal,
+        sourceId,
+      });
+    observer = startObservation
+      ? await startObservation({ log, pull })
+      : observeSessionSeals({
+          db: store.db,
+          current: () => !abort.signal.aborted,
+          onError: (error) => {
+            if (!abort.signal.aborted)
+              console.warn("session.control_observation.retry", { code: error.code ?? error.name });
+          },
+          pull: () => pull(),
+        });
     return { close, failed: reconcile, source: log };
   } catch (error) {
     await close();

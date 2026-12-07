@@ -223,6 +223,7 @@ export class McpToolHostRuntime {
     current: () => boolean,
     signal: AbortSignal,
     platform?: ToolCatalogPublication,
+    submitted?: () => void,
   ): Promise<Extract<ControlToolOutcome, { result: unknown }>> {
     const identity = command.implementation,
       scope = identity?.catalogScope;
@@ -292,7 +293,7 @@ export class McpToolHostRuntime {
     try {
       const connection = await this.#connection(row);
       if (!current() || signal.aborted) throw new McpInvocationRefused();
-      const outcome = await connection.call(tool, command.arguments, signal);
+      const outcome = await connection.call(tool, command.arguments, signal, submitted);
       return { ...normalizeCompletedControlResult(command, outcome), ...refresh };
     } catch (error) {
       if (error instanceof McpInvocationRefused) throw error;

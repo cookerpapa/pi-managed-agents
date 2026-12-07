@@ -19,8 +19,19 @@ export async function checkVisiblePositions({
   restartCollector,
   restartProjector,
   partitions,
+  unified = false,
 }) {
   const originalWorker = await startWorker(0);
+  const holdObservation = async (lock, part) => {
+    const held = await lock.query(
+      unified
+        ? `select p.term from pma_segments.session_observer_partitions p join pma_segments.installation i
+          on p.source_id=i.observer_cutover->>'sourceId' where i.topic=$1 and p.partition=$2 for update of p`
+        : "select through_offset from pma_segments.control_seal_positions where topic=$1 and partition=$2 for update",
+      [topic, part],
+    );
+    assert.equal(held.rowCount, 1);
+  };
   const send = async (id, label) => {
     const accepted = await claimedInput(id, fake.prompt(label), randomUUID());
     await until(
@@ -75,15 +86,7 @@ export async function checkVisiblePositions({
   let marker;
   try {
     await lock.query("begin");
-    assert.equal(
-      (
-        await lock.query(
-          "select through_offset from pma_segments.control_seal_positions where topic=$1 and partition=$2 for update",
-          [topic, part],
-        )
-      ).rowCount,
-      1,
-    );
+    await holdObservation(lock, part);
     command = api.pruneAtPosition(session, a, key).finally(() => {
       answered = true;
     });
@@ -354,7 +357,7 @@ export async function checkVisiblePositions({
     identity,
     session: empty,
     anchor: familyAnchor,
-    topic,
+    holdObservation,
     partitions,
     claimedInput,
     fake,

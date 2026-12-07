@@ -11,11 +11,24 @@ import {
 } from "@pi-cloud/protocol";
 import type { AcceptedControlToolCommand } from "@pi-cloud/runtime-core/accepted-fact";
 import type { ControlToolOutcome } from "./control-tool-dispatcher.ts";
+import { observeToolPost } from "./tool-http-submission.ts";
 
 export const TOOL_HOST_EXECUTE_PATH = "/internal/v1/tools/execute";
 export const TOOL_HOST_ACTIVATE_PATH = "/internal/v1/tools/activate";
 export const TOOL_HOST_MANIFEST_PATH = "/internal/v1/tools/manifest";
 export const TOOL_HOST_DRAIN_PATH = "/internal/v1/tools/drain";
+
+export function toolHostRefusal(status: number): ControlToolOutcome {
+  const text =
+    status === 423
+      ? "tool_disabled: An administrator disabled this tool. This call was not executed."
+      : status === 410
+        ? "tool_version_expired: The requested implementation is retired. This call was not executed."
+        : [400, 409, 412, 503].includes(status)
+          ? "tool_unavailable: The selected tool implementation did not accept this invocation. Refresh the catalog before another call."
+          : "tool_result_unknown: The tool host could not confirm this invocation. Inspect effects before repeating it.";
+  return { isError: true, result: { content: [{ type: "text", text }] } };
+}
 
 /** One request, one selected implementation. A transport loss is not retried:
  * unlike a definite refusal it cannot establish that the handler did not run. */
@@ -61,6 +74,7 @@ export class ToolHostClient {
     command: AcceptedControlToolCommand,
     current: () => boolean,
     signal?: AbortSignal,
+    submitted?: () => void,
   ): Promise<ControlToolOutcome> {
     const catalog = this.options.catalog(command.toolName);
     const selected = command.implementation;
@@ -110,37 +124,29 @@ export class ToolHostClient {
       url = endpoint;
     }
     try {
-      const response = await internalFetch(new URL(TOOL_HOST_EXECUTE_PATH, url), {
-        dispatcher: this.#dispatcher,
-        method: "POST",
-        redirect: "error",
-        headers: {
-          authorization: `Bearer ${this.options.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          releaseId: selected.releaseId,
-          command: this.options.scopedMcpAtHost
-            ? { ...command, scope: sessionTurnScope(command.scope) }
-            : command,
-        }),
-        ...(signal ? { signal } : {}),
-      });
+      const response = await observeToolPost(
+        () =>
+          internalFetch(new URL(TOOL_HOST_EXECUTE_PATH, url), {
+            dispatcher: this.#dispatcher,
+            method: "POST",
+            redirect: "error",
+            headers: {
+              authorization: `Bearer ${this.options.token}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              releaseId: selected.releaseId,
+              command: this.options.scopedMcpAtHost
+                ? { ...command, scope: sessionTurnScope(command.scope) }
+                : command,
+            }),
+            ...(signal ? { signal } : {}),
+          }),
+        submitted,
+      );
       if (!response.ok) {
         await response.body?.cancel();
-        if (response.status === 423)
-          return failure(
-            "tool_disabled: An administrator disabled this tool. This call was not executed.",
-          );
-        if (response.status === 410)
-          return failure(
-            "tool_version_expired: The requested implementation is retired. This call was not executed.",
-          );
-        return failure(
-          [409, 412, 503].includes(response.status)
-            ? "tool_unavailable: The selected tool implementation did not accept this invocation. Refresh the catalog before another call."
-            : "tool_result_unknown: The tool host could not confirm this invocation. Inspect effects before repeating it.",
-        );
+        return toolHostRefusal(response.status);
       }
       const chunks: Uint8Array[] = [];
       let bytes = 0;

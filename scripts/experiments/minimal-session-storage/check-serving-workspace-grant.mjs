@@ -19,7 +19,7 @@ import { SessionObservers } from "../../serving/independent-session/session-obse
 export async function heldWorkspaceExecution(
   token,
   brokers,
-  { serviceToken, listWorkspaceDirectory } = {},
+  { serviceToken, listWorkspaceDirectory, observeHandoffs = false } = {},
 ) {
   const grants = [];
   const replies = new KafkaToolReplyPublisher(brokers, "workspace-grant-check-" + randomUUID());
@@ -51,7 +51,10 @@ export async function heldWorkspaceExecution(
       grants.push(g);
       return true;
     },
-    workspaceHandoff: (grant) => publishResult(grant),
+    async workspaceHandoff(grant) {
+      if (observeHandoffs) grants.push(grant);
+      else await publishResult(grant);
+    },
   });
   try {
     await replies.start();
