@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+The next #52 matched candidate integrates Session observation, tool dispatch and control settlement. Qualify the observer ownership and Guest admission changes together before retiring direct Projector dispatch. [Implementation order and cases](reports/independent-session-cutover-plan-20261128.zh.md#按-session-统一观察与派发).
+
 The #52 v60 candidate joins Session metadata and execution defaults on the same row. Workspace names, quotas and environment ownership use Workspace identity. [Session and Workspace ownership](adr/0396-session-workspace-authority.md).
 
 The v55 candidate advances sidebar activity at human mail admission. The remaining Session review starts with model defaults and identity, followed by physical workspace-column ownership. [Field inventory](reports/independent-session-schema-review-20261203.zh.md#v55-侧栏排序与-session-字段总览).

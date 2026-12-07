@@ -2,6 +2,8 @@
 
 Accepted for the #52 matched cutover. This revises the coupled boundary transaction in ADR-0378 and the corresponding part of ADR-0379. PostgreSQL remains the authority for mailbox admission, leases, claims, schedules and resource authorization. These control transactions retain synchronous durability.
 
+The v64 implementation follows this decision. [ADR-0397](0397-session-observation-and-dispatch.md) defines the next #52 target for observation ownership, progress and tool dispatch.
+
 ## Projection and presentation
 
 All PG transactions materializing the ordered Session Kafka log use transaction-local asynchronous commit. The Projector awaits logical commit and preserves partition order. A pure stream delta makes zero PG writes. A display description, empty coverage marker, tool result or cancellation description does not select a PG durability mode. The Kafka dispatch grant remains a separate prerequisite for an external effect. Reconstruction cannot reissue that effect.

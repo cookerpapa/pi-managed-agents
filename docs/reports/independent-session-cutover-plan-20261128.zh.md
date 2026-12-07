@@ -1,5 +1,67 @@
 # #52 独立 Session 上线实施方案
 
+## 按 Session 统一观察与派发
+
+2026 年 12 月 7 日定案，待在 v64 之后统筹实施。观察器是一种可横向扩容的服务，每个副本托管多个 Session 循环。同一逻辑 Session 同一时刻只有一个循环。Projector 按分区准入和投影，投影事务关闭 `synchronous_commit`。PG 返回提交成功后，Projector 发布可重新取得的观察上界，并以 Session 和位置提醒观察器。观察器内部的处理函数接管原 Tool host、会话管理控制器和控制观察器的工作。资源管理器负责物理分配、撤销与回收。固定 Guest 负责运行 Bash 等本地工具，HTTPS 完成入口负责交付原回包。 [ADR-0397](../adr/0397-session-observation-and-dispatch.md)
+
+### 观察什么
+
+以 **逻辑 Session ID、来源日志身份、分区、offset、批内序号** 定位。Projector 只交出已通过准入的事实。同一 Kafka 记录可能同时包含输入采用、多个工具意图或控制回执。按原批次的语义顺序分出稳定槽位，重放得到同样的槽位。现有意图行够用的字段直接复用。缺失的原回包 Topic、截止时间、路由授权和版本等只补到对应的内部分派记录。参数可引用同一笔投影中原来的 Pi 提议，图片和文件字节沿现有引用交付。
+
+| Session 日志来源或已投影证据 | 观察器的处理 |
+| --- | --- |
+| `durable_commit.workspaceOperations` 中的 `execute`，包括 `read`、`write`、`edit`、`bash`，对应 `pma.tool-intent` | 同步登记领取，再按原授权取得或创建沙箱绑定，向固定 Guest 提交。收到 Guest 接单确认，或按明确未开始、结果未知向原 Topic 回报失败后，继续同一 Session。正式结果照常由 Guest 经完成入口回给 Pi。 |
+| `durable_commit.workspaceOperations` 中有原生 abort 证据的 `cancel` | 按原操作 ID、原绑定和 Guest boot 处理取消。聊天 Stop 保留此前约定的行为，已获准操作沿自己的期限收尾。 |
+| `durable_commit.tools` 中的个人或组织 **MCP 调用**，对应 `pma.tool-intent` | 核对当前连接授权和该工具的版本。以已登记的操作向原连接尝试一次。进入发送流程或处理完派发失败后继续观察，最终结果另行回包。连接变更、授权撤回和不确定结果沿用现有错误语义。 |
+| `durable_commit.tools` 中的普通平台工具，含 `skill(read/list/inspect)`、`publish_skill`、`show_image`、`generate_image`，对应 `pma.tool-intent` | 按已选发布版本路由到同一进程的处理函数，继续检查版本保留和显式禁用。Skill 读包使用模型请求选定的版本。需要沙箱的操作走绑定，外部或有副作用的调用采用先登记再交付。平台工具新增时一并声明自己的交付边界。 |
+| `durable_commit.tools` 中的 `subagent`，对应 `pma.delegation` | 按原操作 ID 复用回执。在同步事务里创建 child Session，按 fresh 或 branch 建历史范围，登记父调用位置、目录快照引用和开场信。事务提交后即可回孩子标识。 |
+| `durable_commit.tools` 中的 `send_message`，对应 `pma.tool-intent` | 按原授权投递到目标 Session，投信、操作回执和发送方观察位置同事务提交。受理规则沿用现有 steer、follow-up、暂停和开轮逻辑。 |
+| `durable_commit.tools` 中的 `schedule`，对应 `pma.tool-intent` | 原计划查询及写操作进入同一处理函数。计划变更、操作回执和观察位置同步结算。计划到期仍由服务内的定时模块投信，遵循原重叠策略。 |
+| `durable_commit.tools` 中的 `skill(install/uninstall)`，对应 `pma.tool-intent` | 按目前的调用授权更新安装设置，目录修订、回执和观察位置一起提交。用户级及会话级安装范围、运行中目录刷新及旧版本 GC 仍按各自议题评审。 |
+| `durable_commit` 中的 `source_input_id` 与匹配的原生 `placed` 提交 | 核对原信件 ID 和回执，同步结算采用、附件保护交接及已读通知。来源包含用户、Agent 和定时计划。 |
+| `durable_commit` 中的 `pma.compact-request` 与 `compact_request_id` | 同步结算手动 `/compact` 的信箱采用。选区、重试和摘要继续由 Pi 历史记录重建。网页依据正式摘要或原生任务的终局证据显示压缩结果。 |
+| `work_finished` 的完成或失败，形成有效 `pma.writer-seal` | 同步结算 Turn、释放租约、按信箱资格接续工作。沿用缺失目录、开发机确诊故障及弹性沙箱回收计划的处理。 |
+| `execution_seal` 的故障封口，形成有效 `pma.writer-seal` | 关闭原代际，释放旧租约，同步安排同一 Turn 的接手。继续保留原工作环境授权和已获准工具的结果未知语义。 |
+| 可信 Stop 以 `work_finished` 刊登，形成有效 `pma.writer-seal`，或故障封口后的有效 `pma.late-seal` | 按原工作和信箱截止结算 Stop、退回未采用的用户信、暂挂 Agent 信、跳过对应计划信。正常结束后的迟到 Stop 沿用原裁决。诊断性的迟到封口留在历史，事件选择器只取有效的控制事实。 |
+| `history_prune`，形成目标 Flow 上的 `pma.history-prune` | 同步切换可写 Flow，退休受管后继子树，登记历史 GC 和成功回执，解除裁剪预留并复核待发信。GC 继续核对共享引用、七天宽限和 Kafka 最早可读位置。 |
+
+表内依据为 [Worker 消息封装](../../scripts/experiments/minimal-session-storage/workspace-operations.mjs#L98)、[工具意图投影](../../scripts/experiments/minimal-session-storage/ready-projection.mjs#L590)、[会话命令路由](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs#L989)、[输入和压缩结算](../../scripts/experiments/minimal-session-storage/seal-settlement.sql#L12)、[Stop 结算](../../scripts/experiments/minimal-session-storage/ordered-stop.sql#L89)及[裁剪接入](../../scripts/serving/independent-session/migrate.mjs#L143)。
+
+聊天正文、原生任务和文档记录、正式 Tool Result、目录选版提示及流式草稿仍走历史、恢复和展示路径。Tool Result 由 Pi 采用后成为正式正文。通用运行时还定义 `agent_event`、`path_probe`、`session_activity` 和 `control_change`，以 v64 独立消费入口实际支持的外层消息作为切换合同。计时到期、附件回收、目录管理 API、网页手动 Fork 和同步入信保留各自入口。手动 Fork 可以复用观察器服务里的分叉逻辑。 [独立消费入口](../../scripts/experiments/minimal-session-storage/independent-session-runtime.mjs#L722) · [通用日志协议](../../packages/runtime-core/src/kafka-accepted-fact.ts#L66)
+
+### 循环、持久化与故障接手
+
+```text
+while 当前副本拥有 S 的观察权:
+  从已证实的投影范围取 S 的下一条观察事实
+  没有可办理事实时归还观察槽位
+  switch 已获准事实类型:
+    case 工作区工具、原操作取消、MCP 或普通平台工具:
+      同步登记派发资格并推进游标
+      等到该类工具的接单边界，或完成派发失败回包
+    case subagent、send_message、schedule、Skill 安装或其他 PG 命令:
+      同步办理命令、登记回执并推进游标
+    case 输入或压缩采用、正常或故障封口、Stop、裁剪:
+      同步结算控制事实并推进游标
+```
+
+1. **按 Session 唤醒。** 合并同一 Session 的通知，并把其他 Session 交给池里的其他循环。启动、重连和低频补查时，从分区的可证上界内分批找出尚未处理的 Session。使用消息的选择索引和各 Session 的持久化位置重建待办集合。发现扫描可在内存中合并，发现进度不能让一条未处理事实在重启后失去候选资格。空闲循环归还容量，绑定缓存留在副本里。
+2. **领取时核对所有权。** 由 PG 持有分区观察器任期，正常移交或异常接管时变更。同一同步事务内以与换手互斥的方式核对任期，并比较 Session 位置。存储位置须等于循环所读的旧位置，且严格小于逐条选定的新位置。位置允许有间隔，并保留完整批内序号。条件失败，结束该 Session 的旧循环。通过后根据动作选择提交边界。
+3. **PG 动作一起办结。** 采用信件、创建孩子、投信、登记计划、封口和裁剪等，业务变更、已有幂等回执及观察位置在一个同步事务提交。跨 Session 的动作复用固定锁序。回包丢失可按同一操作 ID 重发已保存结果。
+4. **外部动作先登记后派发。** 持久化原操作身份、派发决定和位置，收到同步提交确认后再做外部交付。库内事务在网络等待前结束。Guest 接单或失败已处理才取下一条。MCP 适配器区分进入本地队列、提交到传输和收到远端结果。观察循环等到提交到传输或明确失败的边界，最终结果沿原回包路径返回。确认未交付和无法确认交付继续使用各自的错误码。接单后执行可以重叠。
+5. **换手采用已定的尽量派发语义。** 正常换手等待旧循环处理完正在交付的一笔。异常换手先更换任期，旧副本此后无法取得新的派发资格。原已领取的调用从旧副本中途恢复、已发后无确认，或根本未发的情况一律按结果未知处理。新副本接着读下一条，未改派原操作。Guest 在接纳新任期的第一笔有效操作时更新该 Session 任期，之后拒绝旧任期的迟到请求。旧操作可能先到，或先到一个尚未看到新任期的目标。该窗口已接受。跨目标的 MCP 调用同样保留不确定性。
+
+同一 Session 的 Stop 结算可能排在一次慢接单之后。派发等待受原调用截止时间约束，接单后的进程耗时独立于这个边界。控制面受理 Stop 后尽快通知 Worker 中断的路径继续提供即时反馈。验收分别量受理到中断、受理到观察结算这两段。
+
+执行处理函数从已经获准的意图取原调用身份，按租户、工具版本、实际资源和业务权限复核。迁移时退役旧服务入口重复验证 writer 或租约来确认工具准入的路径。封口结算仍会在其控制事务中锁住待释放的租约。
+
+### 实施与验收顺序
+
+1. **先固定合同。** 将表内事实的来源、批内顺序、必要载荷、终局与重试规则落成一份 #52 测试矩阵。准备好原意图与回包位置的回读，复用已有消息引用保护。先确保封口、裁剪和 GC 在观察器滞后时仍保留未处理事实。无有效观察上界时等待 Projector 的当前分区恢复证明。Projector 断开 PG 或重新分配时使旧上界失效。
+2. **一起打通观察循环和执行边界。** 提取现有控制事务、操作回执和执行适配器到服务内处理函数。并行观察时，Guest 的 SQLite 接单顺序按逻辑 Session 和来源日志保存任期与 `(offset, 批内序号)`。现有 Tool host 的 `202` 只确认其队列接收，验收使用实际 Guest 接单或明确失败。绑定缓存沿用有界执行侧缓存，派发前的绑定修订核对按既有撤销合同处理。执行分支直接使用受控 Guest、MCP 和资源适配器。测真实 Cube、BoxLite 和固定 HTTPS 回包。
+3. **整版替换旧路径。** 从同一 #52 分支构建配套镜像。排空旧 writer、外部派发、回包和分区观察，记录可以证明已处理的旧源边界，再迁移为 Session 进度的起点。旧的已批准外部操作不得因迁移被重新领取。完成新角色切换后，移除 Projector 的旧派发连接和外部效果确认，退役独立 Tool host、旧会话命令进程与其控制观察游标。同步更换部署、权限和路由。投影恢复与 Kafka 源位置仍按自己的协议工作。历史共享、已有回执、账号、配置和工作区保留。
+4. **故障验收通过后测吞吐和长尾。** 先交错同一 Session 的 Bash、MCP、subagent、schedule、已读、封口和裁剪，再让同分区另一 Session 的 Guest 接单刻意变慢。验证同一 Session 的派发边界有序，其他 Session 能继续，停止和裁剪的控制结算正确。复现最后一次提醒丢失、PG 崩溃及异步投影回滚、旧副本延迟唤醒、领前崩溃、领后未发、Guest 已接单但回执丢失、旧新任期的两种到达顺序、同记录多次调用以及独立 Fork 的共享引用。覆盖 v64 排空升级和回收临界点。用现有配套基线比较可见消息每秒、同分区健康会话的 P95/P99、PG 同步事务与 CPU 成本，以及恢复时需要重扫的范围。验证后再进入 #52 的匹配发布流程。
+
 ## v55 用户投信与侧栏顺序
 
 在同一笔 PG 事务里，新插入的用户 input、steer 或 follow-up 用信件的 `accepted_at` 推进 `public.sessions.last_active_at`。带附件和纯文字的用户投信都先锁公开 Session，再锁逻辑 Session，和裁剪的锁顺序一致。重试复用原回执。裁剪观察仍更新 `updated_at`；活动时间只由用户投信维护。升级根据保留的用户信件及创建时间初始化已有行。
@@ -22,7 +84,7 @@
 
 ## 会话管理控制器的分工
 
-已确认的 #52 目标：会话管理控制器统一接收子 Agent 创建与发信、定时投信、Session 的 Skill 安装卸载和 MCP 启停。创建意图引用父 Agent 提交调用时的有效目录；控制器在同一 PG 事务登记孩子、孩子的初始目录引用和开场信，再返回孩子身份。重试复用既有结果。孩子随后独立管理自己的 Skill；MCP 只传递用户准许委派的连接引用，执行时仍核对当前授权。远端 MCP 请求交给 MCP 执行器，Skill 需要工作区文件时交给工作区执行端。v54 的 Session API 将管理命令送到同一会话管理控制器，MCP 凭证在入口加密。
+v54 的已验收分工见下文。后续匹配切换的角色归属见[按 Session 统一观察与派发](#按-session-统一观察与派发)。会话管理控制器接收子 Agent 创建与发信、定时投信、Session 的 Skill 安装卸载和 MCP 启停。创建意图引用父 Agent 提交调用时的有效目录。控制器在同一 PG 事务登记孩子、孩子的初始目录引用和开场信，再返回孩子身份。重试复用既有结果。孩子随后独立管理自己的 Skill。MCP 只传递用户准许委派的连接引用，执行时仍核对当前授权。远端 MCP 请求交给 MCP 执行器，Skill 需要工作区文件时交给工作区执行端。v54 的 Session API 将管理命令送到同一会话管理控制器，MCP 凭证在入口加密。
 
 沙箱选版已定。T17 开始时默认 V1，首次 Bash 到达时默认 V2：需要新建弹性 VM 就用 V2；命中仍可复用的 V1 实例就沿用 V1。版本由资源管理器在预留物理资源时记录；Turn 只冻结逻辑执行授权，工作区提供文件和目录。v53 仍在开轮时选版。迁移须一起改首次绑定、幂等重试和依赖旧版本字段的回收判断。[绑定时选版](../adr/0394-observed-compute-and-session-defaults.md#environment-selection-at-binding)
 

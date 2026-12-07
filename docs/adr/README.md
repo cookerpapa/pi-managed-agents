@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0397](0397-session-observation-and-dispatch.md) assigns tool dispatch and ordered control settlement to one Session observation role in the #52 target.
+
 [ADR-0396](0396-session-workspace-authority.md) makes Session and Workspace the authoritative product records for #52.
 
 [ADR-0395](0395-development-machine-system-disk.md) defines the #52 working-directory and persistence contract and the provider gate for retaining a dedicated system disk.

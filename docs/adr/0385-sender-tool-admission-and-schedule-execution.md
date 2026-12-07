@@ -1,5 +1,7 @@
 # ADR-0385. Retain sender tool admission and execute schedule commands in the Session command executor
 
+[ADR-0397](0397-session-observation-and-dispatch.md) moves the v64 dispatcher and Session command handlers into the new observer role. The sender admission and operation receipt requirements in this ADR continue to apply.
+
 Accepted for the matched #52 candidate. A projected tool proposal can contain several calls. Before offering a validated call to any controller, the ordered Projector retains its native call identity and operation ID in the sender's PG state. Guest and MCP pending references supply this evidence until settlement. Creation of a child retains its existing delegation fact and fork point. Other offered calls append a small internal message keyed by Turn and native tool task. The admitted position identifies a possible dispatch. A receipt from the destination determines its outcome. Closed-writer replay must not reissue an approved non-replayable effect.
 
 The Session command executor publishes the root-only schedule definition with its other versioned commands. It executes the same schedule operations as the Session API and owns timed delivery. A plan mutation and its original reply commit together under the existing operation ID. Repeated offers return the existing outcome. The existing explicit disable and version retention rules apply. The matched Tool host excludes schedule from its definitions. Existing schedule IDs, revision checks, behavior and page permissions are preserved.
