@@ -4,6 +4,7 @@ import { Kysely, PostgresDialect, sql } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { testPostgres } from "../../lib/test-postgres.mjs";
+import { projectionNotices, watchProjectionNotices } from "./projection-notices.mjs";
 import { SessionObservationStore } from "./session-observation-store.mjs";
 import { SessionObservers } from "./session-observers.mjs";
 import { SessionObserverRouting } from "./session-observer-routing.mjs";
@@ -47,6 +48,45 @@ afterAll(async () => {
   }
   await fixture?.close();
 }, 30_000);
+
+it("delivers the greatest position for each Session in one Projector notification batch", async () => {
+  const a = session(),
+    b = { ...a, sessionId: randomUUID() },
+    c = { ...a, tenantId: randomUUID() };
+  const received = [];
+  const published = [];
+  const notices = projectionNotices({
+    query(...args) {
+      published.push(args[1][1]);
+      return root.query(...args);
+    },
+  });
+  const stop = watchProjectionNotices(fixture.url, (notice) => received.push(notice));
+  try {
+    await expect
+      .poll(async () => {
+        const { rowCount } = await root.query(`select from pg_stat_activity
+          where application_name='pma_session_observation_hint' and state='idle' and query like 'listen %'`);
+        return rowCount;
+      })
+      .toBeGreaterThan(0);
+    await root.query("select pg_notify('pma_session_observation_hint','invalid:notice')");
+    notices.note(3, a, 9_007_199_254_740_992n);
+    notices.note(3, b, 9_007_199_254_740_993n);
+    notices.note(3, a, 9_007_199_254_740_994n);
+    notices.note(3, a, 9_007_199_254_740_992n);
+    notices.note(3, c, 9_007_199_254_740_995n);
+    await expect.poll(() => received.length).toBe(3);
+    expect(published.map((batch) => batch.length)).toEqual([3]);
+    expect(received).toEqual([
+      { ...a, partition: 3, offset: 9_007_199_254_740_994n },
+      { ...b, partition: 3, offset: 9_007_199_254_740_993n },
+      { ...c, partition: 3, offset: 9_007_199_254_740_995n },
+    ]);
+  } finally {
+    await Promise.all([stop(), notices.close()]);
+  }
+});
 
 it("allows independent Session positions and uses compare-and-swap for a batch ordinal", async () => {
   const owner = await grant(0);

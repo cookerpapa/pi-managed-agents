@@ -33,6 +33,7 @@ try {
     "scripts/experiments/minimal-session-storage/family-inboxes.integration.spec.mjs",
     "scripts/experiments/minimal-session-storage/sealed-family.integration.spec.mjs",
     "scripts/serving/independent-session/session-observation-store.test.mjs",
+    "scripts/serving/independent-session/session-observer-routing.test.mjs",
     "scripts/serving/independent-session/projection-bounds.test.mjs",
     "scripts/serving/independent-session/observed-tool-execution.test.mjs",
     "packages/event-log/test/tool-reply-recovery.integration.test.ts",

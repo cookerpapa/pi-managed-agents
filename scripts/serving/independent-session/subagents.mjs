@@ -86,7 +86,7 @@ export async function startSessionObserver(host) {
         pull: () => pull(cutover.sourceId),
         onError,
       });
-      const stopNotices = watchProjectionNotices(config.write, () => routing.hint());
+      const stopNotices = watchProjectionNotices(config.write, (notice) => routing.hint(notice));
       routing.start();
       return {
         async close() {

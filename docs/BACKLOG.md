@@ -3,6 +3,7 @@
 ## Minimal Session storage feasibility
 
 - [ ] Qualify the unified #52 roles in the production matched release, including resource allocation, provider-specific acceptance and retirement of the old dispatch roles. Compare same-partition isolation, visible messages per second and synchronous PG cost. [Observation and dispatch plan](reports/independent-session-cutover-plan-20261128.zh.md#按-session-统一观察与派发).
+- [x] Route Projector notifications to individual Session loops in the owning replica. Verify same-batch hints, stale ownership and periodic discovery after missed or deferred wakes. [Directed wake acceptance](reports/independent-session-cutover-plan-20261128.zh.md#按-session-定向唤醒).
 - [x] Retire the old dispatch and settlement paths from v67 serving. Preserve historical Agent mail visibility and retry the original encoded reply after a temporary Kafka send failure. Keep deterministic command refusals ordered with their Session cursor. [v67 retirement](reports/independent-session-cutover-plan-20261128.zh.md#v67-退役旧派发与结算).
 - [x] Remove the retired dispatch and settlement fixtures from the checkout. Keep previous-version migration verification image-based and run the remaining acceptance against the current schema.
 - [x] Verify the v66 Workspace handoff with a disposable Cube VM, including actual Guest admission, mounted file tools, five scoped HTTPS replies and cleanup. [v66 serving acceptance](reports/independent-session-cutover-plan-20261128.zh.md#v66-统一观察器配套运行).

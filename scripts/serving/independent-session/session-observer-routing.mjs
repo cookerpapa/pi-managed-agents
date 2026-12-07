@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { rememberProjectionNotice } from "./projection-notices.mjs";
 
 function partitionOwner(replicas, partition) {
   let best, high;
@@ -20,7 +21,10 @@ export class SessionObserverRouting {
   #closed = false;
   #running;
   #periodic;
-  #hint;
+  #hintTimer;
+  #pendingHints = new Map();
+  #handlingHints;
+  #refreshingBounds;
 
   constructor({
     store,
@@ -58,13 +62,47 @@ export class SessionObserverRouting {
     this.#background();
   }
 
-  hint() {
-    if (this.#closed || this.#hint) return;
-    this.#hint = setTimeout(() => {
-      this.#hint = undefined;
-      this.#background();
-    }, 200);
-    this.#hint.unref();
+  hint(notice) {
+    const entry = this.#partitions.get(notice.partition);
+    if (this.#closed || !entry || entry.draining) return;
+    rememberProjectionNotice(this.#pendingHints, notice);
+    this.#scheduleHints();
+  }
+
+  #scheduleHints() {
+    if (this.#closed || this.#hintTimer || this.#handlingHints || !this.#pendingHints.size) return;
+    this.#hintTimer = setTimeout(() => {
+      this.#hintTimer = undefined;
+      const hints = this.#pendingHints;
+      this.#pendingHints = new Map();
+      this.#handlingHints = this.#wakeHintedSessions(hints)
+        .catch(this.onError)
+        .finally(() => {
+          this.#handlingHints = undefined;
+          this.#scheduleHints();
+        });
+    }, 100);
+    this.#hintTimer.unref();
+  }
+
+  async #wakeHintedSessions(hints) {
+    const entries = Array.from(hints.values(), (notice) => ({
+      notice,
+      entry: this.#partitions.get(notice.partition),
+    })).filter(({ entry }) => entry && !entry.draining);
+    if (
+      entries.some(({ notice, entry }) => !entry.proof || entry.proof.throughOffset < notice.offset)
+    )
+      await this.#refreshBounds();
+    // A missing bound or full pool leaves the fact eligible for periodic discovery.
+    for (const { notice, entry } of entries) {
+      const window = this.#window(entry);
+      if (window && entry.proof.throughOffset >= notice.offset)
+        this.observers.wake({
+          ...window,
+          session: { tenantId: notice.tenantId, sessionId: notice.sessionId },
+        });
+    }
   }
 
   #background() {
@@ -103,6 +141,26 @@ export class SessionObserverRouting {
       );
       if (owner) this.#partitions.set(partition, { owner, proof: undefined, draining: undefined });
     }
+    await this.#refreshBounds();
+    const reconciled = await Promise.allSettled(
+      [...this.#partitions.values()].map(async (entry) => {
+        const window = this.#window(entry);
+        if (!window) return;
+        const sessions = await this.facts.discover(window.owner, window.bound, this.discoverLimit);
+        for (const session of sessions) this.observers.wake({ ...window, session });
+      }),
+    );
+    const failed = reconciled.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+
+  #refreshBounds() {
+    return (this.#refreshingBounds ??= this.#readBounds().finally(() => {
+      this.#refreshingBounds = undefined;
+    }));
+  }
+
+  async #readBounds() {
     let snapshot;
     try {
       snapshot = await this.pull();
@@ -112,30 +170,44 @@ export class SessionObserverRouting {
       throw error;
     }
     const bounds = new Map(snapshot.partitions.map((bound) => [bound.partition, bound]));
-    const reconciled = await Promise.allSettled(
-      [...this.#partitions.values()].map(async (entry) => {
-        const { owner } = entry;
-        const proof = bounds.get(owner.partition);
-        entry.proof =
-          proof?.throughObservationOffset == null || entry.draining
-            ? undefined
-            : `${snapshot.databaseStart}/${proof.assignment}`;
-        if (this.#closed || !entry.proof) return;
-        const proofId = entry.proof;
-        const current = () => !this.#closed && !entry.draining && entry.proof === proofId;
-        const bound = {
+    for (const [partition, entry] of this.#partitions) {
+      const bound = bounds.get(partition);
+      if (bound?.throughObservationOffset == null || entry.draining) {
+        entry.proof = undefined;
+        continue;
+      }
+      const throughOffset = BigInt(bound.throughObservationOffset);
+      const previous = entry.proof;
+      if (
+        previous &&
+        previous.databaseStart === snapshot.databaseStart &&
+        previous.assignment === bound.assignment
+      )
+        previous.throughOffset = throughOffset;
+      else
+        entry.proof = {
+          assignment: bound.assignment,
           databaseStart: snapshot.databaseStart,
           // PG can retain unobserved facts from before Kafka's replay start.
-          firstOffset: this.firstOffsets.get(owner.partition),
-          throughOffset: proof.throughObservationOffset,
+          firstOffset: this.firstOffsets.get(partition),
+          throughOffset,
         };
-        if (BigInt(bound.throughOffset) < BigInt(bound.firstOffset)) return;
-        for (const session of await this.facts.discover(owner, bound, this.discoverLimit))
-          this.observers.wake({ owner, session, bound, current });
-      }),
-    );
-    const failed = reconciled.find((result) => result.status === "rejected");
-    if (failed) throw failed.reason;
+    }
+  }
+
+  #window(entry) {
+    const { proof } = entry;
+    if (this.#closed || entry.draining || !proof || proof.throughOffset < BigInt(proof.firstOffset))
+      return;
+    return {
+      owner: entry.owner,
+      bound: {
+        databaseStart: proof.databaseStart,
+        firstOffset: proof.firstOffset,
+        throughOffset: String(proof.throughOffset),
+      },
+      current: () => !this.#closed && !entry.draining && entry.proof === proof,
+    };
   }
 
   #drain(entry) {
@@ -154,8 +226,9 @@ export class SessionObserverRouting {
   async close() {
     this.#closed = true;
     clearInterval(this.#periodic);
-    clearTimeout(this.#hint);
-    await this.#running?.catch(() => {});
+    clearTimeout(this.#hintTimer);
+    this.#pendingHints.clear();
+    await Promise.allSettled([this.#running, this.#handlingHints]);
     const keepAlive = setInterval(() => {
       for (const { owner } of this.#partitions.values())
         void this.store.renew(owner, this.leaseMs).catch(this.onError);
