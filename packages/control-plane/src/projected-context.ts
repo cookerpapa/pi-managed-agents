@@ -71,7 +71,7 @@ export async function readProjectedContextEstimate(
     for (const r of rows)
       if (BigInt(r.lo) <= BigInt(cut)) ranges.push({ ...r, hi: lesser(r.hi, cut) });
   }
-  return estimateRanges(db, tenant, ranges, model);
+  return estimateRanges(db, tenant, ranges, model, "pi_session_id");
 }
 
 export async function readSegmentContextEstimate(
@@ -83,7 +83,7 @@ export async function readSegmentContextEstimate(
   const { rows } = await sql<Range>`select physical as stream,source_lane as lane,
       coalesce(entry_lo,1) as lo,coalesce(entry_hi,9007199254740991) as hi,coalesce(cut_seq,9007199254740991) as seq
       from flow_read_ranges(${tenant}::uuid,${session}::uuid)`.execute(db);
-  return estimateRanges(db, tenant, rows, model);
+  return estimateRanges(db, tenant, rows, model, "flow_id");
 }
 
 async function estimateRanges(
@@ -91,7 +91,9 @@ async function estimateRanges(
   tenant: string,
   ranges: Range[],
   model: Parameters<typeof estimateStoredContext>[1],
+  streamColumn: "pi_session_id" | "flow_id",
 ) {
+  const stream = sql.ref("m." + streamColumn);
   // Select at most one page of coordinates before fetching bodies. Once a head
   // is visible, Pi keeps the summary and entries starting at the head's floor.
   const entries: Entry[] = [];
@@ -100,11 +102,11 @@ async function estimateRanges(
     foundHead = false;
   while (ranges.length && BigInt(before) >= BigInt(floor)) {
     const { rows } = await sql<{ content: string; entry_id: string }>`with page as materialized (
-      select k.entry_id,k.pi_session_id from jsonb_to_recordset(${JSON.stringify(ranges)}::jsonb) s(stream uuid,lane bigint,lo bigint,hi bigint,seq bigint)
-      cross join lateral(select m.entry_id,m.pi_session_id from message_entries m where m.tenant_id=${tenant}::uuid and m.pi_session_id=s.stream
+      select k.entry_id,k.stream from jsonb_to_recordset(${JSON.stringify(ranges)}::jsonb) s(stream uuid,lane bigint,lo bigint,hi bigint,seq bigint)
+      cross join lateral(select m.entry_id,${stream} as stream from message_entries m where m.tenant_id=${tenant}::uuid and ${stream}=s.stream
         and m.conversation_id=s.lane and m.entry_id between greatest(s.lo,${floor}::bigint) and least(s.hi,${before}::bigint) and m.commit_seq<=s.seq
         order by m.entry_id desc limit 64) k order by k.entry_id desc limit 64)
-      select p.entry_id,m.content from page p join message_entries m on m.tenant_id=${tenant}::uuid and m.pi_session_id=p.pi_session_id and m.entry_id=p.entry_id
+      select p.entry_id,m.content from page p join message_entries m on m.tenant_id=${tenant}::uuid and ${stream}=p.stream and m.entry_id=p.entry_id
       order by p.entry_id desc`.execute(db);
     for (const row of rows) {
       if (BigInt(row.entry_id) < BigInt(floor)) break;

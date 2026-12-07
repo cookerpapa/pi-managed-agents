@@ -8,6 +8,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { createDatabase } from "@pi-cloud/database";
 import { visibleMessagePage } from "../../../packages/control-plane/src/visible-message-page.ts";
+import { readSegmentContextEstimate } from "../../../packages/control-plane/src/projected-context.ts";
 import { placedInputNavigation } from "../../../packages/control-plane/src/placed-input-navigation.ts";
 import { segmentHistoryTransactions } from "../../../packages/control-plane/src/segment-history-transactions.ts";
 import { SegmentHistoryReader } from "./segment-history-reader.mjs";
@@ -104,6 +105,11 @@ it.skipIf(!endpoint)(
       await assert.rejects(() => page(child, child, { at: point }));
       const copy = await page(child, child);
       assert.equal(copy.turns[0].transcript.items.filter((i) => i.text === partial).length, 1);
+      const context = await readSegmentContextEstimate(db, t, child, {
+        provider: "fixture",
+        modelId: "fixture",
+      });
+      assert(context.estimatedTokens > 0);
       const grand = randomUUID(),
         newPoint = copy.turns[0].transcript.items.find((i) => i.text === partial).historyCursor;
       await db
