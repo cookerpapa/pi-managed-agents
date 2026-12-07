@@ -1,4 +1,4 @@
-// Inspect only the exceptional suffix after the group has already drained.
+// Inspect only the exceptional suffix after the fixture observes every Turn seal.
 // Offsets can also contain Kafka transaction markers invisible to read_committed.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";

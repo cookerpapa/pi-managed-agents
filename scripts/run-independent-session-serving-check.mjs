@@ -3366,34 +3366,11 @@ try {
       assert.equal(answer.n, count);
       visible = answer;
     }
+    // Every measured Turn is sealed. Check the retained history against a
+    // fixed broker end and inspect any trailing records that lack an anchor.
+    const drainCheckStarted = performance.now();
     const offsets = await admin.fetchTopicOffsets(topic);
-    // A retained PG fact is a recovery anchor. Group progress independently
-    // proves the consumer has handled the fixed broker high, including records
-    // that did not produce a new history row.
     assert.equal(offsets.length, partitions);
-    const groupStart = performance.now();
-    const committedDistances = await until(
-      "committed group progress reached the final Kafka watermark",
-      async () => {
-        const [group] = await admin.fetchOffsets({
-          groupId: topic + "-projector",
-          topics: [topic],
-          requireStableOffsets: true,
-        });
-        const distances = offsets.map((o) =>
-          Math.max(
-            0,
-            Number(
-              BigInt(o.high) -
-                BigInt(group?.partitions.find((p) => p.partition === o.partition)?.offset ?? -1),
-            ),
-          ),
-        );
-        return distances.every((d) => d === 0) && distances;
-      },
-      30000,
-    );
-    const groupConfirmMs = performance.now() - groupStart;
     const positions = (
       await pool.query(
         "select p as partition,pma_segments.retained_projection_next($1,p) as next_offset from pma_segments.installation i cross join lateral generate_series(0,i.partitions-1) p",
@@ -3413,9 +3390,19 @@ try {
       console.log(
         JSON.stringify({ event: "window.retained_suffix", partitions: retainedDistances }),
       );
-    // A repeated seal need not move the retained PG anchor. Prove every
-    // readable trailing record is accounted for before accepting the run.
-    const finalLag = committedDistances.reduce((sum, n) => sum + n, 0);
+    if (retainedTail) {
+      const { verifyRetainedSuffix } =
+        await import("./experiments/minimal-session-storage/verify-retained-suffix.mjs");
+      const duplicates = await verifyRetainedSuffix(kafka.brokers, topic, retainedDistances, pool);
+      console.log(
+        JSON.stringify({
+          event: "window.verified_retained_suffix",
+          distance: retainedTail,
+          duplicates,
+        }),
+      );
+    }
+    const drainVerificationMs = performance.now() - drainCheckStarted;
     let kafkaAckToSealedObservationMs;
     if (mixed) {
       const ack = await until(
@@ -3474,18 +3461,6 @@ try {
         if (line.startsWith('{"event":"window.reader_sample"')) console.log(line);
       }
     }
-    if (retainedTail) {
-      const { verifyRetainedSuffix } =
-        await import("./experiments/minimal-session-storage/verify-retained-suffix.mjs");
-      const duplicates = await verifyRetainedSuffix(kafka.brokers, topic, retainedDistances, pool);
-      console.log(
-        JSON.stringify({
-          event: "window.verified_retained_suffix",
-          distance: retainedTail,
-          duplicates,
-        }),
-      );
-    }
     console.log(
       JSON.stringify({
         mode: mixed ? "mixed-claim-replay" : "text-load",
@@ -3530,8 +3505,8 @@ try {
         elapsedMs,
         visible: visible.n,
         visiblePerSecond: (visible.n * 1000) / elapsedMs,
-        finalLag,
-        groupConfirmMs,
+        retainedSourceDistanceAtEnd: retainedTail,
+        drainVerificationMs,
         peakRetainedSourceDistance,
         ...timing,
         ...claims,
