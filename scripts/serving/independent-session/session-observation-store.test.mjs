@@ -199,3 +199,46 @@ it("drains the current handoff before a new term resumes", async () => {
     await observer.close();
   }
 });
+
+it("does not hand off an operation again after its receipt was lost", async () => {
+  const a = await grant(4);
+  const work = session();
+  const errorSeen = Promise.withResolvers();
+  const nextHandoff = Promise.withResolvers();
+  const attempts = [];
+  const unknown = new Error("Guest receipt lost");
+  const makeObserver = (onError, external) =>
+    new SessionObservers({
+      positions: store,
+      capacity: 1,
+      async readNext(_owner, _work, previous) {
+        if (previous?.offset === "101") return;
+        return { ...position(previous ? 101 : 100), external: true };
+      },
+      external,
+      onError,
+    });
+  const original = makeObserver(errorSeen.resolve, async (_owner, _work, fact) => {
+    attempts.push(fact.offset);
+    throw unknown;
+  });
+  const replacement = makeObserver(nextHandoff.reject, async (_owner, _work, fact) => {
+    attempts.push(fact.offset);
+    nextHandoff.resolve(fact.offset);
+  });
+  const wake = (observer, owner) =>
+    observer.wake({ owner, session: work, bound: { databaseStart }, current: () => true });
+  try {
+    expect(wake(original, a)).toBe(true);
+    expect(await errorSeen.promise).toBe(unknown);
+    await original.close();
+    expect(await store.position(a, work)).toEqual(position(100));
+    await store.release(a);
+    const b = await grant(4);
+    expect(wake(replacement, b)).toBe(true);
+    expect(await nextHandoff.promise).toEqual("101");
+    expect(attempts).toEqual(["100", "101"]);
+  } finally {
+    await Promise.all([original.close(), replacement.close()]);
+  }
+});
