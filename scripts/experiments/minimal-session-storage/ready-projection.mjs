@@ -181,14 +181,6 @@ function flowFrames(frames) {
         seq = a[4];
         row = { conversation: a[3], ordinal: a[5] };
         switch (op.kind) {
-          case "model-retry":
-            Object.assign(row, {
-              role: "pma.model-retry",
-              retry_task_id: a[6],
-              retry_attempt: a[7],
-              content: String(a[8]),
-            });
-            break;
           case "compact-command":
             Object.assign(row, {
               role: "pma.compact-request",
@@ -778,7 +770,6 @@ export class ReadyProjection {
             "catalog-selection",
             "delegation-intent",
             "tool-admission",
-            "model-retry",
           ].includes(op.kind),
         );
         if (first) {

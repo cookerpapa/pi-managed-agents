@@ -1,5 +1,7 @@
 # Current architecture decisions
 
+[ADR-0398](0398-native-flow-history.md) keeps retry decisions in native Task transitions and makes the root conversation implicit in independent Flow history.
+
 [ADR-0397](0397-session-observation-and-dispatch.md) assigns tool dispatch and ordered control settlement to one Session observation role in the #52 target.
 
 [ADR-0396](0396-session-workspace-authority.md) makes Session and Workspace the authoritative product records for #52.

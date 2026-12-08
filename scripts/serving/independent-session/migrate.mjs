@@ -1365,6 +1365,14 @@ export async function migrate(config) {
         await c.query("update installation set version=69");
         await c.query("commit");
       }
+      if (row.version < 70) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installBatchedFlowAppend(c);
+        await retireModelRetryCopy(c);
+        await c.query("update installation set version=70");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1442,6 +1450,7 @@ export async function migrate(config) {
       await retirePartitionSettlement(c, config);
       await installBatchedFlowAppend(c);
       await retireStandaloneCompactRange(c);
+      await retireModelRetryCopy(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1473,6 +1482,9 @@ async function installBatchedFlowAppend(db) {
 }
 async function retireStandaloneCompactRange(db) {
   await db.query(await readFile(new URL("./retire-compact-range.sql", import.meta.url), "utf8"));
+}
+async function retireModelRetryCopy(db) {
+  await db.query(await readFile(new URL("./retire-model-retry.sql", import.meta.url), "utf8"));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

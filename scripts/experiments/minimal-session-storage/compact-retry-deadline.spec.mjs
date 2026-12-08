@@ -10,12 +10,12 @@ import { foldRootPresentation } from "./root-presentation-frame.mjs";
 const base = 10_000_000,
   runId = "00000000-0000-4000-8000-000000000052",
   requestId = "00000000-0000-4000-8000-000000000100";
-async function trial(latency) {
+async function trial(latency, kind = "manual") {
   let now = base;
   const seen = Promise.withResolvers(),
     records = [],
     facts = [];
-  let retry;
+  let retry, retryKind;
   class Storage extends MemoryStorage {
     async commit(writes) {
       const p = this.prepareCommit(writes);
@@ -37,6 +37,7 @@ async function trial(latency) {
       for (const w of c.writes)
         if (w.type === "task" && w.value.state.checkpoint?.phase === "retry") {
           retry = w.value.state.checkpoint;
+          retryKind = w.value.kind;
           seen.resolve();
         }
       return p.seq;
@@ -44,11 +45,15 @@ async function trial(latency) {
   }
   const storage = new Storage(),
     models = createModels(),
-    m = fauxProvider({ tokensPerSecond: 0 });
+    m = fauxProvider({
+      tokensPerSecond: 0,
+      models:
+        kind === "threshold" ? [{ id: "faux-1", contextWindow: 2048, maxTokens: 512 }] : undefined,
+    });
   const model = m.getModel();
   models.setProvider(m.provider);
   const settings = {
-    compaction: { enabled: false, reserveTokens: 1024, keepRecentTokens: 64 },
+    compaction: { enabled: kind === "threshold", reserveTokens: 1024, keepRecentTokens: 64 },
     retry: { enabled: true, maxRetries: 1, baseDelayMs: 400 },
   };
   const h = await Harness.open(
@@ -61,7 +66,7 @@ async function trial(latency) {
       agent: { model: { provider: model.provider, modelId: model.id } },
     });
     await c.commit(async (tx) => {
-      for (let i = 0; i < 6; i++)
+      for (let i = 0; i < (kind === "generation" ? 0 : 6); i++)
         await tx.appendEntry(c.id, {
           kind: "pi.user",
           model: [
@@ -83,13 +88,17 @@ async function trial(latency) {
         });
       },
     ]);
-    await admitManualCompaction(h, storage, c, {
-      requestId,
-      runId,
-      requestedAt: new Date(base).toISOString(),
-      fingerprint: compactFingerprint("retain constraints"),
-      instructions: "retain constraints",
-    });
+    if (kind === "manual") {
+      await admitManualCompaction(h, storage, c, {
+        requestId,
+        runId,
+        requestedAt: new Date(base).toISOString(),
+        fingerprint: compactFingerprint("retain constraints"),
+        instructions: "retain constraints",
+      });
+    } else {
+      await c.submit({ type: "input", requestId, content: "Check the result" }, ctx);
+    }
     await Promise.race([
       seen.promise,
       new Promise((_, reject) => {
@@ -97,11 +106,49 @@ async function trial(latency) {
         t.unref();
       }),
     ]);
-    return { facts: structuredClone(facts), records: structuredClone(records), retry, settings };
+    return {
+      facts: structuredClone(facts),
+      records: structuredClone(records),
+      retry,
+      retryKind,
+      settings,
+    };
   } finally {
     await h.close(ctx);
   }
 }
+async function reopen(trace, recoveredAt) {
+  const storage = new MemoryStorage();
+  for (const c of trace.records) {
+    storage.nextId = c.nextId;
+    storage.prepareCommit(c.writes, c.seq).apply();
+  }
+  const models = createModels(),
+    fake = fauxProvider({ tokensPerSecond: 0 });
+  models.setProvider(fake.provider);
+  const called = Promise.withResolvers();
+  fake.setResponses([
+    async () => {
+      called.resolve();
+      return fauxAssistantMessage("summary");
+    },
+  ]);
+  const h = await Harness.open(
+    storage,
+    { models, registry: createRegistry(), now: () => recoveredAt, settings: trace.settings },
+    ctx,
+  );
+  try {
+    h.resume();
+    return await Promise.race([
+      called.promise.then(() => true),
+      new Promise((r) => setTimeout(() => r(false), 180)),
+    ]);
+  } finally {
+    await h.close(ctx);
+  }
+}
+
 it("distinguishes the native retry deadline from a compaction's selected history", async () => {
   const a = await trial(0),
     b = await trial(1600);
@@ -133,39 +180,8 @@ it("distinguishes the native retry deadline from a compaction's selected history
   assert.equal(a.records.at(-1).seq, b.records.at(-1).seq);
   assert.equal(a.records.at(-1).nextId, b.records.at(-1).nextId);
   const recoveredAt = base + 950;
-  async function reopen(trace) {
-    const storage = new MemoryStorage();
-    for (const c of trace.records) {
-      storage.nextId = c.nextId;
-      storage.prepareCommit(c.writes, c.seq).apply();
-    }
-    const models = createModels(),
-      fake = fauxProvider({ tokensPerSecond: 0 });
-    models.setProvider(fake.provider);
-    const called = Promise.withResolvers();
-    fake.setResponses([
-      async () => {
-        called.resolve();
-        return fauxAssistantMessage("summary");
-      },
-    ]);
-    const h = await Harness.open(
-      storage,
-      { models, registry: createRegistry(), now: () => recoveredAt, settings: trace.settings },
-      ctx,
-    );
-    try {
-      h.resume();
-      return await Promise.race([
-        called.promise.then(() => true),
-        new Promise((r) => setTimeout(() => r(false), 180)),
-      ]);
-    } finally {
-      await h.close(ctx);
-    }
-  }
-  const immediateA = await reopen(a),
-    immediateB = await reopen(b);
+  const immediateA = await reopen(a, recoveredAt),
+    immediateB = await reopen(b, recoveredAt);
   assert(immediateA && !immediateB);
   console.log(
     JSON.stringify({
@@ -180,3 +196,20 @@ it("distinguishes the native retry deadline from a compaction's selected history
     }),
   );
 });
+
+it.each(["generation", "threshold"])(
+  "resumes the %s retry from the original Pi checkpoint",
+  async (kind) => {
+    const a = await trial(0, kind),
+      b = await trial(1600, kind);
+    const recoveredAt = base + 950;
+    for (const trace of [a, b]) {
+      assert.equal(trace.retryKind, kind === "generation" ? "pi.generation" : "pi.compaction");
+      assert.equal(trace.retry.attempt, 1);
+      assert(trace.facts.every((commit) => commit.ops.every((op) => op.kind !== "model-retry")));
+    }
+    assert(a.retry.until < recoveredAt && b.retry.until > recoveredAt);
+    assert(await reopen(a, recoveredAt));
+    assert(!(await reopen(b, recoveredAt)));
+  },
+);

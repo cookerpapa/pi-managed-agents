@@ -1,5 +1,9 @@
 # #52 数据库与职责审查
 
+## v70 模型重试
+
+v70 移除了 `pma.model-retry` 行、`retry_task_id`、`retry_attempt` 和 `flow_retry_attempt`。生成、自动压缩和手动压缩的接手试验都通过原生 Task 恢复原退避时间。PG 对相同原生坐标和内容的重放保留一行，拒绝在同一坐标改写截止时间。用实际 v69 镜像建库后升级，原生 Task 和原 Kafka 位置保留，重复重试行和索引已移除。[设计](../adr/0398-native-flow-history.md)
+
 ## v69 正文表审查
 
 v69 从 `pma_segments.messages` 移除了 `pma.compact-range` 行、`compact_range_task_id` 和 `flow_compact_range` 索引，并删除了 GC 对这种记录的处理。手动压缩接手仍沿用原生 Task checkpoint 的 `firstKept` 和 `tail`。隔离 PG 与三副本 Kafka 验收覆盖全新安装、用 v68 镜像建库后排空升级、重复执行升级，以及 Projector 对 `message_entries` 的读取权限。升级前后的普通正文、原生状态和压缩任务记录按原 Kafka 位置逐条核对。Pi 实测的两份历史分别保留了选定位置 11 和 16。[迁移](../../scripts/serving/independent-session/retire-compact-range.sql) · [压缩决策](../adr/0390-serial-manual-compaction.md)

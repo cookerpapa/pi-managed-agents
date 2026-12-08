@@ -167,3 +167,34 @@ it("keeps compaction selection on the task without a standalone range record", a
     ),
   ).rejects.toMatchObject({ code: "23514" });
 });
+
+it("replays the native retry checkpoint once and rejects conflicting payloads", async () => {
+  const a = await flow();
+  const retry = (until) => ({
+    role: "pi.native",
+    conversation: 1,
+    native_max_id: 7,
+    content: JSON.stringify({
+      writes: [
+        {
+          ordinal: 0,
+          write: {
+            type: "task",
+            value: {
+              id: 7,
+              kind: "pi.generation",
+              state: { status: "running", checkpoint: { phase: "retry", attempt: 1, until } },
+            },
+          },
+        },
+      ],
+    }),
+    ordinal: -1,
+  });
+  await project(frame(47, append(a, 1, [retry(2000)])));
+  await project(frame(48, append(a, 1, [retry(2000)])));
+  await expect(project(frame(49, append(a, 1, [retry(2100)])))).rejects.toMatchObject({
+    code: "PZ002",
+  });
+  expect(await history(a)).toEqual([{ offset: "47", seq: "1", ordinal: -1, role: "pi.native" }]);
+});
