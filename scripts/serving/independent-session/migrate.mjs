@@ -1808,6 +1808,9 @@ async function retireMessageDisplayCoverage(db) {
           and (cut is null or m.source_offset<=cut)
         order by m.source_offset desc limit 1),0)
     $$`);
+  await db.query(
+    "alter function flow_display_through(uuid,uuid,bigint) rename to flow_seal_event_sequence",
+  );
   await reviseFunction(db, "settle_session_terminal(text,integer,uuid,uuid,uuid,bigint)", [
     ["as seal,source_offset,display_through", "as seal,source_offset"],
   ]);

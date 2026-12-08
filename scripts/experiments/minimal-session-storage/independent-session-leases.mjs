@@ -353,8 +353,7 @@ export class SegmentWorker {
           }
           return sql`select r.id,r.tenant_id,r.flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
-          coalesce((select (b.content::jsonb->>'eventSequence')::bigint from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id
-            and b.role='pma.writer-seal' and b.source_offset is not null order by b.source_offset desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.workspace_grant,r.started_at,r.model_snapshot,
+          flow_seal_event_sequence(r.tenant_id,r.flow_id,null) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.workspace_grant,r.started_at,r.model_snapshot,
           prev.id as previous_turn_id,prev.workspace_grant as previous_workspace,
           segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.starts_turn and m.state<>'withdrawn' limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs
@@ -701,7 +700,7 @@ export class SessionLeaseExpiry {
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
       const { rows } =
-        await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,flow_display_through(r.tenant_id,r.flow_id,r.output_seal_offset) as output_display_seq
+        await sql`select r.id,r.tenant_id,s.id as session,r.lease_id,r.fencing_token,r.output_seal_id,r.recovery_requested_at,flow_seal_event_sequence(r.tenant_id,r.flow_id,r.output_seal_offset) as output_display_seq
         from session_leases l join turns r on r.tenant_id=l.tenant_id and r.lease_id=l.lease_id join sessions s on s.id::text=l.pi_session_id and s.tenant_id=r.tenant_id and s.flow_id=r.flow_id
         where r.state in ('running','cancel_requested') and l.released_at is null and l.valid_until<=clock_timestamp() and (r.seal_offer_after is null or r.seal_offer_after<=clock_timestamp())
           and not exists(select from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id and b.role='pma.writer-seal' and b.source_generation=l.fencing_token)

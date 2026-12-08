@@ -2,6 +2,7 @@ import { conversationOnWire, displaySections, packSessionTimeline } from "@pi-cl
 import {
   compareSessionCursors,
   compareSourceRecords,
+  cursorSourceRecord,
   type SourceRecordPosition,
 } from "./session-source-tail.ts";
 import type {
@@ -320,13 +321,9 @@ export class OpenSessionEventStream {
         }
         if (event.seq <= lastSentSequence) continue;
         if (this.#canonicalSource && item.cursor) {
-          const [, , , topic, partition, offset] = item.cursor.split("/");
-          if (
-            compareSourceRecords(
-              { topic: topic!, partition: Number(partition), offset: offset! },
-              this.#canonicalSource,
-            ) <= 0
-          ) {
+          const source = cursorSourceRecord(item.cursor);
+          if (!source) return;
+          if (compareSourceRecords(source, this.#canonicalSource) <= 0) {
             lastSentSequence = event.seq;
             continue;
           }
@@ -446,7 +443,15 @@ export class SessionEventStream {
         after[1] === options.sessionId &&
         after[2] === canonical.historyFlow;
       const last = after ? Number(after.at(-1)) : 0;
-      if (sameHistory && Number.isSafeInteger(last) && through < last)
+      const resumeSource =
+        sameHistory && options.after ? cursorSourceRecord(options.after) : undefined;
+      const historyCoversResume =
+        cut &&
+        resumeSource &&
+        cut.topic === resumeSource.topic &&
+        cut.partition === resumeSource.partition &&
+        compareSourceRecords(resumeSource, cut) <= 0;
+      if (sameHistory && Number.isSafeInteger(last) && through < last && !historyCoversResume)
         throw Error("Session projection is catching up");
       const replay =
         !canonical.requiresPlacementSnapshot &&

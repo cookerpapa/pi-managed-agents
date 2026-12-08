@@ -101,7 +101,9 @@ export function projectDurableTranscript(
 ): ConversationTurnTranscriptResource {
   const items: ConversationTranscriptItemResource[] = [],
     proposals = new Map<string, { name: string; input: unknown }>();
-  const sequence = terminal.throughSequence;
+  // Stored items have a positive presentation slot even when the writable
+  // Flow snapshot uses a Kafka position in place of a numeric watermark.
+  const sequence = Math.max(1, terminal.throughSequence);
   for (const row of rows) {
     const entry = record(JSON.parse(row.body).value);
     if (!entry) throw new Error("Native history pointer is invalid");

@@ -216,7 +216,9 @@ it("takes the presentation boundary from visible source facts and skips quiet na
       ]),
     ),
   );
-  expect(await visiblePresentationSource(projector.db, ...target, session)).toEqual({
+  expect(
+    await visiblePresentationSource(new SegmentHistoryReader(admin, true).db, ...target, session),
+  ).toEqual({
     topic,
     partition: 0,
     offset: "140",

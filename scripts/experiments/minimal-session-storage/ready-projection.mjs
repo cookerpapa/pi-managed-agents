@@ -434,7 +434,6 @@ export class ReadyProjection {
             r.offset,
             r.workspaceBatch,
             r.rootPresentation,
-            undefined,
             this.independentSessions,
           );
           if (this.bashLog || this.capturePrefix) foldBashProposals(view, f, draft.frame);

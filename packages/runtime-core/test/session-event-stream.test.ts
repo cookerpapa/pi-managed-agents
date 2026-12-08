@@ -156,6 +156,7 @@ describe("Session snapshot and live stream", () => {
     const opened = await stream.open({
       tenantId: "t",
       sessionId: "s",
+      after: "t/s/flow/log/0/200/0/30",
       loadCanonical: async () => ({
         conversation: { turns: [] } as unknown as ConversationDetailResource,
         historyFlow: "flow",

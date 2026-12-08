@@ -478,8 +478,7 @@ export class SessionHistoryProjector {
           where z.tenant_id=s.tenant_id and z.flow_id=s.flow_id and z.role='pma.writer-seal' and z.source_topic=${this.topic}
             and z.source_partition=${partition} and z.source_generation=${s.fencingToken - 1}
             and z.content::jsonb->>'outcome'='worker_lost' limit 1) as predecessor_cutoff,
-        coalesce((select max((b.content::jsonb->>'eventSequence')::bigint) from messages b where b.flow_id=s.flow_id and b.tenant_id=s.tenant_id
-          and b.role='pma.writer-seal' and b.source_offset<${String(offset)}::bigint),0) as sealed_display
+        flow_seal_event_sequence(s.tenant_id,s.flow_id,${String(offset)}::bigint-1) as sealed_display
        from sessions s left join lateral (
          select * from (
           (select m.source_generation as epoch,m.source_offset,

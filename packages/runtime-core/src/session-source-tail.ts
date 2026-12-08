@@ -11,6 +11,14 @@ export function compareSourceRecords(a: SourceRecordPosition, b: SourceRecordPos
   return x < y ? -1 : x > y ? 1 : 0;
 }
 
+export function cursorSourceRecord(cursor: string): SourceRecordPosition | undefined {
+  const parts = cursor.split("/");
+  if (parts.length !== 8 || !/^[0-9]{1,19}$/.test(parts[5]!)) return;
+  const partition = Number(parts[4]);
+  if (!parts[3] || !Number.isSafeInteger(partition) || partition < 0) return;
+  return { topic: parts[3], partition, offset: parts[5]! };
+}
+
 type Entry = { session: string; wake: SessionEventWake; bytes: number };
 
 /** Compare positions only within the same tenant, Session, Flow, topic and partition. */

@@ -179,7 +179,6 @@ export function foldToolReferences(
   offset,
   workspaceBatch,
   rootPresentation = false,
-  displayThrough,
   independent = false,
 ) {
   const pending = { ...previous?.pendingTools };
@@ -212,7 +211,6 @@ export function foldToolReferences(
       "Unmatched native sandbox intent",
     );
     const value = {
-      ...(displayThrough !== undefined ? { displayThrough } : {}),
       ...(ref.allocationSpanStart !== undefined
         ? { allocationSpanStart: ref.allocationSpanStart }
         : {}),
