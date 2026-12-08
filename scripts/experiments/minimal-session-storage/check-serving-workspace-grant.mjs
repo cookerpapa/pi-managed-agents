@@ -301,6 +301,7 @@ export async function checkWorkspaceImageReply({
   partitions,
   admin,
 }) {
+  const { encodeFlowPosition } = await import("@pi-cloud/runtime-core/flow-history-position");
   const { readRetained } = await import("./check-derived-projection-position.mjs");
   const { kafkaProducerLane } = await import("@pi-cloud/protocol");
   const a = await startWorker(0);
@@ -328,10 +329,10 @@ export async function checkWorkspaceImageReply({
       async () =>
         (
           await pool.query(
-            "select m.entry_id from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.tenant_id=t.tenant_id and m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.flow_id=t.flow_id and p.tenant_id=t.tenant_id and p.mailbox_position<t.mailbox_position),-1) and m.role='assistant' where t.id=$1 and t.state='completed' order by m.commit_seq desc limit 1",
+            "select m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.ordinal from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.tenant_id=t.tenant_id and m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.flow_id=t.flow_id and p.tenant_id=t.tenant_id and p.mailbox_position<t.mailbox_position),-1) and m.role='assistant' where t.id=$1 and t.state='completed' order by m.commit_seq desc limit 1",
             [id],
           )
-        ).rows[0]?.entry_id,
+        ).rows[0],
       90000,
     );
   }
@@ -357,9 +358,25 @@ export async function checkWorkspaceImageReply({
   );
   killWorker(a);
   await startWorker(1);
-  const fork = (
-    await api.forkConversation(session, turnId, String(anchor), undefined, randomUUID())
-  ).session.sessionId;
+  const forkAtAnswer = async (row) =>
+    (
+      await api.forkAtPosition(
+        session,
+        encodeFlowPosition({
+          version: 4,
+          session,
+          window: row.flow_id,
+          source: row.flow_id,
+          topic: row.source_topic,
+          partition: row.source_partition,
+          offset: String(row.source_offset),
+          slot: row.ordinal,
+        }),
+        undefined,
+        randomUUID(),
+      )
+    ).session.sessionId;
+  const fork = await forkAtAnswer(anchor);
   async function collectDue() {
     await pool.query(
       "update pma_segments.fork_gc set not_before=clock_timestamp() where tenant_id=$1",
@@ -378,9 +395,7 @@ export async function checkWorkspaceImageReply({
     );
     await store.reap(0);
   }
-  const early = (
-    await api.forkConversation(session, prior.turnId, String(priorAnswer), undefined, randomUUID())
-  ).session.sessionId;
+  const early = await forkAtAnswer(priorAnswer);
   const outside = await readImage(early, ref.id);
   await outside.arrayBuffer();
   assert.equal(outside.status, 404, "A Fork before the result must not inherit a later image");
