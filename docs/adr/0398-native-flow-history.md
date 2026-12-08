@@ -68,3 +68,10 @@ rendering and Worker handover. Fork ranges use their recorded Kafka cut,
 including the existing within-record ordinal for history entries. A partial
 Fork marker identifies an open history group. It need not carry a display
 watermark for clipping.
+
+The v81 installation creates a separate PostgreSQL counterpart to Pi Durable
+1.0.0's SQLite `tasks` table for schema and index comparison. It keeps the
+seven columns, the ID primary key and the five secondary indexes in the same
+column order. PostgreSQL uses signed bigints for the native IDs and keeps the
+serialized record as validated JSON text. The table starts empty. The Session
+runtime and recovery continue to use the existing projected native history.

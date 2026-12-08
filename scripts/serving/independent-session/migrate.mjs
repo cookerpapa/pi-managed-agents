@@ -1444,6 +1444,12 @@ export async function migrate(config) {
         await c.query("update installation set version=80");
         await c.query("commit");
       }
+      if (row.version < 81) {
+        await c.query("begin");
+        await installNativeTasksTable(c);
+        await c.query("update installation set version=81");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1532,6 +1538,7 @@ export async function migrate(config) {
       await embedMessageHistoryMetadata(c);
       await installAttachmentPositions(c);
       await retireMessageDisplayCoverage(c);
+      await installNativeTasksTable(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1844,6 +1851,9 @@ async function retireMessageDisplayCoverage(db) {
     await db.query("create view " + name + " as " + definition);
   await db.query(`create view message_entries as select * from messages where entry_id is not null;
     grant select on message_entries to pma_history_projector`);
+}
+async function installNativeTasksTable(db) {
+  await db.query(await readFile(new URL("./native-tasks-table.sql", import.meta.url), "utf8"));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { SQLITE_MIGRATIONS } from "@earendil-works/pi-durable/storage/sqlite";
 import { Kysely, PostgresDialect } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -70,6 +72,61 @@ async function history([tenant, id]) {
   );
   return rows;
 }
+
+it("installs the Pi Durable task columns and index keys in PostgreSQL", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    for (const migration of SQLITE_MIGRATIONS)
+      for (const statement of migration.statements) sqlite.exec(statement);
+    const columns = sqlite.prepare("pragma table_info('tasks')").all();
+    const indexes = sqlite
+      .prepare("pragma index_list('tasks')")
+      .all()
+      .map(({ name }) => ({
+        name,
+        columns: sqlite
+          .prepare("select name from pragma_index_info(?) order by seqno")
+          .all(name)
+          .map((r) => r.name),
+      }));
+    const postgres = await admin.query(`select column_name, data_type, is_nullable
+      from information_schema.columns where table_schema='pma_segments' and table_name='tasks'
+      order by ordinal_position`);
+    expect(postgres.rows.map((r) => r.column_name)).toEqual(columns.map((r) => r.name));
+    expect(postgres.rows.map((r) => r.data_type)).toEqual([
+      "bigint",
+      "bigint",
+      "text",
+      "text",
+      "integer",
+      "integer",
+      "text",
+    ]);
+    expect(postgres.rows.every((r) => r.is_nullable === "NO")).toBe(true);
+    const actualIndexes = await admin.query(`select index_class.relname as name,
+      array_agg(a.attname::text order by k.position) as columns
+      from pg_index i join pg_class index_class on index_class.oid=i.indexrelid
+      cross join lateral unnest(i.indkey) with ordinality k(attnum,position)
+      join pg_attribute a on a.attrelid=i.indrelid and a.attnum=k.attnum
+      where i.indrelid='tasks'::regclass and not i.indisprimary
+      group by index_class.relname`);
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    expect(actualIndexes.rows.sort(byName)).toEqual(indexes.sort(byName));
+    expect(
+      (
+        await admin.query(
+          "select pg_get_constraintdef(oid) as definition from pg_constraint where conrelid='tasks'::regclass and contype='p'",
+        )
+      ).rows,
+    ).toEqual([{ definition: "PRIMARY KEY (id)" }]);
+    await expect(
+      admin.query("insert into tasks values(1,1,'pi.tool','waiting',0,0,'not JSON')"),
+    ).rejects.toMatchObject({ code: "23514" });
+    expect((await admin.query("select from tasks")).rowCount).toBe(0);
+  } finally {
+    sqlite.close();
+  }
+});
 
 it("retains source positions and ordered idempotence across several appends", async () => {
   const a = await flow(),

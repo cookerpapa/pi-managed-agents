@@ -83,6 +83,7 @@ export const independentSessionImages = [
       "scripts/serving/independent-session/append-flow-attachment-positions.sql",
       "scripts/serving/independent-session/release-upload-tickets.sql",
       "scripts/serving/independent-session/append-flow-source-positions.sql",
+      "scripts/serving/independent-session/native-tasks-table.sql",
     ],
   ],
   ["tool-host", "control", "packages/control-plane/src/independent-session-tool-host-main.mjs", []],

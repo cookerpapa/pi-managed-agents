@@ -3,6 +3,7 @@
 ## Minimal Session storage feasibility
 
 - [ ] Qualify the unified #52 roles in the production matched release, including resource allocation, provider-specific acceptance and retirement of the old dispatch roles. Compare same-partition isolation, visible messages per second and synchronous PG cost. [Observation and dispatch plan](reports/independent-session-cutover-plan-20261128.zh.md#按-session-统一观察与派发).
+- [x] Install the Pi Durable 1.0.0 SQLite-shaped PostgreSQL task comparison table in v81. Match the task columns and secondary index key order. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Retire the per-message display coverage column in v80. Match the live draft to PostgreSQL by source position and carry the seal event sequence in the seal payload. Qualify snapshot races, Projector handoff and frozen Fork history. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Retire saved-attachment reuse and store attachment ownership at native message positions in v79. Verify single-use upload tickets, source deletion with a retained Fork, and removal of object bytes after the last physical message reference. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Embed input and attachment metadata in v78 message content. Retire the two message triggers, extra mail uniqueness index and copied navigation captions. Preserve read receipts, native bodies, visible Fork attachment references and collection. [Native Flow history](adr/0398-native-flow-history.md).
