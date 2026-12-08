@@ -19,7 +19,7 @@ if (followupCut) {
   const original = SegmentMailReader.prototype.selectAt;
   SegmentMailReader.prototype.selectAt = async function (scope, at, ...rest) {
     if (at !== "yield" || selected) return original.call(this, scope, at, ...rest);
-    await writeFile("/tmp/before-yield", scope.runId);
+    await writeFile("/tmp/before-yield", scope.turnId);
     while (true) {
       try {
         await access("/tmp/allow-yield");
