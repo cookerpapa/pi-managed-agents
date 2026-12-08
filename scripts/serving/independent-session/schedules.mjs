@@ -67,7 +67,7 @@ export async function acceptSessionMutationIn(tx, inputs, o, releaseId) {
       where m.tenant_id=${o.tenant}::uuid and (s.flow_id=m.flow_id or exists(select from messages origin
         where origin.tenant_id=m.tenant_id and origin.flow_id=m.flow_id and origin.source_session_id=s.id
           and origin.source_writer_id=${o.writer}::uuid)) and m.role='pma.tool-intent'
-      and m.conversation_id=${o.lane} and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
+      and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
       and m.content::jsonb @> ${JSON.stringify({ toolName: o.tool, operationId: o.operation, nativeCallId: o.input.call })}::jsonb`.execute(
           tx,
         )
@@ -76,7 +76,7 @@ export async function acceptSessionMutationIn(tx, inputs, o, releaseId) {
       where m.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and s.parent_session_id is null
       and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807)
       and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1)
-      and m.role='pma.tool-intent' and m.conversation_id=${o.lane} and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
+      and m.role='pma.tool-intent' and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
       and m.content::jsonb @> ${JSON.stringify({ toolName: o.tool, operationId: o.operation, nativeCallId: o.input.call })}::jsonb`.execute(
           tx,
         );

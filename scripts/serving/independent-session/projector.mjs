@@ -216,9 +216,7 @@ export async function startIndependentProjector() {
           join messages m on m.tenant_id=u.tenant_id and m.flow_id=s.flow_id and m.source_input_id=u.id::text
           cross join lateral history_opening(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
           where u.tenant_id=${tenant}::uuid and u.session_id=${session}::uuid and u.id=${id}::uuid and u.state='placed'
-            and m.conversation_id=1 and m.input_display->>'source' in ('user','schedule','agent')`.execute(
-            rt.store.db,
-          );
+            and m.input_display->>'source' in ('user','schedule','agent')`.execute(rt.store.db);
         for (const r of rows)
           live.eventHub.publishPlacement(
             tenant,

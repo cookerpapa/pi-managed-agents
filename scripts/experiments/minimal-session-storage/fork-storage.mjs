@@ -141,7 +141,7 @@ export class ForkStorage extends SegmentHistoryReader {
         tx,
       );
       await sql`insert into flow_segments
-          select g.tenant_id,x,g.segment_no,g.source_flow,g.conversation_id,g.first_entry,${this.inputs ? sql`` : sql`g.last_entry,`}g.through_seq,g.through_position,g.tail_coverage${this.inputs ? sql`,g.through_ordinal,g.cut_topic,g.cut_partition,g.cut_offset,g.interrupted_entry_id` : sql``}
+          select g.tenant_id,x,g.segment_no,g.source_flow,${this.inputs ? sql`` : sql`g.conversation_id,`}g.first_entry,${this.inputs ? sql`` : sql`g.last_entry,`}g.through_seq,g.through_position,g.tail_coverage${this.inputs ? sql`,g.through_ordinal,g.cut_topic,g.cut_partition,g.cut_offset,g.interrupted_entry_id` : sql``}
           from flow_segments g cross join unnest(${ids}::uuid[]) x
           where g.tenant_id=${tenant}::uuid and g.destination_flow=${templateFlow}::uuid`.execute(
         tx,
@@ -449,12 +449,12 @@ export class ForkStorage extends SegmentHistoryReader {
         parent_call_block=b.ordinality,parent_input_entry=i.entry_id
         from messages m cross join lateral (
           select entry_id from messages where tenant_id=m.tenant_id and flow_id=m.flow_id
-            and conversation_id=m.conversation_id and input_display is not null
+            and input_display is not null
             and entry_id<=${o.request}::bigint and commit_seq<=${o.through}::bigint
             order by entry_id desc limit 1
         ) i cross join lateral jsonb_array_elements(m.content::jsonb#>'{model,0,content}') with ordinality b(block,ordinality)
         where s.tenant_id=${t}::uuid and s.id=${target}::uuid and m.tenant_id=s.tenant_id
-          and m.flow_id=${parent.flow_id}::uuid and m.conversation_id=1
+          and m.flow_id=${parent.flow_id}::uuid
           and m.entry_id=${o.assistant}::bigint and m.role='assistant'
           and b.block->>'type'='toolCall' and b.block->>'name'='subagent' and b.block->>'id'=${o.call} returning s.id`.execute(
           tx,

@@ -260,7 +260,7 @@ export class NamedSubagentExecutor {
             this.options.independentSessions
               ? sql`select c.id,c.state,c.tenant_id,c.flow_id as session_id,c.id as root_run_id,${String(d.value.executionId)}::uuid as agent_id,
               1::bigint as native_lane,(select m.entry_id from message_entries m where m.tenant_id=c.tenant_id and m.flow_id=c.flow_id
-              and m.conversation_id=1 and m.role='assistant' and m.content::json #>> '{model,0,stopReason}' in ('stop','length') order by m.entry_id desc limit 1) as native_answer_id,${String(d.value.name)}::text as agent_name
+              and m.role='assistant' and m.content::json #>> '{model,0,stopReason}' in ('stop','length') order by m.entry_id desc limit 1) as native_answer_id,${String(d.value.name)}::text as agent_name
               from turns c where c.id=${d.child_id}::uuid`
               : sql`select c.id,c.state,c.tenant_id,c.session_id,c.root_run_id,c.agent_id,c.native_lane,c.native_answer_id,a.agent_name
           from runs c join runs a on a.id=c.agent_id where c.id=${d.child_id}::uuid`

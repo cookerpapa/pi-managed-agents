@@ -160,9 +160,9 @@ it("keeps compaction selection on the task without a standalone range record", a
   ).toEqual([{ index: null, column: false }]);
   await expect(
     projector.query(
-      `insert into messages(tenant_id,flow_id,conversation_id,commit_seq,ordinal,role,content,
+      `insert into messages(tenant_id,flow_id,commit_seq,ordinal,role,content,
         source_topic,source_partition,source_offset)
-        values($1,$2,1,3,0,'pma.compact-range','{}',$3,0,43)`,
+        values($1,$2,3,0,'pma.compact-range','{}',$3,0,43)`,
       [...a, topic],
     ),
   ).rejects.toMatchObject({ code: "23514" });
@@ -197,4 +197,21 @@ it("replays the native retry checkpoint once and rejects conflicting payloads", 
     code: "PZ002",
   });
   expect(await history(a)).toEqual([{ offset: "47", seq: "1", ordinal: -1, role: "pi.native" }]);
+});
+
+it("rejects non-root entries without storing a conversation column", async () => {
+  const a = await flow();
+  await expect(
+    project(frame(51, append(a, 1, [{ ...entry(6, "Invalid"), conversation: 2 }]))),
+  ).rejects.toMatchObject({ code: "PZ002" });
+  expect(await history(a)).toEqual([]);
+  await project(frame(52, append(a, 1, [entry(6, "Root")])));
+  expect(await history(a)).toEqual([{ offset: "52", seq: "1", ordinal: 0, role: "assistant" }]);
+  expect(
+    (
+      await admin.query(`select count(*)::int as n from pg_attribute where
+        attrelid in ('messages'::regclass,'flow_segments'::regclass)
+        and attname='conversation_id' and not attisdropped`)
+    ).rows[0].n,
+  ).toEqual(0);
 });

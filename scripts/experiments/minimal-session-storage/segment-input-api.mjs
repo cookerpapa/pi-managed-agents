@@ -136,7 +136,7 @@ export function installSegmentInputApi(app, inputs, authorize) {
           rows: [latest],
         } =
           await sql`select m.source_input_id as "inputId",h.input_id as "openingInputId",m.input_display ? 'initial' as initial
-          from sessions s join messages m on m.tenant_id=s.tenant_id and m.flow_id=s.flow_id and m.conversation_id=1
+          from sessions s join messages m on m.tenant_id=s.tenant_id and m.flow_id=s.flow_id
           cross join lateral history_opening(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
           join user_or_agent_messages u on u.tenant_id=s.tenant_id and u.session_id=s.id and u.id::text=m.source_input_id
           where s.tenant_id=${a.tenant}::uuid and s.id=${a.session}::uuid and u.sender_id=${a.sender}::uuid and u.source='user'

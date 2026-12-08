@@ -1,5 +1,11 @@
 # #52 数据库与职责审查
 
+## v71 独立 Flow 的原生根
+
+v71 从独立库的 `messages` 和 `flow_segments` 删除 `conversation_id`。网页翻页、导航、Fork、冷加载和 GC 按来源 Flow 与原消息位置读取。原生 Pi 仍使用自己的根编号。原先按对话编号区分的唯一键保留 Flow 和对应的输入、任务或消息身份。
+
+用实际 v70 镜像验证排空升级。人工插入非根历史会使升级回滚。正常升级保留同一 Kafka offset 内的两条正文，原 Fork 仍精确停在批内第 0 条。新装验收覆盖非根投影拒绝、Stop 半句的 Fork 和冷加载、来源回收及跨页工具结果。[迁移](../../scripts/serving/independent-session/single-root-history.mjs)
+
 ## v70 模型重试
 
 v70 移除了 `pma.model-retry` 行、`retry_task_id`、`retry_attempt` 和 `flow_retry_attempt`。生成、自动压缩和手动压缩的接手试验都通过原生 Task 恢复原退避时间。PG 对相同原生坐标和内容的重放保留一行，拒绝在同一坐标改写截止时间。用实际 v69 镜像建库后升级，原生 Task 和原 Kafka 位置保留，重复重试行和索引已移除。[设计](../adr/0398-native-flow-history.md)

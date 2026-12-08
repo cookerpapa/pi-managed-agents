@@ -54,8 +54,8 @@ it.skipIf(!endpoint)(
         model: [{ role: "user", content: "Check the weather", timestamp: 1 }],
       };
       await pool.query(
-        `insert into messages(tenant_id,flow_id,entry_id,conversation_id,commit_seq,ordinal,role,content,source_input_id,input_display,source_topic,source_partition,source_offset)
-      values($1,$2,6,1,1,0,'user',$3,$4,$5, $6,0,100)`,
+        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_input_id,input_display,source_topic,source_partition,source_offset)
+      values($1,$2,6,1,0,'user',$3,$4,$5, $6,0,100)`,
         [
           t,
           f,
@@ -175,8 +175,8 @@ it.skipIf(!endpoint)(
         [t, many],
       );
       await pool.query(
-        `insert into messages(tenant_id,flow_id,entry_id,conversation_id,commit_seq,ordinal,role,content,source_input_id,input_display,source_topic,source_partition,source_offset)
-      values($1,$2,6,1,1,0,'user',$3,$4,$5,$6,0,200)`,
+        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_input_id,input_display,source_topic,source_partition,source_offset)
+      values($1,$2,6,1,0,'user',$3,$4,$5,$6,0,200)`,
         [
           t,
           many,
@@ -219,8 +219,8 @@ it.skipIf(!endpoint)(
         };
       });
       await pool.query(
-        `insert into messages(tenant_id,flow_id,entry_id,conversation_id,commit_seq,ordinal,role,content,tool_task_id,assistant_entry_id,source_topic,source_partition,source_offset,display_through)
-      select $1,$2,r.id,1,2,r.ordinal,r.role,r.content,r.task,r.proposal,$4,0,201,201
+        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,tool_task_id,assistant_entry_id,source_topic,source_partition,source_offset,display_through)
+      select $1,$2,r.id,2,r.ordinal,r.role,r.content,r.task,r.proposal,$4,0,201,201
       from jsonb_to_recordset($3::jsonb) r(id bigint,ordinal int,role text,content text,task bigint,proposal bigint)`,
         [t, many, JSON.stringify(frames), source],
       );

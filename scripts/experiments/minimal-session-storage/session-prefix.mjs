@@ -51,7 +51,7 @@ export const segmentRootOpeningHead = `select r.state,r.lease_id,r.mailbox_posit
 export const flowOpeningHistory = `select jsonb_strip_nulls(jsonb_build_object(
   'seq',cut.seq,'version',cut.seal,'nextId',segment_next_native_id($1,$2,cut.seq),
   'floor',coalesce((select m.context_head from messages m where m.tenant_id=$1 and m.flow_id=$2
-    and m.conversation_id=1 and m.context_head is not null and m.commit_seq<=cut.seq order by m.entry_id desc limit 1),1),
+    and m.context_head is not null and m.commit_seq<=cut.seq order by m.entry_id desc limit 1),1),
   'agentRoutes',case when a.content<>'null' then jsonb_build_object(a.document_id::text,1) end,
   'worldRoutes',case when world.id is not null then jsonb_build_object(world.id,1) end)) as prior_head,
   i.doc_id as inbox_id,i.items as inbox_items,
@@ -254,7 +254,7 @@ export async function readPrefix(db, row, head, cache, independent = false) {
   else {
     const { rows } = await db.query(
       `select entry_id,commit_seq,content from ${independent ? "model_context_entries" : "messages"} where tenant_id=$1 and ${independent ? "flow_id" : "pi_session_id"}=$2
-      and conversation_id=1 and entry_id >= $3 and (entry_id < $4 ${independent ? "or (entry_id=$4 and role='pma.interrupted-text-context')" : ""}) and commit_seq <= $5 order by commit_seq,ordinal`,
+      ${independent ? "" : "and conversation_id=1"} and entry_id >= $3 and (entry_id < $4 ${independent ? "or (entry_id=$4 and role='pma.interrupted-text-context')" : ""}) and commit_seq <= $5 order by commit_seq,ordinal`,
       [row.tenant_id, row.session_id, head.floor, head.nextId, head.seq],
     );
     records = rows.map((r) => {

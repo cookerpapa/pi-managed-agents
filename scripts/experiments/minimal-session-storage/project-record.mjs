@@ -36,8 +36,12 @@ function nativeObjectRow(batch, view) {
     switch (write.type) {
       case "task":
       case "submission":
+        assert(write.value.conversationId === 1, "Expected the root conversation");
+        id = write.value.id;
+        break;
       case "conversation":
         id = write.value.id;
+        assert(id === 1, "Expected the root conversation");
         break;
       case "document.create":
         id = write.record.id;

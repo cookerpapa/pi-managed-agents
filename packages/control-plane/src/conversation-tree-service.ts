@@ -477,7 +477,7 @@ export class ConversationTreeService {
           }>`select s.flow_id as window,m.flow_id as src,m.source_topic topic,m.source_partition part,m.source_offset::text pos,m.ordinal
             from ${sql.id(store.schema, "sessions")} s cross join lateral ${sql.id(store.schema, "web_history_ranges")}(s.tenant_id,s.id) f
             join ${sql.id(store.schema, "messages")} m on m.tenant_id=s.tenant_id and m.flow_id=f.physical
-              and m.flow_id=${session.parent_call_flow_id}::uuid and m.conversation_id=f.source_lane and m.entry_id=${session.parent_input_entry}::bigint and m.input_display is not null
+              and m.flow_id=${session.parent_call_flow_id}::uuid and m.entry_id=${session.parent_input_entry}::bigint and m.input_display is not null
               and m.entry_id between f.entry_lo and f.entry_hi and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
             where s.tenant_id=${tenantId}::uuid and s.id=${parent}::uuid`.execute(database);
           if (input)

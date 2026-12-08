@@ -2,6 +2,7 @@ import { retireProjects } from "./retire-projects.mjs";
 import { installObservedSessionControl } from "./observed-session-control.mjs";
 import { recordObserverCutover } from "./observer-cutover.mjs";
 import { mergeSessions } from "./merge-sessions.mjs";
+import { installSingleRootHistory } from "./single-root-history.mjs";
 import { mcpSessionGrantDdl } from "../../../packages/database/src/migrations/241_mcp_session_grants.ts";
 import { installReviewedWorkspaceTargets } from "./accepted-review.mjs";
 import {
@@ -1373,6 +1374,13 @@ export async function migrate(config) {
         await c.query("update installation set version=70");
         await c.query("commit");
       }
+      if (row.version < 71) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installSingleRootHistory(c);
+        await c.query("update installation set version=71");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1451,6 +1459,7 @@ export async function migrate(config) {
       await installBatchedFlowAppend(c);
       await retireStandaloneCompactRange(c);
       await retireModelRetryCopy(c);
+      await installSingleRootHistory(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});

@@ -59,7 +59,8 @@ export class SegmentHistoryReader {
           : sql``;
       const page =
         await sql`select entry_id,commit_seq,ordinal${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from ${modelContext && (this.independent || this.inputs) ? sql`model_context_entries` : sql`message_entries`}
-        where tenant_id=${t}::uuid and flow_id=${range.source_flow}::uuid and conversation_id=${range.conversation_id}
+        where tenant_id=${t}::uuid and flow_id=${range.source_flow}::uuid
+        ${independent ? sql`` : sql`and conversation_id=${range.conversation_id}`}
         and entry_id is not null ${marker ? sql`and context_head is not null` : sql``}
         and entry_id>=${Math.max(floor, Number(range.first_entry))}
         ${independent && range.cut_offset != null ? sql`and source_topic=${range.cut_topic} and source_partition=${range.cut_partition} and (source_offset,ordinal)<=(${String(range.cut_offset)}::bigint,${range.through_ordinal}::int)` : sql`and entry_id<=${range.entry_hi}`}
@@ -69,7 +70,7 @@ export class SegmentHistoryReader {
         rows.push({
           ...r,
           sourceFlow: range.source_flow,
-          lane: Number(range.conversation_id),
+          lane: independent ? 1 : Number(range.conversation_id),
           selectedAnswer:
             range.cut_offset != null &&
             Number(r.commit_seq) === Number(range.through_seq) &&
@@ -199,7 +200,7 @@ export class SegmentHistoryReader {
   }
   async cachedFork(tx, t, s, cache) {
     const { rows: ranges } =
-      await sql`select g.source_flow,g.conversation_id,g.first_entry,g.entry_hi,g.through_seq,g.interrupted_entry_id,g.cut_offset,h.cache_version
+      await sql`select g.source_flow,g.first_entry,g.entry_hi,g.through_seq,g.interrupted_entry_id,g.cut_offset,h.cache_version
       from flow_segment_ranges g left join lateral (
         select segment_cache_version(r.tenant_id,r.id,r.state::text,r.output_seal_id,r.output_seal_offset) as cache_version from turns r where r.tenant_id=g.tenant_id and r.flow_id=g.source_flow
           and r.state in ('completed','cancelled') and r.output_sealed_at is not null order by r.mailbox_position desc limit 1
@@ -210,7 +211,6 @@ export class SegmentHistoryReader {
     const sources = new Map();
     let diskBytes = 0;
     for (const [i, range] of ranges.entries()) {
-      if (Number(range.conversation_id) !== 1) return;
       // An intact parent Fork can already contain a grandparent's prefix.
       if (sources.has(range.source_flow)) continue;
       const clip = {
@@ -236,7 +236,7 @@ export class SegmentHistoryReader {
       );
       if (clip.ancestorLast && hit.inherited.length) {
         const { rows: ancestry } =
-          await sql`select source_flow,first_entry,entry_hi,through_seq,conversation_id from flow_segment_ranges
+          await sql`select source_flow,first_entry,entry_hi,through_seq from flow_segment_ranges
           where tenant_id=${t}::uuid and destination_flow=${range.source_flow}::uuid`.execute(tx);
         for (const r of hit.inherited) {
           const matches = ancestry.filter(
@@ -245,7 +245,7 @@ export class SegmentHistoryReader {
               r.entry.id <= Number(a.entry_hi) &&
               r.seq <= Number(a.through_seq),
           );
-          if (matches.length !== 1 || Number(matches[0].conversation_id) !== 1) continue;
+          if (matches.length !== 1) continue;
           const source = matches[0].source_flow;
           if (!sources.has(source)) sources.set(source, new Map());
           sources.get(source).set(r.entry.id, r);

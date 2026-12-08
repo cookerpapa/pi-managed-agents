@@ -281,8 +281,7 @@ export async function readIndependentRecovery(
             pins.add(input.entry);
       const {
         rows: [marker],
-      } =
-        await sql`select min(coalesce((select context_head from messages where ${source} and conversation_id=1
+      } = await sql`select min(coalesce((select context_head from messages where ${source}
        and context_head is not null and entry_id<=goal and commit_seq<=${seq} order by entry_id desc limit 1),1)) as floor
        from unnest(${bounds}::bigint[]) goal`.execute(tx);
       const floor = Number(marker.floor);
@@ -292,8 +291,8 @@ export async function readIndependentRecovery(
       );
       const firstProposal = [...proposals].reduce((first, id) => Math.min(first, id), nextId);
       const { rows: entries } =
-        await sql`select entry_id,conversation_id,commit_seq,ordinal,content,role from ${projection ? sql`messages` : sql`model_context_entries`}
-      where ${source} and conversation_id=1 and commit_seq<=${seq} and entry_id is not null and
+        await sql`select entry_id,commit_seq,ordinal,content,role from ${projection ? sql`messages` : sql`model_context_entries`}
+      where ${source} and commit_seq<=${seq} and entry_id is not null and
         (entry_id=any(${[...pins]}::bigint[]) or ${projection ? sql`(role='toolResult' and entry_id>=${firstProposal})` : sql`entry_id>=${floor}`})
       order by commit_seq,ordinal`.execute(tx);
       // Loading a large context must not decode every image-bearing entry twice.

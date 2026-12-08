@@ -2,7 +2,7 @@
 
 The #52 target after v64 gives each logical Session one ordered observation loop inside a replicated observer service. Projector history remains asynchronously committed. The observer owns synchronous control settlement and external dispatch admission, while the fixed Guest owns sandbox execution. [Session observation and dispatch](adr/0397-session-observation-and-dispatch.md).
 
-The v70 candidate stores model retry deadlines with the native Pi task transition. Projector replay uses the original native commit and ordinal. [Native Flow history](adr/0398-native-flow-history.md).
+The v71 candidate addresses independent history by Flow and message position. Projector admission checks the native root before writing, and Fork ranges share that position without a conversation column. Model retry deadlines stay with their native Pi Task transition. [Native Flow history](adr/0398-native-flow-history.md).
 
 The v69 candidate removes the standalone compaction selection record from history. The native compaction Task checkpoint carries the selected range through Worker handoff. [History schema review](reports/independent-session-schema-review-20261203.zh.md#v69-正文表审查).
 

@@ -26,7 +26,6 @@ import { ControlPlaneStoreError } from "./control-plane-store-error.ts";
 type Range = {
   segment_no: number;
   physical: string;
-  source_lane: string;
   entry_lo: string;
   entry_hi: string;
   cut_seq: string;
@@ -106,7 +105,7 @@ export async function visibleMessagePage(
     const ordinary = sql`((m.entry_id between ${r.entry_lo}::bigint and ${r.entry_hi}::bigint and m.role not in ('system','pi.system'))
         or (m.role='pma.compact-request' and m.input_display ? 'initial' and m.commit_seq<=${r.cut_seq}::bigint)
         or (${r.through_position === null} and m.role in ('pma.tool-intent','pma.delegation','pma.bash-intent')
-          and (select true from messages z where z.tenant_id=m.tenant_id and z.flow_id=m.flow_id and z.conversation_id=m.conversation_id
+          and (select true from messages z where z.tenant_id=m.tenant_id and z.flow_id=m.flow_id
             and z.tool_task_id=m.tool_task_id and z.role='toolResult' limit 1) is null))`;
     const frozen = sql`(m.role='pma.interrupted-text' and (${r.cut_offset}::bigint is null or (m.source_topic=${r.cut_topic} and m.source_partition=${r.cut_partition} and m.source_offset<=${r.cut_offset}::bigint)) and (m.commit_seq<${r.cut_seq}::bigint or ${r.tail_coverage}::bigint is null or m.display_through<=${r.tail_coverage}::bigint) and jsonb_array_length(chat_frozen_text(m.tenant_id,m.flow_id,m.commit_seq,${r.entry_lo}::bigint,${r.entry_hi}::bigint,${r.cut_seq}::bigint,m.content)::jsonb->'blocks')>0)`;
     const eligible = stream === "frozen" ? frozen : ordinary;
@@ -114,7 +113,7 @@ export async function visibleMessagePage(
       r.cut_offset == null
         ? sql`true`
         : sql`m.source_topic=${r.cut_topic} and m.source_partition=${r.cut_partition} and (m.source_offset,m.ordinal)<=(${r.cut_offset}::bigint,${r.cut_ordinal})`;
-    return sql`m.tenant_id=${tenant}::uuid and m.flow_id=${r.physical}::uuid and m.conversation_id=${r.source_lane}::bigint and ${included} and ${eligible} and observed_agent_input(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.input_display,m.source_input_id)`;
+    return sql`m.tenant_id=${tenant}::uuid and m.flow_id=${r.physical}::uuid and ${included} and ${eligible} and observed_agent_input(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.input_display,m.source_input_id)`;
   }
   async function locate(position: FlowHistoryPosition): Promise<Mark> {
     const {
@@ -180,7 +179,7 @@ export async function visibleMessagePage(
       select * from ((${candidates(false)}) union all (${candidates(true)})) bounded
       order by bounded.seq ${order},bounded.ordinal ${order},bounded.source_offset ${order} limit ${limit}
       ) p cross join lateral history_opening(${tenant}::uuid,${range.physical}::uuid,p.seq,p.ordinal) h left join lateral(select a.entry_id,a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.flow_id=${range.physical}::uuid
-        and a.conversation_id=${range.source_lane}::bigint and a.entry_id=p.assistant::bigint
+        and a.entry_id=p.assistant::bigint
         and a.entry_id between ${range.entry_lo}::bigint and ${range.entry_hi}::bigint and (a.commit_seq,a.ordinal)<=(${range.cut_seq}::bigint,${range.cut_ordinal}) limit 1) a on true
       order by p.seq ${order},p.ordinal ${order},p.source_offset ${order}`.execute(db);
     for (const row of rows) {
@@ -269,9 +268,7 @@ async function renderVisibleMessages(
     cross join lateral (select row.* from chat_history_records row where row.tenant_id=${tenant}::uuid and row.flow_id=p.flow
       and (row.commit_seq,row.ordinal)=(p.seq,p.ord) and row.source_offset is not distinct from p.pos limit 1) m
     left join lateral(select a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.flow_id=p.flow
-      and a.conversation_id=m.conversation_id and a.entry_id=p.assistant limit 1) a on true order by n`.execute(
-          db,
-        )
+      and a.entry_id=p.assistant limit 1) a on true order by n`.execute(db)
       ).rows
     : [];
   const turns = new Map<

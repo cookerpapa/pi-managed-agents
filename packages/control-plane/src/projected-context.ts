@@ -2,7 +2,7 @@ import { sql, type Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import { estimateStoredContext } from "@pi-cloud/pi-session-postgres/durable";
 
-type Range = { stream: string; lane: string; lo: string; hi: string; seq: string };
+type Range = { stream: string; lane?: string; lo: string; hi: string; seq: string };
 type Entry = Parameters<typeof estimateStoredContext>[0][number];
 const tip = String(Number.MAX_SAFE_INTEGER);
 const first = "1";
@@ -80,7 +80,7 @@ export async function readSegmentContextEstimate(
   session: string,
   model: Parameters<typeof estimateStoredContext>[1],
 ) {
-  const { rows } = await sql<Range>`select physical as stream,source_lane as lane,
+  const { rows } = await sql<Range>`select physical as stream,
       coalesce(entry_lo,1) as lo,coalesce(entry_hi,9007199254740991) as hi,coalesce(cut_seq,9007199254740991) as seq
       from flow_read_ranges(${tenant}::uuid,${session}::uuid)`.execute(db);
   return estimateRanges(db, tenant, rows, model, "flow_id");
@@ -104,7 +104,7 @@ async function estimateRanges(
     const { rows } = await sql<{ content: string; entry_id: string }>`with page as materialized (
       select k.entry_id,k.stream from jsonb_to_recordset(${JSON.stringify(ranges)}::jsonb) s(stream uuid,lane bigint,lo bigint,hi bigint,seq bigint)
       cross join lateral(select m.entry_id,${stream} as stream from message_entries m where m.tenant_id=${tenant}::uuid and ${stream}=s.stream
-        and m.conversation_id=s.lane and m.entry_id between greatest(s.lo,${floor}::bigint) and least(s.hi,${before}::bigint) and m.commit_seq<=s.seq
+        ${streamColumn === "pi_session_id" ? sql`and m.conversation_id=s.lane` : sql``} and m.entry_id between greatest(s.lo,${floor}::bigint) and least(s.hi,${before}::bigint) and m.commit_seq<=s.seq
         order by m.entry_id desc limit 64) k order by k.entry_id desc limit 64)
       select p.entry_id,m.content from page p join message_entries m on m.tenant_id=${tenant}::uuid and ${stream}=p.stream and m.entry_id=p.entry_id
       order by p.entry_id desc`.execute(db);
