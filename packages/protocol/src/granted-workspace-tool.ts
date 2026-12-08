@@ -59,6 +59,7 @@ const reply = Type.Object(
 );
 const grantSchema = Type.Object(
   {
+    confirmedHandoff: Type.Optional(Type.Literal(true)),
     source: Type.Object(
       {
         topic: Type.String(),
@@ -107,6 +108,7 @@ export function parseGrantedWorkspaceTool(value: unknown): GrantedWorkspaceTool 
   const op = value.operation;
   if (
     op.conversationId !== 1 ||
+    (value.confirmedHandoff && (!observation || op.action !== "execute")) ||
     (observation &&
       (observation.tenantId !== op.scope.tenantId || observation.sessionId !== op.scope.sessionId))
   )

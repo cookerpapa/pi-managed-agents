@@ -11,9 +11,10 @@ import { SandboxControlServer } from "../../../packages/sandbox-control/src/sand
 export async function heldWorkspaceExecution(
   token,
   brokers,
-  { serviceToken, listWorkspaceDirectory } = {},
+  { serviceToken, listWorkspaceDirectory, loseFirstAcknowledgement } = {},
 ) {
   const grants = [];
+  let acknowledgementLost = false;
   const replies = new KafkaToolReplyPublisher(brokers, "workspace-grant-check-" + randomUUID());
   const service = randomUUID() + randomUUID();
   const publishResult = (
@@ -40,7 +41,20 @@ export async function heldWorkspaceExecution(
     dispatchToken: token,
     broker: { checkHealth: async () => {}, close: async () => {}, listWorkspaceDirectory },
     async workspaceHandoff(grant) {
+      if (
+        loseFirstAcknowledgement &&
+        grants.some(
+          (seen) =>
+            seen.operation.operationId === grant.operation.operationId &&
+            seen.operation.action === grant.operation.action,
+        )
+      )
+        return;
       grants.push(grant);
+      if (loseFirstAcknowledgement && grant.confirmedHandoff && !acknowledgementLost) {
+        acknowledgementLost = true;
+        throw Error("Fixture lost Guest acknowledgement");
+      }
     },
   });
   try {
@@ -49,6 +63,7 @@ export async function heldWorkspaceExecution(
     return {
       url,
       grants,
+      acknowledgementLost: () => acknowledgementLost,
       fail: ({ operation: op }, failure) =>
         replies.publish(op.reply.topic, {
           kind: "execution_failure",
@@ -216,6 +231,7 @@ export async function checkServingWorkspaceGrant({
     "Missing unknown outcome in the next model request",
   );
   assert.equal(peer.grants.length, 2, "Cold context read reissued a sandbox action");
+  if (process.argv.includes("--workspace-ack-loss")) assert(peer.acknowledgementLost());
   const lost = await claimedInput(
     session,
     fake.prompt("grant_loss", { kind: "guest", rounds: 1 }),

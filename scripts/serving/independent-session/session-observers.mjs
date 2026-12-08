@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 const sameOwner = (left, right) =>
   left.sourceId === right.sourceId &&
   left.partition === right.partition &&
@@ -10,9 +12,17 @@ export class SessionObservers {
   #active = new Map();
   #closed = false;
 
-  constructor({ positions, readNext, control, external, onError, capacity }) {
+  constructor({ positions, readNext, control, external, workspaceFailure, onError, capacity }) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw Error("Invalid observer capacity");
-    Object.assign(this, { positions, readNext, control, external, onError, capacity });
+    Object.assign(this, {
+      positions,
+      readNext,
+      control,
+      external,
+      workspaceFailure,
+      onError,
+      capacity,
+    });
   }
 
   wake({ owner, session, bound, current }) {
@@ -50,6 +60,11 @@ export class SessionObservers {
       if (BigInt(fact.offset) > BigInt(wake.bound.throughOffset))
         throw new Error("Observation is beyond the certified projection range");
       const position = { offset: fact.offset, ordinal: fact.ordinal };
+      if (fact.kind === "workspace" && fact.command.operation.action === "execute") {
+        if (!(await this.#workspace(entry, session, expected, position, fact))) return;
+        expected = position;
+        continue;
+      }
       const moved = await this.positions.advance(
         owner,
         session,
@@ -61,6 +76,51 @@ export class SessionObservers {
       if (!moved) return;
       if (fact.external) await this.external(owner, session, fact);
       expected = position;
+    }
+  }
+  async #workspace(entry, session, expected, position, fact) {
+    const { owner } = entry;
+    for (;;) {
+      const wake = entry.wake;
+      if (
+        this.#closed ||
+        entry.draining ||
+        !wake.current() ||
+        BigInt(fact.offset) > BigInt(wake.bound.throughOffset)
+      )
+        return false;
+      const attempt = await this.positions.workspaceAttempt(
+        owner,
+        session,
+        expected,
+        fact,
+        wake.bound.databaseStart,
+      );
+      if (!attempt) return false;
+      if (attempt.failure) {
+        try {
+          await this.workspaceFailure(fact, attempt.failure);
+        } catch (error) {
+          if (Date.now() < fact.command.operation.reply.deadlineAt) throw error;
+          this.onError(error, session);
+        }
+      } else {
+        try {
+          await this.external(owner, session, fact);
+        } catch (error) {
+          this.onError(error, session);
+          await delay(100 * attempt.attempts);
+          continue;
+        }
+      }
+      return this.positions.advance(
+        owner,
+        session,
+        expected,
+        position,
+        wake.bound.databaseStart,
+        (tx) => this.positions.finishWorkspace(tx, owner, session, fact),
+      );
     }
   }
 

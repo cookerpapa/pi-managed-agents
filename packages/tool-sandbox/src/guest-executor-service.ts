@@ -125,7 +125,10 @@ async function main() {
           guestBootId: kernel,
           runtimeBlocked: store.blocked,
         };
-      store.assertBoot(r.bootId, r.action !== "cancel" && r.action !== "owns_operation");
+      store.assertBoot(
+        r.bootId,
+        r.action !== "cancel" && r.action !== "owns_operation" && r.action !== "submit",
+      );
       if (r.action === "owns_operation") {
         if (![r.operationId, r.scopeId, r.writerId].every(guestUuid))
           return refused("invalid_identity");
@@ -160,6 +163,10 @@ async function main() {
         destination = parseToolCompletionDestination(delivery);
       if (parsed.type !== "worker.operation" || parsed.request.operationId !== r.operationId)
         return refused("invalid_identity");
+      const receipt = store.receipt(r as GuestSubmit, destination.expiresAt);
+      if (receipt === "not_started") return refused("execution_not_started");
+      if (receipt === "accepted")
+        return { accepted: true, bootId: store.bootId, operationId: r.operationId };
       const admitted = store.admit(r as GuestSubmit, destination.expiresAt),
         o = admitted.operation;
       if (!admitted.fresh) return { accepted: true, bootId: store.bootId, operationId: o.id };
@@ -196,8 +203,7 @@ async function main() {
         child.unref();
       } catch {
         if (staged) await unlink(operationInput(o.id)).catch(() => {});
-        store.finish(o.id, o.token);
-        store.release(o.id, o.token);
+        store.refuseAdmission(o.id, o.token);
         return refused("execution_not_started");
       }
       return { accepted: true, bootId: store.bootId, operationId: o.id };

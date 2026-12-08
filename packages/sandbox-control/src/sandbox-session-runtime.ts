@@ -1,5 +1,6 @@
 import { installedDispatchToken } from "./sandbox-control-config.ts";
 import { GrantedWorkspaceExecution } from "./granted-workspace-execution.ts";
+import { workspaceHandoffStore } from "./workspace-handoff-store.ts";
 import {
   grantedWorkspaceEnvironment,
   grantedWorkspaceToolFailure,
@@ -272,6 +273,19 @@ export async function createSandboxSessionRuntime(options: {
         executor: new FixedGuestToolExecutor(client, completion, undefined, "logical", (route) =>
           bindings.admitGrantRoute(route),
         ),
+        ...(transport.version >= 76
+          ? {
+              handoffs: workspaceHandoffStore(database),
+              refusal: async (op) => {
+                const fallback = {
+                  code: "tool_execution_not_started",
+                  effect: "not_started" as const,
+                  message: "The selected Workspace or Guest refused the tool before execution.",
+                };
+                return grantedWorkspaceToolFailure(database, op, fallback).catch(() => fallback);
+              },
+            }
+          : {}),
         failed: async (op, error, submittedTo) => {
           const disposition = submittedTo ? fixedExecutor.handoffFailure(error) : undefined;
           const fallback = disposition?.failure ?? {
@@ -442,13 +456,24 @@ export async function createSandboxSessionRuntime(options: {
             workspaceGrant: (
               grant: import("@pi-cloud/protocol").GrantedWorkspaceTool,
               bytes: number,
-            ) => Boolean(validWorkspaceGrant(grant) && workspaceGrants!.offer(grant, bytes)),
+            ) =>
+              Boolean(
+                transport.version < 76 &&
+                validWorkspaceGrant(grant) &&
+                workspaceGrants!.offer(grant, bytes),
+              ),
             workspaceHandoff: async (
               grant: import("@pi-cloud/protocol").GrantedWorkspaceTool,
               bytes: number,
             ) => {
               if (!validWorkspaceGrant(grant))
                 throw Error("Workspace grant belongs to another source");
+              if (
+                transport.version >= 76 &&
+                grant.operation.action === "execute" &&
+                !grant.confirmedHandoff
+              )
+                throw Error("Matched observation requires a confirmed Workspace handoff");
               await workspaceGrants!.handoff(grant, bytes);
             },
           }

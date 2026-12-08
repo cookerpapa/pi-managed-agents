@@ -78,6 +78,42 @@ it("retains replay boundaries and outstanding registrations across a Guest servi
     "operation_changed",
   );
 });
+
+it("remembers a finished observed admission across restart and observer takeover", () => {
+  const f = fixture();
+  const observation = {
+    tenantId: randomUUID(),
+    sessionId: randomUUID(),
+    sourceId: "session-topic",
+    ordinal: 0,
+    term: "1",
+  };
+  const request = { ...f.request, source: { ...f.request.source, observation } };
+  const { operation } = f.store.admit(request, 105000);
+  f.store.finish(operation.id, operation.token);
+  f.store.release(operation.id, operation.token);
+  f.reopen();
+  const retry = {
+    ...request,
+    source: { ...request.source, observation: { ...observation, term: "2" } },
+    payload: { value: "original", delivery: { capability: "renewed-transport" } },
+  };
+  expect(f.store.receipt(retry, 105000)).toBe("accepted");
+  expect(f.store.list()).toEqual([]);
+  expect(() => f.store.receipt({ ...retry, payload: { value: "changed" } }, 105000)).toThrow(
+    "operation_changed",
+  );
+  const rejected = {
+    ...retry,
+    operationId: randomUUID(),
+    source: { ...retry.source, offset: "11" },
+  };
+  const other = f.store.admit(rejected, 105000).operation;
+  f.store.refuseAdmission(other.id, other.token);
+  expect(f.store.receipt(rejected, 105000)).toBe("not_started");
+  f.reopen(randomUUID());
+  expect(() => f.store.receipt(retry, 105000)).toThrow("executor_replaced");
+});
 it("rejects a delayed submit when cancellation reached the Guest first", () => {
   const f = fixture();
   expect(f.store.cancel(f.cancel())).toEqual([]);

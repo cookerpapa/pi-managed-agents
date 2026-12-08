@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { Kysely, PostgresDialect } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentVersion } from "../../experiments/minimal-session-storage/agent-configuration.mjs";
 import { SegmentHistoryReader } from "../../experiments/minimal-session-storage/segment-history-reader.mjs";
+import { workspaceHandoffStore } from "../../../packages/sandbox-control/src/workspace-handoff-store.ts";
 import { testKafka } from "../../lib/test-kafka.mjs";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { openStore, paths } from "./config.mjs";
@@ -427,6 +429,56 @@ it("registers late workspace bindings from the admitted Turn across a history cu
   await expect(bind(session, ["edit"])).rejects.toThrow(
     "Turn cannot admit this physical workspace allocation",
   );
+});
+
+it("accepts only one pinned Guest for a Workspace position", async () => {
+  const database = new Kysely({ dialect: new PostgresDialect({ pool: admin }) });
+  const work = workspaceHandoffStore(database);
+  const operation = { operationId: randomUUID(), reply: { deadlineAt: Date.now() + 30000 } };
+  const scope = {
+    tenantId: randomUUID(),
+    sessionId: randomUUID(),
+    sourceId: "pin-source",
+    ordinal: 0,
+    term: "1",
+  };
+  const grant = {
+    source: { partition: 1, offset: "100", observation: scope },
+    operation: { ...operation, scope: { tenantId: scope.tenantId, sessionId: scope.sessionId } },
+  };
+  await admin.query(
+    `insert into session_workspace_handoffs(source_id,partition,tenant_id,session_id,
+    source_offset,ordinal,operation_id,deadline_at,attempts) values($1,1,$2,$3,100,0,$4,$5,1)`,
+    [
+      scope.sourceId,
+      scope.tenantId,
+      scope.sessionId,
+      operation.operationId,
+      operation.reply.deadlineAt,
+    ],
+  );
+  const targets = ["guest-boot-a", "guest-boot-b"];
+  const pinned = await Promise.all(targets.map((target) => work.pin(grant, target)));
+  expect(pinned.filter(Boolean)).toHaveLength(1);
+  const { guest_key: original } = await work.pending(grant);
+  const later = { ...grant, source: { ...grant.source, observation: { ...scope, term: "2" } } };
+  expect(await work.pin(later, original)).toBe(true);
+  expect(
+    await work.pin(
+      later,
+      targets.find((target) => target !== original),
+    ),
+  ).toBe(false);
+  const failure = {
+    code: "tool_execution_not_started",
+    effect: "not_started",
+    message: "Guest refused launch.",
+  };
+  await work.refuse(later, failure);
+  expect(await work.pending(later)).toEqual({ guest_key: original });
+  await work.refuse(later, failure, original);
+  expect(await work.pending(later)).toBeUndefined();
+  expect(await work.pin(later, original)).toBe(false);
 });
 
 it("rejects non-root entries without storing a conversation column", async () => {

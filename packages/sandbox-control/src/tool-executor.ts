@@ -28,6 +28,7 @@ export interface SandboxToolExecutor {
     source: ExecutionLogPosition,
     current?: () => boolean,
     previousWorkspaceInstance?: string,
+    beforeSubmit?: () => Promise<void>,
   ): Promise<void>;
   ownsOperation?(
     target: SandboxExecutionTarget,

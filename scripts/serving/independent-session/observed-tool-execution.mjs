@@ -15,7 +15,11 @@ export class ObservedToolExecution {
 
   async handoff(fact) {
     if (fact.kind === "workspace") {
-      if (!(await this.host.workspace(fact.command))) throw Error("Workspace handoff unconfirmed");
+      const command =
+        fact.command.operation.action === "execute"
+          ? { ...fact.command, confirmedHandoff: true }
+          : fact.command;
+      if (!(await this.host.workspace(command))) throw Error("Workspace handoff unconfirmed");
       return;
     }
     if (fact.kind !== "hosted-tool") throw Error("Unsupported observed tool");
@@ -74,9 +78,29 @@ export class ObservedToolExecution {
       sequence: 1,
       result,
     };
+    return this.#publish(command.replyTopic, reply, deadline);
+  }
+
+  async workspaceFailure(fact, failure) {
+    const { operation } = fact.command;
+    return this.#publish(
+      operation.reply.topic,
+      {
+        kind: "execution_failure",
+        operationId: operation.operationId,
+        sequence: 1,
+        toolName: operation.reply.toolName,
+        toolCallId: operation.reply.toolCallId,
+        failure,
+      },
+      operation.reply.deadlineAt,
+    );
+  }
+
+  async #publish(topic, reply, deadline) {
     for (;;) {
       try {
-        await this.publish(command.replyTopic, reply);
+        await this.publish(topic, reply);
         return;
       } catch (error) {
         const remaining = deadline - Date.now();

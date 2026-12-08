@@ -14,6 +14,7 @@ import { CubeCompletionAdapter } from "../../../packages/cube-completion/src/ada
 import { completionServer } from "../../../packages/cube-completion/src/http-server.ts";
 import { GrantedWorkspaceExecution } from "../../../packages/sandbox-control/src/granted-workspace-execution.ts";
 import { grantedWorkspaceEnvironment } from "../../../packages/sandbox-control/src/granted-workspace-environment.ts";
+import { workspaceHandoffStore } from "../../../packages/sandbox-control/src/workspace-handoff-store.ts";
 import { SandboxControlServer } from "../../../packages/sandbox-control/src/sandbox-control-server.ts";
 import { studyCubeConfig } from "./study-cube-config.mjs";
 import { withMountedFileGuest } from "./fork-cube-workspace.mjs";
@@ -92,6 +93,7 @@ export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, 
           bindingReads++;
           return bindings.get(id);
         },
+        handoffs: workspaceHandoffStore(db),
         environment: (op, id) => grantedWorkspaceEnvironment(db, op, id),
         ensure: async (_scope, env) => {
           assert.equal(env.toolRoot, "/workspace");
@@ -111,8 +113,15 @@ export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, 
           return binding;
         },
         executor: {
-          async submit(binding, command, position, current) {
-            await guest.executor.submit(binding, command, position, current);
+          async submit(binding, command, position, current, previous, beforeSubmit) {
+            await guest.executor.submit(
+              binding,
+              command,
+              position,
+              current,
+              previous,
+              beforeSubmit,
+            );
             submissions.push({
               turn: command.scope.turnId,
               operation: command.request.operationId,

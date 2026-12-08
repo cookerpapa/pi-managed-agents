@@ -192,7 +192,7 @@ export class SandboxControlClient {
         method: "POST",
         redirect: "error",
         signal: AbortSignal.timeout(
-          observed ? Math.min(handoffBudget, this.#requestTimeoutMs) : 2000,
+          observed ? Math.min(handoffBudget, this.#requestTimeoutMs, 30_000) : 2000,
         ),
         headers: {
           authorization: "Bearer " + dispatchToken,

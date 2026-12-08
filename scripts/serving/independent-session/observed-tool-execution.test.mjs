@@ -43,3 +43,31 @@ it("retries the encoded reply without executing the observed tool again", async 
     },
   ]);
 });
+
+it("reports an exhausted Workspace attempt on the original tool reply route", async () => {
+  const publish = vi.fn(async () => {});
+  const execution = new ObservedToolExecution({ host: {}, publish, onError: vi.fn() });
+  const operation = {
+    operationId: "original-operation",
+    reply: {
+      topic: "original-worker",
+      deadlineAt: Date.now() + 1000,
+      toolName: "bash",
+      toolCallId: "original-call",
+    },
+  };
+  const failure = {
+    code: "tool_operation_outcome_unknown",
+    effect: "unknown",
+    message: "Guest did not confirm.",
+  };
+  await execution.workspaceFailure({ command: { operation } }, failure);
+  expect(publish).toHaveBeenCalledWith(operation.reply.topic, {
+    operationId: operation.operationId,
+    sequence: 1,
+    kind: "execution_failure",
+    toolName: operation.reply.toolName,
+    toolCallId: operation.reply.toolCallId,
+    failure,
+  });
+});

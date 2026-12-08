@@ -20,6 +20,24 @@ export type GuestOperation = {
   pid: number | null;
   start: string | null;
 };
+
+function operationFingerprint(request: GuestSubmit, deadline: number) {
+  const observation = request.source.observation;
+  if (!observation) return createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  const { term: _term, ...position } = observation;
+  const { delivery: _delivery, ...payload } = request.payload;
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        ...request,
+        source: { ...request.source, observation: position },
+        payload,
+        deadline,
+      }),
+    )
+    .digest("hex");
+}
+
 export class GuestExecutorStore {
   readonly db: DatabaseSync;
   readonly bootId: string;
@@ -37,11 +55,13 @@ export class GuestExecutorStore {
         tenant text not null, session text not null, source text not null, topic text not null,
         partition integer not null, term text not null, offset text not null, ordinal integer not null,
         primary key(tenant,session));
-      create table if not exists operations(id text primary key,scope text not null,writer text not null,fingerprint text not null,token text not null,deadline integer not null,cancelled integer not null default 0,finished integer not null default 0,pid integer,start text);`);
+      create table if not exists operations(id text primary key,scope text not null,writer text not null,fingerprint text not null,token text not null,deadline integer not null,cancelled integer not null default 0,finished integer not null default 0,pid integer,start text);
+      create table if not exists admission_receipts(id text primary key,fingerprint text not null,expires integer not null,refused integer not null default 0);
+      create index if not exists admission_receipt_expiry on admission_receipts(expires);`);
     const row = this.db.prepare("select * from identity where id=1").get();
     if (row && row.kernel !== kernelBootId)
       this.db.exec(
-        "delete from operations;delete from positions;delete from session_positions;delete from identity;",
+        "delete from operations;delete from admission_receipts;delete from positions;delete from session_positions;delete from identity;",
       );
     this.db
       .prepare("insert or ignore into identity(id,kernel,boot) values(1,?,?)")
@@ -149,6 +169,24 @@ export class GuestExecutorStore {
   list(): GuestOperation[] {
     return this.db.prepare("select * from operations order by deadline").all() as GuestOperation[];
   }
+  receipt(request: GuestSubmit, deadline: number): "accepted" | "not_started" | undefined {
+    if (!request.source.observation) return;
+    this.assertBoot(request.bootId, false);
+    const receipt = this.db
+      .prepare("select fingerprint,refused from admission_receipts where id=? and expires>?")
+      .get(request.operationId, this.now());
+    if (!receipt) return;
+    if (receipt.fingerprint !== operationFingerprint(request, deadline))
+      throw new Error("operation_changed");
+    return receipt.refused === 1 ? "not_started" : "accepted";
+  }
+  refuseAdmission(id: string, token: string): void {
+    this.transaction(() => {
+      this.finish(id, token);
+      this.db.prepare("update admission_receipts set refused=1 where id=?").run(id);
+      this.release(id, token);
+    });
+  }
   admit(
     request: GuestSubmit,
     deliveryDeadline: number,
@@ -163,7 +201,7 @@ export class GuestExecutorStore {
       deliveryDeadline <= this.now()
     )
       throw new Error("invalid_request");
-    const fingerprint = createHash("sha256").update(JSON.stringify(request)).digest("hex");
+    const fingerprint = operationFingerprint(request, deliveryDeadline);
     return this.transaction(() => {
       const old = this.get(request.operationId);
       if (old) {
@@ -172,6 +210,12 @@ export class GuestExecutorStore {
       }
       if (this.list().length >= 32) throw new Error("capacity");
       this.#position(request.source, true);
+      if (request.source.observation) {
+        this.db.prepare("delete from admission_receipts where expires<=?").run(this.now());
+        this.db
+          .prepare("insert into admission_receipts(id,fingerprint,expires) values(?,?,?)")
+          .run(request.operationId, fingerprint, deliveryDeadline);
+      }
       this.db
         .prepare(
           "insert into operations(id,scope,writer,fingerprint,token,deadline) values(?,?,?,?,?,?)",

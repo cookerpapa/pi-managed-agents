@@ -264,3 +264,128 @@ it("retains the original boot for hot cancellation and rechecks new grants after
     await receiver.close();
   }
 });
+
+it("pins the original Guest before submission and preserves it after receiver replacement", async () => {
+  const sessionId = randomUUID(),
+    turnId = randomUUID();
+  const scope = {
+    tenantId: randomUUID(),
+    sessionId,
+    piSessionId: sessionId,
+    turnId,
+    runId: turnId,
+    writerId: randomUUID(),
+    fencingToken: 1,
+  };
+  const target = {
+    apiUrl: "https://sandbox.invalid",
+    nodeId: "node",
+    sandboxId: randomUUID(),
+    bootId: randomUUID(),
+  };
+  const binding = {
+    bindingId: workspaceToolBindingId(scope),
+    dispatchClosed: false,
+    descriptor: { target },
+    snapshot: {
+      physicalActivationId: randomUUID(),
+      assignment: scope,
+      allowedTools: ["bash"],
+    },
+  } as unknown as SandboxBinding;
+  const grant: GrantedWorkspaceTool = parseGrantedWorkspaceTool({
+    confirmedHandoff: true,
+    source: {
+      topic: "grants",
+      partition: 0,
+      offset: "100",
+      observation: {
+        tenantId: scope.tenantId,
+        sessionId,
+        sourceId: "source",
+        ordinal: 0,
+        term: "1",
+      },
+    },
+    operation: {
+      action: "execute",
+      scope: sessionTurnScope(scope),
+      operationId: randomUUID(),
+      taskId: 9,
+      conversationId: 1,
+      args: { command: "pwd" },
+      timeoutMs: 1000,
+      maximumOutputBytes: 4096,
+      reply: {
+        topic: "pi-cloud.tool-replies.v4." + randomUUID(),
+        partition: 0,
+        offset: "0",
+        deadlineAt: Date.now() + 30_000,
+        toolName: "bash",
+        toolCallId: "call",
+      },
+    },
+  });
+  let active: SandboxBinding | undefined = binding;
+  let pinned: string | null = null;
+  const submitted: string[] = [];
+  const original = vi.fn(async () => active);
+  const ensure = vi.fn(async () => {
+    throw Error("must not allocate a replacement");
+  });
+  const failed = vi.fn();
+  const first = new GrantedWorkspaceExecution({
+    original,
+    ensure,
+    failed,
+    environment: async () => {
+      throw Error("must not prepare a replacement");
+    },
+    handoffs: {
+      pending: async () => ({ guest_key: pinned }),
+      async pin(_grant, target) {
+        if (pinned && pinned !== target) return false;
+        pinned = target;
+        return true;
+      },
+      async refuse() {},
+    },
+    executor: {
+      async submit(binding, _command, _source, _current, _previous, beforeSubmit) {
+        expect(beforeSubmit).toBeDefined();
+        await beforeSubmit!();
+        submitted.push(binding.descriptor.target.bootId);
+        throw Error("transport lost the original acknowledgement");
+      },
+      async cancel() {},
+    },
+  });
+  await expect(first.handoff(grant, 100)).rejects.toThrow("transport lost");
+  await first.close();
+  expect(failed).not.toHaveBeenCalled();
+  const replacement = new GrantedWorkspaceExecution({
+    ...first.ports,
+    executor: {
+      ...first.ports.executor,
+      async submit(binding, _command, _source, _current, _previous, beforeSubmit) {
+        await beforeSubmit!();
+        submitted.push(binding.descriptor.target.bootId);
+      },
+    },
+  });
+  try {
+    active = undefined;
+    await expect(replacement.handoff(grant, 100)).rejects.toThrow("original Guest binding");
+    active = {
+      ...binding,
+      descriptor: { ...binding.descriptor, target: { ...target, bootId: randomUUID() } },
+    };
+    await expect(replacement.handoff(grant, 100)).rejects.toThrow("cannot change Guest");
+    expect(ensure).not.toHaveBeenCalled();
+    active = binding;
+    await replacement.handoff(grant, 100);
+    expect(submitted).toEqual([target.bootId, target.bootId]);
+  } finally {
+    await replacement.close();
+  }
+});

@@ -40,6 +40,7 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
     source: ExecutionLogPosition,
     current: () => boolean = () => true,
     previousWorkspaceInstance?: string,
+    beforeSubmit?: () => Promise<void>,
   ): Promise<void> {
     const instance = createHash("sha256")
       .update(
@@ -107,6 +108,7 @@ export class FixedGuestToolExecutor implements SandboxToolExecutor {
       throw new GuestExecutionRejected("execution_not_started");
     if (!current() || grant.expiresAt <= Date.now())
       throw new GuestExecutionRejected("execution_not_started");
+    await beforeSubmit?.();
     return this.client.submitTool(binding.descriptor.target, {
       source,
       operationId: command.request.operationId,

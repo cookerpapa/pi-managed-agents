@@ -31,6 +31,9 @@ beforeAll(async () => {
     .map((value) => value.trim())
     .filter(Boolean))
     await sql.raw(statement).execute(db);
+  await sql
+    .raw(await readFile(new URL("./workspace-handoffs.sql", import.meta.url), "utf8"))
+    .execute(db);
   const {
     rows: [{ started }],
   } = await sql`
@@ -126,6 +129,98 @@ it("rolls back progress with a failed mutation and rejects an earlier observer t
   expect(await store.position(b, work)).toEqual(first);
   expect(await store.advance(b, work, first, second, "0")).toBe(false);
   expect(await store.advance(b, work, first, second, databaseStart)).toBe(true);
+});
+
+it.each([
+  { partition: 30, accepted: true, pinned: true },
+  { partition: 31, accepted: false, pinned: true },
+  { partition: 33, accepted: false, pinned: false },
+])(
+  "advances a Workspace cursor after acknowledgement or bounded failure (%s)",
+  async ({ partition, accepted, pinned }) => {
+    const owner = await grant(partition);
+    const work = session(),
+      operationId = randomUUID(),
+      next = position(100);
+    const operation = { action: "execute", operationId, reply: { deadlineAt: Date.now() + 5000 } };
+    const trace = [];
+    const settled = Promise.withResolvers();
+    const errors = [];
+    const observer = new SessionObservers({
+      positions: store,
+      capacity: 1,
+      async readNext(_owner, _work, previous) {
+        if (!previous)
+          return { ...next, kind: "workspace", external: true, command: { operation } };
+        settled.resolve();
+      },
+      async external(_owner, _work, fact) {
+        expect(fact.command.operation.operationId).toBe(operationId);
+        expect(await store.position(owner, work)).toBeNull();
+        trace.push("send");
+        // This is the resource-side commit before a request is delivered to the Guest.
+        if (pinned)
+          await sql`update session_workspace_handoffs set guest_key='original-boot'
+        where operation_id=${operationId}::uuid`.execute(db);
+        if (!accepted || trace.length === 1) throw Error("Guest acknowledgement lost");
+      },
+      async workspaceFailure(_fact, failure) {
+        expect(await store.position(owner, work)).toBeNull();
+        trace.push(failure.effect);
+      },
+      onError(error) {
+        errors.push(error.message);
+        if (error.message !== "Guest acknowledgement lost") settled.reject(error);
+      },
+    });
+    try {
+      observer.wake({
+        owner,
+        session: work,
+        bound: { databaseStart, throughOffset: "100" },
+        current: () => true,
+      });
+      await settled.promise;
+      expect(await store.position(owner, work)).toEqual(next);
+      expect(
+        await store.workspaceAttempt(
+          owner,
+          work,
+          next,
+          { ...next, command: { operation } },
+          databaseStart,
+        ),
+      ).toBeUndefined();
+      expect(
+        (
+          await sql`select from session_workspace_handoffs where operation_id=${operationId}::uuid`.execute(
+            db,
+          )
+        ).rows,
+      ).toHaveLength(0);
+      expect(trace).toEqual(
+        accepted ? ["send", "send"] : ["send", "send", "send", pinned ? "unknown" : "not_started"],
+      );
+      expect(errors).toHaveLength(accepted ? 1 : 3);
+    } finally {
+      await observer.close();
+    }
+  },
+);
+
+it("continues the bounded Workspace attempt count in the replacement term", async () => {
+  const a = await grant(32);
+  const work = session();
+  const fact = {
+    ...position(100),
+    command: { operation: { operationId: randomUUID(), reply: { deadlineAt: Date.now() + 5000 } } },
+  };
+  expect((await store.workspaceAttempt(a, work, null, fact, databaseStart)).attempts).toBe(1);
+  await store.release(a);
+  const b = await grant(32);
+  expect(await store.workspaceAttempt(a, work, null, fact, databaseStart)).toBeUndefined();
+  expect((await store.workspaceAttempt(b, work, null, fact, databaseStart)).attempts).toBe(2);
+  expect(await store.position(b, work)).toBeNull();
 });
 
 it("waits for one Session's handoff while a peer in the same partition settles", async () => {

@@ -1409,6 +1409,13 @@ export async function migrate(config) {
         await c.query("update installation set version=75");
         await c.query("commit");
       }
+      if (row.version < 76) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installWorkspaceHandoffs(c);
+        await c.query("update installation set version=76");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1492,6 +1499,7 @@ export async function migrate(config) {
       await deriveNativeIds(c);
       await deriveHistoryMarkers(c);
       await retainGrantedBindingOwnership(c);
+      await installWorkspaceHandoffs(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1602,6 +1610,9 @@ async function retainGrantedBindingOwnership(db) {
             'reference',jsonb_build_object('action','execute')))`,
     ],
   ]);
+}
+async function installWorkspaceHandoffs(db) {
+  await db.query(await readFile(new URL("./workspace-handoffs.sql", import.meta.url), "utf8"));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

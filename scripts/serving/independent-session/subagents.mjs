@@ -75,6 +75,7 @@ export async function startSessionObserver(host) {
             fact,
           ),
         external: (_owner, _session, fact) => execution.handoff(fact),
+        workspaceFailure: (fact, failure) => execution.workspaceFailure(fact, failure),
         onError,
         capacity: integer("PI_CLOUD_SESSION_OBSERVER_CAPACITY", 128),
       });

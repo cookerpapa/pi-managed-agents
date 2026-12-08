@@ -80,21 +80,82 @@ export class SessionObservationStore {
     return position ?? null;
   }
 
+  async #ownsTerm(tx, owner, databaseStart) {
+    const { rows } = await sql`
+      select term from session_observer_partitions
+      where source_id=${owner.sourceId} and partition=${owner.partition}
+        and owner_id=${owner.ownerId}::uuid and term=${owner.term}::bigint
+        and valid_until>clock_timestamp()
+        and (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint::text=${databaseStart}
+      for share
+    `.execute(tx);
+    return rows.length === 1;
+  }
+
+  async workspaceAttempt(owner, session, expected, fact, databaseStart) {
+    const offset = BigInt(fact.offset);
+    if (
+      expected &&
+      (offset < BigInt(expected.offset) ||
+        (offset === BigInt(expected.offset) && fact.ordinal <= expected.ordinal))
+    )
+      return;
+    const op = fact.command.operation;
+    return this.db.transaction().execute(async (tx) => {
+      await sql`set local synchronous_commit=on`.execute(tx);
+      await sql`set local lock_timeout='500ms'`.execute(tx);
+      if (!(await this.#ownsTerm(tx, owner, databaseStart))) return;
+      const {
+        rows: [position],
+      } = await sql`
+        select source_offset::text as offset,ordinal from session_observation_positions
+        where source_id=${owner.sourceId} and partition=${owner.partition}
+          and tenant_id=${session.tenantId}::uuid and session_id=${session.sessionId}::uuid
+        for update
+      `.execute(tx);
+      if (position?.offset !== expected?.offset || position?.ordinal !== expected?.ordinal) return;
+      const {
+        rows: [attempt],
+      } = await sql`
+        insert into session_workspace_handoffs as h(source_id,partition,tenant_id,session_id,
+          source_offset,ordinal,operation_id,deadline_at,attempts,failure)
+        values(${owner.sourceId},${owner.partition},${session.tenantId}::uuid,${session.sessionId}::uuid,
+          ${fact.offset}::bigint,${fact.ordinal},${op.operationId}::uuid,${op.reply.deadlineAt}::bigint,1,
+          case when ${op.reply.deadlineAt}::bigint<=extract(epoch from clock_timestamp())*1000 then
+            jsonb_build_object('code','tool_execution_not_started','effect','not_started',
+              'message','The Guest dispatch deadline elapsed before submission.') end)
+        on conflict(source_id,partition,tenant_id,session_id) do update
+        set attempts=case when h.failure is null and h.attempts<3
+          and h.deadline_at>extract(epoch from clock_timestamp())*1000 then h.attempts+1 else h.attempts end,
+          failure=coalesce(h.failure,case when h.attempts>=3 or h.deadline_at<=extract(epoch from clock_timestamp())*1000 then
+            case when h.guest_key is null then jsonb_build_object('code','tool_execution_not_started',
+              'effect','not_started','message','The tool could not be submitted within its dispatch budget.')
+            else jsonb_build_object('code','tool_operation_outcome_unknown','effect','unknown',
+              'message','The original Guest did not confirm admission. Inspect effects before repeating the operation.')
+            end end)
+        where h.source_offset=excluded.source_offset and h.ordinal=excluded.ordinal
+          and h.operation_id=excluded.operation_id and h.deadline_at=excluded.deadline_at
+        returning attempts,failure
+      `.execute(tx);
+      if (!attempt) throw Error("Conflicting pending Workspace handoff");
+      return attempt;
+    });
+  }
+
+  finishWorkspace(tx, owner, session, fact) {
+    return sql`delete from session_workspace_handoffs where source_id=${owner.sourceId}
+      and partition=${owner.partition} and tenant_id=${session.tenantId}::uuid
+      and session_id=${session.sessionId}::uuid and source_offset=${fact.offset}::bigint
+      and ordinal=${fact.ordinal} and operation_id=${fact.command.operation.operationId}::uuid`.execute(
+      tx,
+    );
+  }
+
   async advance(owner, session, expected, next, databaseStart, settle) {
     return this.db.transaction().execute(async (tx) => {
       await sql`set local synchronous_commit=on`.execute(tx);
       await sql`set local lock_timeout='500ms'`.execute(tx);
-      const {
-        rows: [authority],
-      } = await sql`
-        select term from session_observer_partitions
-        where source_id=${owner.sourceId} and partition=${owner.partition}
-          and owner_id=${owner.ownerId}::uuid and term=${owner.term}::bigint
-          and valid_until>clock_timestamp()
-          and (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint::text=${databaseStart}
-        for share
-      `.execute(tx);
-      if (!authority) return false;
+      if (!(await this.#ownsTerm(tx, owner, databaseStart))) return false;
       const {
         rows: [position],
       } =

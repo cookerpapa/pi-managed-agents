@@ -1360,6 +1360,7 @@ try {
       (await readFile(dispatchFile, "utf8")).trim(),
       kafka.brokers,
       {
+        loseFirstAcknowledgement: process.argv.includes("--workspace-ack-loss"),
         ...(workspacePickerFixture
           ? {
               serviceToken: (await readFile(management, "utf8")).trim(),

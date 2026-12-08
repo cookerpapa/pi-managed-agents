@@ -3,15 +3,18 @@ import type {
   AcceptedToolCommand,
   GrantedWorkspaceTool,
   ToolEnvironmentRequest,
+  ToolExecutionFailureData,
 } from "@pi-cloud/protocol";
 import {
   executionWorkId,
   readSessionTurnScope,
   parseToolSandboxOperationRequest,
 } from "@pi-cloud/protocol";
-import type { SandboxExecutionTarget } from "./sandbox-execution.ts";
+import { executionTargetId, type SandboxExecutionTarget } from "./sandbox-execution.ts";
 import type { SandboxBinding } from "./sandbox-bindings.ts";
 import type { SandboxToolExecutor } from "./tool-executor.ts";
+import { GuestExecutionRejected } from "./guest-runtime-client.ts";
+import type { workspaceHandoffStore } from "./workspace-handoff-store.ts";
 
 // The binding key lives exclusively on the execution side. Management maps it
 // to a physical allocation; a cancel can reconstruct it without touching create.
@@ -42,6 +45,8 @@ export type GrantedWorkspacePorts = {
   ) => Promise<SandboxBinding>;
   executor: Pick<SandboxToolExecutor, "submit" | "cancel" | "ownsOperation">;
   failed: (op: Execute, error: unknown, submittedTo?: SandboxBinding) => Promise<void>;
+  handoffs?: ReturnType<typeof workspaceHandoffStore>;
+  refusal?: (op: Execute, error: unknown) => Promise<ToolExecutionFailureData>;
 };
 const maxPending = 4096,
   maxBytes = 32 * 1024 * 1024;
@@ -81,6 +86,7 @@ export class GrantedWorkspaceExecution {
     if (pending) {
       await pending;
     } else if (grant.operation.action === "execute") {
+      if (grant.confirmedHandoff) throw new Error("Workspace handoff could not start");
       await this.ports.failed(
         { ...grant.operation, scope: readSessionTurnScope(grant.operation.scope) },
         new Error("Workspace handoff was not admitted"),
@@ -90,7 +96,10 @@ export class GrantedWorkspaceExecution {
     }
   }
 
-  #enqueue({ source, operation }: GrantedWorkspaceTool, bytes: number): Promise<void> | undefined {
+  #enqueue(
+    { source, operation, confirmedHandoff }: GrantedWorkspaceTool,
+    bytes: number,
+  ): Promise<void> | undefined {
     const op = { ...operation, scope: readSessionTurnScope(operation.scope) };
     const { observation } = source;
     if (
@@ -140,7 +149,10 @@ export class GrantedWorkspaceExecution {
     }
     const work = this.#work.get(key);
     if (work) return work.done;
-    if (this.#cancelTargets.has(key)) return Promise.resolve();
+    if (confirmedHandoff && (!observation || !this.ports.handoffs))
+      throw new Error("Confirmed Workspace handoff is unavailable");
+    const observed = confirmedHandoff ? { source, operation: op } : undefined;
+    if (!observed && this.#cancelTargets.has(key)) return Promise.resolve();
     if (
       this.#work.size >= maxPending ||
       this.#bytes + bytes > maxBytes ||
@@ -159,12 +171,16 @@ export class GrantedWorkspaceExecution {
     const previous = this.#tails.get(id);
     const done = (async () => {
       let submittedTo: SandboxBinding | undefined;
+      let pinned: string | undefined;
       try {
         await previous?.catch(() => {});
         if (!canPrepare()) return;
+        const pending = observed ? await this.ports.handoffs!.pending(observed) : undefined;
+        if (observed && !pending) throw new Error("Workspace handoff is no longer pending");
         let binding = await this.ports.original(op.scope, id, true);
         if (!canPrepare()) return;
         if (!binding) {
+          if (pending?.guest_key) throw new Error("The original Guest binding is unavailable");
           const env = await this.ports.environment(op, id);
           if (!canPrepare()) return;
           if (!env.allowedTools.some((name) => name === op.reply.toolName))
@@ -178,6 +194,15 @@ export class GrantedWorkspaceExecution {
           !binding.snapshot.allowedTools.some((name) => name === op.reply.toolName)
         )
           throw Error("Original workspace binding unavailable");
+        const target = binding.descriptor.target;
+        const guestKey = JSON.stringify([
+          binding.bindingId,
+          binding.snapshot.physicalActivationId,
+          executionTargetId(target),
+          target.bootId,
+        ]);
+        if (pending?.guest_key && pending.guest_key !== guestKey)
+          throw new Error("Workspace handoff cannot change Guest");
         const request = parseToolSandboxOperationRequest({
           operation: "tool.execute",
           type: "tool_sandbox.operation",
@@ -206,8 +231,29 @@ export class GrantedWorkspaceExecution {
           source,
           current,
           op.previousWorkspaceInstance,
+          observed
+            ? async () => {
+                if (!(await this.ports.handoffs!.pin(observed, guestKey)))
+                  throw new Error("Workspace handoff could not pin its Guest");
+                pinned = guestKey;
+              }
+            : undefined,
         );
       } catch (error) {
+        if (observed) {
+          if (
+            !pinned ||
+            (error instanceof GuestExecutionRejected && error.code === "execution_not_started")
+          ) {
+            const failure = (await this.ports.refusal?.(op, error)) ?? {
+              code: "tool_execution_not_started",
+              effect: "not_started",
+              message: "The Workspace tool was not started.",
+            };
+            await this.ports.handoffs!.refuse(observed, failure, pinned);
+          }
+          throw error;
+        }
         if (current()) await this.ports.failed(op, error, submittedTo);
         else if (observation) throw error;
       }
