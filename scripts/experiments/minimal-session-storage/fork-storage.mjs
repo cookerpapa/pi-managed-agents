@@ -449,7 +449,7 @@ export class ForkStorage extends SegmentHistoryReader {
         parent_call_block=b.ordinality,parent_input_entry=i.entry_id
         from messages m cross join lateral (
           select entry_id from messages where tenant_id=m.tenant_id and flow_id=m.flow_id
-            and input_display is not null
+            and ${this.singleSessionRow ? sql`(message_history_metadata(content)->'inputDisplay') is not null` : sql`input_display is not null`}
             and entry_id<=${o.request}::bigint and commit_seq<=${o.through}::bigint
             order by entry_id desc limit 1
         ) i cross join lateral jsonb_array_elements(m.content::jsonb#>'{model,0,content}') with ordinality b(block,ordinality)
