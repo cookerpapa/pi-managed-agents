@@ -295,7 +295,7 @@ export async function checkVisiblePositions({
   assert.equal(
     (
       await pool.query(
-        "select from pma_segments.messages where tenant_id=$1 and flow_id=$2 and source_generation<=$3",
+        "select from pma_segments.messages where tenant_id=$1 and flow_id=$2 and source_generation<=$3 and role<>'pma.history-prune'",
         [identity.tenantId, ids.written, marker.generation],
       )
     ).rowCount,
