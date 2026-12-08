@@ -124,3 +124,46 @@ it("flushes pending history before checking a dependent compaction operation", a
     { offset: "33", seq: "4", ordinal: 0, role: "assistant" },
   ]);
 });
+
+it("keeps compaction selection on the task without a standalone range record", async () => {
+  const a = await flow();
+  const checkpoint = { phase: "summarize", firstKept: 6, tail: 9 };
+  const task = {
+    role: "pma.compact-task",
+    conversation: 1,
+    compact_task_id: 7,
+    content: JSON.stringify({ record: { state: { checkpoint } } }),
+    ordinal: 0,
+  };
+  await project(frame(41, append(a, 1, [task])), frame(42, append(a, 2, [entry(10, "After")])));
+  const {
+    rows: [row],
+  } = await projector.query(
+    "select content::jsonb#>'{record,state,checkpoint}' as checkpoint from messages where tenant_id=$1 and flow_id=$2 and compact_task_id=7",
+    a,
+  );
+  expect(row.checkpoint).toEqual(checkpoint);
+  expect(
+    (
+      await projector.query(
+        "select entry_id::int from message_entries where tenant_id=$1 and flow_id=$2",
+        a,
+      )
+    ).rows,
+  ).toEqual([{ entry_id: 10 }]);
+  expect(
+    (
+      await admin.query(`select to_regclass('flow_compact_range') as "index",exists(
+      select from pg_attribute where attrelid='messages'::regclass and attname='compact_range_task_id' and not attisdropped
+    ) as column`)
+    ).rows,
+  ).toEqual([{ index: null, column: false }]);
+  await expect(
+    projector.query(
+      `insert into messages(tenant_id,flow_id,conversation_id,commit_seq,ordinal,role,content,
+        source_topic,source_partition,source_offset)
+        values($1,$2,1,3,0,'pma.compact-range','{}',$3,0,43)`,
+      [...a, topic],
+    ),
+  ).rejects.toMatchObject({ code: "23514" });
+});

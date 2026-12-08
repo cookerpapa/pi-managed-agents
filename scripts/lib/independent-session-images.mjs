@@ -67,6 +67,7 @@ export const independentSessionImages = [
       "scripts/serving/independent-session/unified-observation.sql",
       "scripts/serving/independent-session/retire-partition-settlement.sql",
       "scripts/serving/independent-session/batched-flow-append.sql",
+      "scripts/serving/independent-session/retire-compact-range.sql",
     ],
   ],
   ["tool-host", "control", "packages/control-plane/src/independent-session-tool-host-main.mjs", []],

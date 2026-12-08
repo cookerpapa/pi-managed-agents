@@ -1,5 +1,14 @@
 # #52 数据库与职责审查
 
+## v69 正文表审查
+
+v69 从 `pma_segments.messages` 移除了 `pma.compact-range` 行、`compact_range_task_id` 和 `flow_compact_range` 索引，并删除了 GC 对这种记录的处理。手动压缩接手仍沿用原生 Task checkpoint 的 `firstKept` 和 `tail`。隔离 PG 与三副本 Kafka 验收覆盖全新安装、用 v68 镜像建库后排空升级、重复执行升级，以及 Projector 对 `message_entries` 的读取权限。升级前后的普通正文、原生状态和压缩任务记录按原 Kafka 位置逐条核对。Pi 实测的两份历史分别保留了选定位置 11 和 16。[迁移](../../scripts/serving/independent-session/retire-compact-range.sql) · [压缩决策](../adr/0390-serial-manual-compaction.md)
+
+| 待定项 | 目前的职责与删减条件 |
+| --- | --- |
+| `messages.conversation_id` | 独立 Agent 的 Worker 固定用原生根编号 1，部分内部行用 NULL。网页分页与导航、Worker 读取继承历史及 GC 仍用该列匹配来源 Flow 的分支范围。隔离 v69 的投影 SQL 仍能写入人为构造的编号 2。若统一到每个 Flow 一个原生根，先核对存量与写入约束，再一起改读者、Fork 范围和相关索引。Pi SDK 内的原生编号仍可由适配层提供。 |
+| `pma.model-retry` | 普通模型生成和自动压缩的重试既保存原生 Task checkpoint，也额外写一行重试。接手读取 `pi.native` 的 Task，取原来的 `attempt` 和 `until`。额外行的独立约束是按 Flow、Task、attempt 防止同一次重试在不同提交位置重复登记。手动压缩另有自己的任务状态投影。可先验收普通生成与自动压缩的重试接手和重复重放，再退役额外行与索引。 |
+
 ## v58 专属开发机的分配身份
 
 `public.development_environments.generation`、创建命令和资源回执中的对应字段一起退役。过去只有自动换机路径推进它。新专属实例的分配 ID 固定，关闭派发与确认物理释放仍分别使用 `allocation_closed` 和 `allocation_absent`。显式暂停、继续和释放仍按 `intent_revision` 排序。保留创建请求、服务商回执和重新接入现有实例所需的记录。网页与 Worker 的运行进度代际属于其他职责。

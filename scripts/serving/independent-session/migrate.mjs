@@ -1358,6 +1358,13 @@ export async function migrate(config) {
         await c.query("update installation set version=68");
         await c.query("commit");
       }
+      if (row.version < 69) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retireStandaloneCompactRange(c);
+        await c.query("update installation set version=69");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1434,6 +1441,7 @@ export async function migrate(config) {
       ]);
       await retirePartitionSettlement(c, config);
       await installBatchedFlowAppend(c);
+      await retireStandaloneCompactRange(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1462,6 +1470,9 @@ async function retirePartitionSettlement(db, config) {
 
 async function installBatchedFlowAppend(db) {
   await db.query(await readFile(new URL("./batched-flow-append.sql", import.meta.url), "utf8"));
+}
+async function retireStandaloneCompactRange(db) {
+  await db.query(await readFile(new URL("./retire-compact-range.sql", import.meta.url), "utf8"));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();
