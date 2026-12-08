@@ -12,7 +12,6 @@ import {
   type WorkspaceUploadRequest,
   parseImageAttachmentReference,
   parseAttachmentReference,
-  type AttachmentReference,
 } from "@pi-cloud/protocol";
 import type { AttachmentSource, AttachmentUploadStore } from "@pi-cloud/session-attachments";
 import { verifiedUpload, sniffUpload } from "./workspace-upload-stream.ts";
@@ -89,7 +88,6 @@ export class WorkspaceUploadService {
     nameValue: string,
     content: UploadContent,
     signal?: AbortSignal,
-    retainedSource?: AttachmentReference,
   ): Promise<UserUpload> {
     let name: string;
     try {
@@ -115,13 +113,7 @@ export class WorkspaceUploadService {
     });
     try {
       const visualMime = imageMime(source.prefix);
-      const mimeType = retainedSource?.mimeType ?? visualMime ?? fileMime(name);
-      if (
-        retainedSource &&
-        (retainedSource.sha256 !== content.sha256 ||
-          retainedSource.byteLength !== content.byteLength)
-      )
-        conflict("Retained original changed identity");
+      const mimeType = visualMime ?? fileMime(name);
       if (!visualMime && /\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(name))
         throw new ControlPlaneStoreError(
           "invalid_request",
@@ -168,13 +160,6 @@ export class WorkspaceUploadService {
             "not_found",
             "Development environment is not owned by this user",
           );
-        if (retainedSource) {
-          const { rows } = await sql`select id from session_attachment_objects
-            where tenant_id=${tenantId}::uuid and id=${retainedSource.id}::uuid and state='ready'
-              and sha256=${retainedSource.sha256} and byte_length=${retainedSource.byteLength}
-              and mime_type=${retainedSource.mimeType} for share`.execute(tx);
-          if (!rows.length) conflict("Retained original is unavailable");
-        }
         const existing = await tx
           .selectFrom("session_uploads")
           .selectAll()
@@ -196,7 +181,7 @@ export class WorkspaceUploadService {
             );
           if (existing.state === "ready") {
             if (!existing.source_reference)
-              conflict("Upload has no retained original; upload the file again");
+              conflict("Upload is already consumed; attach a new file");
             return { session, ready: uploadResource(existing) };
           }
           const updated = await tx
@@ -206,9 +191,6 @@ export class WorkspaceUploadService {
               claim_token: claimToken,
               lease_expires_at: sql`clock_timestamp() + interval '2 minutes'`,
               expires_at: sql`clock_timestamp() + ${USER_UPLOAD_DRAFT_TTL_MS} * interval '1 millisecond'`,
-              ...(retainedSource
-                ? { attachment_id: retainedSource.id, source_reference: { ...retainedSource } }
-                : {}),
             })
             .where("id", "=", id)
             .where((eb) =>
@@ -239,8 +221,8 @@ export class WorkspaceUploadService {
               state: "uploading",
               claim_token: claimToken,
               lease_expires_at: sql`clock_timestamp() + interval '2 minutes'`,
-              attachment_id: retainedSource?.id ?? null,
-              source_reference: retainedSource ? { ...retainedSource } : null,
+              attachment_id: null,
+              source_reference: null,
               expires_at: sql`clock_timestamp() + ${USER_UPLOAD_DRAFT_TTL_MS} * interval '1 millisecond'`,
             })
             .execute();
@@ -322,23 +304,18 @@ export class WorkspaceUploadService {
         };
         // Preserve the immutable original before touching the mutable Workspace.
         // Placement streams from S3; neither stage buffers the complete file.
-        const original =
-          retainedSource ??
-          (await this.options.images.putStream(
-            { tenantId, uploadId: id, claimToken },
-            { ...content, chunks: source.chunks },
-            mimeType,
-            combined,
-          ));
-        const receipt = retainedSource
-          ? await this.options.uploader.uploadWorkspaceFile(request, source.chunks, combined)
-          : await this.options.images.withStream(
-              tenantId,
-              original,
-              (chunks, active) =>
-                this.options.uploader!.uploadWorkspaceFile(request, chunks, active),
-              combined,
-            );
+        const original = await this.options.images.putStream(
+          { tenantId, uploadId: id, claimToken },
+          { ...content, chunks: source.chunks },
+          mimeType,
+          combined,
+        );
+        const receipt = await this.options.images.withStream(
+          tenantId,
+          original,
+          (chunks, active) => this.options.uploader!.uploadWorkspaceFile(request, chunks, active),
+          combined,
+        );
         if (
           receipt.sha256 !== sha256 ||
           receipt.byteLength !== content.byteLength ||
@@ -471,6 +448,7 @@ type InputUploadScope = {
   workspaceId: string;
   workingDirectory: string;
   ids: readonly string[];
+  fresh?: true;
 };
 /** Validate and lock ready tickets in the caller's admission transaction. */
 export async function readInputUploadsForUpdate(
@@ -490,12 +468,22 @@ export async function readInputUploadsForUpdate(
     .where("id", "in", input.ids)
     .where("state", "=", "ready")
     .where("attachment_id", "is not", null)
-    .where((eb) =>
-      eb.or([
-        eb("accepted_at", "is not", null),
-        eb("expires_at", ">", sql<Date>`clock_timestamp()`),
-        sql<boolean>`exists(select 1 from session_upload_pins p where p.upload_id=session_uploads.id)`,
-      ]),
+    .$if(input.fresh === true, (q) =>
+      q
+        .where("accepted_at", "is", null)
+        .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+        .where(
+          sql<boolean>`not exists(select from session_upload_pins p where p.upload_id=session_uploads.id)`,
+        ),
+    )
+    .$if(input.fresh !== true, (q) =>
+      q.where((eb) =>
+        eb.or([
+          eb("accepted_at", "is not", null),
+          eb("expires_at", ">", sql<Date>`clock_timestamp()`),
+          sql<boolean>`exists(select from session_upload_pins p where p.upload_id=session_uploads.id)`,
+        ]),
+      ),
     )
     .orderBy("id")
     .forUpdate()
@@ -505,8 +493,7 @@ export async function readInputUploadsForUpdate(
   const map = new Map(rows.map((row) => [row.id, uploadResource(row)]));
   return input.ids.map((id) => map.get(id)!);
 }
-/** Used under the existing Session/input transaction; an upload may be reused
- * by later messages in its same conversation, including restored queued drafts. */
+/** Bind ready tickets under the existing Session/input transaction. */
 export async function bindInputUploads(
   tx: Transaction<Database>,
   input: InputUploadScope & { pin?: UploadInputPin },

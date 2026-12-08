@@ -861,29 +861,4 @@ export class PiCloudApi extends SessionApi {
     if (!source) throw new Error("Attachment original is unavailable");
     return `/v1/sessions/${encodeURIComponent(upload.sessionId)}/attachments/${encodeURIComponent(source.id)}`;
   }
-
-  async reuseInputAttachment(
-    targetSessionId: string,
-    id: string,
-    upload: UserUpload,
-    signal?: AbortSignal,
-  ): Promise<UserUpload> {
-    const source = userUploadSource(upload);
-    if (!source) throw new Error("Attachment original is unavailable");
-    return parseUserUpload(
-      await request(
-        this.#fetch,
-        `/v1/sessions/${encodeURIComponent(targetSessionId)}/uploads/${encodeURIComponent(id)}/from-attachment`,
-        {
-          ...jsonRequest({
-            sourceSessionId: upload.sessionId,
-            attachmentId: source.id,
-            name: upload.name,
-          }),
-          signal: signal ?? null,
-        },
-        this.#authorizationToken,
-      ),
-    );
-  }
 }

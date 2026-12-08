@@ -1430,6 +1430,13 @@ export async function migrate(config) {
         await c.query("update installation set version=78");
         await c.query("commit");
       }
+      if (row.version < 79) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installAttachmentPositions(c);
+        await c.query("update installation set version=79");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1516,6 +1523,7 @@ export async function migrate(config) {
       await installWorkspaceHandoffs(c);
       await installMessageGenerations(c);
       await embedMessageHistoryMetadata(c);
+      await installAttachmentPositions(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1754,6 +1762,28 @@ async function embedMessageHistoryMetadata(db) {
     "alter table messages add constraint message_record_shape check (" + revised + ")",
   );
   await install("retire-message-metadata-columns");
+}
+async function installAttachmentPositions(db) {
+  for (const name of [
+    "flow-attachment-positions",
+    "append-flow-attachment-positions",
+    "release-upload-tickets",
+  ]) {
+    await db.query(await readFile(new URL("./" + name + ".sql", import.meta.url), "utf8"));
+  }
+  await reviseFunction(db, "collect_flow_batch(uuid)", [
+    [
+      `  delete from flow_input_assets a where a.tenant_id=t and a.source_flow=work.flow_id and a.request_key<>a.run_id::text
+    and not exists(select from messages m where m.tenant_id=t and m.flow_id=a.source_flow
+       and (message_history_metadata(m.content)->>'inputId')=a.request_key);
+`,
+      "",
+    ],
+  ]);
+  await db.query(`drop function pin_session_input_uploads();
+    drop function pin_input_assets(uuid,uuid,uuid,text,json);
+    drop function message_history_content(text,text,jsonb,jsonb);
+    drop table flow_input_assets restrict`);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

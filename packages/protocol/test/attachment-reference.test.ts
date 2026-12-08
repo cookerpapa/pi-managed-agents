@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import {
   parseAttachmentReference,
   parseUserUpload,
-  parseReuseAttachmentRequest,
   validateImageReferencePayload,
 } from "../src/index.ts";
 
@@ -30,11 +29,4 @@ it("carries a bounded original reference and rejects mismatched upload metadata"
       attachment: { ...source, sha256: "bad" },
     }),
   ).toThrow();
-});
-it("accepts only a scoped original reuse request and a single filename", () => {
-  const request = { sourceSessionId: id, attachmentId: id, name: "日志.txt" };
-  expect(parseReuseAttachmentRequest(request)).toEqual(request);
-  expect(() => parseReuseAttachmentRequest({ ...request, name: "../log.txt" })).toThrow();
-  expect(() => parseReuseAttachmentRequest({ ...request, sourceSessionId: "missing" })).toThrow();
-  expect(() => parseReuseAttachmentRequest({ ...request, body: "inline" })).toThrow();
 });

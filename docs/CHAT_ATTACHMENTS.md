@@ -108,19 +108,17 @@ previews use an authenticated API; no object-store credentials or public bucket
 URLs are exposed. History, queue edits/reordering and promotion to steer retain
 attachments. A queued edit or edited Steer replaces attachment references in the
 same native Inbox transaction. Consumption races keep the edited local files so
-they can return to the composer. History originals are read-only. Reuse creates a
-new Workspace placement identity, sharing the retained original instead of
-uploading its bytes again. Changing Workspace preserves local composer files and
-re-prepares restored attachments against the current binding. No lifetime-history
-file restore is performed.
+they can return to the composer. History originals are read-only. Sending an
+original in another message requires a fresh upload. Unread input returned to
+the composer can use its existing ticket in the same Workspace.
 
 Original access is authorized through current upload tickets or retained native/
 shared presentation references; it does not require the old Workspace. A Fork
-retains only its selected history and shares those references. Accepted originals
-retain the existing conservative Session lifetime, including after withdrawal;
-draft-only originals expire through the existing cleanup process. Deleting or
-pruning the last retained reference makes the object eligible for collection,
-subject to upload/uncertain-writer protection.
+retains only its selected history and shares those references. In the independent
+Session installation, an adopted input transfers the upload ticket's reference
+to its physical message position. Physical history collection removes those
+positions. The object inventory reaper deletes bytes once attachments have no
+remaining history or upload reference and the existing cleanup grace has elapsed.
 Original previews stream with cancellation and backpressure. The final chunk is
 held until length/hash validation; a failed check cannot complete a full successful
 response. Removing an active draft cancels and joins its local upload work.
@@ -135,7 +133,6 @@ All paths require the ordinary tenant authentication and mutation authorization.
 | `DELETE /v1/sessions/:sessionId/uploads/:uploadId` | `204`; remove an unaccepted draft reference, leaving Workspace bytes intact; accepted references remain |
 | `GET /v1/sessions/:sessionId/uploads/:uploadId/image` | Source image bytes, tenant scoped, private/no-store |
 | `GET /v1/sessions/:sessionId/attachments/:attachmentId` | Verified retained original, streamed with private/no-store and download disposition; no Workspace required |
-| `POST /v1/sessions/:sessionId/uploads/:uploadId/from-attachment` | `{sourceSessionId, attachmentId, name}`; authorize the original and place it in the current Workspace under the new caller UUID without duplicating the S3 object |
 | `POST /v1/sessions/:sessionId/turns` | Optional `uploadIds`; empty `prompt` requires an attachment. Idle: `kind:run` after PG acceptance; active: `kind:input` after native Kafka durability |
 | `POST /v1/sessions/:sessionId/turns` with `whenBusy:steer` | Optional `uploadIds`; empty `prompt` requires an attachment. Uses native steer when active, or ordinary PG Run admission when idle |
 | Queued input `edit` / `steer` action | Optional `uploadIds` replaces attachments atomically; omission preserves them |

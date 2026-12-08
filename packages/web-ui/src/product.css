@@ -4681,11 +4681,6 @@ body.product-panel-resizing {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.upload-card .attachment-reuse {
-  align-self: flex-start;
-  font-size: 11px;
-  color: #aaa;
-}
 
 .product-billing-page {
   padding: 28px;

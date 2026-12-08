@@ -30,22 +30,6 @@ export const UserUploadIdsSchema = Type.Array(UuidSchema, {
   uniqueItems: true,
 });
 
-export const ReuseAttachmentRequestSchema = Type.Object(
-  {
-    sourceSessionId: UuidSchema,
-    attachmentId: UuidSchema,
-    name: Type.String({ minLength: 1, maxLength: 200 }),
-  },
-  { additionalProperties: false },
-);
-export type ReuseAttachmentRequest = Static<typeof ReuseAttachmentRequestSchema>;
-export function parseReuseAttachmentRequest(value: unknown): ReuseAttachmentRequest {
-  if (!Value.Check(ReuseAttachmentRequestSchema, value))
-    throw new Error("Invalid attachment reuse request");
-  uploadFileName(value.name);
-  return value;
-}
-
 export const WorkspaceUploadRequestSchema = Type.Object(
   {
     uploadProtocolVersion: Type.Literal(2),

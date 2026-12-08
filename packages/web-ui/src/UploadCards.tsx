@@ -1,11 +1,10 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { userUploadSource, type UserUpload } from "@pi-cloud/protocol";
 import type { PiCloudApi } from "./api.ts";
 import { useI18n } from "./i18n.tsx";
 import type { ComposerUpload } from "./useComposerUploads.ts";
 import { TextAttachmentDialog } from "./TextAttachmentDialog.tsx";
 import { editableTextFile } from "./pasted-text.ts";
-import { AttachmentActionsContext } from "./AttachmentActions.tsx";
 
 function byteSize(size: number): string {
   if (size >= 1024 ** 3) return `${(size / 1024 ** 3).toFixed(1)} GB`;
@@ -89,8 +88,6 @@ export function UploadCards({
   compact?: boolean;
 }) {
   const [opened, setOpened] = useState<UserUpload>();
-  const onReuse = useContext(AttachmentActionsContext);
-  const { language } = useI18n();
   if (!uploads?.length) return null;
   return (
     <>
@@ -127,11 +124,6 @@ export function UploadCards({
                 </>
               )}
             </figcaption>
-            {onReuse && userUploadSource(upload) && !compact ? (
-              <button type="button" className="attachment-reuse" onClick={() => onReuse(upload)}>
-                {language === "zh-CN" ? "重新使用" : "Reuse"}
-              </button>
-            ) : null}
           </figure>
         ))}
       </div>
@@ -140,7 +132,6 @@ export function UploadCards({
           name={opened.name}
           upload={opened}
           api={api}
-          onReuse={onReuse ? () => onReuse(opened) : undefined}
           onClose={() => setOpened(undefined)}
         />
       ) : null}
@@ -190,15 +181,11 @@ export function ComposerUploadCards({
             {item.file && ["image/png", "image/jpeg", "image/webp"].includes(item.file.type) ? (
               <LocalPreview file={item.file} />
             ) : null}
-            {edit &&
-            editableTextFile(
-              item.name,
-              item.file?.type ?? item.upload?.mimeType ?? item.source?.mimeType,
-            ) ? (
+            {edit && editableTextFile(item.name, item.file?.type ?? item.upload?.mimeType) ? (
               <button
                 type="button"
                 className="attachment-name"
-                disabled={disabled || (!item.file && !item.upload && !item.source)}
+                disabled={disabled || (!item.file && !item.upload)}
                 onClick={() => setOpened(item.id)}
               >
                 {item.characters === undefined
@@ -225,7 +212,7 @@ export function ComposerUploadCards({
                 ? ` · ${Math.min(100, Math.floor((item.progress / item.size) * 100))}%`
                 : ""}
             </small>
-            {setRetention && item.characters === undefined && !item.source && !item.upload ? (
+            {setRetention && item.characters === undefined && !item.upload ? (
               <select
                 aria-label={language === "zh-CN" ? "文件保存方式" : "File retention"}
                 value={item.retention ?? "session"}
@@ -248,7 +235,6 @@ export function ComposerUploadCards({
             <div>
               {(!item.file || item.status === "failed") &&
               !item.upload &&
-              !item.source &&
               item.transfer?.state !== "ready" &&
               reselect ? (
                 <ReselectUpload
@@ -263,8 +249,7 @@ export function ComposerUploadCards({
                   {language === "zh-CN" ? "暂停" : "Pause"}
                 </button>
               ) : null}
-              {(item.status === "failed" || item.status === "paused") &&
-              (item.file || item.source) ? (
+              {(item.status === "failed" || item.status === "paused") && item.file ? (
                 <button type="button" disabled={disabled} onClick={() => retry(item.id)}>
                   {item.status === "paused"
                     ? language === "zh-CN"
@@ -289,7 +274,7 @@ export function ComposerUploadCards({
         <TextAttachmentDialog
           name={editing.name}
           file={editing.file}
-          upload={editing.upload ?? editing.source}
+          upload={editing.upload}
           api={api}
           onSave={disabled ? undefined : (text) => edit(editing.id, text)}
           onClose={() => setOpened(undefined)}

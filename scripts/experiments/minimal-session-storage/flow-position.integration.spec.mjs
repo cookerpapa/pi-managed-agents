@@ -57,7 +57,7 @@ it.skipIf(!endpoint)(
       };
       await pool.query(
         `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_topic,source_partition,source_offset,source_generation)
-      values($1,$2,6,1,0,'user',message_history_content($3,$4,$5,$7),$6,0,100,1)`,
+      values($1,$2,6,1,0,'user',message_history_content($3,$4,$5),$6,0,100,1)`,
         [
           t,
           f,
@@ -65,7 +65,6 @@ it.skipIf(!endpoint)(
           first,
           { initial: true, source: "user", position: 1, acceptedAt: new Date(0).toISOString() },
           source,
-          { [retainedAsset]: { id: retainedAsset } },
         ],
       );
       const partial = "The weather is ",
@@ -106,8 +105,12 @@ it.skipIf(!endpoint)(
         );
       await pool.query(
         `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_topic,source_partition,source_offset,source_generation)
-         values($1,$2,8,3,0,'assistant',message_history_content('{}',null,null,$3),$4,0,103,2)`,
-        [t, f, { [excludedAsset]: { id: excludedAsset } }, source],
+         values($1,$2,8,3,0,'assistant','{}',$3,0,103,2)`,
+        [t, f, source],
+      );
+      await pool.query(
+        "insert into flow_attachment_positions(tenant_id,flow_id,commit_seq,ordinal,attachment_id) values($1,$2,1,0,$3),($1,$2,3,0,$4)",
+        [t, f, retainedAsset, excludedAsset],
       );
       const visible = async (asset) =>
         (
@@ -193,7 +196,7 @@ it.skipIf(!endpoint)(
       );
       await pool.query(
         `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_topic,source_partition,source_offset,source_generation)
-      values($1,$2,6,1,0,'user',message_history_content($3,$4,$5,null),$6,0,200,1)`,
+      values($1,$2,6,1,0,'user',message_history_content($3,$4,$5),$6,0,200,1)`,
         [
           t,
           many,

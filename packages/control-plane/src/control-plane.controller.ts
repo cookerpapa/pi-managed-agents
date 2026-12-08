@@ -11,7 +11,7 @@ import { parseConversationHistoryQuery } from "@pi-cloud/protocol";
 import { parseCompactRequest, type ConversationCompactResource } from "@pi-cloud/protocol";
 import { ConversationCompactService } from "./conversation-compact-service.ts";
 import { RouteConfig } from "@nestjs/platform-fastify";
-import { parseUploadIdentity, parseReuseAttachmentRequest } from "@pi-cloud/protocol";
+import { parseUploadIdentity } from "@pi-cloud/protocol";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -1033,54 +1033,6 @@ export class ControlPlaneController {
         },
         abort.signal,
       );
-    } finally {
-      abort.abort();
-      reply.raw.removeListener("close", closed);
-    }
-  }
-
-  @Post("sessions/:sessionId/uploads/:uploadId/from-attachment")
-  async reuseSessionAttachment(
-    @Req() request: FastifyRequest,
-    @Res() reply: FastifyReply,
-    @Param("sessionId") sessionValue: unknown,
-    @Param("uploadId") uploadValue: unknown,
-    @Body() body: unknown,
-  ) {
-    const identity = this.tenantRequestContext.requireMutation(request);
-    let input;
-    try {
-      input = parseReuseAttachmentRequest(body);
-    } catch {
-      throw new ControlPlaneApiValidationError("Invalid attachment reuse request");
-    }
-    const { name, sourceSessionId, attachmentId } = input;
-    const sessionId = parseUuidPathParameter(sessionValue, "sessionId"),
-      uploadId = parseUuidPathParameter(uploadValue, "uploadId");
-    const abort = new AbortController();
-    const closed = () => {
-      if (!reply.raw.writableEnded) abort.abort(new Error("Attachment caller disconnected"));
-    };
-    reply.raw.on("close", closed);
-    try {
-      const upload = await this.sessionAttachments.withAttachment(
-        identity.tenantId,
-        sourceSessionId,
-        attachmentId,
-        (source, chunks, signal) =>
-          this.workspaceUploads.upload(
-            identity.tenantId,
-            identity.userId,
-            sessionId,
-            uploadId,
-            name,
-            { byteLength: source.byteLength, sha256: source.sha256, chunks },
-            signal,
-            source,
-          ),
-        abort.signal,
-      );
-      await reply.code(200).send(upload);
     } finally {
       abort.abort();
       reply.raw.removeListener("close", closed);

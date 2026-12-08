@@ -17,7 +17,6 @@ export type ComposerUpload = {
   size: number;
   file?: File;
   upload?: UserUpload;
-  source?: UserUpload | undefined;
   deferred?: boolean;
   characters?: number;
   retention?: "session" | "workspace";
@@ -123,20 +122,6 @@ export function useComposerUploads(
       setError(true);
     }
   }
-  function reuse(upload: UserUpload) {
-    replace([
-      ...current.current,
-      {
-        id: crypto.randomUUID(),
-        name: upload.name,
-        size: upload.byteLength,
-        source: upload,
-        retention: "session",
-        status: "pending",
-        deferred: true,
-      },
-    ]);
-  }
   function edit(id: string, text: string) {
     const old = current.current.find((item) => item.id === id);
     if (!old) throw new Error("Attachment draft is no longer available");
@@ -162,10 +147,13 @@ export function useComposerUploads(
       ),
     );
   }
+  function uploadStatus(upload: UserUpload): Pick<ComposerUpload, "status" | "failure"> {
+    return uploadMatchesWorkspace(upload, workspaceKey)
+      ? { status: "ready" }
+      : { status: "failed", failure: "Attach the original file in the current Workspace" };
+  }
   function restore(uploads: UserUpload[], save?: (items: readonly ComposerUpload[]) => boolean) {
-    const seen = new Set(
-      current.current.flatMap((item) => [item.id, ...(item.source ? [item.source.id] : [])]),
-    );
+    const seen = new Set(current.current.map((item) => item.id));
     const next = uploads.filter((upload) => {
       if (seen.has(upload.id)) return false;
       seen.add(upload.id);
@@ -173,26 +161,14 @@ export function useComposerUploads(
     });
     const merged = [
       ...current.current,
-      ...next.map((upload): ComposerUpload =>
-        uploadMatchesWorkspace(upload, workspaceKey)
-          ? {
-              id: upload.id,
-              name: upload.name,
-              size: upload.byteLength,
-              upload,
-              retention: "session",
-              status: "ready",
-            }
-          : {
-              id: crypto.randomUUID(),
-              name: upload.name,
-              size: upload.byteLength,
-              source: upload,
-              retention: "session",
-              status: "pending",
-              deferred: true,
-            },
-      ),
+      ...next.map((upload): ComposerUpload => ({
+        id: upload.id,
+        name: upload.name,
+        size: upload.byteLength,
+        upload,
+        retention: "session",
+        ...uploadStatus(upload),
+      })),
     ];
     if (save && !save(merged)) return false;
     replace(merged, !save);
@@ -207,22 +183,13 @@ export function useComposerUploads(
     });
     replace([
       ...current.current,
-      ...next.map((item): ComposerUpload =>
-        item.upload && !uploadMatchesWorkspace(item.upload, workspaceKey)
-          ? {
-              id: crypto.randomUUID(),
-              name: item.name,
-              size: item.size,
-              source: item.upload,
-              status: "pending",
-              deferred: true,
-            }
-          : {
-              ...item,
-              status: item.upload || item.transfer?.state === "ready" ? "ready" : "pending",
-              deferred: true,
-            },
-      ),
+      ...next.map((item): ComposerUpload => ({
+        ...item,
+        ...(item.upload
+          ? uploadStatus(item.upload)
+          : { status: item.transfer?.state === "ready" ? "ready" : "pending" }),
+        deferred: true,
+      })),
     ]);
   }
   async function context(target: string) {
@@ -302,10 +269,14 @@ export function useComposerUploads(
           change(item.id, { transfer: result, progress: result.offset, status: "ready" });
           return undefined;
         }
-        if (!item.file && !item.source) throw new Error("Select the original local file to upload");
-        const result = item.source
-          ? await api.reuseInputAttachment(target, item.id, item.source, abort.signal)
-          : await api.uploadWorkspaceFile(target, item.id, item.file!, item.name, abort.signal);
+        if (!item.file) throw new Error("Select the original local file to upload");
+        const result = await api.uploadWorkspaceFile(
+          target,
+          item.id,
+          item.file,
+          item.name,
+          abort.signal,
+        );
         abort.signal.throwIfAborted();
         change(item.id, { upload: result, status: "ready" });
         return result;
@@ -457,7 +428,6 @@ export function useComposerUploads(
     persistenceError,
     add,
     edit,
-    reuse,
     restore,
     restoreDrafts,
     clear,
@@ -467,7 +437,7 @@ export function useComposerUploads(
     snapshot: () => current.current,
     setRetention: (id: string, retention: "session" | "workspace") => {
       const item = current.current.find((value) => value.id === id);
-      if (item && !item.started && !item.upload && !item.source && item.characters === undefined)
+      if (item && !item.started && !item.upload && item.characters === undefined)
         change(id, { retention });
     },
     reselect: (id: string, file: File) => {

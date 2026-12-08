@@ -339,13 +339,13 @@ export async function checkWorkspaceImageReply({
   const anchor = await finished(turnId);
   const history = (
     await pool.query(
-      "select m.content,pma_segments.message_history_metadata(m.content)->'attachments' as attachment_refs from pma_segments.messages m join pma_segments.turns t on t.id=$1 and t.flow_id=m.flow_id and t.tenant_id=m.tenant_id where m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult'",
+      "select m.content,a.attachment_id from pma_segments.messages m join pma_segments.flow_attachment_positions a using(tenant_id,flow_id,commit_seq,ordinal) join pma_segments.turns t on t.id=$1 and t.flow_id=m.flow_id and t.tenant_id=m.tenant_id where m.source_offset<=t.output_seal_offset and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1) and m.role='toolResult'",
       [turnId],
     )
   ).rows;
   assert.equal(history.length, 1);
   assert(!history[0].content.includes(picture));
-  assert.deepEqual(history[0].attachment_refs[ref.id], ref);
+  assert.equal(history[0].attachment_id, ref.id);
   const lane = kafkaProducerLane(session, partitions);
   const bounds = (await admin.fetchTopicOffsets(topic)).find((p) => p.partition === lane);
   const records = await readRetained(brokers, topic, lane, Number(bounds.low), Number(bounds.high));

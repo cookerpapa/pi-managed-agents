@@ -10,7 +10,6 @@ export function TextAttachmentDialog({
   upload,
   api,
   onSave,
-  onReuse,
   onClose,
 }: {
   name: string;
@@ -18,7 +17,6 @@ export function TextAttachmentDialog({
   upload?: UserUpload | undefined;
   api?: PiCloudApi | undefined;
   onSave?: ((text: string) => void) | undefined;
-  onReuse?: (() => void) | undefined;
   onClose(): void;
 }) {
   const { language, t } = useI18n();
@@ -115,17 +113,6 @@ export function TextAttachmentDialog({
           <a href={api.attachmentDownloadUrl(upload)} download={name}>
             {say("下载", "Download")}
           </a>
-        ) : null}
-        {onReuse ? (
-          <button
-            type="button"
-            onClick={() => {
-              onReuse();
-              onClose();
-            }}
-          >
-            {say("重新使用", "Reuse")}
-          </button>
         ) : null}
         {onSave ? (
           <button

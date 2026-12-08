@@ -351,7 +351,11 @@ async function renderVisibleMessages(
         p.role === "pma.compact-request"
           ? ""
           : (d.display?.text ?? entry.model?.[0]?.content ?? "");
-      if (d.display?.uploads?.length) group.uploads = parseUserUploads(d.display.uploads);
+      if (d.display?.uploads?.length)
+        group.uploads = parseUserUploads(d.display.uploads).map((upload) => ({
+          ...upload,
+          sessionId: session,
+        }));
       if (d.display?.scheduledOrigin)
         group.scheduledOrigin = parseScheduledOrigin(d.display.scheduledOrigin);
       if (p.role === "pma.compact-request" && entry.instructions && group.operation)
@@ -382,7 +386,10 @@ async function renderVisibleMessages(
       humans.set(p.id, {
         inputId: d.input,
         text: d.display.text ?? entry.model[0].content,
-        uploads: parseUserUploads(d.display.uploads ?? []),
+        uploads: parseUserUploads(d.display.uploads ?? []).map((upload) => ({
+          ...upload,
+          sessionId: session,
+        })),
       });
     const base = { seq: p.seq, fields: {}, committed_at: d.created };
     const rows: NativeHistoryRow[] = [];

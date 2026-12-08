@@ -431,18 +431,23 @@ try {
       fresh.workspaceId,
       newIdempotencyKey("rebind"),
     );
-    const reused = await api.reuseInputAttachment(fork.session.sessionId, randomUUID(), inherited);
-    assert.equal(reused.original.attachment.id, upload.original.attachment.id);
-    assert.notEqual(reused.workspaceId, upload.workspaceId);
-    assert.notEqual(reused.path, upload.path);
+    const reuploaded = await api.uploadWorkspaceFile(
+      fork.session.sessionId,
+      randomUUID(),
+      new Blob([(await api.readInputAttachment(inherited)).bytes]),
+      inherited.name,
+    );
+    assert.notEqual(reuploaded.original.attachment.id, upload.original.attachment.id);
+    assert.notEqual(reuploaded.workspaceId, upload.workspaceId);
+    assert.notEqual(reuploaded.path, upload.path);
     const restored = await run(
       fork.session.sessionId,
       "只对本条消息刚附带的文件执行 bash sha256sum，输出完整校验值。不要读取旧路径。",
-      [reused.id],
+      [reuploaded.id],
     );
     assert(restored.tools.some((t) => t.name === "bash"));
     assert(restored.text.includes(sha(expected)));
-    report.newWorkspaceCopy = { sameOriginal: true, newPlacement: true, actualGuestDigest: true };
+    report.newWorkspaceCopy = { freshOriginal: true, newPlacement: true, actualGuestDigest: true };
     queueTarget = fork.session.sessionId;
   }
   if (["all", "queue"].includes(scenario)) await queuedText(queueTarget);

@@ -288,10 +288,8 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
       throw new Error("Invalid attachment cleanup grace");
     signal?.throwIfAborted();
     const unpinned = this.messageHistorySchema
-      ? sql`and not exists(select from ${sql.id(this.messageHistorySchema, "messages")} m
-      where m.tenant_id=o.tenant_id and (${sql.id(this.messageHistorySchema, "message_history_metadata")}(m.content)->'attachments') is not null
-        and (${sql.id(this.messageHistorySchema, "message_history_metadata")}(m.content)->'attachments') ? o.id::text)
-      and not exists(select from ${sql.id(this.messageHistorySchema, "flow_input_assets")} a where a.tenant_id=o.tenant_id and a.attachment_id=o.id)`
+      ? sql`and not exists(select from ${sql.id(this.messageHistorySchema, "flow_attachment_positions")} a
+        where a.tenant_id=o.tenant_id and a.attachment_id=o.id)`
       : sql``;
     // An object can precede the native message that will retain it. A faulted
     // Turn stays live through its queued handoff until control settles it.

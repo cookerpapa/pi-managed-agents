@@ -155,7 +155,6 @@ it("stores message metadata with the original native text and replaces the messa
     metadata: {
       inputId: input,
       inputDisplay: { ...opening, source: "user", text: "original" },
-      attachments: refs,
     },
   };
   expect(await read()).toEqual(expected);
@@ -173,6 +172,19 @@ it("stores message metadata with the original native text and replaces the messa
       )
     ).rows[0].n,
   ).toBe(2);
+  const attachmentPositions = async () =>
+    (
+      await admin.query(
+        "select attachment_id,commit_seq::int as seq from flow_attachment_positions where tenant_id=$1 and flow_id=$2 order by commit_seq",
+        a,
+      )
+    ).rows;
+  expect(await attachmentPositions()).toEqual([
+    { attachment_id: asset, seq: 1 },
+    { attachment_id: asset, seq: 2 },
+  ]);
+  await admin.query("delete from messages where tenant_id=$1 and flow_id=$2 and commit_seq=1", a);
+  expect(await attachmentPositions()).toEqual([{ attachment_id: asset, seq: 2 }]);
   expect(
     (
       await admin.query(

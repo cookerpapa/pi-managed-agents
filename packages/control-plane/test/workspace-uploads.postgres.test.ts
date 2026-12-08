@@ -202,7 +202,7 @@ describe.skipIf(!external).sequential("Workspace uploads and durable user attach
       large.length,
     );
   });
-  it("retains a full text original, keeps input metadata bounded, and reuses it after Workspace loss", async () => {
+  it("retains a full text original, keeps input metadata bounded, and retires the original reuse route", async () => {
     const sourceSession = await session(),
       target = await session();
     const bytes = Buffer.from("\ufeff  原始日志\r\n" + "中".repeat(50_000) + "\r\n\t ");
@@ -256,31 +256,22 @@ describe.skipIf(!external).sequential("Workspace uploads and durable user attach
       ).statusCode,
     ).toBe(404);
     const before = blobs.size;
-    const id = randomUUID(),
-      reuseUrl = `/v1/sessions/${target.sessionId}/uploads/${id}/from-attachment`;
-    const send = () =>
-      http.inject({
-        method: "POST",
-        url: reuseUrl,
-        headers: { authorization: `Bearer ${tenant.credential.token}` },
-        payload: {
-          sourceSessionId: sourceSession.sessionId,
-          attachmentId: source.id,
-          name: original.name,
-        },
-      });
-    const reused = await send();
-    expect(reused.statusCode, reused.body).toBe(200);
-    expect(parseUserUpload(reused.json())).toMatchObject({
-      id,
-      sessionId: target.sessionId,
-      workspaceId: target.workspaceId,
-      original: original.original,
+    const reuse = await http.inject({
+      method: "POST",
+      url: `/v1/sessions/${target.sessionId}/uploads/${randomUUID()}/from-attachment`,
+      headers: { authorization: `Bearer ${tenant.credential.token}` },
+      payload: {
+        sourceSessionId: sourceSession.sessionId,
+        attachmentId: source.id,
+        name: original.name,
+      },
     });
-    expect(placed.get(id)).toEqual(bytes);
+    expect(reuse.statusCode).toBe(404);
     expect(blobs.size).toBe(before);
-    expect((await send()).statusCode).toBe(200);
-    expect(blobs.size).toBe(before);
+    const fresh = await upload(target.sessionId, randomUUID(), bytes, original.name);
+    expect(fresh.original!.attachment.id).not.toBe(source.id);
+    expect(placed.get(fresh.id)).toEqual(bytes);
+    expect(blobs.size).toBe(before + 1);
   });
 
   it("preserves an original when Workspace placement fails and never places bytes after archival failure", async () => {

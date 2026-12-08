@@ -33,7 +33,6 @@ const supportedWrites = new Set([
   "/v1/development-environments/:id/directory",
   "/v1/development-environments/:id/actions",
   "/v1/sessions/:id/uploads/:id",
-  "/v1/sessions/:id/uploads/:id/from-attachment",
   "/v1/skills/imports",
   "/v1/resource-backends",
   "/v1/projects/:id/sessions",
@@ -168,6 +167,7 @@ export async function startIndependentSessionApi() {
                     workspaceId: workspace.workspaceId,
                     workingDirectory: workspace.cwd,
                     ids,
+                    fresh: true,
                   });
                   if (uploads.some((f) => f.image))
                     throw new ControlPlaneStoreError(

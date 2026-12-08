@@ -37,3 +37,18 @@ attachment reaper still honors retained references. Navigation pages adopted
 inputs by history position and obtains the preview from the retained original
 text or the native Entry. The drained upgrade preserves message positions,
 input presentation and attachment reachability when removing the four columns.
+
+The v79 installation retires the public reuse-upload operation and its composer
+action. A fresh input in an independent Session takes an available upload ticket
+under the existing admission transaction. A retry uses the ticket already
+attached to its original mail. Returning an unread draft releases its ticket.
+
+History attachment positions replace the old input-only attachment index.
+Projection registers each referenced object at its message's native position in
+the same transaction as the message insert. The drained upgrade moves existing
+input and tool history references into that relation. Browser downloads intersect
+attachment positions with the existing visible Flow ranges. Physical message
+deletion cascades to its attachment positions, and the attachment reaper checks
+the resulting references and existing upload pins before deleting object bytes.
+These paths use structured positions and object IDs. Native attachment payloads
+and input presentation remain available to the Pi and browser history readers.

@@ -23,7 +23,6 @@ import {
   storedComposerItems,
   type PendingComposerDraft,
 } from "./composer-draft.ts";
-import { AttachmentActions } from "./AttachmentActions.tsx";
 import { longPasteFile } from "./pasted-text.ts";
 import { flushSync } from "react-dom";
 import { composerPlacement } from "./submission-presentation.ts";
@@ -2840,425 +2839,402 @@ export default function ChatApp({ configuration }: { configuration: WebConfigura
           </div>
         ) : null}
 
-        <AttachmentActions
-          onReuse={
-            canMutate && selectedDelegatedSession === null && operation === null
-              ? (upload) => {
-                  draftRevision.current++;
-                  uploads.reuse(upload);
-                  composerRef.current?.focus();
-                }
-              : undefined
+        <InputQueueProvider
+          key={state.session?.sessionId ?? "empty"}
+          api={api}
+          sessionId={
+            authPhase === "authenticated" && selectedDelegatedSession === null
+              ? (state.session?.sessionId ?? null)
+              : null
           }
+          canMutate={canMutate && operation !== "submitting"}
+          returnRecovery={returnRecovery}
+          streamQueue={streamQueue}
+          refreshSignal={String(queueRefreshGeneration)}
+          onSnapshot={(queue) => {
+            latestQueue.current = queue;
+            reconcileQueue.current?.(queue);
+            update({ type: "queue.updated", queue });
+          }}
+          onRestoreDraft={restoreInputDraft}
+          onRestoreReturned={restoreReturnedDraft}
+          onReturnAcknowledged={(requestId) => {
+            if (draftKey && readComposerDraft(draftKey)?.returned?.requestId === requestId)
+              saveComposerDraft(draftKey, { returned: null });
+          }}
         >
-          <InputQueueProvider
-            key={state.session?.sessionId ?? "empty"}
-            api={api}
-            sessionId={
-              authPhase === "authenticated" && selectedDelegatedSession === null
-                ? (state.session?.sessionId ?? null)
-                : null
-            }
-            canMutate={canMutate && operation !== "submitting"}
-            returnRecovery={returnRecovery}
-            streamQueue={streamQueue}
-            refreshSignal={String(queueRefreshGeneration)}
-            onSnapshot={(queue) => {
-              latestQueue.current = queue;
-              reconcileQueue.current?.(queue);
-              update({ type: "queue.updated", queue });
-            }}
-            onRestoreDraft={restoreInputDraft}
-            onRestoreReturned={restoreReturnedDraft}
-            onReturnAcknowledged={(requestId) => {
-              if (draftKey && readComposerDraft(draftKey)?.returned?.requestId === requestId)
-                saveComposerDraft(draftKey, { returned: null });
-            }}
-          >
-            <div className={`product-content ${inspectorOpen ? "with-inspector" : ""}`}>
-              <ConversationTimeline
-                key={state.session?.sessionId ?? "empty"}
+          <div className={`product-content ${inspectorOpen ? "with-inspector" : ""}`}>
+            <ConversationTimeline
+              key={state.session?.sessionId ?? "empty"}
+              api={api}
+              live={state}
+              submission={
+                composerDelivery?.input.sessionId === state.session?.sessionId
+                  ? composerDelivery
+                  : null
+              }
+              scrollerRef={chatScrollerRef}
+              controlRef={timelineControl}
+              jump={pendingTreeJump}
+              onJumpSettled={() => setPendingTreeJump(null)}
+              inherited={
+                state.inheritedMessages.length ||
+                state.inheritedContextSummary ||
+                state.inheritedMessagesTruncated ? (
+                  <InheritedContext
+                    messages={state.inheritedMessages}
+                    summary={state.inheritedContextSummary}
+                    truncated={state.inheritedMessagesTruncated === true}
+                  />
+                ) : undefined
+              }
+              renderRow={(row) => {
+                const turn = row.turn;
+                const offered = forkTargets.get(turn.mailboxInputId ?? turn.turnId);
+                // A historical page may stop before the actual answer of this group.
+                // Give its footer a mutation action only when it displays that answer.
+                const target =
+                  !offered?.position ||
+                  !turn.historyCursor ||
+                  turn.items.some(
+                    (item) =>
+                      item.kind === "text" &&
+                      (item.historyCursor === offered.position ||
+                        (offered.entryId &&
+                          item.messageId?.startsWith("entry:" + offered.entryId + ":"))),
+                  )
+                    ? offered
+                    : undefined;
+                return (
+                  <ConversationTurn
+                    api={api}
+                    {...(commands.compact?.runId === turn.runId
+                      ? { compaction: commands.compact }
+                      : {})}
+                    {...(target?.position ? { footerPosition: target.position } : {})}
+                    {...(canMutate &&
+                    conversationTree?.inputPath &&
+                    !currentTurn &&
+                    !operation &&
+                    state.session
+                      ? {
+                          onForkInterrupted: (position: string) => {
+                            setForkTitle("");
+                            setForkTarget({
+                              sourceSessionId: state.session!.sessionId,
+                              turnId: turn.turnId,
+                              position,
+                            });
+                          },
+                        }
+                      : {})}
+                    progressStore={toolProgress}
+                    observationStore={runObservations}
+                    delegatedChildren={(conversationTree?.delegatedSessions ?? []).filter(
+                      (child) =>
+                        child.parentTurnId === turn.turnId &&
+                        child.parentSessionId === state.session?.sessionId,
+                    )}
+                    onOpenChild={(child) =>
+                      void openConversationSession(child.sessionId, undefined, false, child)
+                    }
+                    connected={state.connection.phase === "live"}
+                    canFork={
+                      canMutate &&
+                      (!conversationTree?.inputPath || currentTurn === undefined) &&
+                      (selectedDelegatedSession === null || conversationTree?.inputPath === true) &&
+                      operation === null &&
+                      target !== undefined
+                    }
+                    canPrune={
+                      canMutate &&
+                      (selectedDelegatedSession === null || conversationTree?.inputPath === true) &&
+                      operation === null &&
+                      currentTurn === undefined &&
+                      target !== undefined &&
+                      target.sourceSessionId === state.session?.sessionId
+                    }
+                    {...(target === undefined
+                      ? {}
+                      : {
+                          onFork: () => {
+                            setForkTitle("");
+                            setForkTarget(target);
+                          },
+                          onPrune: () => void pruneConversationTail(target),
+                        })}
+                    onRetrySubmission={() => void submitTurn(true)}
+                    retryDisabled={
+                      operation !== null || !canMutate || !canQueue || coldCompactActive
+                    }
+                    turn={turn}
+                    fragment={row.fragment}
+                  />
+                );
+              }}
+            />
+            {inspectorOpen && !machineFaulted && !state.session?.workingDirectoryMissing ? (
+              <WorkspaceInspector
                 api={api}
-                live={state}
-                submission={
+                canGrow={identity.role !== "viewer"}
+                {...(draftKey ? { draftKey: `${draftKey}:workspace-files` } : {})}
+                onReference={(path) => {
+                  draftRevision.current++;
+                  setPrompt((current) => `${current}${current ? "\n" : ""}${path}`);
+                  focusComposer();
+                }}
+                onClose={() => setInspectorOpen(false)}
+                onError={(message) => update({ type: "api.error", message })}
+                refreshSignal={inspectorRefreshSignal}
+                sessionId={state.session?.sessionId ?? null}
+                workspaceId={state.project?.workspaceId ?? null}
+                workspaceName={state.project?.name ?? null}
+                workingDirectory={state.session?.workingDirectory ?? "/workspace"}
+              />
+            ) : null}
+          </div>
+
+          <footer className="product-composer-area">
+            {commands.panel ? (
+              <ConversationStatus
+                key={commands.panel}
+                value={commands.report}
+                loading={commands.loading}
+                error={commands.error}
+                onRefresh={() => void commands.refreshReport()}
+                onClose={() => commands.closePanel()}
+              />
+            ) : null}
+            {commands.compact?.turnId === null && commands.compact.state === "cancelled" ? (
+              <CompactStatus state="cancelled" />
+            ) : activeCompact &&
+              (!activeCompact.turnId ||
+                !state.turns.some(
+                  (turn) =>
+                    turn.runId === activeCompact.runId &&
+                    (turn.status !== "queued" || turn.operation?.kind === "compact"),
+                )) ? (
+              <CompactStatus state={activeCompact.state} />
+            ) : null}
+            <div className="product-composer-shell">
+              <ComposerDelivery
+                value={
                   composerDelivery?.input.sessionId === state.session?.sessionId
                     ? composerDelivery
                     : null
                 }
-                scrollerRef={chatScrollerRef}
-                controlRef={timelineControl}
-                jump={pendingTreeJump}
-                onJumpSettled={() => setPendingTreeJump(null)}
-                inherited={
-                  state.inheritedMessages.length ||
-                  state.inheritedContextSummary ||
-                  state.inheritedMessagesTruncated ? (
-                    <InheritedContext
-                      messages={state.inheritedMessages}
-                      summary={state.inheritedContextSummary}
-                      truncated={state.inheritedMessagesTruncated === true}
-                    />
-                  ) : undefined
-                }
-                renderRow={(row) => {
-                  const turn = row.turn;
-                  const offered = forkTargets.get(turn.mailboxInputId ?? turn.turnId);
-                  // A historical page may stop before the actual answer of this group.
-                  // Give its footer a mutation action only when it displays that answer.
-                  const target =
-                    !offered?.position ||
-                    !turn.historyCursor ||
-                    turn.items.some(
-                      (item) =>
-                        item.kind === "text" &&
-                        (item.historyCursor === offered.position ||
-                          (offered.entryId &&
-                            item.messageId?.startsWith("entry:" + offered.entryId + ":"))),
-                    )
-                      ? offered
-                      : undefined;
-                  return (
-                    <ConversationTurn
-                      api={api}
-                      {...(commands.compact?.runId === turn.runId
-                        ? { compaction: commands.compact }
-                        : {})}
-                      {...(target?.position ? { footerPosition: target.position } : {})}
-                      {...(canMutate &&
-                      conversationTree?.inputPath &&
-                      !currentTurn &&
-                      !operation &&
-                      state.session
-                        ? {
-                            onForkInterrupted: (position: string) => {
-                              setForkTitle("");
-                              setForkTarget({
-                                sourceSessionId: state.session!.sessionId,
-                                turnId: turn.turnId,
-                                position,
-                              });
-                            },
-                          }
-                        : {})}
-                      progressStore={toolProgress}
-                      observationStore={runObservations}
-                      delegatedChildren={(conversationTree?.delegatedSessions ?? []).filter(
-                        (child) =>
-                          child.parentTurnId === turn.turnId &&
-                          child.parentSessionId === state.session?.sessionId,
-                      )}
-                      onOpenChild={(child) =>
-                        void openConversationSession(child.sessionId, undefined, false, child)
-                      }
-                      connected={state.connection.phase === "live"}
-                      canFork={
-                        canMutate &&
-                        (!conversationTree?.inputPath || currentTurn === undefined) &&
-                        (selectedDelegatedSession === null ||
-                          conversationTree?.inputPath === true) &&
-                        operation === null &&
-                        target !== undefined
-                      }
-                      canPrune={
-                        canMutate &&
-                        (selectedDelegatedSession === null ||
-                          conversationTree?.inputPath === true) &&
-                        operation === null &&
-                        currentTurn === undefined &&
-                        target !== undefined &&
-                        target.sourceSessionId === state.session?.sessionId
-                      }
-                      {...(target === undefined
-                        ? {}
-                        : {
-                            onFork: () => {
-                              setForkTitle("");
-                              setForkTarget(target);
-                            },
-                            onPrune: () => void pruneConversationTail(target),
-                          })}
-                      onRetrySubmission={() => void submitTurn(true)}
-                      retryDisabled={
-                        operation !== null || !canMutate || !canQueue || coldCompactActive
-                      }
-                      turn={turn}
-                      fragment={row.fragment}
-                    />
-                  );
+                turns={state.turns}
+                onRetry={() => void submitTurn(true)}
+                disabled={operation !== null || !canMutate || !canQueue || coldCompactActive}
+              />
+              <PendingInputQueue />
+              {selectedDelegatedSession === null ? null : (
+                <div className="product-delegated-readonly">{t("chat.subagentReadOnly")}</div>
+              )}
+              <ComposerUploadCards
+                api={api}
+                items={uploads.items}
+                disabled={operation !== null}
+                remove={uploads.remove}
+                retry={uploads.retry}
+                setRetention={uploads.setRetention}
+                pause={uploads.pause}
+                reselect={uploads.reselect}
+                edit={(id, text) => {
+                  uploads.edit(id, text);
+                  draftRevision.current++;
                 }}
               />
-              {inspectorOpen && !machineFaulted && !state.session?.workingDirectoryMissing ? (
-                <WorkspaceInspector
-                  api={api}
-                  canGrow={identity.role !== "viewer"}
-                  {...(draftKey ? { draftKey: `${draftKey}:workspace-files` } : {})}
-                  onReference={(path) => {
-                    draftRevision.current++;
-                    setPrompt((current) => `${current}${current ? "\n" : ""}${path}`);
-                    focusComposer();
-                  }}
-                  onClose={() => setInspectorOpen(false)}
-                  onError={(message) => update({ type: "api.error", message })}
-                  refreshSignal={inspectorRefreshSignal}
-                  sessionId={state.session?.sessionId ?? null}
-                  workspaceId={state.project?.workspaceId ?? null}
-                  workspaceName={state.project?.name ?? null}
-                  workingDirectory={state.session?.workingDirectory ?? "/workspace"}
-                />
+              {draftSaveFailed || uploads.persistenceError ? (
+                <p role="alert" className="pending-input-error">
+                  {t("upload.draftSaveFailed")}
+                </p>
               ) : null}
-            </div>
-
-            <footer className="product-composer-area">
-              {commands.panel ? (
-                <ConversationStatus
-                  key={commands.panel}
-                  value={commands.report}
-                  loading={commands.loading}
-                  error={commands.error}
-                  onRefresh={() => void commands.refreshReport()}
-                  onClose={() => commands.closePanel()}
-                />
+              {uploads.error ? (
+                <p role="alert" className="pending-input-error">
+                  {t("upload.limit")}
+                </p>
               ) : null}
-              {commands.compact?.turnId === null && commands.compact.state === "cancelled" ? (
-                <CompactStatus state="cancelled" />
-              ) : activeCompact &&
-                (!activeCompact.turnId ||
-                  !state.turns.some(
-                    (turn) =>
-                      turn.runId === activeCompact.runId &&
-                      (turn.status !== "queued" || turn.operation?.kind === "compact"),
-                  )) ? (
-                <CompactStatus state={activeCompact.state} />
-              ) : null}
-              <div className="product-composer-shell">
-                <ComposerDelivery
-                  value={
-                    composerDelivery?.input.sessionId === state.session?.sessionId
-                      ? composerDelivery
-                      : null
-                  }
-                  turns={state.turns}
-                  onRetry={() => void submitTurn(true)}
-                  disabled={operation !== null || !canMutate || !canQueue || coldCompactActive}
-                />
-                <PendingInputQueue />
-                {selectedDelegatedSession === null ? null : (
-                  <div className="product-delegated-readonly">{t("chat.subagentReadOnly")}</div>
-                )}
-                <ComposerUploadCards
-                  api={api}
-                  items={uploads.items}
-                  disabled={operation !== null}
-                  remove={uploads.remove}
-                  retry={uploads.retry}
-                  setRetention={uploads.setRetention}
-                  pause={uploads.pause}
-                  reselect={uploads.reselect}
-                  edit={(id, text) => {
-                    uploads.edit(id, text);
-                    draftRevision.current++;
+              <div
+                className="product-composer"
+                onDragOver={(event) => {
+                  if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  if (canMutate && canQueue && operation === null)
+                    uploads.add([...event.dataTransfer.files]);
+                }}
+              >
+                <input
+                  type="file"
+                  multiple
+                  hidden
+                  ref={filePickerRef}
+                  aria-label={t("upload.add")}
+                  onChange={(event) => {
+                    uploads.add([...(event.target.files ?? [])]);
+                    event.target.value = "";
                   }}
                 />
-                {draftSaveFailed || uploads.persistenceError ? (
-                  <p role="alert" className="pending-input-error">
-                    {t("upload.draftSaveFailed")}
-                  </p>
-                ) : null}
-                {uploads.error ? (
-                  <p role="alert" className="pending-input-error">
-                    {t("upload.limit")}
-                  </p>
-                ) : null}
-                <div
-                  className="product-composer"
-                  onDragOver={(event) => {
-                    if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    if (canMutate && canQueue && operation === null)
-                      uploads.add([...event.dataTransfer.files]);
-                  }}
+                <button
+                  type="button"
+                  className="product-attach-button"
+                  title={t("upload.limit")}
+                  aria-label={t("upload.add")}
+                  disabled={!canMutate || !canQueue || operation !== null}
+                  onClick={() => filePickerRef.current?.click()}
                 >
-                  <input
-                    type="file"
-                    multiple
-                    hidden
-                    ref={filePickerRef}
-                    aria-label={t("upload.add")}
-                    onChange={(event) => {
-                      uploads.add([...(event.target.files ?? [])]);
-                      event.target.value = "";
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="product-attach-button"
-                    title={t("upload.limit")}
-                    aria-label={t("upload.add")}
-                    disabled={!canMutate || !canQueue || operation !== null}
-                    onClick={() => filePickerRef.current?.click()}
+                  ＋
+                </button>
+                {commandMenuOpen ? (
+                  <div
+                    className="product-command-menu"
+                    id="composer-command-menu"
+                    role="listbox"
+                    aria-label={t("commands.menu")}
                   >
-                    ＋
-                  </button>
-                  {commandMenuOpen ? (
-                    <div
-                      className="product-command-menu"
-                      id="composer-command-menu"
-                      role="listbox"
-                      aria-label={t("commands.menu")}
-                    >
-                      {commandSuggestions.map((command, index) => (
-                        <button
-                          type="button"
-                          role="option"
-                          id={`composer-command-${command}`}
-                          key={command}
-                          aria-selected={command === selectedCommand}
-                          onMouseEnter={() => setCommandIndex(index)}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => void submitComposerCommand("/" + command)}
-                        >
-                          <code>/{command}</code>
-                          <span>
-                            {t(command === "status" ? "status.title" : "commands.compact")}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <textarea
-                    aria-expanded={commandMenuOpen}
-                    aria-controls={commandMenuOpen ? "composer-command-menu" : undefined}
-                    aria-activedescendant={
-                      commandMenuOpen ? `composer-command-${selectedCommand}` : undefined
-                    }
-                    aria-label={t("chat.sendLabel")}
-                    onPaste={(event) => {
-                      const files = [...event.clipboardData.files];
-                      if (files.length && operation === null) {
-                        event.preventDefault();
-                        draftRevision.current++;
-                        uploads.add(files);
-                        return;
-                      }
-                      if (!files.length && operation === null && canMutate && canQueue) {
-                        const pasted = longPasteFile(event.clipboardData.getData("text/plain"));
-                        if (pasted) {
-                          event.preventDefault();
-                          draftRevision.current++;
-                          uploads.add([pasted.file], {
-                            pastedText: event.clipboardData.getData("text/plain"),
-                            deferred: true,
-                            characters: pasted.characters,
-                          });
-                          const input = event.currentTarget;
-                          setPrompt(
-                            input.value.slice(0, input.selectionStart) +
-                              input.value.slice(input.selectionEnd),
-                          );
-                        }
-                      }
-                    }}
-                    disabled={state.session === null && (!canMutate || !canQueue)}
-                    onChange={(event) => {
+                    {commandSuggestions.map((command, index) => (
+                      <button
+                        type="button"
+                        role="option"
+                        id={`composer-command-${command}`}
+                        key={command}
+                        aria-selected={command === selectedCommand}
+                        onMouseEnter={() => setCommandIndex(index)}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => void submitComposerCommand("/" + command)}
+                      >
+                        <code>/{command}</code>
+                        <span>{t(command === "status" ? "status.title" : "commands.compact")}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <textarea
+                  aria-expanded={commandMenuOpen}
+                  aria-controls={commandMenuOpen ? "composer-command-menu" : undefined}
+                  aria-activedescendant={
+                    commandMenuOpen ? `composer-command-${selectedCommand}` : undefined
+                  }
+                  aria-label={t("chat.sendLabel")}
+                  onPaste={(event) => {
+                    const files = [...event.clipboardData.files];
+                    if (files.length && operation === null) {
+                      event.preventDefault();
                       draftRevision.current++;
-                      setPrompt(event.target.value);
-                      setCommandMenuDismissed(false);
-                      setCommandIndex(0);
-                    }}
-                    onKeyDown={(event) => {
-                      if (
-                        event.defaultPrevented ||
-                        event.nativeEvent.isComposing ||
-                        event.nativeEvent.keyCode === 229
-                      )
-                        return;
-                      if (
-                        commandMenuOpen &&
-                        (event.key === "ArrowDown" || event.key === "ArrowUp")
-                      ) {
-                        event.preventDefault();
-                        setCommandIndex(
-                          (index) =>
-                            (index +
-                              (event.key === "ArrowDown" ? 1 : -1) +
-                              commandSuggestions.length) %
-                            commandSuggestions.length,
-                        );
-                        return;
-                      }
-                      if (commandMenuOpen && event.key === "Tab" && selectedCommand) {
+                      uploads.add(files);
+                      return;
+                    }
+                    if (!files.length && operation === null && canMutate && canQueue) {
+                      const pasted = longPasteFile(event.clipboardData.getData("text/plain"));
+                      if (pasted) {
                         event.preventDefault();
                         draftRevision.current++;
+                        uploads.add([pasted.file], {
+                          pastedText: event.clipboardData.getData("text/plain"),
+                          deferred: true,
+                          characters: pasted.characters,
+                        });
+                        const input = event.currentTarget;
                         setPrompt(
-                          "/" + selectedCommand + (selectedCommand === "compact" ? " " : ""),
+                          input.value.slice(0, input.selectionStart) +
+                            input.value.slice(input.selectionEnd),
                         );
-                        setCommandMenuDismissed(true);
-                        return;
                       }
-                      if (event.key === "Escape" && commandMenuOpen) {
-                        event.preventDefault();
-                        setCommandMenuDismissed(true);
-                        return;
-                      }
-                      if (event.key === "Escape" && commands.panel) {
-                        event.preventDefault();
-                        commands.closePanel();
-                        return;
-                      }
-                      if (event.key === "Escape") {
-                        // Scoped to the composer: menus, queue editors and dialogs own their Escape.
-                        event.preventDefault();
-                        if (!event.repeat) void cancelTurn();
-                        return;
-                      }
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault();
-                        if (!event.repeat) sendComposer();
-                      }
-                    }}
-                    placeholder={t("chat.promptPlaceholder")}
-                    ref={composerRef}
-                    rows={1}
-                    value={prompt}
+                    }
+                  }}
+                  disabled={state.session === null && (!canMutate || !canQueue)}
+                  onChange={(event) => {
+                    draftRevision.current++;
+                    setPrompt(event.target.value);
+                    setCommandMenuDismissed(false);
+                    setCommandIndex(0);
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      event.defaultPrevented ||
+                      event.nativeEvent.isComposing ||
+                      event.nativeEvent.keyCode === 229
+                    )
+                      return;
+                    if (commandMenuOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+                      event.preventDefault();
+                      setCommandIndex(
+                        (index) =>
+                          (index +
+                            (event.key === "ArrowDown" ? 1 : -1) +
+                            commandSuggestions.length) %
+                          commandSuggestions.length,
+                      );
+                      return;
+                    }
+                    if (commandMenuOpen && event.key === "Tab" && selectedCommand) {
+                      event.preventDefault();
+                      draftRevision.current++;
+                      setPrompt("/" + selectedCommand + (selectedCommand === "compact" ? " " : ""));
+                      setCommandMenuDismissed(true);
+                      return;
+                    }
+                    if (event.key === "Escape" && commandMenuOpen) {
+                      event.preventDefault();
+                      setCommandMenuDismissed(true);
+                      return;
+                    }
+                    if (event.key === "Escape" && commands.panel) {
+                      event.preventDefault();
+                      commands.closePanel();
+                      return;
+                    }
+                    if (event.key === "Escape") {
+                      // Scoped to the composer: menus, queue editors and dialogs own their Escape.
+                      event.preventDefault();
+                      if (!event.repeat) void cancelTurn();
+                      return;
+                    }
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      if (!event.repeat) sendComposer();
+                    }
+                  }}
+                  placeholder={t("chat.promptPlaceholder")}
+                  ref={composerRef}
+                  rows={1}
+                  value={prompt}
+                />
+                {selectedDelegatedSession === null &&
+                modelCatalog !== null &&
+                composerModelSelection !== null ? (
+                  <ModelSettingsMenu
+                    catalog={modelCatalog}
+                    disabled={operation !== null}
+                    nextTurn={currentTurn !== undefined}
+                    onApply={state.session === null ? setNewConversationModel : switchCurrentModel}
+                    t={t}
+                    value={composerModelSelection}
                   />
-                  {selectedDelegatedSession === null &&
-                  modelCatalog !== null &&
-                  composerModelSelection !== null ? (
-                    <ModelSettingsMenu
-                      catalog={modelCatalog}
-                      disabled={operation !== null}
-                      nextTurn={currentTurn !== undefined}
-                      onApply={
-                        state.session === null ? setNewConversationModel : switchCurrentModel
-                      }
-                      t={t}
-                      value={composerModelSelection}
-                    />
-                  ) : null}
-                  <button
-                    className={
-                      composerAction === "stop" ? "product-stop-button" : "product-send-button"
-                    }
-                    disabled={
-                      operation !== null ||
-                      (composerAction === "stop"
-                        ? !canMutate || selectedDelegatedSession !== null
-                        : !hasComposerDraft || !canSendComposer)
-                    }
-                    onClick={() => (composerAction === "stop" ? void cancelTurn() : sendComposer())}
-                    title={composerActionLabel}
-                    aria-label={composerActionLabel}
-                    type="button"
-                  >
-                    {composerAction === "stop" ? "■" : "↑"}
-                  </button>
-                </div>
+                ) : null}
+                <button
+                  className={
+                    composerAction === "stop" ? "product-stop-button" : "product-send-button"
+                  }
+                  disabled={
+                    operation !== null ||
+                    (composerAction === "stop"
+                      ? !canMutate || selectedDelegatedSession !== null
+                      : !hasComposerDraft || !canSendComposer)
+                  }
+                  onClick={() => (composerAction === "stop" ? void cancelTurn() : sendComposer())}
+                  title={composerActionLabel}
+                  aria-label={composerActionLabel}
+                  type="button"
+                >
+                  {composerAction === "stop" ? "■" : "↑"}
+                </button>
               </div>
-            </footer>
-          </InputQueueProvider>
-        </AttachmentActions>
+            </div>
+          </footer>
+        </InputQueueProvider>
       </main>
     </div>
   );

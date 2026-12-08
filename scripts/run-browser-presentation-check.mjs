@@ -405,10 +405,6 @@ window.renderChat = (sessionState='idle', history=false, childViews=false, peerF
     },
     cancelWorkspaceFileTransfer:async(_session,id)=>{const value=window.workspaceTransferReceipts.get(id);if(value&&value.state!=='ready')value.state='cancelled';return value;},
     readInputAttachment:async(upload)=>({bytes:window.originalUploads.get(upload.original?.attachment.id??upload.image.id),contentType:upload.mimeType}),
-    reuseInputAttachment:async(sessionId,id,upload)=>{
-      const receipt={...upload,id,sessionId,workspaceId:session.workspaceId,path:'/workspace/uploads/'+id+'/'+upload.name};
-      window.uploadReceipts.push(receipt);return receipt;
-    },
     mutateQueuedInput:async(sessionId,inputId,request)=>{
       window.attachmentQueueChanges??=[];window.attachmentQueueChanges.push(request);
       if(window.consumeBeforeAttachmentEdit){window.fixtureQueue.items=window.fixtureQueue.items.filter(item=>item.inputId!==inputId);window.fixtureQueue.revision++;}
@@ -976,18 +972,19 @@ try {
       "document.querySelector('.pending-input-content .attachment-name').click()",
     );
     await page.waitFor("document.querySelector('.text-attachment-dialog textarea')?.readOnly");
-    await page.evaluate(
-      "[...document.querySelectorAll('.text-attachment-dialog button')].find(b=>b.textContent==='Reuse').click()",
+    assert.equal(
+      await page.evaluate(
+        "[...document.querySelectorAll('.text-attachment-dialog button')].some(b=>b.textContent==='Reuse')",
+      ),
+      false,
     );
-    await page.waitFor(
-      "document.querySelector('.product-composer-shell>.upload-cards .attachment-name')",
-    );
-    await page.evaluate(
-      "document.querySelector('.product-composer-shell>.upload-cards button[aria-label]').click()",
-    );
-    await page.waitFor(
-      "!document.querySelector('.product-composer-shell>.upload-cards .upload-card')",
-    );
+    await page.send("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    });
+    await page.waitFor("!document.querySelector('.text-attachment-dialog')");
     await openQueueEditor();
     await page.evaluate("document.querySelector('.pending-input-editor .attachment-name').click()");
     await page.waitFor("document.querySelector('.text-attachment-dialog textarea')");
