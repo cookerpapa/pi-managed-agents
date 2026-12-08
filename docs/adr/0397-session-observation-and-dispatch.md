@@ -32,6 +32,8 @@ A synchronous observation commit covers the earlier projected fact on the same P
 
 On graceful handoff, the outgoing replica stops claiming and finishes the in-flight dispatch boundary before relinquishing its ownership. On abnormal handoff, the new term prevents the old replica from claiming further work. A committed dispatch decision with uncertain handoff remains unknown on recovery. The successor resumes after that decision. The previous request may still have been sent or may reach its destination.
 
+A workspace handoff already sent by the observer can reach resource management after the original Session has switched Flows. When preparing its first binding, the resource manager uses the original Turn's frozen grant. For a retired Flow, the retained workspace intent's delivery scope establishes the relationship between that Turn and Session. The original operation keeps its reply and cancellation identities, and the successor observer continues after the recorded dispatch position.
+
 The fixed Guest keys ordering by logical Session and source log, checks the full source position, and records the highest observer term it has admitted for that Session. A valid command from the new term establishes that term at its target. A subsequent command from an older term is rejected there. This permits the old command to arrive first, or to reach a target that has yet to observe the new term. External MCP servers may lack this platform fencing mechanism, so uncertainty after dispatch remains governed by the same best-effort policy. Keep the original operation and physical boot identities for exact tool cancellation.
 
 ## Matched installation

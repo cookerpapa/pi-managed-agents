@@ -1402,6 +1402,13 @@ export async function migrate(config) {
         await c.query("update installation set version=74");
         await c.query("commit");
       }
+      if (row.version < 75) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retainGrantedBindingOwnership(c);
+        await c.query("update installation set version=75");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1484,6 +1491,7 @@ export async function migrate(config) {
       await embedAgentDocuments(c);
       await deriveNativeIds(c);
       await deriveHistoryMarkers(c);
+      await retainGrantedBindingOwnership(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1583,6 +1591,17 @@ async function deriveHistoryMarkers(db) {
     ["select m.context_head", "select (native_metadata_json(m.content)->>'head')::bigint"],
   ]);
   await db.query("create view model_context_entries as " + view);
+}
+async function retainGrantedBindingOwnership(db) {
+  await reviseFunction(db, "register_turn_binding()", [
+    [
+      "where m.tenant_id=t.tenant_id and m.flow_id=t.flow_id and m.source_session_id=window_id and m.source_writer_id=new.writer_id",
+      `where m.tenant_id=t.tenant_id and m.flow_id=t.flow_id and m.role='pma.tool-intent'
+          and m.content::jsonb @> jsonb_build_object('delivery',jsonb_build_object(
+            'kind','workspace','scope',jsonb_build_object('tenantId',t.tenant_id,'sessionId',window_id,'turnId',t.id),
+            'reference',jsonb_build_object('action','execute')))`,
+    ],
+  ]);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

@@ -305,6 +305,130 @@ it("recovers the world document from the latest creation and its own retirement"
   ).toBe(0);
 });
 
+it("registers late workspace bindings from the admitted Turn across a history cut", async () => {
+  const [tenant, oldFlow] = await flow();
+  const [, newFlow] = await flow(tenant);
+  const [, otherFlow] = await flow(tenant);
+  const session = randomUUID(),
+    other = randomUUID(),
+    turn = randomUUID(),
+    writer = randomUUID(),
+    workspace = randomUUID(),
+    allocation = randomUUID(),
+    owner = randomUUID(),
+    prune = randomUUID();
+  const domain = (await admin.query("select id from public.sandbox_domains order by id limit 1"))
+    .rows[0].id;
+  const grant = {
+    workspaceId: workspace,
+    computeSessionId: workspace,
+    sandboxDomainId: domain,
+    cwd: "/workspace",
+    executionMode: "elastic",
+    tools: ["bash"],
+  };
+  await admin.query("insert into public.tenants(id,slug) values($1,$2)", [
+    tenant,
+    "late-" + tenant,
+  ]);
+  await admin.query(
+    "insert into public.workspaces(id,tenant_id,sandbox_domain_id,name) values($1,$2,$3,'Original workspace')",
+    [workspace, tenant, domain],
+  );
+  await admin.query(
+    `insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model,desired_workspace)
+    values($1,$2,$3,$2,'root','{}',$6),($1,$4,$5,$4,'root','{}',$6)`,
+    [tenant, session, oldFlow, other, otherFlow, grant],
+  );
+  await admin.query(
+    `insert into turns(id,tenant_id,flow_id,mailbox_position,state,model_snapshot,started_at)
+    values($1,$2,$3,1,'cancelled','{}',now())`,
+    [turn, tenant, oldFlow],
+  );
+  const workspaceIntent = {
+    conversation: 1,
+    role: "pma.tool-intent",
+    ordinal: 0,
+    task: 10,
+    assistant: 9,
+    content: JSON.stringify({
+      toolName: "bash",
+      operationId: randomUUID(),
+      delivery: {
+        kind: "workspace",
+        scope: {
+          tenantId: tenant,
+          sessionId: session,
+          turnId: turn,
+          writerId: writer,
+          fencingToken: 7,
+        },
+        reference: { action: "execute" },
+      },
+    }),
+  };
+  await project(frame(100, append([tenant, oldFlow], 1, [workspaceIntent])));
+  const control = await admin.connect();
+  try {
+    await control.query("begin");
+    await control.query(
+      `insert into history_prune_requests(operation_id,tenant_id,session_id,request_key,
+      fingerprint,old_flow,new_flow,generation,anchor)
+      values($1,$2,$3,'cut','cut',$4,$5,8,'anchor')`,
+      [prune, tenant, session, oldFlow, newFlow],
+    );
+    await control.query("update sessions set pending_prune=$1 where id=$2", [prune, session]);
+    await control.query("select set_config('pma.observed_prune',$1,true)", [prune]);
+    await control.query("update sessions set flow_id=$1,pending_prune=null where id=$2", [
+      newFlow,
+      session,
+    ]);
+    await control.query("delete from history_prune_requests where operation_id=$1", [prune]);
+    await control.query("commit");
+  } finally {
+    await control.query("rollback");
+    control.release();
+  }
+  await admin.query(
+    `insert into public.sandbox_control_instances(instance_id,sandbox_domain_id,owner_base_url,
+      state,lease_expires_at,last_heartbeat_at) values($1,$2,'http://fixture.invalid','ready',now()+interval '1 minute',now())`,
+    [owner, domain],
+  );
+  await admin.query(
+    `insert into public.workspace_runtimes(workspace_runtime_id,sandbox_domain_id,owner_instance_id,
+      owner_base_url,tenant_id,project_id,workspace_id,compute_session_id,supervisor_id,boot_id,sandbox_id,
+      session_id,turn_id,lease_id,fencing_token,turn_context_sha256,execution_context_sha256,environment_sha256,state,run_id)
+      values($1,$2,$3,'http://fixture.invalid',$4,$5,$5,$5,'fixture',$3,$3,$6,$7,$8,7,
+        repeat('a',64),repeat('b',64),repeat('c',64),'reserved',$7)`,
+    [allocation, domain, owner, tenant, workspace, session, turn, writer],
+  );
+  const bind = (sessionId, allowedTools = ["bash"]) =>
+    admin.query(
+      `insert into public.sandbox_tool_bindings(binding_id,tenant_id,run_id,writer_id,sandbox_domain_id,
+      owner_instance_id,descriptor,snapshot,pi_session_id)
+      values($1,$2,$3,$4,$5,$6,'{}',$7,$8) returning pi_session_id`,
+      [
+        randomUUID(),
+        tenant,
+        turn,
+        writer,
+        domain,
+        owner,
+        {
+          assignment: { sessionId, workspaceId: workspace },
+          physicalActivationId: allocation,
+          allowedTools,
+        },
+        sessionId,
+      ],
+    );
+  expect((await bind(session)).rows).toEqual([{ pi_session_id: session }]);
+  await expect(bind(other)).rejects.toThrow("Turn cannot admit this physical workspace allocation");
+  await expect(bind(session, ["edit"])).rejects.toThrow(
+    "Turn cannot admit this physical workspace allocation",
+  );
+});
+
 it("rejects non-root entries without storing a conversation column", async () => {
   const a = await flow();
   await expect(

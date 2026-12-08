@@ -3,6 +3,7 @@
 ## Minimal Session storage feasibility
 
 - [ ] Qualify the unified #52 roles in the production matched release, including resource allocation, provider-specific acceptance and retirement of the old dispatch roles. Compare same-partition isolation, visible messages per second and synchronous PG cost. [Observation and dispatch plan](reports/independent-session-cutover-plan-20261128.zh.md#按-session-统一观察与派发).
+- [x] Preserve best-effort first workspace binding after a Flow cut in v75. Verify retained workspace intent ownership, the original frozen grant, and refusal of another Session or an ungranted tool. [Session observation and dispatch](adr/0397-session-observation-and-dispatch.md#durable-decisions-and-external-effects).
 - [x] Retire the context head and world address columns in v74. Verify role-indexed context selection across a Fork and reconstruct world document retirement from native history before upgrading v73. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Retire the per-commit native object maximum column and index in v73. Verify derivation at compaction and seal boundaries, the inherited ID floor, and a drained v72 upgrade. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Move the native Agent Document ID into the `pi.agent` payload in v72. Verify cold configuration lookup, preserved Fork references, retirement records and replay across the v71 upgrade. [Native Flow history](adr/0398-native-flow-history.md).

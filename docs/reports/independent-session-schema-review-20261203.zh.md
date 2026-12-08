@@ -1,5 +1,11 @@
 # #52 数据库与职责审查
 
+## v75 裁剪后送达的沙箱绑定
+
+观察器已经提交派发位置、随后失联时，接手副本从下一条继续。原请求若在裁剪后才到达资源管理器，首次登记沙箱绑定按旧 Turn 的工作区授权执行。F1 的归属取自留存的 Workspace 工具意图中的租户、Session 和 Turn，同一操作的回包与取消标识仍沿用原值。
+
+隔离 PG 验收保留 F1 上的 Tool Intent，再让已停止的 Session 切到 F2。即使没有旧 writer 的首条来源记录，资源侧也能为原 Turn 登记授权范围内的绑定。同租户另一 Session 和超出原授权的工具均被拒绝。
+
 ## v74 上下文与环境文档标记
 
 压缩与重置行分别按 `pi.compaction`、`pi.reset` 归类。模型上下文按 Flow 和 Fork 的可见位置查最近一条标记，再解码原生 `content.head`，独立 `context_head` 列退役。故障接手用 `pi.native` 的文档创建和退役还原旧环境文档的地址，环境状态仍取原来的记录。升级核对旧标记后移除 `native_world_change` 及其索引。[迁移](../../scripts/serving/independent-session/derive-history-markers.sql)
