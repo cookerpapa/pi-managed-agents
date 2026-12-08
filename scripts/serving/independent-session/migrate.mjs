@@ -1416,6 +1416,13 @@ export async function migrate(config) {
         await c.query("update installation set version=76");
         await c.query("commit");
       }
+      if (row.version < 77) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await installMessageGenerations(c);
+        await c.query("update installation set version=77");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1500,6 +1507,7 @@ export async function migrate(config) {
       await deriveHistoryMarkers(c);
       await retainGrantedBindingOwnership(c);
       await installWorkspaceHandoffs(c);
+      await installMessageGenerations(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1613,6 +1621,63 @@ async function retainGrantedBindingOwnership(db) {
 }
 async function installWorkspaceHandoffs(db) {
   await db.query(await readFile(new URL("./workspace-handoffs.sql", import.meta.url), "utf8"));
+}
+async function installMessageGenerations(db) {
+  const install = async (name) =>
+    db.query(await readFile(new URL("./" + name + ".sql", import.meta.url), "utf8"));
+  await install("message-generations");
+  await install("project-message-generations");
+  for (const [signature, alias] of [
+    ["collect_flow_batch(uuid)", "z."],
+    ["pin_web_position(uuid,uuid,uuid,jsonb)", "b."],
+    ["previous_execution(uuid,uuid,bigint)", "seal."],
+    ["schedule_elastic_retirement()", ""],
+    ["segment_cache_version(uuid,uuid,text,uuid,bigint)", "b."],
+    ["segment_fault_cutoff(uuid,uuid)", "b."],
+  ]) {
+    await reviseFunction(db, signature, [
+      [alias + "sealed_writer_id is not null", alias + "role='pma.writer-seal'"],
+    ]);
+  }
+  await reviseFunction(db, "flow_delivery_settled(uuid,uuid)", [
+    [
+      "b.sealed_writer_id=w.lease_id",
+      "b.role='pma.writer-seal' and b.source_generation=w.fencing_token",
+    ],
+  ]);
+  await reviseFunction(db, "settle_session_terminal(text,integer,uuid,uuid,uuid,bigint)", [
+    ["flow_id,sealed_writer_id,content", "flow_id,source_generation,content"],
+    ["sealed_writer_id is not null", "role='pma.writer-seal'"],
+    ["b.sealed_writer_id is null", "b.role='pma.late-seal'"],
+    [
+      "select l.released_at,l.writer_seal_offset,l.fencing_token",
+      "select l.lease_id,l.released_at,l.writer_seal_offset,l.fencing_token",
+    ],
+    [
+      "l.fencing_token=(b.seal->>'fencingToken')::bigint and l.lease_id=b.sealed_writer_id",
+      "l.fencing_token=b.source_generation",
+    ],
+    ["b.sealed_writer_id", "owner.lease_id"],
+  ]);
+  for (const [view, alias] of [
+    ["settled_history_turns", "b"],
+    ["session_stop_windows", "m"],
+    ["chat_frozen_history", "b"],
+    ["model_context_entries", "prev"],
+  ]) {
+    const {
+      rows: [{ definition }],
+    } = await db.query("select pg_get_viewdef($1::regclass) as definition", [view]);
+    const old = alias + ".sealed_writer_id IS NOT NULL";
+    if (!definition.includes(old)) throw Error("Unexpected history view while upgrading " + view);
+    await db.query(
+      "create or replace view " +
+        view +
+        " as " +
+        definition.replaceAll(old, alias + ".role = 'pma.writer-seal'::text"),
+    );
+  }
+  await install("drop-writer-history-columns");
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

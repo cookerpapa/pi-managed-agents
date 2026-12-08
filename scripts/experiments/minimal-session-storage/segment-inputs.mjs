@@ -225,13 +225,15 @@ export class SegmentInputs extends SegmentMailReader {
     if (!writerId) {
       const {
         rows: [fault],
-      } = await sql`select b.sealed_writer_id,b.content::jsonb->>'fencingToken' as epoch
-          from messages b where b.tenant_id=${tenant}::uuid and b.flow_id=${flow}::uuid and b.sealed_writer_id is not null
+      } = await sql`select l.lease_id,b.source_generation as epoch
+          from messages b join session_leases l on l.tenant_id=b.tenant_id
+            and l.pi_session_id=${session} and l.fencing_token=b.source_generation
+          where b.tenant_id=${tenant}::uuid and b.flow_id=${flow}::uuid and b.role='pma.writer-seal'
           and b.content::jsonb->>'sessionId'=${session} and b.content::jsonb->>'outcome'='worker_lost'
           and b.source_offset>${target.floor}::bigint
           order by b.source_offset desc limit 1`.execute(tx);
       if (!fault) throw new InputConflict("Missing fault boundary for stopped work");
-      writerId = fault.sealed_writer_id;
+      writerId = fault.lease_id;
       epoch = fault.epoch;
     }
     const {

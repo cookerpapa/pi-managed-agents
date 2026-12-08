@@ -31,12 +31,12 @@ async function readSealedDelegation(query, s, topic, lane, task) {
   } = await query(
     `select i.content from messages i
     join messages b on b.tenant_id=i.tenant_id and b.flow_id=i.flow_id and b.source_topic=i.source_topic
-      and b.source_partition=i.source_partition and b.sealed_writer_id is not null and b.source_offset>i.source_offset
+      and b.source_partition=i.source_partition and b.role='pma.writer-seal' and b.source_offset>i.source_offset
     where i.tenant_id=$1 and i.flow_id=$2 and i.role='pma.delegation' and i.tool_task_id=$3
       and i.source_topic=$4 and b.content::jsonb->>'sessionId'=$5
       and b.content::jsonb->>'fencingToken'=$6 and b.content::jsonb->>'outcome'='worker_lost'
       and not exists(select from messages stop where stop.tenant_id=i.tenant_id and stop.flow_id=i.flow_id
-        and stop.sealed_writer_id is not null and stop.source_topic=i.source_topic and stop.source_partition=i.source_partition
+        and stop.role='pma.writer-seal' and stop.source_topic=i.source_topic and stop.source_partition=i.source_partition
         and stop.source_offset between i.source_offset and b.source_offset and stop.content::jsonb->>'outcome'<>'worker_lost')`,
     [
       s.tenantId,

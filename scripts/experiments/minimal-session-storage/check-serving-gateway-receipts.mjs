@@ -121,11 +121,11 @@ export async function checkServingGatewayReceipts({
       array_agg(e.kind order by e.kind) as kinds,
       max((e.payload#>>'{usage,tokens,total}')::bigint) as tokens,
       bool_and(e.valuation is null) as unvalued,
-      b.sealed_writer_id as writer,b.content::jsonb->>'fencingToken' as generation
+      t.lease_id as writer,b.content::jsonb->>'fencingToken' as generation
       from pma_segments.turns t join model_invocations i on i.tenant_id=t.tenant_id and i.work_id=t.id
       join model_metering_events e on e.invocation_id=i.id
       join pma_segments.messages b on b.tenant_id=t.tenant_id and b.pi_session_id=t.session_id and b.source_offset=t.output_seal_offset and b.role='pma.writer-seal' and b.content::jsonb->>'outcome'='completed'
-      where t.tenant_id=$1 and i.session_id=$2 and t.id=$3 group by t.id,i.id,b.sealed_writer_id,(b.content::jsonb->>'fencingToken')`,
+      where t.tenant_id=$1 and i.session_id=$2 and t.id=$3 group by t.id,i.id,t.lease_id,(b.content::jsonb->>'fencingToken')`,
         [identity.tenantId, session, turnId],
       );
       return (

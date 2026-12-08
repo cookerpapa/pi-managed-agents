@@ -140,7 +140,7 @@ export async function checkStreamHandoff({
             (
               await pool.query(
                 `select from pma_segments.messages b
-        join public.session_leases l on l.lease_id=b.sealed_writer_id where b.flow_id=(select flow_id from pma_segments.turns where id=$1) and b.content::jsonb->>'outcome'='worker_lost' and l.released_at is null`,
+        join public.session_leases l on l.tenant_id=b.tenant_id and l.pi_session_id=b.content::jsonb->>'sessionId' and l.fencing_token=b.source_generation where b.flow_id=(select flow_id from pma_segments.turns where id=$1) and b.content::jsonb->>'outcome'='worker_lost' and l.released_at is null`,
                 [turn],
               )
             ).rowCount,
@@ -184,7 +184,7 @@ export async function checkStreamHandoff({
           await pool.query(
             `select m.content::jsonb as seal
        from pma_segments.turns t join pma_segments.messages m on m.flow_id=t.flow_id and m.role='pma.writer-seal'
-       join public.session_leases l on l.lease_id=m.sealed_writer_id and l.writer_seal_offset=m.source_offset
+       join public.session_leases l on l.tenant_id=m.tenant_id and l.pi_session_id=m.content::jsonb->>'sessionId' and l.fencing_token=m.source_generation and l.writer_seal_offset=m.source_offset
        where t.id=$1 and l.released_at is not null`,
             [turn],
           )
@@ -217,7 +217,7 @@ export async function checkStreamHandoff({
         `select
         exists(select from pma_segments.messages m where m.flow_id=t.flow_id and m.entry_id is not null and m.content like '%PMA_DONE handoff_text%') as stable,
         (select count(*)::int from pma_segments.messages frozen join pma_segments.messages seal
-        on seal.flow_id=frozen.flow_id and seal.sealed_writer_id is not null and seal.source_offset=frozen.source_offset
+        on seal.flow_id=frozen.flow_id and seal.role='pma.writer-seal' and seal.source_offset=frozen.source_offset
         where frozen.flow_id=t.flow_id and frozen.role='pma.interrupted-text' and frozen.content::jsonb#>>'{blocks,0,text}' like '%PMA_DONE handoff_text%') as interrupted
         from pma_segments.turns t where t.id=$1`,
         [turn],

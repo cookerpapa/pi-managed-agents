@@ -160,7 +160,7 @@ export async function visibleMessagePage(
         ? sql`and (m.commit_seq,m.ordinal,coalesce(m.source_offset,-1))<=(${cutoff.seq}::bigint,${cutoff.ordinal},${cutoff.pos ?? "-1"}::bigint)`
         : sql``;
     const settled = filters.completedOnly
-      ? sql`and exists(select from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id and (b.sealed_writer_id is not null or (b.role='pma.late-seal' and b.content::jsonb->>'outcome'='cancelled'))
+      ? sql`and exists(select from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id and (b.role='pma.writer-seal' or (b.role='pma.late-seal' and b.content::jsonb->>'outcome'='cancelled'))
       and b.source_offset>=m.source_offset and b.content::jsonb->>'outcome' in ('completed','cancelled','failed','timed_out'))`
       : sql``;
     const limit = HISTORY_PAGE_RECORDS + 1 - points.length;
@@ -243,7 +243,7 @@ async function renderVisibleMessages(
         (h.source_input_id=k.id::text or h.compact_request_id=k.id)
       left join lateral(select b.content,b.display_through,b.source_offset from messages b where b.tenant_id=h.tenant_id and b.flow_id=h.flow_id
         and b.source_topic=h.source_topic and b.source_partition=h.source_partition and b.source_offset>=h.source_offset
-        and (b.sealed_writer_id is not null or (b.role='pma.late-seal' and b.content::jsonb->>'outcome'='cancelled')) and b.content::jsonb->>'outcome'<>'worker_lost' order by b.source_offset limit 1) b on true
+        and (b.role='pma.writer-seal' or (b.role='pma.late-seal' and b.content::jsonb->>'outcome'='cancelled')) and b.content::jsonb->>'outcome'<>'worker_lost' order by b.source_offset limit 1) b on true
       left join lateral(select m.display_through from messages m where m.tenant_id=h.tenant_id and m.flow_id=h.flow_id
         and b.source_offset is null and m.display_through is not null and m.source_offset>=h.source_offset order by m.source_offset desc,m.ordinal desc nulls last limit 1) covered on true`.execute(
           db,

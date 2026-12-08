@@ -78,15 +78,9 @@ export class SessionHistoryProjector {
     });
     if (this.draftLog) await this.draftLog.verify();
     const { rows } = await this.store.pool.query(
-      `select p as partition,${postmasterStart} as database_start,retained_projection_next($1,p) as next_offset,
-         (select min(m.source_first_offset) from messages m
-          where m.source_topic=$1 and m.source_partition=p and m.source_writer_id is not null
-            and m.source_first_offset < bounds.lo
-            and exists(select from sessions w where w.tenant_id=m.tenant_id and w.id=m.source_session_id
-              and w.flow_id=m.flow_id and flow_prune_floor(w.tenant_id,w.id,w.flow_id)<m.source_generation)
-            and not exists(select from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id and b.sealed_writer_id=m.source_writer_id)) as opening
-       from unnest($2::int[], $3::bigint[]) bounds(p,lo)`,
-      [this.topic, bounds.map((b) => b.partition), bounds.map((b) => String(b.low))],
+      `select p as partition,${postmasterStart} as database_start,retained_projection_next($1,p) as next_offset
+       from unnest($2::int[]) bounds(p)`,
+      [this.topic, bounds.map((b) => b.partition)],
     );
     assert(
       terms.every((term) => !term.controller.signal.aborted),
@@ -101,7 +95,7 @@ export class SessionHistoryProjector {
       // Shared drafts have their own coverage. Quiet native commits still require source replay.
       const first = bound.low; // Also reconstruct quiet native progress from the original source.
       const term = terms[index];
-      if (this.draftLog && row && next <= bound.high && row.opening === null) {
+      if (this.draftLog && row && next <= bound.high) {
         const current = () =>
           this.#assignments.get(bound.partition) === term && !term.controller.signal.aborted;
         try {
@@ -140,19 +134,18 @@ export class SessionHistoryProjector {
             const missing = drafts
               .seedWriters()
               .filter((w) => w.first < first)
-              .map(({ identity: [tenant, session, flow, , writer, epoch] }) => ({
+              .map(({ identity: [tenant, session, flow, , , epoch] }) => ({
                 tenant,
                 session,
                 flow,
                 epoch,
-                writer,
               }));
             if (missing.length) {
               const { rowCount } = await this.store.pool.query(
-                `select from jsonb_to_recordset($1::jsonb) x(tenant uuid,session uuid,flow uuid,epoch bigint,writer uuid)
+                `select from jsonb_to_recordset($1::jsonb) x(tenant uuid,session uuid,flow uuid,epoch bigint)
                 join sessions s on s.tenant_id=x.tenant and s.id=x.session and s.flow_id=x.flow
                 where flow_prune_floor(s.tenant_id,s.id,s.flow_id)<x.epoch
-                  and not exists(select from messages b where b.tenant_id=x.tenant and b.flow_id=x.flow and b.sealed_writer_id=x.writer) limit 1`,
+                  and not exists(select from messages b where b.tenant_id=x.tenant and b.flow_id=x.flow and b.role='pma.writer-seal' and b.source_generation=x.epoch) limit 1`,
                 [JSON.stringify(missing)],
               );
               if (rowCount) throw Error("Required native writer prefix before Kafka floor");
@@ -179,7 +172,7 @@ export class SessionHistoryProjector {
           continue;
         }
       }
-      if (!row || next > bound.high || row.opening !== null) {
+      if (!row || next > bound.high) {
         starts.set(
           bound.partition,
           new Error("Required writer history is outside retained partition bounds"),
@@ -395,7 +388,6 @@ export class SessionHistoryProjector {
         ...record,
         fact: mapped,
         partitionKey: s.sessionId,
-        firstSourceOffset: owner.firstOffset,
         stampedAt: owner.stampedAt,
         rootPresentation: true,
         workspaceBatch: true,
@@ -473,50 +465,48 @@ export class SessionHistoryProjector {
       this.#closedFence(key, closed.epoch, partition);
       return;
     }
-    // The trusted publication carries the PG-issued epoch. Consult actual
-    // history across Flows, never a candidate-supplied writer/Turn as the fence.
-    const {
-      rows: [boundary],
-    } = await sql`select * from (
-      (select flow_id,source_generation as epoch,source_writer_id as writer,
-          source_first_offset as first_offset,source_offset,false as closed
-        from messages where tenant_id=${s.tenantId}::uuid and source_session_id=${s.sessionId}::uuid
-          and source_topic=${this.topic} and source_partition=${partition} and source_writer_id is not null
-        order by source_generation desc,source_offset desc limit 1)
-      union all
-      (select flow_id,(content::jsonb->>'fencingToken')::bigint,sealed_writer_id,null::bigint,source_offset,true
-        from messages where tenant_id=${s.tenantId}::uuid and content::jsonb->>'sessionId'=${s.sessionId}
-          and source_topic=${this.topic} and source_partition=${partition} and (sealed_writer_id is not null or role='pma.history-prune')
-        order by source_offset desc limit 1)
-      ) history order by epoch desc,closed desc,source_offset desc limit 1`.execute(this.store.db);
-    if (!current()) return;
-    if (boundary) {
-      const epoch = Number(boundary.epoch);
-      if (boundary.closed) this.#closedFence(key, epoch, partition);
-      if (s.fencingToken < epoch || (boundary.closed && s.fencingToken === epoch)) return;
-    }
-    // A retained open stamp can outlive its seal via a shared prefix. Confirm
-    // the live window and its retirement floor before accepting this generation.
+    // Pick the current Flow's durable boundary and any prune already projected
+    // on its successor. The observer may not have switched the Flow yet.
     const {
       rows: [meta],
-    } =
-      await sql`select flow_id,flow_prune_floor(s.tenant_id,s.id,s.flow_id) as closed_floor,(select (z.content::jsonb->>'nativeSequence')::bigint from messages z
-        where z.tenant_id=s.tenant_id and z.flow_id=s.flow_id and z.sealed_writer_id is not null and z.source_topic=${this.topic}
-          and z.source_partition=${partition} and z.content::jsonb->>'fencingToken'=${String(s.fencingToken - 1)}
-          and z.content::jsonb->>'outcome'='worker_lost' limit 1) as predecessor_cutoff,
-       coalesce((select max(b.display_through) from messages b where b.flow_id=s.flow_id and b.tenant_id=s.tenant_id and b.sealed_writer_id is not null and b.source_offset<${String(offset)}::bigint),0) as sealed_display
-       from sessions s where tenant_id=${s.tenantId}::uuid and id=${s.sessionId}::uuid`.execute(
-        this.store.db,
-      );
+    } = await sql`select s.flow_id, latest.epoch, latest.closed,
+        (select m.source_offset from messages m where m.tenant_id=s.tenant_id and m.flow_id=s.flow_id
+          and m.source_session_id=s.id and m.source_generation=${s.fencingToken} and m.source_offset is not null
+          order by m.source_offset limit 1) as stamped_at,
+        flow_prune_floor(s.tenant_id,s.id,s.flow_id) as closed_floor,
+        (select (z.content::jsonb->>'nativeSequence')::bigint from messages z
+          where z.tenant_id=s.tenant_id and z.flow_id=s.flow_id and z.role='pma.writer-seal' and z.source_topic=${this.topic}
+            and z.source_partition=${partition} and z.source_generation=${s.fencingToken - 1}
+            and z.content::jsonb->>'outcome'='worker_lost' limit 1) as predecessor_cutoff,
+        coalesce((select max(b.display_through) from messages b where b.flow_id=s.flow_id and b.tenant_id=s.tenant_id
+          and b.role='pma.writer-seal' and b.source_offset<${String(offset)}::bigint),0) as sealed_display
+       from sessions s left join lateral (
+         select * from (
+          (select m.source_generation as epoch,m.source_offset,
+             m.role in ('pma.writer-seal','pma.history-prune') as closed
+           from messages m where m.tenant_id=s.tenant_id and m.flow_id=s.flow_id
+             and m.source_topic=${this.topic} and m.source_partition=${partition} and m.role<>'pma.late-seal'
+             and m.source_offset is not null
+           order by m.source_offset desc,
+             (m.role in ('pma.writer-seal','pma.history-prune')) desc limit 1)
+          union all
+          (select m.source_generation,m.source_offset,true
+           from messages m where m.tenant_id=s.tenant_id and m.role='pma.history-prune'
+             and m.content::jsonb->>'sessionId'=s.id::text
+             and m.source_topic=${this.topic} and m.source_partition=${partition} and m.source_offset is not null
+           order by m.source_offset desc limit 1)
+         ) history order by epoch desc,closed desc,source_offset desc limit 1
+       ) latest on true where s.tenant_id=${s.tenantId}::uuid and s.id=${s.sessionId}::uuid`.execute(
+      this.store.db,
+    );
     if (!meta || !current()) return;
-    const floor = Number(meta.closed_floor);
+    const epoch = Number(meta.epoch);
+    const floor = Math.max(Number(meta.closed_floor), meta.closed ? epoch : 0);
     if (s.fencingToken <= floor) {
       this.#closedFence(key, floor, partition);
       return;
     }
-    const open = boundary && !boundary.closed && Number(boundary.epoch) > floor;
-    if (open && (boundary.flow_id !== meta.flow_id || s.fencingToken !== Number(boundary.epoch)))
-      return;
+    if (epoch > floor && s.fencingToken !== epoch) return;
     const owner = {
       ...meta,
       tenant: s.tenantId,
@@ -524,8 +514,7 @@ export class SessionHistoryProjector {
       turn: s.turnId,
       writer: s.writerId,
       epoch: s.fencingToken,
-      stampedAt: open ? BigInt(boundary.source_offset) : undefined,
-      firstOffset: open ? BigInt(boundary.first_offset) : offset,
+      stampedAt: meta.stamped_at === null ? undefined : BigInt(meta.stamped_at),
       displayThrough: Number(meta.sealed_display),
       text: new WriterText(),
     };
@@ -577,8 +566,8 @@ export class SessionHistoryProjector {
         rows: [boundary],
       } = await sql`select m.flow_id,m.source_offset,m.display_through,m.content::jsonb as seal,
           exists(select from sessions s where s.tenant_id=m.tenant_id and s.id=${s.sessionId}::uuid and s.flow_id=m.flow_id and flow_prune_floor(s.tenant_id,s.id,s.flow_id)<${s.fencingToken}::bigint) as live_window
-        from messages m where sealed_writer_id=${s.writerId}::uuid and tenant_id=${s.tenantId}::uuid
-          and content::jsonb->>'sessionId'=${s.sessionId} and content::jsonb->>'fencingToken'=${String(s.fencingToken)}
+        from messages m where m.role='pma.writer-seal' and tenant_id=${s.tenantId}::uuid
+          and content::jsonb->>'sessionId'=${s.sessionId} and source_generation=${s.fencingToken}::bigint
           and source_topic=${topic} and source_partition=${partition} and source_offset<=${String(offset)}::bigint`.execute(
         tx,
       );
@@ -604,9 +593,9 @@ export class SessionHistoryProjector {
             }
           : {}),
       };
-      await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through)
+      await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through,source_generation)
         values(${s.tenantId}::uuid,${boundary.flow_id}::uuid,'pma.late-seal',${JSON.stringify(content)},
-          ${topic},${partition},${String(offset)}::bigint,${terminal ? Number(boundary.display_through) + 1 : null}::bigint)
+          ${topic},${partition},${String(offset)}::bigint,${terminal ? Number(boundary.display_through) + 1 : null}::bigint,${s.fencingToken}::bigint)
         on conflict do nothing`.execute(tx);
       if (!terminal) return { rows: [] };
       return sql`select flow_id,source_offset,true as work_stop from messages where tenant_id=${s.tenantId}::uuid
@@ -634,9 +623,9 @@ export class SessionHistoryProjector {
         rows: [marker],
       } = await this.store.db.transaction().execute(async (tx) => {
         await sql`set local synchronous_commit=off`.execute(tx);
-        await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset)
+        await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,source_generation)
           select tenant_id,new_flow,'pma.history-prune',jsonb_build_object('operationId',operation_id,'sessionId',session_id,'fencingToken',generation,'oldFlow',old_flow,'newFlow',new_flow,'keepThrough',anchor,'sourceId',${identity}::text)::text,
-            ${topic},${partition},${String(offset)}::bigint from history_prune_requests
+            ${topic},${partition},${String(offset)}::bigint,generation from history_prune_requests
           where operation_id=${fact.factId}::uuid and tenant_id=${s.tenantId}::uuid and session_id=${s.sessionId}::uuid
             and old_flow=${fact.oldFlow}::uuid and new_flow=${fact.newFlow}::uuid and generation=${s.fencingToken}::bigint and settled_at is null on conflict do nothing`.execute(
           tx,
@@ -704,9 +693,8 @@ export class SessionHistoryProjector {
       this.projection.nativeStore.controlProjected(record);
       return false;
     }
-    if (offset < owner.firstOffset) return false;
     const sourceRecord = record;
-    record = { ...record, firstSourceOffset: owner.firstOffset, stampedAt: owner.stampedAt };
+    record = { ...record, stampedAt: owner.stampedAt };
     if (this.captureToolDelivery) {
       if (!this.sourceIdentity) throw Error("Missing Session source incarnation for tool delivery");
       record.observationSource = this.sourceIdentity;
@@ -770,9 +758,9 @@ export class SessionHistoryProjector {
               reason: state,
               blocks: fragments,
             };
-            await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through)
+            await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through,source_generation)
               values(${s.tenantId}::uuid,${r.flow_id}::uuid,'pma.interrupted-text',
-                ${JSON.stringify(interrupted)},${topic},${partition},${String(offset)}::bigint,${owner.displayThrough}::bigint)`.execute(
+                ${JSON.stringify(interrupted)},${topic},${partition},${String(offset)}::bigint,${owner.displayThrough}::bigint,${s.fencingToken}::bigint)`.execute(
               tx,
             );
           }

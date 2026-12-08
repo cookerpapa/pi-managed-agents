@@ -41,7 +41,7 @@ export async function checkSettledAllocations({
             `
       select t.id,t.tenant_id,t.session_id flow,pma_segments.segment_next_native_id(t.tenant_id,t.session_id,(b.content::jsonb->>'nativeSequence')::bigint)::int as next_id,b.source_partition,b.source_offset,
         (b.content::jsonb->>'nativeSequence')::int seq,f.native_inbox_id::int inbox,f.native_id_floor::int floor
-      from pma_segments.turns t join pma_segments.messages b on b.run_id=t.id and b.sealed_writer_id is not null
+      from pma_segments.turns t join pma_segments.messages b on b.run_id=t.id and b.role='pma.writer-seal'
         and b.source_offset=t.output_seal_offset and b.content::jsonb->>'sealId'=t.output_seal_id::text
       join pma_segments.flows f on f.tenant_id=t.tenant_id and f.flow_id=t.session_id
       where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.state in ('completed','cancelled','failed') and t.output_sealed_at is not null`,

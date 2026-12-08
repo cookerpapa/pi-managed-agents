@@ -54,7 +54,7 @@ export async function recordObserverCutover(db, config) {
     const { rowCount } = await db.query(
       `select from messages m left join control_seal_positions p
       on p.topic=m.source_topic and p.partition=m.source_partition
-      where m.source_topic=$1 and (m.role='pma.history-prune' or m.sealed_writer_id is not null
+      where m.source_topic=$1 and (m.role='pma.history-prune' or m.role='pma.writer-seal'
         or (m.role='pma.late-seal' and m.content::jsonb->>'outcome'='cancelled')
         or m.source_input_id is not null or m.compact_request_id is not null)
         and m.source_offset>coalesce(p.through_offset,-1)

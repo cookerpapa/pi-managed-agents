@@ -64,9 +64,8 @@ export async function acceptSessionMutationIn(tx, inputs, o, releaseId) {
     o.tool === "skill"
       ? await sql`select 1 from messages m join turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and t.id=${o.root}::uuid
       join sessions s on s.tenant_id=m.tenant_id and s.id=${o.session}::uuid
-      where m.tenant_id=${o.tenant}::uuid and (s.flow_id=m.flow_id or exists(select from messages origin
-        where origin.tenant_id=m.tenant_id and origin.flow_id=m.flow_id and origin.source_session_id=s.id
-          and origin.source_writer_id=${o.writer}::uuid)) and m.role='pma.tool-intent'
+      where m.tenant_id=${o.tenant}::uuid and (s.flow_id=m.flow_id or
+        m.content::jsonb#>>'{delivery,scope,sessionId}'=s.id::text) and m.role='pma.tool-intent'
       and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
       and m.content::jsonb @> ${JSON.stringify({ toolName: o.tool, operationId: o.operation, nativeCallId: o.input.call })}::jsonb`.execute(
           tx,

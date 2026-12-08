@@ -2,7 +2,7 @@ import { sql } from "kysely";
 import { ObservedToolDeliveries } from "./observed-tool-delivery.mjs";
 import { applySessionCommand } from "../../experiments/minimal-session-storage/segment-session-commands.mjs";
 
-const terminal = sql`(m.role='pma.history-prune' or m.sealed_writer_id is not null
+const terminal = sql`(m.role='pma.history-prune' or m.role='pma.writer-seal'
   or (m.role='pma.late-seal' and m.content::jsonb->>'outcome'='cancelled'))`;
 const placement = sql`(m.source_input_id is not null or m.compact_request_id is not null)`;
 

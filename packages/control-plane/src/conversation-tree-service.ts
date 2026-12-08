@@ -436,7 +436,7 @@ export class ConversationTreeService {
             and h.source_input_id=any(${openings}::text[])
           cross join lateral (select h.source_input_id input_id) o
           cross join lateral(select b.source_offset,b.content::jsonb->>'outcome' outcome from ${sql.id(store.schema, "messages")} b
-            where b.tenant_id=h.tenant_id and b.flow_id=h.flow_id and b.sealed_writer_id is not null
+            where b.tenant_id=h.tenant_id and b.flow_id=h.flow_id and b.role='pma.writer-seal'
               and b.source_offset>=h.source_offset and b.content::jsonb->>'outcome'<>'worker_lost' order by b.source_offset limit 1) end_of_work
           cross join lateral (select m.flow_id,m.commit_seq seq,m.ordinal,m.entry_id,m.role,m.source_topic,m.source_partition,m.source_offset
             from ${sql.id(store.schema, "chat_history_records")} m where m.tenant_id=h.tenant_id and m.flow_id=f.physical

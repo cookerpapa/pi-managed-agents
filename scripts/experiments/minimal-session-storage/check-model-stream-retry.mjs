@@ -156,7 +156,7 @@ export async function checkModelStreamRetry({
     assert.notEqual(rows[0].entry_id, rows[1].entry_id);
     const seals = (
       await pool.query(
-        `select content::jsonb->>'outcome' as outcome from pma_segments.messages where flow_id=(select flow_id from pma_segments.turns where id=$1) and sealed_writer_id is not null`,
+        `select content::jsonb->>'outcome' as outcome from pma_segments.messages where flow_id=(select flow_id from pma_segments.turns where id=$1) and role='pma.writer-seal'`,
         [opened.turnId],
       )
     ).rows;

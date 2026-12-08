@@ -49,7 +49,7 @@ function append(target, seq, entries, manualTask) {
 }
 
 function frame(offset, ...ops) {
-  return { offset, ops };
+  return { offset, generation: 7, ops };
 }
 
 async function project(...frames) {
@@ -86,6 +86,31 @@ it("retains source positions and ordered idempotence across several appends", as
     { offset: "12", seq: "2", ordinal: 0, role: "assistant" },
   ]);
   expect(await history(b)).toEqual([{ offset: "11", seq: "1", ordinal: 0, role: "assistant" }]);
+});
+
+it("persists the accepted generation on every row in a frame and preserves the original position on replay", async () => {
+  const target = await flow();
+  const [tenant, flowId] = target;
+  const read = () =>
+    admin.query(
+      "select source_generation::int as generation from messages where tenant_id=$1 and flow_id=$2 order by source_offset,ordinal",
+      target,
+    );
+  const messages = append(target, 1, [entry(10, "First"), entry(11, "Second", 1)]);
+  const catalog = {
+    kind: "catalog-selection",
+    args: [tenant, flowId, { generation: 1 }],
+  };
+  await project(
+    { ...frame(14, messages), generation: 3 },
+    { ...frame(15, catalog), generation: 4 },
+  );
+  await project({ ...frame(16, messages), generation: 4 });
+  expect((await read()).rows).toEqual([{ generation: 3 }, { generation: 3 }, { generation: 4 }]);
+  await expect(
+    project({ ...frame(17, append(target, 2, [entry(12, "Missing")])), generation: null }),
+  ).rejects.toMatchObject({ code: "23502" });
+  expect((await read()).rowCount).toBe(3);
 });
 
 it("rolls back the entire projection when a later append conflicts", async () => {
@@ -165,8 +190,8 @@ it("keeps compaction selection on the task without a standalone range record", a
   await expect(
     projector.query(
       `insert into messages(tenant_id,flow_id,commit_seq,ordinal,role,content,
-        source_topic,source_partition,source_offset)
-        values($1,$2,3,0,'pma.compact-range','{}',$3,0,43)`,
+        source_topic,source_partition,source_offset,source_generation)
+        values($1,$2,3,0,'pma.compact-range','{}',$3,0,43,7)`,
       [...a, topic],
     ),
   ).rejects.toMatchObject({ code: "23514" });

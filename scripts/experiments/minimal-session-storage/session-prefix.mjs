@@ -58,7 +58,7 @@ export const flowOpeningHistory = `select jsonb_strip_nulls(jsonb_build_object(
   case when i.created_seq<=cut.seq then jsonb_build_object(i.doc_id::text,1) end as inbox_routes
   from (select b.content::jsonb->>'sealId' as seal,(b.content::jsonb->>'nativeSequence')::bigint as seq
     from messages b where b.tenant_id=$1 and b.flow_id=$2 and b.source_topic=$3 and b.source_partition=$4
-    and b.source_offset<$5 and b.sealed_writer_id is not null and b.content::jsonb->>'outcome'<>'worker_lost'
+    and b.source_offset<$5 and b.role='pma.writer-seal' and b.content::jsonb->>'outcome'<>'worker_lost'
     order by b.source_offset desc limit 1) cut
   left join lateral agent_config_at($1,$2,1,cut.seq) a on true
   left join lateral native_world_at($1,$2,cut.seq) world on true

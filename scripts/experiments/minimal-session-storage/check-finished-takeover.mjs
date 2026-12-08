@@ -38,7 +38,7 @@ export async function checkFinishedTakeover({
           await pool.query(
             `select t.id,(select count(*)::int from pma_segments.messages m where ${withinTurn} and m.entry_id is not null) entries,
         (select (m.content::jsonb->>'nativeSequence')::int from pma_segments.messages m
-          where ${withinTurn} and m.sealed_writer_id is not null and m.content::jsonb->>'sealId'=t.output_seal_id::text) cutoff
+          where ${withinTurn} and m.role='pma.writer-seal' and m.content::jsonb->>'sealId'=t.output_seal_id::text) cutoff
        from pma_segments.turns t where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.state='completed'`,
             [command.commandId],
           )
@@ -105,7 +105,7 @@ export async function checkFinishedTakeover({
       await pool.query(
         `select m.content::jsonb as seal,m.source_offset from pma_segments.turns t
           join pma_segments.messages m on ${withinTurn}
-          where t.id=$1 and m.sealed_writer_id is not null order by m.source_offset`,
+          where t.id=$1 and m.role='pma.writer-seal' order by m.source_offset`,
         [turnId],
       )
     ).rows;
@@ -180,7 +180,7 @@ export async function checkFinishedTakeover({
     `select t.state,
     (select count(*)::int from pma_segments.messages m where ${withinTurn} and m.role='assistant') as answers,
     (select count(*)::int from pma_segments.messages m where ${withinTurn}
-      and m.sealed_writer_id is not null and m.content::jsonb->>'sealId'=t.output_seal_id::text) as terminals
+      and m.role='pma.writer-seal' and m.content::jsonb->>'sealId'=t.output_seal_id::text) as terminals
     from pma_segments.turns t where id=$1`,
     [turnId],
   );

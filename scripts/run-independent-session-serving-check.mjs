@@ -2494,9 +2494,10 @@ try {
       "ordered fault before replacement",
       async () =>
         (
-          await pool.query("select from pma_segments.messages where sealed_writer_id=$1", [
-            op.writer,
-          ])
+          await pool.query(
+            "select from pma_segments.messages m join public.session_leases l on l.tenant_id=m.tenant_id and l.pi_session_id=m.content::jsonb->>'sessionId' and l.fencing_token=m.source_generation where m.role='pma.writer-seal' and l.lease_id=$1",
+            [op.writer],
+          )
         ).rowCount,
     );
     const early = process.argv.includes("--early-reply");
@@ -2771,7 +2772,7 @@ try {
           octet_length(m.content::json#>>'{model,0,content,0,text}')::int as bytes,md5(m.content::json#>>'{model,0,content,0,text}') as body_hash from pma_segments.messages m
           join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and t.state='completed'
           join pma_segments.messages endrow on endrow.tenant_id=t.tenant_id and endrow.flow_id=t.flow_id
-            and endrow.sealed_writer_id=t.lease_id and endrow.source_offset=t.output_seal_offset
+            and endrow.role='pma.writer-seal' and endrow.source_generation=t.fencing_token and endrow.source_offset=t.output_seal_offset
           join pma_segments.sessions s on s.tenant_id=t.tenant_id and s.flow_id=t.flow_id
           where s.id=$1 and m.source_offset<endrow.source_offset
             and m.role='assistant' and octet_length(m.content)>=$2
@@ -2812,7 +2813,7 @@ try {
       async () =>
         (
           await pool.query(
-            "select count(distinct source_partition)::int as n from pma_segments.messages where sealed_writer_id is not null",
+            "select count(distinct source_partition)::int as n from pma_segments.messages where role='pma.writer-seal'",
           )
         ).rows[0].n === partitions,
     );
@@ -2846,7 +2847,7 @@ try {
       30000,
     );
     const { rows: sealed } = await pool.query(
-      "select source_partition,source_offset from pma_segments.messages where sealed_writer_id is not null",
+      "select source_partition,source_offset from pma_segments.messages where role='pma.writer-seal'",
     );
     assert.deepEqual(
       certified.map((p) => [p.partition, p.throughSealOffset]).sort(),
@@ -3276,7 +3277,7 @@ try {
      percentile_cont(0.95) within group(order by extract(epoch from t.settled_at-b.created_at)*1000) observer_settlement_p95_ms,
      percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-b.created_at)*1000) observer_settlement_p99_ms,
      percentile_cont(0.99) within group(order by extract(epoch from t.settled_at-(b.content::jsonb->>'occurredAt')::timestamptz)*1000) terminal_settlement_p99_ms
-     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.starts_turn join pma_segments.messages b on b.tenant_id=t.tenant_id and b.flow_id=t.flow_id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])`,
+     from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.starts_turn join pma_segments.messages b on b.tenant_id=t.tenant_id and b.flow_id=t.flow_id and b.role='pma.writer-seal' and b.source_generation=t.fencing_token and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])`,
       [ids],
     );
     // Reconstruct the stages from recorded clocks after the load. No extra
@@ -3286,7 +3287,7 @@ try {
           await pool.query(
             `with times as materialized (
       select coalesce(opener.accepted_at,t.created_at) as created_at,t.started_at,(b.content::jsonb->>'occurredAt')::timestamptz as occurred_at,t.settled_at from pma_segments.turns t left join pma_segments.user_or_agent_messages opener on opener.turn_id=t.id and opener.starts_turn
-      join pma_segments.messages b on b.tenant_id=t.tenant_id and b.flow_id=t.flow_id and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])
+      join pma_segments.messages b on b.tenant_id=t.tenant_id and b.flow_id=t.flow_id and b.role='pma.writer-seal' and b.source_generation=t.fencing_token and b.source_offset=t.output_seal_offset where t.id=any($1::uuid[])
     ), boundaries as (select q,(select min(created_at) from times)+q*($2::float8/$3)*interval '1 second' as at
       from unnest(array[0.25,0.50,0.75,1.0]::float8[]) q)
     select q,count(*) filter(where created_at<=at and started_at>at)::int waiting_claim,
@@ -3430,7 +3431,7 @@ try {
       } = await pool.query(
         `select count(*)::int stamps,count(distinct t.id)::int turns from pma_segments.turns t
         join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
-        where t.id=any($1::uuid[]) and m.source_writer_id is not null`,
+        where t.id=any($1::uuid[]) and m.source_session_id is not null`,
         [ids],
       );
       assert.deepEqual(evidence, { stamps: count, turns: count });

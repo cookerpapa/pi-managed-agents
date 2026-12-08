@@ -173,7 +173,7 @@ export async function startIndependentProjector() {
        where m.tenant_id=${tenant}::uuid and m.flow_id=${flow}::uuid and m.input_display ? 'initial'
          and m.source_topic=${at.topic} and m.source_partition=${at.partition} and m.source_offset<=${at.offset}::bigint
          and m.source_offset>coalesce((select max(b.source_offset) from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id
-           and b.source_offset<${at.offset}::bigint and (b.sealed_writer_id is not null or b.role='pma.late-seal')
+           and b.source_offset<${at.offset}::bigint and (b.role='pma.writer-seal' or b.role='pma.late-seal')
            and b.content::jsonb->>'outcome' in ('completed','cancelled','failed','timed_out')),-1)
        order by m.commit_seq desc,m.ordinal desc limit 1`.execute(browserReads);
     return opening?.id ?? null;

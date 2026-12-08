@@ -73,7 +73,7 @@ export async function checkVisiblePositions({
   const {
     rows: [last],
   } = await pool.query(
-    "select source_partition,source_offset,content::jsonb as seal from pma_segments.messages where tenant_id=$1 and flow_id=$2 and sealed_writer_id is not null order by source_offset desc limit 1",
+    "select source_partition,source_offset,content::jsonb as seal from pma_segments.messages where tenant_id=$1 and flow_id=$2 and role='pma.writer-seal' order by source_offset desc limit 1",
     [identity.tenantId, session],
   );
   const part = last.source_partition;
@@ -199,8 +199,8 @@ export async function checkVisiblePositions({
   const oldWriter = decodeWorkspaceFact(stale.value).fact.scope;
   const oldEvidence = await pool.query(
     `select from pma_segments.messages where tenant_id=$1 and
-    (sealed_writer_id=$2 or source_writer_id=$2)`,
-    [identity.tenantId, oldWriter.writerId],
+    flow_id=$2 and source_generation=$3`,
+    [identity.tenantId, marker.fact.oldFlow, oldWriter.fencingToken],
   );
   assert.equal(oldEvidence.rowCount, 0, "Old writer should be physically collected");
   assert.equal(

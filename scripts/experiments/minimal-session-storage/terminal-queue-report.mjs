@@ -22,7 +22,7 @@ export async function reportTerminalQueue(pool, ids, logs, workerLogs) {
     (extract(epoch from b.created_at)*1000)::float8 as history,
     (extract(epoch from t.settled_at)*1000)::float8 as settled
     from pma_segments.turns t join pma_segments.messages b on b.tenant_id=t.tenant_id and b.flow_id=t.flow_id
-      and b.sealed_writer_id=t.lease_id and b.source_offset=t.output_seal_offset
+      and b.role='pma.writer-seal' and b.source_generation=t.fencing_token and b.source_offset=t.output_seal_offset
     where t.id=any($1::uuid[])`,
     [ids],
   );

@@ -105,7 +105,8 @@ async function exerciseCompactMail(
       async () =>
         (
           await pool.query(
-            "select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id where t.id=$1 and m.sealed_writer_id=$2",
+            `select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id where t.id=$1 and m.role='pma.writer-seal' and exists(select from public.session_leases l where l.lease_id=$2 and l.tenant_id=m.tenant_id
+              and l.pi_session_id=m.content::jsonb->>'sessionId' and l.fencing_token=m.source_generation)`,
             [terminal.turn, terminal.writer],
           )
         ).rowCount,

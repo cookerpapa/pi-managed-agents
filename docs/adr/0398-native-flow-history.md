@@ -9,3 +9,15 @@ The v72 installation stores the original Agent Document ID inside the `pi.agent`
 The v73 installation derives the next Pi object number from retained native writes and Entry identities at the requested cutoff. Conversation loading keeps its compaction boundary. Numbering includes Task, Submission and Document identities that can outlive that boundary, as well as the existing inherited Flow and Inbox floors. The drained migration checks that the native payloads reproduce the old per-commit maxima before removing the column and index.
 
 The v74 installation indexes compaction and reset Entries by their storage role. Context readers select the last visible marker and decode its original head. The old world document address is derived from its retained native creation and retirement writes. Upgrade compares reconstructed heads and world addresses with the old values before dropping the columns.
+
+The v77 installation records the admitted Session fencing generation on every
+message, including normal and interrupted text, tool intent, and maintenance
+boundaries. Projector cold admission uses the latest effective history for the
+writable Flow and the Session's prune records. A late seal is evidence for the
+observer and cannot change which writer generation is open. Source replay uses
+the retained Session log and shared draft coverage.
+
+A history seal is unique by Session and generation. The observer resolves that
+pair to the original control-plane lease when settling the seal. The drained
+upgrade backfills generations from the original stamps and seals, then removes
+the three copied writer columns. Existing history coordinates stay stable.

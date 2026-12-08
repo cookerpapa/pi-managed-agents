@@ -30,17 +30,17 @@ export async function checkControlSealObservation({
         raise exception 'wrong durability on %',tg_table_name; end if;
       return new;
     end $$;
-    create trigger verify_async_seal before insert on pma_segments.messages for each row when (new.sealed_writer_id is not null or new.role in ('assistant','toolResult','pi.native'))
+    create trigger verify_async_seal before insert on pma_segments.messages for each row when (new.role='pma.writer-seal' or new.role in ('assistant','toolResult','pi.native'))
     execute function pma_segments.check_seal_durability();
     create trigger verify_sync_control before insert or update on pma_segments.session_observation_positions for each row execute function pma_segments.check_seal_durability()`);
   await startWorker(0);
   const inspect = async (id) =>
     (
       await pool.query(
-        `select t.state,t.stop_request is not null as stopped,b.sealed_writer_id as writer,
+        `select t.state,t.stop_request is not null as stopped,t.lease_id as writer,
     b.content::jsonb->>'sealId' as seal,b.source_offset,l.released_at is not null as released,c.source_offset as through_offset
-    from pma_segments.turns t join pma_segments.messages b on b.flow_id=t.flow_id and b.tenant_id=t.tenant_id and b.sealed_writer_id=t.lease_id
-    join public.session_leases l on l.lease_id=b.sealed_writer_id
+    from pma_segments.turns t join pma_segments.messages b on b.flow_id=t.flow_id and b.tenant_id=t.tenant_id and b.role='pma.writer-seal' and b.source_generation=t.fencing_token
+    join public.session_leases l on l.tenant_id=b.tenant_id and l.pi_session_id=b.content::jsonb->>'sessionId' and l.fencing_token=b.source_generation
     join pma_segments.installation i on i.topic=b.source_topic
     left join pma_segments.session_observation_positions c on c.source_id=i.observer_cutover->>'sourceId'
       and c.partition=b.source_partition and c.tenant_id=b.tenant_id and c.session_id=l.pi_session_id::uuid where t.id=$1`,
@@ -59,7 +59,7 @@ export async function checkControlSealObservation({
         (
           await pool.query(
             `select 1 from pma_segments.turns t
-      join pma_segments.messages b on b.flow_id=t.flow_id and b.tenant_id=t.tenant_id and b.sealed_writer_id=t.lease_id
+      join pma_segments.messages b on b.flow_id=t.flow_id and b.tenant_id=t.tenant_id and b.role='pma.writer-seal' and b.source_generation=t.fencing_token
       join public.session_leases l on l.lease_id=t.lease_id where t.id=$1 and t.state='running' and l.released_at is null`,
             [first.turnId],
           )
@@ -172,7 +172,7 @@ export async function checkLiveReadReceipt({
     await hold.query(`create function pma_segments.hold_receipt_test_seal() returns trigger language plpgsql as $$
       begin perform pg_advisory_xact_lock(53204, 1); return new; end $$;
       create trigger hold_receipt_test_seal before insert on pma_segments.messages for each row
-        when (new.sealed_writer_id is not null) execute function pma_segments.hold_receipt_test_seal()`);
+        when (new.role='pma.writer-seal') execute function pma_segments.hold_receipt_test_seal()`);
     await hold.query("select pg_advisory_lock(53204, 1)");
     await until("subscribed to idle Session", () => {
       if (streamError) throw streamError;
@@ -187,7 +187,7 @@ export async function checkLiveReadReceipt({
     assert.equal(
       (
         await pool.query(
-          "select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and t.lease_id=m.sealed_writer_id where t.id=$1",
+          "select from pma_segments.messages m join pma_segments.turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and m.role='pma.writer-seal' and m.source_generation=t.fencing_token where t.id=$1",
           [input.turnId],
         )
       ).rowCount,

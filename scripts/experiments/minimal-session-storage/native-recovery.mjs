@@ -130,14 +130,13 @@ function liveState(tasks, submissions, entries, frozen, model, when) {
 async function readRecoveryCut(tx, scope, topic) {
   const {
     rows: [cut],
-  } =
-    await sql`select b.content::jsonb as seal,b.source_offset,b.source_partition,b.sealed_writer_id,
+  } = await sql`select b.content::jsonb as seal,b.source_offset,b.source_partition,
       prior.source_offset as after_offset,prior.native_seq as prior_seq,world.id as world_id,
       world.commit_seq as world_seq,w.state as world_state,selection.content::jsonb as selection,
       segment_next_native_id(b.tenant_id,b.flow_id,(b.content::jsonb->>'nativeSequence')::bigint) as next_id
     from messages b
     left join lateral (select z.source_offset,(z.content::jsonb->>'nativeSequence')::bigint as native_seq
-      from messages z where z.tenant_id=b.tenant_id and z.flow_id=b.flow_id and (z.sealed_writer_id is not null or
+      from messages z where z.tenant_id=b.tenant_id and z.flow_id=b.flow_id and (z.role='pma.writer-seal' or
         (z.role='pma.late-seal' and z.content::jsonb->>'outcome'='cancelled'))
       and z.source_topic=b.source_topic and z.source_partition=b.source_partition and z.source_offset<b.source_offset
       and z.content::jsonb->>'outcome'<>'worker_lost' order by z.source_offset desc limit 1) prior on true
@@ -148,10 +147,10 @@ async function readRecoveryCut(tx, scope, topic) {
     left join conversation_worlds w on world.id is not null and w.tenant_id=b.tenant_id and w.pi_session_id=b.flow_id and w.conversation_id=1
       and (w.seen_offset is null or w.seen_offset<b.source_offset)
     where b.tenant_id=${scope.tenantId}::uuid and b.flow_id=${scope.piSessionId}::uuid and b.source_topic=${topic}
-      and b.sealed_writer_id is not null and b.content::jsonb->>'sessionId'=${scope.leaseSessionId}
+      and b.role='pma.writer-seal' and b.content::jsonb->>'sessionId'=${scope.leaseSessionId}
       and b.content::jsonb->>'fencingToken'=${String(scope.fencingToken - 1)} and b.content::jsonb->>'outcome'='worker_lost'`.execute(
-      tx,
-    );
+    tx,
+  );
   assert(cut, "Missing effective predecessor seal");
   return cut;
 }
@@ -376,7 +375,7 @@ export async function readIndependentRecovery(
         const result =
           await sql`select i.content,b.content::jsonb->>'occurredAt' as at from messages i join messages b
         on b.tenant_id=i.tenant_id and b.flow_id=i.flow_id and b.source_topic=i.source_topic and b.source_partition=i.source_partition
-        and b.source_offset=i.source_offset and b.sealed_writer_id is not null
+        and b.source_offset=i.source_offset and b.role='pma.writer-seal'
         where i.tenant_id=${scope.tenantId}::uuid and i.flow_id=${scope.piSessionId}::uuid and i.source_offset>${cut.after_offset ?? "-1"}::bigint
         and i.source_topic=${topic} and i.source_partition=${cut.source_partition} and i.role='pma.interrupted-text' and i.source_offset<=${cut.source_offset}::bigint
         and not exists(select from messages e where e.tenant_id=i.tenant_id and e.flow_id=i.flow_id and e.source_partition=i.source_partition and e.source_topic=i.source_topic and e.role='assistant'

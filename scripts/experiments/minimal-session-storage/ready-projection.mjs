@@ -92,7 +92,11 @@ class Draft {
     this.restoring = restoring;
   }
   begin(record) {
-    this.frame = { offset: String(record.offset), ops: [] };
+    this.frame = {
+      offset: String(record.offset),
+      generation: record.fact.scope.fencingToken,
+      ops: [],
+    };
     this.frames.push(this.frame);
   }
   acquire(f) {
@@ -151,6 +155,7 @@ class Draft {
 function flowFrames(frames) {
   return frames.map((frame) => ({
     offset: frame.offset,
+    generation: frame.generation,
     ops: frame.ops.map((op) => {
       const a = op.args,
         [tenant, flow] = a;
@@ -199,13 +204,7 @@ function flowFrames(frames) {
             throw Error("Unrecognized independent history operation: " + op.kind);
         }
       }
-      if (op.source)
-        [
-          row.source_session_id,
-          row.source_generation,
-          row.source_writer_id,
-          row.source_first_offset,
-        ] = op.source;
+      if (op.source) row.source_session_id = op.source[0];
       return { kind: "message", args: [tenant, flow, seq, JSON.stringify([row])], manualTask };
     }),
   }));
@@ -734,9 +733,6 @@ export class ReadyProjection {
         if (!covered && !draft.frame.rejected) {
           if (!view.sourceRecorded && (r.stampedAt == null || r.stampedAt === r.offset)) {
             native.source_session_id = r.partitionKey ?? f.scope.sessionId;
-            native.source_generation = f.scope.fencingToken;
-            native.source_writer_id = f.scope.writerId;
-            native.source_first_offset = String(r.firstSourceOffset ?? r.offset);
             view.sourceRecorded = true;
           }
           if (!draft.frame.ops.length && !draft.barrier && !hasEffect) {
@@ -773,12 +769,7 @@ export class ReadyProjection {
           ].includes(op.kind),
         );
         if (first) {
-          first.source = [
-            r.partitionKey ?? f.scope.sessionId,
-            f.scope.fencingToken,
-            f.scope.writerId,
-            String(r.firstSourceOffset ?? r.offset),
-          ];
+          first.source = [r.partitionKey ?? f.scope.sessionId];
           view.sourceRecorded = true;
           draft.views.set(workId, view);
         }

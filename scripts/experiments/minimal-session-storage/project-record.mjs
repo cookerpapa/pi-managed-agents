@@ -60,7 +60,7 @@ function nativeObjectRow(batch) {
 }
 
 export async function projectRecord(
-  { fact: f, partition, offset, openingRow, partitionKey, firstSourceOffset, stampedAt },
+  { fact: f, partition, offset, openingRow, partitionKey, stampedAt },
   draft,
   environment,
 ) {
@@ -359,9 +359,6 @@ export async function projectRecord(
       const m = messages[0];
       s.sourceRecorded = true;
       m.source_session_id = partitionKey ?? f.scope.sessionId;
-      m.source_generation = f.scope.fencingToken;
-      m.source_writer_id = writerId;
-      m.source_first_offset = String(firstSourceOffset ?? offset);
     }
     const through = stableDisplayCoverage(f);
     if (through !== undefined) messages.at(-1).display_through = through;
