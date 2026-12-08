@@ -1,12 +1,20 @@
 import type { PiCloudEvent } from "@pi-cloud/protocol";
 import { SessionEventHub } from "./session-event-hub.ts";
-import { SessionSourceTail, type SourcePosition } from "./session-source-tail.ts";
+import {
+  compareSourceRecords,
+  SessionSourceTail,
+  type SourcePosition,
+  type SourceRecordPosition,
+} from "./session-source-tail.ts";
 import { CompactEventTail } from "./compact-event-tail.ts";
 
 export type LiveSessionTailSnapshot = Readonly<{
   historyFlow?: string;
   canonicalThroughSequence: number;
   highWaterMark: number;
+  coveredSource?: SourceRecordPosition;
+  lastSource?: SourceRecordPosition;
+  eventSources?: readonly (SourceRecordPosition | null)[];
   /** Internal presentation spans, not original Kafka records. */
   events: readonly PiCloudEvent[];
 }>;
@@ -15,6 +23,8 @@ type Tail = {
   content: CompactEventTail;
   touched: number;
   metadataBytes: number;
+  coveredSource?: SourceRecordPosition;
+  lastSource?: SourceRecordPosition;
 };
 const key = (tenant: string, session: string) => `${tenant}\0${session}`;
 
@@ -72,6 +82,10 @@ export class SessionLiveView {
       canonicalThroughSequence: content?.coveredThrough ?? 0,
       highWaterMark: content?.highWaterMark ?? 0,
       events: content?.events ?? [],
+      ...(tail?.coveredSource ? { coveredSource: tail.coveredSource } : {}),
+      ...(tail?.lastSource
+        ? { lastSource: tail.lastSource, eventSources: content!.eventSources }
+        : {}),
     };
   }
   #tail(tenant: string, session: string, historyFlow?: string) {
@@ -119,11 +133,12 @@ export class SessionLiveView {
   }
   accept(tenant: string, event: PiCloudEvent, historyFlow?: string, at?: SourcePosition): void {
     const content = this.#tail(tenant, event.sessionId, historyFlow);
-    if (!content.accept(event)) {
+    if (!content.accept(event, at)) {
       this.#duplicates++;
       this.#trackEmpty(tenant, event.sessionId);
       return;
     }
+    if (at) this.#recordPosition(tenant, event.sessionId, at);
     this.#accepted++;
     this.#trackEmpty(tenant, event.sessionId);
     // Normal subscribers receive each original event immediately, not its span.
@@ -136,12 +151,34 @@ export class SessionLiveView {
       : undefined;
     this.eventHub.publish(tenant, event, historyFlow, cursor);
     if (["turn.completed", "turn.failed", "turn.cancelled"].includes(event.type))
-      this.cover(tenant, event.sessionId, event.seq, historyFlow);
+      this.cover(tenant, event.sessionId, event.seq, historyFlow, at);
   }
-  cover(tenant: string, session: string, through: number, historyFlow?: string): void {
+  #recordPosition(
+    tenant: string,
+    session: string,
+    at: SourceRecordPosition,
+    covered = false,
+  ): void {
+    const tail = this.#tails.get(key(tenant, session))!;
+    const { topic, partition, offset } = at;
+    const source = { topic, partition, offset };
+    if (!tail.lastSource || compareSourceRecords(source, tail.lastSource) > 0)
+      tail.lastSource = source;
+    if (covered && (!tail.coveredSource || compareSourceRecords(source, tail.coveredSource) > 0))
+      tail.coveredSource = source;
+  }
+
+  cover(
+    tenant: string,
+    session: string,
+    through: number,
+    historyFlow?: string,
+    at?: SourceRecordPosition,
+  ): void {
     const content = this.#tail(tenant, session, historyFlow),
       before = content.size;
     content.cover(through);
+    if (at) this.#recordPosition(tenant, session, at, true);
     this.#evicted += before - content.size;
     this.#trackEmpty(tenant, session);
   }

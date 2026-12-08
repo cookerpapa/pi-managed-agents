@@ -478,7 +478,7 @@ export class SessionHistoryProjector {
           where z.tenant_id=s.tenant_id and z.flow_id=s.flow_id and z.role='pma.writer-seal' and z.source_topic=${this.topic}
             and z.source_partition=${partition} and z.source_generation=${s.fencingToken - 1}
             and z.content::jsonb->>'outcome'='worker_lost' limit 1) as predecessor_cutoff,
-        coalesce((select max(b.display_through) from messages b where b.flow_id=s.flow_id and b.tenant_id=s.tenant_id
+        coalesce((select max((b.content::jsonb->>'eventSequence')::bigint) from messages b where b.flow_id=s.flow_id and b.tenant_id=s.tenant_id
           and b.role='pma.writer-seal' and b.source_offset<${String(offset)}::bigint),0) as sealed_display
        from sessions s left join lateral (
          select * from (
@@ -564,7 +564,7 @@ export class SessionHistoryProjector {
       await sql`set local synchronous_commit=off`.execute(tx);
       const {
         rows: [boundary],
-      } = await sql`select m.flow_id,m.source_offset,m.display_through,m.content::jsonb as seal,
+      } = await sql`select m.flow_id,m.source_offset,m.content::jsonb as seal,
           exists(select from sessions s where s.tenant_id=m.tenant_id and s.id=${s.sessionId}::uuid and s.flow_id=m.flow_id and flow_prune_floor(s.tenant_id,s.id,s.flow_id)<${s.fencingToken}::bigint) as live_window
         from messages m where m.role='pma.writer-seal' and tenant_id=${s.tenantId}::uuid
           and content::jsonb->>'sessionId'=${s.sessionId} and source_generation=${s.fencingToken}::bigint
@@ -586,6 +586,7 @@ export class SessionHistoryProjector {
         ...(terminal
           ? {
               outcome: "cancelled",
+              eventSequence: Number(boundary.seal.eventSequence) + 1,
               nativeSequence: boundary.seal.nativeSequence,
               terminal: fact.terminal,
               draftOffset: String(boundary.source_offset),
@@ -593,9 +594,9 @@ export class SessionHistoryProjector {
             }
           : {}),
       };
-      await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through,source_generation)
+      await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,source_generation)
         values(${s.tenantId}::uuid,${boundary.flow_id}::uuid,'pma.late-seal',${JSON.stringify(content)},
-          ${topic},${partition},${String(offset)}::bigint,${terminal ? Number(boundary.display_through) + 1 : null}::bigint,${s.fencingToken}::bigint)
+          ${topic},${partition},${String(offset)}::bigint,${s.fencingToken}::bigint)
         on conflict do nothing`.execute(tx);
       if (!terminal) return { rows: [] };
       return sql`select flow_id,source_offset,true as work_stop from messages where tenant_id=${s.tenantId}::uuid
@@ -758,9 +759,9 @@ export class SessionHistoryProjector {
               reason: state,
               blocks: fragments,
             };
-            await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,display_through,source_generation)
+            await sql`insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,source_generation)
               values(${s.tenantId}::uuid,${r.flow_id}::uuid,'pma.interrupted-text',
-                ${JSON.stringify(interrupted)},${topic},${partition},${String(offset)}::bigint,${owner.displayThrough}::bigint,${s.fencingToken}::bigint)`.execute(
+                ${JSON.stringify(interrupted)},${topic},${partition},${String(offset)}::bigint,${s.fencingToken}::bigint)`.execute(
               tx,
             );
           }
@@ -875,7 +876,11 @@ export class SessionHistoryProjector {
           current,
         );
       for (const cover of result.covers)
-        this.browser.cover(s.tenantId, s.sessionId, cover.through, owner.flow_id);
+        this.browser.cover(s.tenantId, s.sessionId, cover.through, owner.flow_id, {
+          topic,
+          partition,
+          offset: String(offset),
+        });
     }
 
     return true;

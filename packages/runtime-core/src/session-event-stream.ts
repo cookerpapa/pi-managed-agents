@@ -1,5 +1,9 @@
 import { conversationOnWire, displaySections, packSessionTimeline } from "@pi-cloud/protocol";
-import { compareSessionCursors } from "./session-source-tail.ts";
+import {
+  compareSessionCursors,
+  compareSourceRecords,
+  type SourceRecordPosition,
+} from "./session-source-tail.ts";
 import type {
   ConversationCompactResource,
   ConversationDetailResource,
@@ -54,6 +58,7 @@ export type CanonicalSessionView = Readonly<{
   compact?: ConversationCompactResource | null;
   conversation: ConversationDetailResource;
   canonicalThroughSequence: number;
+  canonicalSource?: SourceRecordPosition | null;
 }>;
 
 async function writeChunk(
@@ -96,6 +101,8 @@ export class OpenSessionEventStream {
   #snapshot: SessionViewSnapshotResource | undefined;
   readonly #highWaterMark: number;
   readonly #historyFlow: string | undefined;
+  readonly #canonicalSource: SourceRecordPosition | undefined;
+  readonly #establishSequenceFromSource: boolean;
   readonly #heartbeatIntervalMs: number;
   readonly #sendTimeoutMs: number;
   readonly #progress: ToolProgressView;
@@ -109,6 +116,8 @@ export class OpenSessionEventStream {
     snapshotCursor?: string;
     resumeCursor?: string;
     snapshot: SessionViewSnapshotResource;
+    canonicalSource?: SourceRecordPosition;
+    establishSequenceFromSource?: boolean;
     highWaterMark: number;
     heartbeatIntervalMs: number;
     sendTimeoutMs?: number;
@@ -118,6 +127,8 @@ export class OpenSessionEventStream {
     this.#release = options.release;
     this.#prefix = options.replay ?? [];
     this.#resume = options.replay !== undefined;
+    this.#canonicalSource = this.#resume ? undefined : options.canonicalSource;
+    this.#establishSequenceFromSource = !this.#resume && !!options.establishSequenceFromSource;
     this.#snapshotCursor = options.snapshotCursor;
     this.#resumeCursor = options.resumeCursor;
     this.#snapshot = options.snapshot;
@@ -157,6 +168,7 @@ export class OpenSessionEventStream {
 
   async pipe(response: ServerResponse): Promise<void> {
     let lastSentSequence = this.#highWaterMark;
+    let establishSequenceFromSource = this.#establishSequenceFromSource;
     let deliveredCursor = this.#resumeCursor ?? this.#snapshotCursor;
     let lastQueueVersion = -1n;
     const close = (): void => this.#subscription.close();
@@ -307,7 +319,24 @@ export class OpenSessionEventStream {
           if (order <= 0) continue;
         }
         if (event.seq <= lastSentSequence) continue;
-        if (event.seq !== lastSentSequence + 1) return;
+        if (this.#canonicalSource && item.cursor) {
+          const [, , , topic, partition, offset] = item.cursor.split("/");
+          if (
+            compareSourceRecords(
+              { topic: topic!, partition: Number(partition), offset: offset! },
+              this.#canonicalSource,
+            ) <= 0
+          ) {
+            lastSentSequence = event.seq;
+            continue;
+          }
+        }
+        // An empty Projector holder can be evicted after covering a body.
+        // The first event after an authenticated snapshot then starts at its
+        // own sequence. Subsequent events must still be contiguous.
+        if (event.seq !== lastSentSequence + 1 && !(establishSequenceFromSource && item.cursor))
+          return;
+        establishSequenceFromSource = false;
         this.#progress.event(event);
         this.#observations.event(event);
         const { turnId, ...output } = event;
@@ -393,11 +422,22 @@ export class SessionEventStream {
       // A prune can replace the writable Flow without changing the public
       // Session. Its old high-water mark cannot cover the new Flow.
       const tail = captured.historyFlow === canonical.historyFlow ? captured : undefined;
-      if (tail && tail.canonicalThroughSequence > canonical.canonicalThroughSequence)
+      const positional = canonical.canonicalSource !== undefined;
+      const cut = canonical.canonicalSource;
+      if (
+        positional
+          ? tail?.coveredSource && (!cut || compareSourceRecords(tail.coveredSource, cut) > 0)
+          : tail && tail.canonicalThroughSequence > canonical.canonicalThroughSequence
+      )
         throw new Error("Canonical Session view is behind its committed display coverage");
-      const liveEvents = (tail?.events ?? []).filter(
-        (event) => event.seq > canonical.canonicalThroughSequence,
-      );
+      const liveEvents = (tail?.events ?? []).filter((event, index) => {
+        if (!positional) return event.seq > canonical.canonicalThroughSequence;
+        const source = tail?.eventSources?.[index];
+        if (!source) throw Error("Live Session event lacks its Kafka position");
+        return !cut || compareSourceRecords(source, cut) > 0;
+      });
+      const capturedThroughHistory =
+        !cut || (tail?.lastSource && compareSourceRecords(tail.lastSource, cut) >= 0);
       const through = Math.max(canonical.canonicalThroughSequence, tail?.highWaterMark ?? 0);
       const after = options.after?.split("/");
       const sameHistory =
@@ -410,6 +450,7 @@ export class SessionEventStream {
         throw Error("Session projection is catching up");
       const replay =
         !canonical.requiresPlacementSnapshot &&
+        capturedThroughHistory &&
         sameHistory &&
         captured.historyFlow === canonical.historyFlow &&
         captured.highWaterMark === through
@@ -431,10 +472,13 @@ export class SessionEventStream {
       return new OpenSessionEventStream({
         ...(release ? { release } : {}),
         ...(replay && options.after ? { replay, resumeCursor: options.after } : {}),
-        ...(lease?.cursor && captured.highWaterMark === through && tail
+        ...(lease?.cursor && captured.highWaterMark === through && tail && capturedThroughHistory
           ? { snapshotCursor: lease.cursor }
           : {}),
         ...(canonical.historyFlow ? { historyFlow: canonical.historyFlow } : {}),
+        ...(cut
+          ? { canonicalSource: cut, establishSequenceFromSource: !capturedThroughHistory }
+          : {}),
         subscription,
         snapshot: {
           schemaVersion: 3,

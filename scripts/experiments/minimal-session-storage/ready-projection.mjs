@@ -9,7 +9,7 @@ import { isMcpReference, isOrdinaryHostReference } from "./workspace-operations.
 import { bashLogFrames, foldBashProposals } from "./bash-intent-log.mjs";
 import { projectWorld } from "./conversation-world.mjs";
 import { projectChildOutcomes } from "./child-outcomes.mjs";
-import { foldRootPresentation, stableDisplayCoverage } from "./root-presentation-frame.mjs";
+import { foldRootPresentation } from "./root-presentation-frame.mjs";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import {
@@ -180,7 +180,6 @@ function flowFrames(frames) {
           content: JSON.stringify(op.delivery ? { ...intent, delivery: op.delivery } : intent),
           task: intent.taskId,
           assistant: intent.assistantEntry,
-          display_through: a[5],
         };
       } else {
         seq = a[4];
@@ -435,7 +434,7 @@ export class ReadyProjection {
             r.offset,
             r.workspaceBatch,
             r.rootPresentation,
-            this.independentSessions ? stableDisplayCoverage(f) : undefined,
+            undefined,
             this.independentSessions,
           );
           if (this.bashLog || this.capturePrefix) foldBashProposals(view, f, draft.frame);
@@ -682,14 +681,7 @@ export class ReadyProjection {
           };
           draft.frame.ops.push({
             kind: point ? "delegation-intent" : "tool-admission",
-            args: [
-              f.scope.tenantId,
-              f.scope.piSessionId,
-              workId,
-              ordinal,
-              intent,
-              stableDisplayCoverage(f),
-            ],
+            args: [f.scope.tenantId, f.scope.piSessionId, workId, ordinal, intent],
             ...(r.observationSource && {
               delivery: ref.guest
                 ? delivery("workspace", workspace.get(ref.taskId))

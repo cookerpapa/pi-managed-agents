@@ -73,6 +73,27 @@ type Seal = {
 const gone = () =>
   new ControlPlaneStoreError("not_found", "History anchor is outside the visible branch");
 
+/** Complete visible records cover their source position. Quiet native
+ * storage writes carry no presentation boundary. */
+export async function visiblePresentationSource(
+  db: Kysely<Database>,
+  tenant: string,
+  flow: string,
+  session: string,
+) {
+  const {
+    rows: [source],
+  } = await sql<{ topic: string; partition: number; offset: string }>`
+    select m.source_topic as topic,m.source_partition as partition,m.source_offset::text as "offset"
+    from messages m cross join installation i
+    where m.tenant_id=${tenant}::uuid and m.flow_id=${flow}::uuid and m.source_offset is not null
+      and m.source_topic=i.topic and m.source_partition=public.pi_cloud_session_hash(${session}::text)%i.partitions
+      and (m.role in ('assistant','user','toolResult','pma.tool-intent','pma.delegation','pma.writer-seal')
+        or (m.role='pma.late-seal' and m.content::jsonb->>'outcome'='cancelled'))
+    order by m.source_offset desc limit 1`.execute(db);
+  return source ?? null;
+}
+
 export async function visibleMessagePage(
   db: Kysely<Database>,
   tenant: string,
@@ -107,7 +128,7 @@ export async function visibleMessagePage(
         or (${r.through_position === null} and m.role in ('pma.tool-intent','pma.delegation','pma.bash-intent')
           and (select true from messages z where z.tenant_id=m.tenant_id and z.flow_id=m.flow_id
             and z.tool_task_id=m.tool_task_id and z.role='toolResult' limit 1) is null))`;
-    const frozen = sql`(m.role='pma.interrupted-text' and (${r.cut_offset}::bigint is null or (m.source_topic=${r.cut_topic} and m.source_partition=${r.cut_partition} and m.source_offset<=${r.cut_offset}::bigint)) and (m.commit_seq<${r.cut_seq}::bigint or ${r.tail_coverage}::bigint is null or m.display_through<=${r.tail_coverage}::bigint) and jsonb_array_length(chat_frozen_text(m.tenant_id,m.flow_id,m.commit_seq,${r.entry_lo}::bigint,${r.entry_hi}::bigint,${r.cut_seq}::bigint,m.content)::jsonb->'blocks')>0)`;
+    const frozen = sql`(m.role='pma.interrupted-text' and (${r.cut_offset}::bigint is null or (m.source_topic=${r.cut_topic} and m.source_partition=${r.cut_partition} and m.source_offset<=${r.cut_offset}::bigint)) and jsonb_array_length(chat_frozen_text(m.tenant_id,m.flow_id,m.commit_seq,${r.entry_lo}::bigint,${r.entry_hi}::bigint,${r.cut_seq}::bigint,m.content)::jsonb->'blocks')>0)`;
     const eligible = stream === "frozen" ? frozen : ordinary;
     const included =
       r.cut_offset == null
@@ -235,17 +256,17 @@ async function renderVisibleMessages(
         await sql<
           { opening_id: string; opening: Opening; created_at: Date } & Seal
         >`select coalesce((pma_segments.message_history_metadata(h.content)->>'inputId'),h.compact_request_id::text) as opening_id,(pma_segments.message_history_metadata(h.content)->'inputDisplay') as opening,
-      b.content::jsonb->>'outcome' as outcome,coalesce(b.display_through,covered.display_through) as coverage,
+      b.content::jsonb->>'outcome' as outcome,coalesce(b.content::jsonb->>'eventSequence',covered.event_seq) as coverage,
       b.content::jsonb#>>'{terminal,type}' as event_type,b.content::jsonb#>'{terminal,payload}' as event_payload,
-      b.display_through as event_seq,(b.content::jsonb->>'occurredAt')::timestamptz as event_time
+      b.content::jsonb->>'eventSequence' as event_seq,(b.content::jsonb->>'occurredAt')::timestamptz as event_time
       from unnest(${openingIds}::uuid[],${openingIds.map((id) => points.find((p) => p.opening_id === id)!.range.physical)}::uuid[]) k(id,src)
       join messages h on h.tenant_id=${tenant}::uuid and h.flow_id=k.src and (pma_segments.message_history_metadata(h.content)->'inputDisplay') ? 'initial' and
         ((pma_segments.message_history_metadata(h.content)->>'inputId')=k.id::text or h.compact_request_id=k.id)
-      left join lateral(select b.content,b.display_through,b.source_offset from messages b where b.tenant_id=h.tenant_id and b.flow_id=h.flow_id
+      left join lateral(select b.content,b.source_offset from messages b where b.tenant_id=h.tenant_id and b.flow_id=h.flow_id
         and b.source_topic=h.source_topic and b.source_partition=h.source_partition and b.source_offset>=h.source_offset
         and (b.role='pma.writer-seal' or (b.role='pma.late-seal' and b.content::jsonb->>'outcome'='cancelled')) and b.content::jsonb->>'outcome'<>'worker_lost' order by b.source_offset limit 1) b on true
-      left join lateral(select m.display_through from messages m where m.tenant_id=h.tenant_id and m.flow_id=h.flow_id
-        and b.source_offset is null and m.display_through is not null and m.source_offset>=h.source_offset order by m.source_offset desc,m.ordinal desc nulls last limit 1) covered on true`.execute(
+      left join lateral(select m.content::jsonb->>'eventSequence' as event_seq from messages m where m.tenant_id=h.tenant_id and m.flow_id=h.flow_id
+        and b.source_offset is null and m.role='pma.writer-seal' and m.source_offset>=h.source_offset order by m.source_offset desc,m.ordinal desc nulls last limit 1) covered on true`.execute(
           db,
         )
       ).rows
@@ -294,7 +315,7 @@ async function renderVisibleMessages(
             occurred_at: h.event_time,
           })
         : undefined;
-    const through = Number(clipped ? p.range.tail_coverage : h.coverage);
+    const through = clipped ? 0 : Number(h.coverage);
     const meta = terminal ?? {
       throughSequence: through,
       terminalSequence: null,

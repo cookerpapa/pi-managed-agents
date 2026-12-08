@@ -188,7 +188,7 @@ export async function startIndependentProjector() {
       }
       live.accept(t, { ...event, turnId: opening ?? null }, flow, at);
     },
-    cover: (t, s, n, flow) => live.cover(t, s, n, flow),
+    cover: (t, s, n, flow, at) => live.cover(t, s, n, flow, at),
     reset: () => {
       compacts.reset();
       live.reset();
@@ -338,7 +338,7 @@ export async function startIndependentProjector() {
           const {
             rows: [r],
           } =
-            await sql`select b.flow_id,b.content::jsonb as seal,b.source_topic,b.source_partition,b.source_offset,b.display_through
+            await sql`select b.flow_id,b.content::jsonb as seal,b.source_topic,b.source_partition,b.source_offset
             from messages b where b.tenant_id=${tenant}::uuid and b.source_topic=${config.topic}
               and b.source_partition=${partition} and b.source_offset=${offset}::bigint and b.content::jsonb->>'sealId'=${id}
               and b.content::jsonb->>'sessionId'=${session} and b.role in ('pma.writer-seal','pma.late-seal')`.execute(
@@ -360,7 +360,7 @@ export async function startIndependentProjector() {
                 sessionId: session,
                 turnId: work,
                 agentId: "root",
-                seq: Number(r.display_through),
+                seq: Number(r.seal.eventSequence),
                 occurredAt: r.seal.occurredAt,
                 ...r.seal.terminal,
               }),

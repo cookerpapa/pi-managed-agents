@@ -1,5 +1,4 @@
 import { executionWorkId } from "@pi-cloud/protocol";
-import { stableDisplayCoverage } from "./root-presentation-frame.mjs";
 // The isolated actor runs in a pinned operator image. Bundle its matching pure caption code.
 import { nativeNavigation } from "../../../packages/pi-session-postgres/src/durable/types.ts";
 import {
@@ -362,8 +361,6 @@ export async function projectRecord(
       s.sourceRecorded = true;
       m.source_session_id = partitionKey ?? f.scope.sessionId;
     }
-    const through = stableDisplayCoverage(f);
-    if (through !== undefined) messages.at(-1).display_through = through;
   }
   if (stage?.independentSessions) {
     const native = nativeObjectRow(batch);

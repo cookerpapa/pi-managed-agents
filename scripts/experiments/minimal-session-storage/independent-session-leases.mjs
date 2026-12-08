@@ -353,8 +353,8 @@ export class SegmentWorker {
           }
           return sql`select r.id,r.tenant_id,r.flow_id,s.id as logical_id,
           s.parent_session_id,s.agent_name,s.family_id,s.owner_user_id,
-          coalesce((select b.display_through from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id
-            and b.role='pma.writer-seal' and b.display_through is not null order by b.display_through desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.workspace_grant,r.started_at,r.model_snapshot,
+          coalesce((select (b.content::jsonb->>'eventSequence')::bigint from messages b where b.tenant_id=r.tenant_id and b.flow_id=r.flow_id
+            and b.role='pma.writer-seal' and b.source_offset is not null order by b.source_offset desc limit 1),0) as display_base,coalesce(segment_fault_cutoff(r.tenant_id,r.id),0)>0 as recovering,r.mailbox_position,r.operation_kind,r.workspace_grant,r.started_at,r.model_snapshot,
           prev.id as previous_turn_id,prev.workspace_grant as previous_workspace,
           segment_cache_version(prev.tenant_id,prev.id,prev.state::text,prev.output_seal_id,prev.output_seal_offset) as previous_cache_version,(select m.id from user_or_agent_messages m where m.turn_id=r.id and m.starts_turn and m.state<>'withdrawn' limit 1) as first_message,
           coalesce((select true from user_or_agent_messages m where m.turn_id=r.id and m.mode<>'compact' limit 1),false) as has_inputs

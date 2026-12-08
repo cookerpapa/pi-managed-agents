@@ -1437,6 +1437,13 @@ export async function migrate(config) {
         await c.query("update installation set version=79");
         await c.query("commit");
       }
+      if (row.version < 80) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await retireMessageDisplayCoverage(c);
+        await c.query("update installation set version=80");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1524,6 +1531,7 @@ export async function migrate(config) {
       await installMessageGenerations(c);
       await embedMessageHistoryMetadata(c);
       await installAttachmentPositions(c);
+      await retireMessageDisplayCoverage(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1784,6 +1792,55 @@ async function installAttachmentPositions(db) {
     drop function pin_input_assets(uuid,uuid,uuid,text,json);
     drop function message_history_content(text,text,jsonb,jsonb);
     drop table flow_input_assets restrict`);
+}
+async function retireMessageDisplayCoverage(db) {
+  await db.query(`update messages set content=(content::jsonb||jsonb_build_object(
+    'eventSequence',coalesce(display_through,0)))::text
+    where role='pma.writer-seal' or (role='pma.late-seal' and content::jsonb->>'outcome'='cancelled')`);
+  await db.query(
+    await readFile(new URL("./append-flow-source-positions.sql", import.meta.url), "utf8"),
+  );
+  await db.query(`create or replace function flow_display_through(t uuid,physical uuid,cut bigint)
+    returns bigint language sql stable set search_path from current as $$
+      select coalesce((select (m.content::jsonb->>'eventSequence')::bigint from messages m
+        where m.tenant_id=t and m.flow_id=physical and m.source_offset is not null
+          and (m.role='pma.writer-seal' or (m.role='pma.late-seal' and m.content::jsonb->>'outcome'='cancelled'))
+          and (cut is null or m.source_offset<=cut)
+        order by m.source_offset desc limit 1),0)
+    $$`);
+  await reviseFunction(db, "settle_session_terminal(text,integer,uuid,uuid,uuid,bigint)", [
+    ["as seal,source_offset,display_through", "as seal,source_offset"],
+  ]);
+  await reviseFunction(db, "pin_request_prefix(uuid,uuid,uuid,bigint,bigint,bigint)", [
+    ["last_seq bigint; coverage bigint;", "last_seq bigint;"],
+    [
+      `  select greatest(1,coalesce(max(display_through),0)) into coverage from messages
+    where tenant_id=t and flow_id=point.flow_id and commit_seq<=last_seq;
+`,
+      "",
+    ],
+    ["least(coverage,point.tail_coverage)", "1"],
+  ]);
+  await reviseFunction(db, "visible_history_point(uuid,uuid,jsonb)", [
+    [
+      "and (m.commit_seq<f.cut_seq or f.tail_coverage is null or m.display_through<=f.tail_coverage)",
+      "",
+    ],
+  ]);
+
+  const views = [];
+  for (const name of ["chat_frozen_history", "chat_history_records"]) {
+    const {
+      rows: [{ ddl }],
+    } = await db.query("select pg_get_viewdef($1::regclass) as ddl", [name]);
+    views.push([name, ddl.replaceAll(/^ +\w+\.display_through,\n/gm, "")]);
+  }
+  await db.query("drop view chat_history_records,chat_frozen_history,message_entries restrict");
+  await db.query("alter table messages drop column display_through restrict");
+  for (const [name, definition] of views)
+    await db.query("create view " + name + " as " + definition);
+  await db.query(`create view message_entries as select * from messages where entry_id is not null;
+    grant select on message_entries to pma_history_projector`);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

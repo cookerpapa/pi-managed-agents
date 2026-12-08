@@ -43,6 +43,7 @@ export async function projectWriterSeal(
     sessionId: s.sessionId,
     fencingToken: s.fencingToken,
     outcome,
+    eventSequence: through,
     ...(isControlStop(fact) ? { controlStop: true } : {}),
     nativeSequence: fact.kind === "execution_seal" ? nativeCutoff : fact.nativeSequence,
     ...(terminal ? { nativeTerminal: terminal.type, terminal, agentId: fact.agentId } : {}),
@@ -55,9 +56,9 @@ export async function projectWriterSeal(
     const {
       rows: [won],
     } = await sql`insert into messages(tenant_id,flow_id,role,content,source_generation,
-          source_topic,source_partition,source_offset,display_through)
+          source_topic,source_partition,source_offset)
         select ${s.tenantId}::uuid,w.flow_id,'pma.writer-seal',${JSON.stringify(seal)},${s.fencingToken}::bigint,
-          ${topic},${partition},${String(offset)}::bigint,${through}::bigint
+          ${topic},${partition},${String(offset)}::bigint
         from sessions w where w.tenant_id=${s.tenantId}::uuid and w.id=${s.sessionId}::uuid
           and flow_prune_floor(w.tenant_id,w.id,w.flow_id)<${s.fencingToken}::bigint
         on conflict do nothing returning flow_id`.execute(tx);

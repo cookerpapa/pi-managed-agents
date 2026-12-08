@@ -10,6 +10,9 @@ import { testPostgres } from "../../lib/test-postgres.mjs";
 import { openStore, paths } from "./config.mjs";
 import { migrate } from "./migrate.mjs";
 
+import { visiblePresentationSource } from "../../../packages/control-plane/src/visible-message-page.ts";
+import { kafkaProducerLane } from "@pi-cloud/protocol";
+
 let fixture, kafka, admin, projector;
 const topic = "pma.segment.batch-" + randomUUID().slice(0, 8);
 
@@ -198,6 +201,26 @@ it("stores message metadata with the original native text and replaces the messa
     and attname in ('navigation_caption','input_display','source_input_id','attachment_refs')`)
     ).rowCount,
   ).toBe(0);
+});
+
+it("takes the presentation boundary from visible source facts and skips quiet native commits", async () => {
+  const target = await flow();
+  let session = randomUUID();
+  while (kafkaProducerLane(session, 4) !== 0) session = randomUUID();
+  await project(
+    frame(140, append(target, 1, [entry(10, "visible")])),
+    frame(
+      142,
+      append(target, 2, [
+        { conversation: 1, role: "pi.native", ordinal: -1, content: '{"writes":[]}' },
+      ]),
+    ),
+  );
+  expect(await visiblePresentationSource(projector.db, ...target, session)).toEqual({
+    topic,
+    partition: 0,
+    offset: "140",
+  });
 });
 
 it("rolls back the entire projection when a later append conflicts", async () => {

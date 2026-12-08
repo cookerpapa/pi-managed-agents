@@ -1,6 +1,13 @@
 import type { PiCloudEvent } from "@pi-cloud/protocol";
+import type { SourceRecordPosition } from "./session-source-tail.ts";
 
-type Span = { event: PiCloudEvent; first: number; bytes: number; envelopeBytes: number };
+type Span = {
+  event: PiCloudEvent;
+  source?: SourceRecordPosition;
+  first: number;
+  bytes: number;
+  envelopeBytes: number;
+};
 const utf8 = new TextEncoder();
 
 /** Disposable presentation spans, never re-published as original Kafka facts. */
@@ -25,7 +32,11 @@ export class CompactEventTail {
     return this.#spans.map((s) => s.event);
   }
 
-  accept(event: PiCloudEvent): boolean {
+  get eventSources() {
+    return this.#spans.map((span) => span.source ?? null);
+  }
+
+  accept(event: PiCloudEvent, source?: SourceRecordPosition): boolean {
     if (event.seq <= this.#covered) return false;
     const prior = this.#ids.get(event.seq);
     if (prior !== undefined) {
@@ -42,6 +53,7 @@ export class CompactEventTail {
     ).byteLength;
     const span = {
       event,
+      ...(source ? { source } : {}),
       first: event.seq,
       bytes: envelopeBytes + (text === undefined ? 0 : utf8.encode(text).byteLength),
       envelopeBytes,
@@ -89,6 +101,7 @@ export class CompactEventTail {
           text: left.event.payload.text + right.event.payload.text,
         },
       },
+      ...(right.source ? { source: right.source } : {}),
       first: left.first,
       bytes: left.bytes + right.bytes - left.envelopeBytes,
       envelopeBytes: right.envelopeBytes,

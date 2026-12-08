@@ -4,6 +4,7 @@ import type { ConversationDetailResource, PiCloudEvent } from "@pi-cloud/protoco
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionEventStream } from "../src/session-event-stream.ts";
 import { SessionEventHub, SessionEventSubscription } from "../src/session-event-hub.ts";
+import { SessionLiveView } from "../src/session-live-view.ts";
 
 afterEach(() => vi.useRealTimers());
 
@@ -91,6 +92,111 @@ describe("Session snapshot and live stream", () => {
     } finally {
       output.close();
       await running;
+    }
+  });
+
+  it("keeps the next Kafka draft if history advances during capture", async () => {
+    vi.useFakeTimers();
+    const view = new SessionLiveView(async () => {});
+    const stream = new SessionEventStream(view, view.eventHub);
+    const source = (offset: string) => ({ topic: "session-log", partition: 0, offset, ordinal: 0 });
+    const publish = (seq: number, offset: string, text: string) =>
+      view.accept(
+        "t",
+        {
+          schemaVersion: 1,
+          type: "assistant.text.delta",
+          sessionId: "s",
+          turnId: "turn",
+          agentId: "root",
+          occurredAt: new Date().toISOString(),
+          eventId: "event-" + seq,
+          seq,
+          payload: { text, messageId: "answer-" + seq },
+        },
+        "flow",
+        source(offset),
+      );
+    publish(1, "101", "draft represented by the next SQL read");
+    const opened = await stream.open({
+      tenantId: "t",
+      sessionId: "s",
+      loadCanonical: async () => {
+        // A's commit arrived after the snapshot capture. B is a later record.
+        publish(2, "102", "already represented in PostgreSQL");
+        view.cover("t", "s", 2, "flow", source("102"));
+        publish(3, "103", "next live draft");
+        return {
+          conversation: { turns: [] } as unknown as ConversationDetailResource,
+          historyFlow: "flow",
+          canonicalThroughSequence: 0,
+          canonicalSource: source("102"),
+        };
+      },
+    });
+    const output = response();
+    const running = opened.pipe(output as unknown as ServerResponse);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const all = output.frames.join("");
+      expect(all).toContain("next live draft");
+      expect(all).not.toContain("already represented");
+      expect(all).not.toContain("draft represented");
+    } finally {
+      output.close();
+      await running;
+      view.close();
+    }
+  });
+
+  it("starts after a positioned snapshot when the covered Projector holder has been evicted", async () => {
+    vi.useFakeTimers();
+    const view = new SessionLiveView(async () => {});
+    const stream = new SessionEventStream(view, view.eventHub);
+    const opened = await stream.open({
+      tenantId: "t",
+      sessionId: "s",
+      loadCanonical: async () => ({
+        conversation: { turns: [] } as unknown as ConversationDetailResource,
+        historyFlow: "flow",
+        canonicalThroughSequence: 0,
+        canonicalSource: { topic: "log", partition: 0, offset: "200" },
+      }),
+    });
+    const output = response();
+    const running = opened.pipe(output as unknown as ServerResponse);
+    const event = {
+      schemaVersion: 1 as const,
+      type: "assistant.text.delta" as const,
+      tenantId: "t",
+      sessionId: "s",
+      turnId: "turn",
+      agentId: "root",
+      occurredAt: new Date().toISOString(),
+    };
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      view.accept(
+        "t",
+        { ...event, eventId: "first-suffix", seq: 31, payload: { text: "new draft" } },
+        "flow",
+        { topic: "log", partition: 0, offset: "201", ordinal: 0 },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(output.frames.join("")).toContain("new draft");
+      view.accept(
+        "t",
+        { ...event, eventId: "missing-gap", seq: 33, payload: { text: "gapped draft" } },
+        "flow",
+        { topic: "log", partition: 0, offset: "203", ordinal: 0 },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await running;
+      expect(output.frames.join("")).not.toContain("gapped draft");
+    } finally {
+      output.close();
+      await running;
+      view.close();
     }
   });
 

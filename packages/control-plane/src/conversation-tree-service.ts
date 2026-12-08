@@ -442,8 +442,8 @@ export class ConversationTreeService {
             from ${sql.id(store.schema, "chat_history_records")} m where m.tenant_id=h.tenant_id and m.flow_id=f.physical
               and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal) and m.source_offset between h.source_offset and end_of_work.source_offset
               and (m.role='assistant' and m.entry_id between f.entry_lo and f.entry_hi and m.content::jsonb#>>'{model,0,stopReason}' in ('stop','length','aborted')
-                 or m.role='pma.interrupted-text' and (f.cut_offset is null or m.source_offset<=f.cut_offset)
-                    and (m.commit_seq<f.cut_seq or f.tail_coverage is null or m.display_through<=f.tail_coverage))
+                 or m.role='pma.interrupted-text' and (f.cut_offset is null or
+                    (m.source_topic=f.cut_topic and m.source_partition=f.cut_partition and m.source_offset<=f.cut_offset)))
               order by m.source_offset desc,m.ordinal desc limit 1) a
           where end_of_work.outcome in ('completed','cancelled') order by o.input_id,a.source_offset desc`.execute(
           database,

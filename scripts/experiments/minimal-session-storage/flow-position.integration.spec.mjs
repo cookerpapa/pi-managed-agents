@@ -70,8 +70,8 @@ it.skipIf(!endpoint)(
       const partial = "The weather is ",
         now = new Date().toISOString();
       await pool.query(
-        `insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,source_generation,display_through)
-      values($1,$2,'pma.writer-seal',$3,$4,0,102,1,3),($1,$2,'pma.interrupted-text',$5,$4,0,102,1,2)`,
+        `insert into messages(tenant_id,flow_id,role,content,source_topic,source_partition,source_offset,source_generation)
+      values($1,$2,'pma.writer-seal',$3,$4,0,102,1),($1,$2,'pma.interrupted-text',$5,$4,0,102,1)`,
         [
           t,
           f,
@@ -81,6 +81,7 @@ it.skipIf(!endpoint)(
             sealId: randomUUID(),
             outcome: "cancelled",
             nativeSequence: 2,
+            eventSequence: 3,
             occurredAt: now,
           }),
           source,
@@ -239,8 +240,8 @@ it.skipIf(!endpoint)(
         };
       });
       await pool.query(
-        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,tool_task_id,assistant_entry_id,source_topic,source_partition,source_offset,display_through,source_generation)
-      select $1,$2,r.id,2,r.ordinal,r.role,r.content,r.task,r.proposal,$4,0,201,201,1
+        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,tool_task_id,assistant_entry_id,source_topic,source_partition,source_offset,source_generation)
+      select $1,$2,r.id,2,r.ordinal,r.role,r.content,r.task,r.proposal,$4,0,201,1
       from jsonb_to_recordset($3::jsonb) r(id bigint,ordinal int,role text,content text,task bigint,proposal bigint)`,
         [t, many, JSON.stringify(frames), source],
       );

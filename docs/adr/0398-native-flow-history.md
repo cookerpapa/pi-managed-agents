@@ -52,3 +52,19 @@ deletion cascades to its attachment positions, and the attachment reaper checks
 the resulting references and existing upload pins before deleting object bytes.
 These paths use structured positions and object IDs. Native attachment payloads
 and input presentation remain available to the Pi and browser history readers.
+
+For v80, independent Session snapshots reconcile PostgreSQL history and live
+presentation by Kafka source position. A presentation boundary comes from
+ordinary adopted inputs, official answers, Tool requests/results or effective
+seals in the writable Flow. Quiet native Task or document rows do not cover
+live output. Projector capture preserves the source positions of compacted
+live spans. It subscribes before reading history and retains the ordered prefix
+and reconnect rules for SSE. The fixed Pi generation writes a final answer
+before streaming the successor request's draft in a separate commit.
+
+Retire the display coverage column and its ordinary projection writes. Seal
+payloads preserve the sequence of their own presentation boundary for terminal
+rendering and Worker handover. Fork ranges use their recorded Kafka cut,
+including the existing within-record ordinal for history entries. A partial
+Fork marker identifies an open history group. It need not carry a display
+watermark for clipping.

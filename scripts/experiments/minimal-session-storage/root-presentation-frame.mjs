@@ -4,20 +4,6 @@ import assert from "node:assert/strict";
 import { applyImmutableBatches } from "@earendil-works/chord/delta";
 import { NATIVE_HUMAN_INPUT_DOCUMENT } from "@pi-cloud/protocol";
 
-// Optional root reader metadata. Display-only text never becomes a message row.
-export function stableDisplayCoverage(fact) {
-  let through;
-  for (const { scope, coveredThrough, events } of fact.display) {
-    if (scope.sessionId !== fact.scope.sessionId || scope.turnId !== fact.scope.turnId) continue;
-    if (coveredThrough !== undefined) through = Math.max(through ?? 0, coveredThrough);
-    for (const { event } of events) {
-      if (event.type === "tool.started" || event.type === "tool.completed")
-        through = Math.max(through ?? 0, event.seq);
-    }
-  }
-  return through;
-}
-
 function compactTransition(fact, frame, ordinal, task, record, role) {
   assert(Number.isSafeInteger(task) && task > 0 && Number.isSafeInteger(fact.commit.nextId));
   frame.ops.push({

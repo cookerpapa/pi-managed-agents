@@ -1,6 +1,6 @@
 import { packSessionTimeline } from "@pi-cloud/protocol";
 import { readSessionWorkView } from "./session-work-status.ts";
-import { visibleMessagePage } from "./visible-message-page.ts";
+import { visibleMessagePage, visiblePresentationSource } from "./visible-message-page.ts";
 import { readSessionCompaction } from "./session-compaction-read.ts";
 import {
   rootMessageHeaders,
@@ -283,6 +283,7 @@ export class ConversationReader {
   ): Promise<{
     conversation: ConversationDetailResource;
     canonicalThroughSequence: number;
+    canonicalSource?: Awaited<ReturnType<typeof visiblePresentationSource>>;
     requiresPlacementSnapshot?: boolean;
     historyFlow?: string;
     compact?: import("@pi-cloud/protocol").ConversationCompactResource | null;
@@ -347,10 +348,16 @@ export class ConversationReader {
   async #readConversation(
     sessionId: string,
     query: ConversationHistoryQuery = {},
-    filters: { completedOnly?: boolean; stopAtTurnId?: string; stopAtPosition?: string } = {},
+    filters: {
+      completedOnly?: boolean;
+      stopAtTurnId?: string;
+      stopAtPosition?: string;
+      includeWork?: boolean;
+    } = {},
   ): Promise<{
     conversation: ConversationDetailResource;
     canonicalThroughSequence: number;
+    canonicalSource?: Awaited<ReturnType<typeof visiblePresentationSource>>;
     requiresPlacementSnapshot?: boolean;
     historyFlow?: string;
   }> {
@@ -471,6 +478,16 @@ export class ConversationReader {
     return {
       ...(this.flowRootHistory ? { historyFlow: conversation.piSessionId } : {}),
       canonicalThroughSequence,
+      ...(independent && filters.includeWork
+        ? {
+            canonicalSource: await visiblePresentationSource(
+              this.#database,
+              this.#tenantId,
+              conversation.piSessionId,
+              sessionId,
+            ),
+          }
+        : {}),
       conversation: {
         project: {
           projectId: conversation.projectId,

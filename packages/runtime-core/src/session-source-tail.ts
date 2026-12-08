@@ -1,6 +1,16 @@
 // A bounded suffix for event delivery. PG + Kafka remain the recovery sources.
 import type { SessionEventWake } from "./session-event-hub.ts";
 export type SourcePosition = { topic: string; partition: number; offset: string; ordinal: number };
+export type SourceRecordPosition = Omit<SourcePosition, "ordinal">;
+
+export function compareSourceRecords(a: SourceRecordPosition, b: SourceRecordPosition): number {
+  if (a.topic !== b.topic || a.partition !== b.partition)
+    throw Error("Cannot compare positions across Session log partitions");
+  const x = BigInt(a.offset),
+    y = BigInt(b.offset);
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
 type Entry = { session: string; wake: SessionEventWake; bytes: number };
 
 /** Compare positions only within the same tenant, Session, Flow, topic and partition. */
