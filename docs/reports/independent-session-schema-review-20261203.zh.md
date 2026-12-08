@@ -6,6 +6,8 @@ v71 从独立库的 `messages` 和 `flow_segments` 删除 `conversation_id`。�
 
 用实际 v70 镜像验证排空升级。人工插入非根历史会使升级回滚。正常升级保留同一 Kafka offset 内的两条正文，原 Fork 仍精确停在批内第 0 条。新装验收覆盖非根投影拒绝、Stop 半句的 Fork 和冷加载、来源回收及跨页工具结果。[迁移](../../scripts/serving/independent-session/single-root-history.mjs)
 
+v71 配套镜像通过 `--flow-history --prune-worker-loss`，包括导航、分支历史保留、裁剪后迟到调用的拒绝和 Worker 换手后的投信。空会话压缩后再续聊，A 提交了完整回答但尚未发封口时故障，B 从原生序号 11 接手并直接收尾。两代封口的截止序号相同，模型只请求一次。接手验收用 Flow 的 Kafka 区间读取历史，网页按开场信认出该组消息。[接手验收](../../scripts/experiments/minimal-session-storage/check-finished-takeover.mjs)
+
 ## v70 模型重试
 
 v70 移除了 `pma.model-retry` 行、`retry_task_id`、`retry_attempt` 和 `flow_retry_attempt`。生成、自动压缩和手动压缩的接手试验都通过原生 Task 恢复原退避时间。PG 对相同原生坐标和内容的重放保留一行，拒绝在同一坐标改写截止时间。用实际 v69 镜像建库后升级，原生 Task 和原 Kafka 位置保留，重复重试行和索引已移除。[设计](../adr/0398-native-flow-history.md)

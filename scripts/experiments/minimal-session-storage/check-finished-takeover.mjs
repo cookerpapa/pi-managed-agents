@@ -2,6 +2,14 @@ import { browserPosition } from "./check-stop-position.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
+// This fixture follows one Flow on the current Session log. Bound the evidence
+// by the preceding Turn's seal and by this Turn's seal once it settles.
+const withinTurn = `m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+  and m.source_topic=(select topic from pma_segments.installation)
+  and m.source_offset>coalesce((select max(p.output_seal_offset) from pma_segments.turns p
+    where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1)
+  and (t.output_seal_offset is null or m.source_offset<=t.output_seal_offset)`;
+
 export async function checkFinishedTakeover({
   api,
   pool,
@@ -28,8 +36,9 @@ export async function checkFinishedTakeover({
       async () =>
         (
           await pool.query(
-            `select t.id,(select count(*)::int from pma_segments.messages m where m.run_id=t.id and m.entry_id is not null) entries,
-        (select (b.content::jsonb->>'nativeSequence')::int from pma_segments.messages b where b.run_id=t.id and b.sealed_writer_id is not null) cutoff
+            `select t.id,(select count(*)::int from pma_segments.messages m where ${withinTurn} and m.entry_id is not null) entries,
+        (select (m.content::jsonb->>'nativeSequence')::int from pma_segments.messages m
+          where ${withinTurn} and m.sealed_writer_id is not null and m.content::jsonb->>'sealId'=t.output_seal_id::text) cutoff
        from pma_segments.turns t where exists(select from pma_segments.user_or_agent_messages opener where opener.turn_id=t.id and opener.starts_turn and opener.id=$1) and t.state='completed'`,
             [command.commandId],
           )
@@ -56,7 +65,7 @@ export async function checkFinishedTakeover({
       30000,
     );
   }
-  const { turnId } = await claimedInput(
+  const { turnId, inputId } = await claimedInput(
     session,
     fake.prompt("finish_takeover"),
     "turn:" + randomUUID(),
@@ -94,7 +103,9 @@ export async function checkFinishedTakeover({
   const seals = async () =>
     (
       await pool.query(
-        `select content::jsonb as seal,source_offset from pma_segments.messages where run_id=$1 and sealed_writer_id is not null order by source_offset`,
+        `select m.content::jsonb as seal,m.source_offset from pma_segments.turns t
+          join pma_segments.messages m on ${withinTurn}
+          where t.id=$1 and m.sealed_writer_id is not null order by m.source_offset`,
         [turnId],
       )
     ).rows;
@@ -167,8 +178,9 @@ export async function checkFinishedTakeover({
     rows: [result],
   } = await pool.query(
     `select t.state,
-    (select count(*)::int from pma_segments.messages where tenant_id=t.tenant_id and pi_session_id=t.session_id and role='assistant') as answers,
-    (select count(*)::int from pma_segments.messages where tenant_id=t.tenant_id and pi_session_id=t.session_id and sealed_writer_id is not null and content::jsonb->>'sealId'=t.output_seal_id::text) as terminals
+    (select count(*)::int from pma_segments.messages m where ${withinTurn} and m.role='assistant') as answers,
+    (select count(*)::int from pma_segments.messages m where ${withinTurn}
+      and m.sealed_writer_id is not null and m.content::jsonb->>'sealId'=t.output_seal_id::text) as terminals
     from pma_segments.turns t where id=$1`,
     [turnId],
   );
@@ -178,7 +190,7 @@ export async function checkFinishedTakeover({
     terminals: 1,
   });
   const view = await api.getConversation(session);
-  assert.equal(view.turns.filter((t) => t.turnId === turnId).length, 1);
+  assert.equal(view.turns.filter((t) => t.openingInputId === inputId).length, 1);
   console.log(
     JSON.stringify({
       event: "finished_turn_takeover",
@@ -279,8 +291,8 @@ export async function checkFollowupCut({
     rows: [result],
   } = await pool.query(
     `select
-    (select count(*)::int from pma_segments.messages where run_id=$1 and source_input_id=$2::text) as entries,
-    (select count(*)::int from pma_segments.turns where session_id=t.session_id) as turns,
+    (select count(*)::int from pma_segments.messages m where ${withinTurn} and m.source_input_id=$2::text) as entries,
+    (select count(*)::int from pma_segments.turns where tenant_id=t.tenant_id and flow_id=t.flow_id) as turns,
     (select state from pma_segments.user_or_agent_messages where id=$2::uuid) as mail from pma_segments.turns t where t.id=$1`,
     [turnId, msg.inputId],
   );
