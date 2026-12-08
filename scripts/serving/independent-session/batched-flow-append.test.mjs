@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { agentVersion } from "../../experiments/minimal-session-storage/agent-configuration.mjs";
 import { testKafka } from "../../lib/test-kafka.mjs";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { openStore, paths } from "./config.mjs";
@@ -214,4 +215,117 @@ it("rejects non-root entries without storing a conversation column", async () =>
         and attname='conversation_id' and not attisdropped`)
     ).rows[0].n,
   ).toEqual(0);
+});
+
+it("stores the native Agent document ID with configuration and retirement at their original positions", async () => {
+  const a = await flow(),
+    fork = await flow(a[0]),
+    state = {};
+  const scope = { tenantId: a[0], piSessionId: a[1] };
+  const document = {
+    kind: "base",
+    version: 1,
+    value: { model: { modelId: "old" }, instructions: "x\u0000\uD800" },
+  };
+  const original = JSON.stringify(document);
+  const updated = JSON.stringify({
+    ...document,
+    value: { ...document.value, model: { modelId: "new" } },
+  });
+  const create = await agentVersion(
+    projector,
+    state,
+    scope,
+    1,
+    {
+      type: "document.create",
+      record: { id: 4 },
+      content: document,
+    },
+    1,
+    0,
+    true,
+  );
+  await project(frame(60, append(a, 1, [create])));
+  delete state.agentValues;
+  const change = await agentVersion(
+    projector,
+    state,
+    scope,
+    2,
+    {
+      type: "document.change",
+      id: 4,
+      content: { kind: "delta", version: 1, ops: [["s", ["model", "modelId"], "new"]] },
+    },
+    1,
+    0,
+    true,
+  );
+  const retire = await agentVersion(
+    projector,
+    state,
+    scope,
+    3,
+    {
+      type: "document.retire",
+      id: 4,
+    },
+    1,
+    0,
+    true,
+  );
+  await project(frame(61, append(a, 2, [change])), frame(62, append(a, 3, [retire])));
+  const payload = (
+    await admin.query(
+      `select content::jsonb as payload from messages
+    where tenant_id=$1 and flow_id=$2 and role='pi.agent' order by commit_seq`,
+      a,
+    )
+  ).rows;
+  expect(payload.map((row) => row.payload)).toEqual([
+    { documentId: 4, document: original },
+    { documentId: 4, document: updated },
+    { documentId: 4, document: null },
+  ]);
+  await admin.query(
+    `update flows set agent_base_stream=$2,agent_base_seq=1,agent_base_ordinal=0
+    where tenant_id=$1 and flow_id=$3`,
+    [...a, fork[1]],
+  );
+  const {
+    rows: [config],
+  } = await projector.query(
+    "select flow_id,commit_seq,document_id,content from fork_agent_at($1,$2,1,3)",
+    fork,
+  );
+  expect(config).toEqual({ flow_id: a[1], commit_seq: "1", document_id: "4", content: original });
+  const {
+    rows: [retired],
+  } = await projector.query("select document_id,content from agent_config_at($1,$2,1,3)", a);
+  expect(retired).toEqual({ document_id: "4", content: "null" });
+  await project(
+    frame(
+      63,
+      append(a, 1, [
+        { ...create, content: JSON.stringify({ document: original, documentId: 4 }, null, 2) },
+      ]),
+    ),
+  );
+  await expect(
+    project(
+      frame(
+        64,
+        append(a, 1, [
+          { ...create, content: JSON.stringify({ document: original, documentId: 5 }) },
+        ]),
+      ),
+    ),
+  ).rejects.toMatchObject({ code: "PZ002" });
+  expect(
+    (
+      await admin.query(`select from pg_attribute where attrelid='messages'::regclass
+      and attname='document_id' and not attisdropped`)
+    ).rowCount,
+  ).toBe(0);
 });

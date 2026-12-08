@@ -1,5 +1,11 @@
 # #52 数据库与职责审查
 
+## v72 Agent 文档编号
+
+`messages.document_id` 移入 `pi.agent.content` 的 `documentId`。配置原文放在同一载荷的 `document`，退役记录在该处填 null。按 Flow、提交和批内位置查询时，部分索引改用 `role='pi.agent'`。Fork 的引用仍指向原记录位置，GC 按角色识别配置历史。配置文本保留原转义，冷 Projector 可从该版本继续应用原生增量。[迁移](../../scripts/serving/independent-session/embed-agent-document.sql)
+
+隔离新装通过七项投影测试。用实际 v71 镜像建库并升级，保留了原来的配置、退役记录、Fork 引用和 Kafka 位置，含 NUL 和未配对 UTF-16 代理项的原配置文本也能原样取回。重放已迁移的配置成功，同一坐标换成另一文档 ID 会被拒绝。[投影测试](../../scripts/serving/independent-session/batched-flow-append.test.mjs)
+
 ## v71 独立 Flow 的原生根
 
 v71 从独立库的 `messages` 和 `flow_segments` 删除 `conversation_id`。网页翻页、导航、Fork、冷加载和 GC 按来源 Flow 与原消息位置读取。原生 Pi 仍使用自己的根编号。原先按对话编号区分的唯一键保留 Flow 和对应的输入、任务或消息身份。

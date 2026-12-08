@@ -298,7 +298,18 @@ export async function projectRecord(
       s.liveId = w.record.id;
     const lane = stage?.integrated ? agentLane(s.agentRoutes, w) : undefined;
     if (lane !== undefined)
-      messages.push(await agentVersion(pool, s, f.scope, batch.seq, w, lane, ordinal));
+      messages.push(
+        await agentVersion(
+          pool,
+          s,
+          f.scope,
+          batch.seq,
+          w,
+          lane,
+          ordinal,
+          stage.independentSessions,
+        ),
+      );
     if (w.type === "entry") {
       const role = w.value.model?.[0]?.role;
       if (stage?.integrated || ["user", "assistant", "toolResult"].includes(role)) {

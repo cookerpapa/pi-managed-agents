@@ -3,6 +3,7 @@
 ## Minimal Session storage feasibility
 
 - [ ] Qualify the unified #52 roles in the production matched release, including resource allocation, provider-specific acceptance and retirement of the old dispatch roles. Compare same-partition isolation, visible messages per second and synchronous PG cost. [Observation and dispatch plan](reports/independent-session-cutover-plan-20261128.zh.md#按-session-统一观察与派发).
+- [x] Move the native Agent Document ID into the `pi.agent` payload in v72. Verify cold configuration lookup, preserved Fork references, retirement records and replay across the v71 upgrade. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Retire redundant conversation columns from independent Flow messages and Fork ranges in v71. Verify non-root refusal, stable Fork cutoffs across upgrade, browser pagination, cold context loading and history reclamation. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Retire the duplicate model retry record in v70. Verify native backoff for generation and automatic or manual compaction, conflicting same-coordinate replay and the drained v69 upgrade. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Retire the standalone compaction range record, column and index from v69 history. Verify clean install, drained v68 migration and native task recovery. [History schema review](reports/independent-session-schema-review-20261203.zh.md#v69-正文表审查).

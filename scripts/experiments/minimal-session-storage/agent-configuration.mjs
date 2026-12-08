@@ -18,7 +18,7 @@ export function agentLane(routes, w) {
   if (w.type === "document.change" || w.type === "document.retire") return routes?.[w.id];
 }
 
-export async function agentVersion(db, s, scope, seq, w, lane, ordinal) {
+export async function agentVersion(db, s, scope, seq, w, lane, ordinal, embeddedId = false) {
   const id = w.record?.id ?? w.id;
   let content = null;
   if (w.type === "document.create") {
@@ -57,12 +57,13 @@ export async function agentVersion(db, s, scope, seq, w, lane, ordinal) {
   s.agentValues = { ...s.agentValues };
   if (content) s.agentValues[id] = content;
   else delete s.agentValues[id];
+  const document = content === null ? null : JSON.stringify(content);
   return {
-    document: id,
+    ...(embeddedId ? {} : { document: id }),
     conversation: lane,
     role: "pi.agent",
     ordinal,
-    content: JSON.stringify(content),
+    content: embeddedId ? JSON.stringify({ documentId: id, document }) : (document ?? "null"),
   };
 }
 

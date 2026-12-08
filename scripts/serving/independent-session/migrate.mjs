@@ -1381,6 +1381,13 @@ export async function migrate(config) {
         await c.query("update installation set version=71");
         await c.query("commit");
       }
+      if (row.version < 72) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await embedAgentDocuments(c);
+        await c.query("update installation set version=72");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1460,6 +1467,7 @@ export async function migrate(config) {
       await retireStandaloneCompactRange(c);
       await retireModelRetryCopy(c);
       await installSingleRootHistory(c);
+      await embedAgentDocuments(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1494,6 +1502,26 @@ async function retireStandaloneCompactRange(db) {
 }
 async function retireModelRetryCopy(db) {
   await db.query(await readFile(new URL("./retire-model-retry.sql", import.meta.url), "utf8"));
+}
+async function embedAgentDocuments(db) {
+  await reviseFunction(db, "collect_flow_batch(uuid)", [
+    ["m.ordinal,m.entry_id,m.document_id", "m.ordinal,m.entry_id,m.role"],
+    ["p.document_id is null", "p.role<>'pi.agent'"],
+    ["n.document_id is not null", "n.role='pi.agent'"],
+  ]);
+  await reviseFunction(db, "append_flow_batches(text,integer,jsonb[])", [
+    ["navigation_caption,document_id,attachment_refs", "navigation_caption,attachment_refs"],
+    ["v.caption,v.document,v.refs", "v.caption,v.refs"],
+    [",document bigint", ""],
+    [",messages.document_id", ""],
+    [",excluded.document_id", ""],
+    [
+      "case when messages.role in ('pma.tool-intent','pma.delegation')",
+      `case when messages.role='pi.agent' then messages.content::jsonb=excluded.content::jsonb
+       when messages.role in ('pma.tool-intent','pma.delegation')`,
+    ],
+  ]);
+  await db.query(await readFile(new URL("./embed-agent-document.sql", import.meta.url), "utf8"));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

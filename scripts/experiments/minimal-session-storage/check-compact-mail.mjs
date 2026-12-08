@@ -144,7 +144,7 @@ async function exerciseCompactMail(
   } = await pool.query(
     `select pma_segments.segment_next_native_id(t.tenant_id,t.flow_id,b.native_seq)::int as next_id,b.native_seq::int as native_seq,
   (select max(m.entry_id)::int from ${turnMessages} m) as last_entry,
-  (select max(m.document_id)::int from ${turnMessages} m) as last_document,
+  (select max((m.content::jsonb->>'documentId')::int) from ${turnMessages} m where m.role='pi.agent') as last_document,
   (select (m.content::jsonb->>'taskId')::int from ${turnMessages} m where m.compact_request_id=$2) as summary_task,
   (select f.native_inbox_id::int from pma_segments.flows f where f.tenant_id=t.tenant_id and f.flow_id=t.flow_id) as inbox_id
   from pma_segments.turns t join pma_segments.settled_history_turns b on b.id=t.id where t.id=$1`,
