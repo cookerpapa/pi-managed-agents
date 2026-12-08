@@ -14,7 +14,7 @@ export async function readSessionWorkView(
   } = await sql<
     SessionWorkStatus & { requiresPlacementSnapshot: boolean }
   >`select session_id as "sessionId",flow_id as "historyFlow",revision,position,phase,
-    ${includeReceipts ? sql`exists(select from messages m where m.tenant_id=w.tenant_id and m.flow_id=w.flow_id and m.role='user' and m.input_display->>'source'='agent')` : sql`false`} as "requiresPlacementSnapshot"
+    ${includeReceipts ? sql`exists(select from messages m where m.tenant_id=w.tenant_id and m.flow_id=w.flow_id and m.role='user' and (pma_segments.message_history_metadata(m.content)->'inputDisplay')->>'source'='agent')` : sql`false`} as "requiresPlacementSnapshot"
     from session_work_status w where tenant_id=${tenant}::uuid and session_id=${session}::uuid`.execute(
     db,
   );

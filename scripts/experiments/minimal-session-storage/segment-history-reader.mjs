@@ -58,7 +58,13 @@ export class SegmentHistoryReader {
               and (${range.interrupted_entry_id == null} or source_offset<${String(range.cut_offset)}::bigint)))`
           : sql``;
       const body =
-        marker && !independent ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`;
+        marker && !independent
+          ? sql`,context_head`
+          : coordinatesOnly
+            ? sql``
+            : independent
+              ? sql`,message_history_body(content) as content`
+              : sql`,content`;
       const markers = independent
         ? sql`role in ('pi.compaction','pi.reset')`
         : sql`context_head is not null`;

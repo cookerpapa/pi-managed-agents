@@ -113,6 +113,81 @@ it("persists the accepted generation on every row in a frame and preserves the o
   expect((await read()).rowCount).toBe(3);
 });
 
+it("stores message metadata with the original native text and replaces the message triggers", async () => {
+  const a = await flow();
+  const [tenant, flowId] = a;
+  const session = randomUUID(),
+    turn = randomUUID(),
+    input = randomUUID(),
+    asset = randomUUID();
+  await admin.query(
+    "insert into sessions(tenant_id,id,flow_id,family_id,agent_name,desired_model) values($1,$2,$3,$2,'root','{}')",
+    [tenant, session, flowId],
+  );
+  await admin.query(
+    "insert into turns(id,tenant_id,flow_id,mailbox_position,state) values($1,$2,$3,1,'queued')",
+    [turn, tenant, flowId],
+  );
+  const opening = { initial: true, position: 1, acceptedAt: "2026-12-08T00:00:00Z" };
+  await admin.query(
+    `insert into user_or_agent_messages(tenant_id,session_id,id,sender_id,source,mode,request_key,body,
+      fingerprint,turn_id,state,starts_turn,opening_display)
+      values($1,$2,$3::uuid,$1,'user','input',$3::uuid::text,'original','fixture',$4,'sending',true,$5)`,
+    [tenant, session, input, turn, opening],
+  );
+  const payload = JSON.stringify({
+    id: 10,
+    kind: "pi.user",
+    model: [{ role: "user", content: "native\u0000\ud800" }],
+  });
+  const refs = { [asset]: { id: asset, mimeType: "image/png" } };
+  const adopted = { ...entry(10, ""), role: "user", input, content: payload, refs };
+  await project(frame(130, append(a, 1, [adopted])));
+  const read = () =>
+    admin
+      .query(
+        "select message_history_body(content) as body,message_history_metadata(content) as metadata from messages where tenant_id=$1 and flow_id=$2 and commit_seq=1",
+        a,
+      )
+      .then((result) => result.rows[0]);
+  const expected = {
+    body: payload,
+    metadata: {
+      inputId: input,
+      inputDisplay: { ...opening, source: "user", text: "original" },
+      attachments: refs,
+    },
+  };
+  expect(await read()).toEqual(expected);
+  await admin.query("update user_or_agent_messages set state='placed',native_id=10 where id=$1", [
+    input,
+  ]);
+  await project(frame(131, append(a, 1, [adopted])));
+  expect(await read()).toEqual(expected);
+  await project(frame(132, append(a, 2, [{ ...adopted, id: 11 }])));
+  expect(
+    (
+      await admin.query(
+        "select count(*)::int as n from messages where tenant_id=$1 and flow_id=$2",
+        a,
+      )
+    ).rows[0].n,
+  ).toBe(2);
+  expect(
+    (
+      await admin.query(
+        `select tgname from pg_trigger where tgrelid='messages'::regclass and not tgisinternal`,
+      )
+    ).rowCount,
+  ).toBe(0);
+  expect(
+    (
+      await admin.query(`select from pg_attribute where attrelid='messages'::regclass and not attisdropped
+    and attname in ('navigation_caption','input_display','source_input_id','attachment_refs')`)
+    ).rowCount,
+  ).toBe(0);
+});
+
 it("rolls back the entire projection when a later append conflicts", async () => {
   const a = await flow();
   await project(frame(20, append(a, 1, [entry(10, "Original")])));

@@ -67,7 +67,7 @@ export async function checkControlSealObservation({
     );
     const evidence = await pool.query(
       `select u.state,m.entry_id from pma_segments.user_or_agent_messages u
-      join pma_segments.messages m on m.tenant_id=u.tenant_id and m.source_input_id=u.id::text
+      join pma_segments.messages m on m.tenant_id=u.tenant_id and (pma_segments.message_history_metadata(m.content)->>'inputId')=u.id::text
       where u.turn_id=$1 and u.id=$2`,
       [first.turnId, first.inputId],
     );

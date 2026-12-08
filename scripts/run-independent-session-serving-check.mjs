@@ -3365,7 +3365,8 @@ try {
       } = await pool.query(
         `select count(*)::int n from pma_segments.turns t
         join pma_segments.messages m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
-        where t.id=any($1::uuid[]) and m.role='assistant' and m.navigation_caption is not null`,
+        where t.id=any($1::uuid[]) and m.role='assistant' and pma_segments.native_metadata_json(m.content)#>>'{model,0,stopReason}'
+          not in ('toolUse','error','aborted','pending','deferred')`,
         [ids],
       );
       assert.equal(answer.n, count);

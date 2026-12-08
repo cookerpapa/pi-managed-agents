@@ -169,8 +169,8 @@ export async function startIndependentProjector() {
     const {
       rows: [opening],
     } =
-      await sql`select coalesce(m.source_input_id,m.compact_request_id::text) as id from messages m
-       where m.tenant_id=${tenant}::uuid and m.flow_id=${flow}::uuid and m.input_display ? 'initial'
+      await sql`select coalesce((message_history_metadata(m.content)->>'inputId'),m.compact_request_id::text) as id from messages m
+       where m.tenant_id=${tenant}::uuid and m.flow_id=${flow}::uuid and (message_history_metadata(m.content)->'inputDisplay') ? 'initial'
          and m.source_topic=${at.topic} and m.source_partition=${at.partition} and m.source_offset<=${at.offset}::bigint
          and m.source_offset>coalesce((select max(b.source_offset) from messages b where b.tenant_id=m.tenant_id and b.flow_id=m.flow_id
            and b.source_offset<${at.offset}::bigint and (b.role='pma.writer-seal' or b.role='pma.late-seal')
@@ -211,12 +211,14 @@ export async function startIndependentProjector() {
       if (!live.eventHub.hasSubscribers(tenant, session)) return;
       try {
         const { rows } =
-          await sql`select h.input_id as opening_id,m.input_display->>'source' as source,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.ordinal,m.entry_id,m.commit_seq,m.source_input_id as id,m.input_display ? 'initial' as initial,coalesce(m.input_display->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce(m.input_display->'uploads','[]'::jsonb) as uploads,m.input_display->'scheduledOrigin' as origin
+          await sql`select h.input_id as opening_id,(message_history_metadata(m.content)->'inputDisplay')->>'source' as source,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.ordinal,m.entry_id,m.commit_seq,(message_history_metadata(m.content)->>'inputId') as id,(message_history_metadata(m.content)->'inputDisplay') ? 'initial' as initial,coalesce((message_history_metadata(m.content)->'inputDisplay')->>'text',m.content::jsonb#>>'{model,0,content}') as body,coalesce((message_history_metadata(m.content)->'inputDisplay')->'uploads','[]'::jsonb) as uploads,(message_history_metadata(m.content)->'inputDisplay')->'scheduledOrigin' as origin
           from user_or_agent_messages u join sessions s on s.id=u.session_id and s.tenant_id=u.tenant_id
-          join messages m on m.tenant_id=u.tenant_id and m.flow_id=s.flow_id and m.source_input_id=u.id::text
+          join messages m on m.tenant_id=u.tenant_id and m.flow_id=s.flow_id and (message_history_metadata(m.content)->>'inputId')=u.id::text
           cross join lateral history_opening(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
           where u.tenant_id=${tenant}::uuid and u.session_id=${session}::uuid and u.id=${id}::uuid and u.state='placed'
-            and m.input_display->>'source' in ('user','schedule','agent')`.execute(rt.store.db);
+            and (message_history_metadata(m.content)->'inputDisplay')->>'source' in ('user','schedule','agent')`.execute(
+            rt.store.db,
+          );
         for (const r of rows)
           live.eventHub.publishPlacement(
             tenant,

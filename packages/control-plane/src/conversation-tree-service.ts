@@ -432,9 +432,9 @@ export class ConversationTreeService {
           source_partition: number;
           source_offset: string;
         }>`select distinct on (o.input_id) o.input_id group_id,a.* from ${sql.id(store.schema, "web_history_ranges")}(${tenantId}::uuid,${currentSessionId}::uuid) f
-          join ${sql.id(store.schema, "messages")} h on h.tenant_id=${tenantId}::uuid and h.flow_id=f.physical and h.input_display ? 'initial'
-            and h.source_input_id=any(${openings}::text[])
-          cross join lateral (select h.source_input_id input_id) o
+          join ${sql.id(store.schema, "messages")} h on h.tenant_id=${tenantId}::uuid and h.flow_id=f.physical and (pma_segments.message_history_metadata(h.content)->'inputDisplay') ? 'initial'
+            and (pma_segments.message_history_metadata(h.content)->>'inputId')=any(${openings}::text[])
+          cross join lateral (select (pma_segments.message_history_metadata(h.content)->>'inputId') input_id) o
           cross join lateral(select b.source_offset,b.content::jsonb->>'outcome' outcome from ${sql.id(store.schema, "messages")} b
             where b.tenant_id=h.tenant_id and b.flow_id=h.flow_id and b.role='pma.writer-seal'
               and b.source_offset>=h.source_offset and b.content::jsonb->>'outcome'<>'worker_lost' order by b.source_offset limit 1) end_of_work
@@ -477,7 +477,7 @@ export class ConversationTreeService {
           }>`select s.flow_id as window,m.flow_id as src,m.source_topic topic,m.source_partition part,m.source_offset::text pos,m.ordinal
             from ${sql.id(store.schema, "sessions")} s cross join lateral ${sql.id(store.schema, "web_history_ranges")}(s.tenant_id,s.id) f
             join ${sql.id(store.schema, "messages")} m on m.tenant_id=s.tenant_id and m.flow_id=f.physical
-              and m.flow_id=${session.parent_call_flow_id}::uuid and m.entry_id=${session.parent_input_entry}::bigint and m.input_display is not null
+              and m.flow_id=${session.parent_call_flow_id}::uuid and m.entry_id=${session.parent_input_entry}::bigint and (pma_segments.message_history_metadata(m.content)->'inputDisplay') is not null
               and m.entry_id between f.entry_lo and f.entry_hi and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
             where s.tenant_id=${tenantId}::uuid and s.id=${parent}::uuid`.execute(database);
           if (input)

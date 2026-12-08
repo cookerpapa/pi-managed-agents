@@ -7,6 +7,20 @@ import { sql, type Kysely } from "kysely";
 import type { Database } from "@pi-cloud/database";
 import type { ConversationTreeEntryResource, NavigationChildren } from "@pi-cloud/protocol";
 
+function inputPreview(original: string | null, body: string, upload: string | null): string {
+  const value = original ?? JSON.parse(body).model?.[0]?.content;
+  const text =
+    typeof value === "string"
+      ? value
+      : Array.isArray(value)
+        ? value
+            .filter((part) => part.type === "text")
+            .map((part) => part.text)
+            .join("\n")
+        : "";
+  return (text || upload || "").slice(0, 240).replace(/[\u0000\uD800-\uDFFF]/gu, "\uFFFD");
+}
+
 /** Page only adopted input Entries in this window's retained history. */
 export async function placedInputNavigation(
   database: Kysely<Database>,
@@ -53,17 +67,21 @@ export async function placedInputNavigation(
       seq: string;
       ordinal: number;
       source: "user" | "agent" | "schedule";
-      preview: string;
+      body: string;
+      original: string | null;
+      upload: string | null;
       created_at: Date;
     }>`
     with ranges as (select * from ${sql.id(schema, "web_history_ranges")}(${tenant}::uuid,${session}::uuid))
     select f.segment_no,page.* from ranges f
     cross join lateral (
-      select m.entry_id, h.input_id as opening_id, m.flow_id as flow,m.source_topic topic,m.source_partition part,m.source_offset::text pos,m.commit_seq as seq,m.ordinal, m.input_display->>'source' as source,
-        left(coalesce(nullif(coalesce(m.input_display->>'text',m.navigation_caption),''),m.input_display#>>'{uploads,0,name}',''),240) as preview,m.created_at
+      select m.entry_id, h.input_id as opening_id, m.flow_id as flow,m.source_topic topic,m.source_partition part,m.source_offset::text pos,m.commit_seq as seq,m.ordinal, meta.display->>'source' as source,
+        m.content as body,meta.display->>'text' as original,meta.display#>>'{uploads,0,name}' as upload,m.created_at
       from ${sql.id(schema, "messages")} m cross join lateral ${sql.id(schema, "history_opening")}(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
+      cross join lateral (select ${sql.id(schema, "message_history_metadata")}(m.content) as content) payload
+      cross join lateral (select payload.content->'inputDisplay' as display,payload.content->>'inputId' as input) meta
       where m.tenant_id=${tenant}::uuid and m.flow_id=f.physical
-        and m.input_display is not null and ${sql.id(schema, "observed_agent_input")}(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.input_display,m.source_input_id)
+        and m.role='user' and meta.display is not null and ${sql.id(schema, "observed_agent_input")}(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,meta.display,meta.input)
         and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
         and m.entry_id between greatest(coalesce(f.entry_lo,1),${after ?? 0}::bigint+1)
             and least(coalesce(f.entry_hi,9007199254740991),${before ?? "9007199254740992"}::bigint-1)
@@ -108,7 +126,7 @@ export async function placedInputNavigation(
     }),
     role: "user",
     source: r.source,
-    text: r.preview,
+    text: inputPreview(r.original, r.body, r.upload),
     finalAssistant: false,
     createdAt: r.created_at.toISOString(),
   }));

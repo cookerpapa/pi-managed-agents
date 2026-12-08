@@ -291,7 +291,7 @@ export async function checkFollowupCut({
     rows: [result],
   } = await pool.query(
     `select
-    (select count(*)::int from pma_segments.messages m where ${withinTurn} and m.source_input_id=$2::text) as entries,
+    (select count(*)::int from pma_segments.messages m where ${withinTurn} and (pma_segments.message_history_metadata(m.content)->>'inputId')=$2::text) as entries,
     (select count(*)::int from pma_segments.turns where tenant_id=t.tenant_id and flow_id=t.flow_id) as turns,
     (select state from pma_segments.user_or_agent_messages where id=$2::uuid) as mail from pma_segments.turns t where t.id=$1`,
     [turnId, msg.inputId],

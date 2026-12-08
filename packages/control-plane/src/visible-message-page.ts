@@ -103,7 +103,7 @@ export async function visibleMessagePage(
   // frozen ranges first and the writable suffix last.
   function bounds(r: Range, stream: "native" | "frozen") {
     const ordinary = sql`((m.entry_id between ${r.entry_lo}::bigint and ${r.entry_hi}::bigint and m.role not in ('system','pi.system'))
-        or (m.role='pma.compact-request' and m.input_display ? 'initial' and m.commit_seq<=${r.cut_seq}::bigint)
+        or (m.role='pma.compact-request' and (pma_segments.message_history_metadata(m.content)->'inputDisplay') ? 'initial' and m.commit_seq<=${r.cut_seq}::bigint)
         or (${r.through_position === null} and m.role in ('pma.tool-intent','pma.delegation','pma.bash-intent')
           and (select true from messages z where z.tenant_id=m.tenant_id and z.flow_id=m.flow_id
             and z.tool_task_id=m.tool_task_id and z.role='toolResult' limit 1) is null))`;
@@ -113,7 +113,7 @@ export async function visibleMessagePage(
       r.cut_offset == null
         ? sql`true`
         : sql`m.source_topic=${r.cut_topic} and m.source_partition=${r.cut_partition} and (m.source_offset,m.ordinal)<=(${r.cut_offset}::bigint,${r.cut_ordinal})`;
-    return sql`m.tenant_id=${tenant}::uuid and m.flow_id=${r.physical}::uuid and ${included} and ${eligible} and observed_agent_input(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,m.input_display,m.source_input_id)`;
+    return sql`m.tenant_id=${tenant}::uuid and m.flow_id=${r.physical}::uuid and ${included} and ${eligible} and observed_agent_input(m.tenant_id,m.flow_id,m.source_topic,m.source_partition,m.source_offset,(pma_segments.message_history_metadata(m.content)->'inputDisplay'),(pma_segments.message_history_metadata(m.content)->>'inputId'))`;
   }
   async function locate(position: FlowHistoryPosition): Promise<Mark> {
     const {
@@ -169,9 +169,9 @@ export async function visibleMessagePage(
     const candidates = (
       frozen: boolean,
     ) => sql`select coalesce(m.entry_id,m.tool_task_id,0)::text as id,m.commit_seq as seq,m.ordinal,m.role,m.source_topic,m.source_partition,m.source_offset,
-        m.assistant_entry_id::text as assistant,(case when m.role='user' and m.input_display ? 'text' then 0 else octet_length(m.content) end)
-          +coalesce(octet_length(m.input_display::text),0) as bytes,
-        coalesce(m.input_display ? 'initial',false) as initial from ${frozen ? sql`chat_frozen_history` : sql`messages`} m where ${bounds(range, frozen ? "frozen" : "native")} ${seek} ${end} ${settled}
+        m.assistant_entry_id::text as assistant,(case when m.role='user' and (pma_segments.message_history_metadata(m.content)->'inputDisplay') ? 'text' then 0 else octet_length(pma_segments.message_history_body(m.content)) end)
+          +coalesce(octet_length((pma_segments.message_history_metadata(m.content)->'inputDisplay')::text),0) as bytes,
+        coalesce((pma_segments.message_history_metadata(m.content)->'inputDisplay') ? 'initial',false) as initial from ${frozen ? sql`chat_frozen_history` : sql`messages`} m where ${bounds(range, frozen ? "frozen" : "native")} ${seek} ${end} ${settled}
       order by m.commit_seq ${order},m.ordinal ${order},m.source_offset ${order} limit ${limit}`;
     const { rows } = await sql<
       Omit<Point, "range"> & { visible_assistant: string | null }
@@ -234,13 +234,13 @@ async function renderVisibleMessages(
     ? (
         await sql<
           { opening_id: string; opening: Opening; created_at: Date } & Seal
-        >`select coalesce(h.source_input_id,h.compact_request_id::text) as opening_id,h.input_display as opening,
+        >`select coalesce((pma_segments.message_history_metadata(h.content)->>'inputId'),h.compact_request_id::text) as opening_id,(pma_segments.message_history_metadata(h.content)->'inputDisplay') as opening,
       b.content::jsonb->>'outcome' as outcome,coalesce(b.display_through,covered.display_through) as coverage,
       b.content::jsonb#>>'{terminal,type}' as event_type,b.content::jsonb#>'{terminal,payload}' as event_payload,
       b.display_through as event_seq,(b.content::jsonb->>'occurredAt')::timestamptz as event_time
       from unnest(${openingIds}::uuid[],${openingIds.map((id) => points.find((p) => p.opening_id === id)!.range.physical)}::uuid[]) k(id,src)
-      join messages h on h.tenant_id=${tenant}::uuid and h.flow_id=k.src and h.input_display ? 'initial' and
-        (h.source_input_id=k.id::text or h.compact_request_id=k.id)
+      join messages h on h.tenant_id=${tenant}::uuid and h.flow_id=k.src and (pma_segments.message_history_metadata(h.content)->'inputDisplay') ? 'initial' and
+        ((pma_segments.message_history_metadata(h.content)->>'inputId')=k.id::text or h.compact_request_id=k.id)
       left join lateral(select b.content,b.display_through,b.source_offset from messages b where b.tenant_id=h.tenant_id and b.flow_id=h.flow_id
         and b.source_topic=h.source_topic and b.source_partition=h.source_partition and b.source_offset>=h.source_offset
         and (b.role='pma.writer-seal' or (b.role='pma.late-seal' and b.content::jsonb->>'outcome'='cancelled')) and b.content::jsonb->>'outcome'<>'worker_lost' order by b.source_offset limit 1) b on true
@@ -261,9 +261,9 @@ async function renderVisibleMessages(
           created: Date;
           task: string | null;
         }>`
-    select case when m.role='user' and m.input_display ? 'text' then null
+    select case when m.role='user' and (pma_segments.message_history_metadata(m.content)->'inputDisplay') ? 'text' then null
       when m.role='pma.interrupted-text' then chat_frozen_text(m.tenant_id,m.flow_id,m.commit_seq,p.lo,p.hi,p.ceiling,m.content)
-      else m.content end as body,a.content as proposal,m.input_display as display,m.source_input_id as input,m.created_at as created,m.tool_task_id as task
+      else pma_segments.message_history_body(m.content) end as body,a.content as proposal,(pma_segments.message_history_metadata(m.content)->'inputDisplay') as display,(pma_segments.message_history_metadata(m.content)->>'inputId') as input,m.created_at as created,m.tool_task_id as task
     from unnest(${points.map((p) => p.range.physical)}::uuid[],${points.map((p) => p.seq)}::bigint[],${points.map((p) => p.ordinal)}::int[],${points.map((p) => p.assistant)}::bigint[],${points.map((p) => p.range.entry_lo)}::bigint[],${points.map((p) => p.range.entry_hi)}::bigint[],${points.map((p) => p.range.cut_seq)}::bigint[],${points.map((p) => p.source_offset)}::bigint[]) with ordinality p(flow,seq,ord,assistant,lo,hi,ceiling,pos,n)
     cross join lateral (select row.* from chat_history_records row where row.tenant_id=${tenant}::uuid and row.flow_id=p.flow
       and (row.commit_seq,row.ordinal)=(p.seq,p.ord) and row.source_offset is not distinct from p.pos limit 1) m

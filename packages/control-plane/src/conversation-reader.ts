@@ -149,7 +149,9 @@ export class ConversationReader {
               }>`(select count(*) as count from web_history_ranges(${this.#tenantId}::uuid,session_row.id) f
               join messages m on m.tenant_id=session_row.tenant_id and m.flow_id=f.physical
                 and m.entry_id between f.entry_lo and f.entry_hi and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
-              where m.input_display ? 'initial' and m.role='user')`.as("turn_count")
+              where (pma_segments.message_history_metadata(m.content)->'inputDisplay') ? 'initial' and m.role='user')`.as(
+                "turn_count",
+              )
             : query
                 .selectFrom(
                   sql<

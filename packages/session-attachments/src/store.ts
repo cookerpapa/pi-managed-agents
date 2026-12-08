@@ -289,7 +289,8 @@ export class PostgresAttachmentStore implements ImageAttachmentStore, ImageAttac
     signal?.throwIfAborted();
     const unpinned = this.messageHistorySchema
       ? sql`and not exists(select from ${sql.id(this.messageHistorySchema, "messages")} m
-      where m.tenant_id=o.tenant_id and m.attachment_refs is not null and m.attachment_refs ? o.id::text)
+      where m.tenant_id=o.tenant_id and (${sql.id(this.messageHistorySchema, "message_history_metadata")}(m.content)->'attachments') is not null
+        and (${sql.id(this.messageHistorySchema, "message_history_metadata")}(m.content)->'attachments') ? o.id::text)
       and not exists(select from ${sql.id(this.messageHistorySchema, "flow_input_assets")} a where a.tenant_id=o.tenant_id and a.attachment_id=o.id)`
       : sql``;
     // An object can precede the native message that will retain it. A faulted

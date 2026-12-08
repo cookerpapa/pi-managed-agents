@@ -2,6 +2,8 @@
 
 The #52 target after v64 gives each logical Session one ordered observation loop inside a replicated observer service. Projector history remains asynchronously committed. The observer owns synchronous control settlement and external dispatch admission, while the fixed Guest owns sandbox execution. [Session observation and dispatch](adr/0397-session-observation-and-dispatch.md).
 
+The v78 candidate retains mail identity, input presentation and attachment references inside message content. Projection appends this metadata with the original Pi value. Navigation extracts previews from visible input history, and attachment downloads and collection use the retained references. [Native Flow history](adr/0398-native-flow-history.md).
+
 The v77 candidate records the admitted Session fencing generation on each history row. Projector cold admission uses effective history boundaries. The control observer settles a seal against the original lease by Session and generation. [Native Flow history](adr/0398-native-flow-history.md).
 
 The v76 candidate advances a Workspace execute position after Guest admission or a reported bounded failure. The pending handoff pins the original Guest, and the Guest retains the admission receipt through the reply deadline. Hosted external dispatch continues to commit its observation position before sending. [Session observation and dispatch](adr/0397-session-observation-and-dispatch.md#durable-decisions-and-external-effects).

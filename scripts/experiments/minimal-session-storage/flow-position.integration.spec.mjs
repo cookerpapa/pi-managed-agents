@@ -26,6 +26,8 @@ it.skipIf(!endpoint)(
       child = randomUUID(),
       first = randomUUID(),
       source = "pma.segment.fixture." + randomUUID();
+    const retainedAsset = randomUUID(),
+      excludedAsset = randomUUID();
     const kafka = await testKafka();
     const config = {
       brokers: kafka.brokers,
@@ -54,8 +56,8 @@ it.skipIf(!endpoint)(
         model: [{ role: "user", content: "Check the weather", timestamp: 1 }],
       };
       await pool.query(
-        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_input_id,input_display,source_topic,source_partition,source_offset,source_generation)
-      values($1,$2,6,1,0,'user',$3,$4,$5, $6,0,100,1)`,
+        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_topic,source_partition,source_offset,source_generation)
+      values($1,$2,6,1,0,'user',message_history_content($3,$4,$5,$7),$6,0,100,1)`,
         [
           t,
           f,
@@ -63,6 +65,7 @@ it.skipIf(!endpoint)(
           first,
           { initial: true, source: "user", position: 1, acceptedAt: new Date(0).toISOString() },
           source,
+          { [retainedAsset]: { id: retainedAsset } },
         ],
       );
       const partial = "The weather is ",
@@ -101,6 +104,21 @@ it.skipIf(!endpoint)(
         .execute((tx) =>
           mutations.fork(tx, t, s, child, { position: point }, randomUUID(), "fixture"),
         );
+      await pool.query(
+        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_topic,source_partition,source_offset,source_generation)
+         values($1,$2,8,3,0,'assistant',message_history_content('{}',null,null,$3),$4,0,103,2)`,
+        [t, f, { [excludedAsset]: { id: excludedAsset } }, source],
+      );
+      const visible = async (asset) =>
+        (
+          await pool.query("select visible_message_attachment($1,$2,$3) as visible", [
+            t,
+            child,
+            asset,
+          ])
+        ).rows[0].visible;
+      assert(await visible(retainedAsset));
+      assert.equal(await visible(excludedAsset), false);
       await assert.rejects(() => page(child, child, { at: point }));
       const copy = await page(child, child);
       assert.equal(copy.turns[0].transcript.items.filter((i) => i.text === partial).length, 1);
@@ -174,8 +192,8 @@ it.skipIf(!endpoint)(
         [t, many],
       );
       await pool.query(
-        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_input_id,input_display,source_topic,source_partition,source_offset,source_generation)
-      values($1,$2,6,1,0,'user',$3,$4,$5,$6,0,200,1)`,
+        `insert into messages(tenant_id,flow_id,entry_id,commit_seq,ordinal,role,content,source_topic,source_partition,source_offset,source_generation)
+      values($1,$2,6,1,0,'user',message_history_content($3,$4,$5,null),$6,0,200,1)`,
         [
           t,
           many,

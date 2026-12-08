@@ -336,7 +336,9 @@ export async function projectRecord(
               ? w.value.kind
               : (role ?? w.value.kind),
           ...(assistant != null ? { task: w.value.byTaskId, assistant } : {}),
-          ...(stage?.rootPresentation ? { caption: nativeNavigation(w.value).preview } : {}),
+          ...(stage?.rootPresentation && !stage.independentSessions
+            ? { caption: nativeNavigation(w.value).preview }
+            : {}),
           content,
           input: inputs.get(w.value.id) ?? null,
           ordinal,

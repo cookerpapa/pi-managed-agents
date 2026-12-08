@@ -199,7 +199,7 @@ export class SessionScheduleService {
           from pma_segments.sessions w cross join lateral pma_segments.web_history_ranges(w.tenant_id,w.id) f
           join pma_segments.messages m on m.tenant_id=p.tenant_id and m.flow_id=f.physical
             and m.entry_id between f.entry_lo and f.entry_hi and (m.commit_seq,m.ordinal)<=(f.cut_seq,f.cut_ordinal)
-            and m.source_input_id=p.last_input_id::text
+            and (pma_segments.message_history_metadata(m.content)->>'inputId')=p.last_input_id::text
           where w.tenant_id=p.tenant_id and w.id=p.session_id limit 1)`.as("historyPoint")
           : sql<null>`null`.as("historyPoint"),
         this.options.mailbox ? "r.id as lastTurnId" : "r.turn_id as lastTurnId",

@@ -1423,6 +1423,13 @@ export async function migrate(config) {
         await c.query("update installation set version=77");
         await c.query("commit");
       }
+      if (row.version < 78) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await embedMessageHistoryMetadata(c);
+        await c.query("update installation set version=78");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1508,6 +1515,7 @@ export async function migrate(config) {
       await retainGrantedBindingOwnership(c);
       await installWorkspaceHandoffs(c);
       await installMessageGenerations(c);
+      await embedMessageHistoryMetadata(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1678,6 +1686,74 @@ async function installMessageGenerations(db) {
     );
   }
   await install("drop-writer-history-columns");
+}
+async function embedMessageHistoryMetadata(db) {
+  const install = async (name) =>
+    db.query(await readFile(new URL("./" + name + ".sql", import.meta.url), "utf8"));
+  await install("message-history-content");
+  await db.query(`update messages set content=message_history_content(content,source_input_id,input_display,attachment_refs)
+    where num_nonnulls(source_input_id,input_display,attachment_refs)>0`);
+  await install("append-message-history-content");
+
+  const inputId = (alias) => `(message_history_metadata(${alias}.content)->>'inputId')`;
+  const display = (alias) => `(message_history_metadata(${alias}.content)->'inputDisplay')`;
+  await reviseFunction(db, "collect_flow_batch(uuid)", [["m.source_input_id", inputId("m")]]);
+  await reviseFunction(db, "history_opening(uuid,uuid,bigint,integer)", [
+    ["h.source_input_id", inputId("h")],
+    ["h.input_display", display("h")],
+  ]);
+  await reviseFunction(db, "settle_session_inputs(text,integer,bigint,bigint,uuid,uuid,integer)", [
+    ["m.source_offset,m.source_input_id from", `m.source_offset,${inputId("m")} as input_id from`],
+    ["m.source_input_id", inputId("m")],
+    ["e.source_input_id", "e.input_id"],
+  ]);
+  await reviseFunction(db, "visible_history_point(uuid,uuid,jsonb)", [
+    ["m.input_display", display("m")],
+  ]);
+  await reviseFunction(db, "visible_message_attachment(uuid,uuid,uuid)", [
+    [
+      "m.attachment_refs ? asset::text",
+      `(message_history_metadata(m.content)->'attachments') is not null
+      and (message_history_metadata(m.content)->'attachments') ? asset::text`,
+    ],
+    ["m.source_input_id", inputId("m")],
+    ["m.input_display", display("m")],
+  ]);
+
+  const readView = async (name) =>
+    (await db.query("select pg_get_viewdef($1::regclass) as ddl", [name])).rows[0].ddl;
+  const boundaries = await readView("settled_history_turns");
+  await db.query(
+    "create or replace view settled_history_turns as " +
+      boundaries.replaceAll("h.input_display", display("h")),
+  );
+  const chat = await readView("chat_history_records");
+  const frozen = await readView("chat_frozen_history");
+  await db.query("drop view chat_history_records,chat_frozen_history,message_entries restrict");
+  for (const [name, definition] of [
+    ["chat_frozen_history", frozen],
+    ["chat_history_records", chat],
+  ]) {
+    await db.query(
+      "create view " +
+        name +
+        " as " +
+        definition.replaceAll(/^ +\w+\.(?:input_display|source_input_id),\n/gm, ""),
+    );
+  }
+  const {
+    rows: [{ shape }],
+  } = await db.query(`select pg_get_expr(conbin,conrelid) as shape from pg_constraint
+    where conrelid='messages'::regclass and conname='message_record_shape'`);
+  const compact = shape.replaceAll(/ AND \((?:source_input_id|navigation_caption) IS NULL\)/g, "");
+  const revised = compact
+    .replaceAll(/(?:source_input_id|navigation_caption|attachment_refs), /g, "")
+    .replaceAll(/, (?:source_input_id|navigation_caption|attachment_refs)\b/g, "");
+  await db.query("alter table messages drop constraint message_record_shape");
+  await db.query(
+    "alter table messages add constraint message_record_shape check (" + revised + ")",
+  );
+  await install("retire-message-metadata-columns");
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

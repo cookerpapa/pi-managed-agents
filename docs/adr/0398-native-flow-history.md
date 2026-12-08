@@ -21,3 +21,19 @@ A history seal is unique by Session and generation. The observer resolves that
 pair to the original control-plane lease when settling the seal. The drained
 upgrade backfills generations from the original stamps and seals, then removes
 the three copied writer columns. Existing history coordinates stay stable.
+
+The v78 installation stores input identity, input presentation and retained
+attachment references in the message content. The reserved platform metadata
+member precedes the original native JSON. Its decoder leaves the original
+native value intact, including escapes that PostgreSQL jsonb cannot preserve.
+Readers can extract platform metadata without converting the native body to
+jsonb.
+
+Projection captures input presentation in the history INSERT. It retires the
+input-stamping and attachment-validation triggers and the extra unique
+mail-to-entry index. Pi submission identity and native position replay govern
+adoption. Attachment downloads still follow visible Flow ranges and the
+attachment reaper still honors retained references. Navigation pages adopted
+inputs by history position and obtains the preview from the retained original
+text or the native Entry. The drained upgrade preserves message positions,
+input presentation and attachment reachability when removing the four columns.

@@ -153,7 +153,7 @@ export async function checkSessionManagement({
         async () =>
           (
             await pool.query(
-              "select from pma_segments.messages m join pma_segments.user_or_agent_messages u on u.id::text=m.source_input_id and u.tenant_id=m.tenant_id where u.id=$1 and u.state='sending'",
+              "select from pma_segments.messages m join pma_segments.user_or_agent_messages u on u.id::text=(pma_segments.message_history_metadata(m.content)->>'inputId') and u.tenant_id=m.tenant_id where u.id=$1 and u.state='sending'",
               [sent.id],
             )
           ).rowCount,
@@ -271,7 +271,7 @@ export async function checkSessionManagement({
       const adoptedOnce = async (id) =>
         (
           await pool.query(
-            "select count(*)::int n from pma_segments.messages where tenant_id=$1 and source_input_id=$2",
+            "select count(*)::int n from pma_segments.messages where tenant_id=$1 and (pma_segments.message_history_metadata(content)->>'inputId')=$2",
             [tenant, id],
           )
         ).rows[0].n === 1 && (await state(c)) === "closed";

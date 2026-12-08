@@ -216,7 +216,7 @@ export async function checkImmutableOpener({
     );
     const adoption = await pool.query(
       `select m.turn_id,m.state,
-    (select count(*)::int from pma_segments.messages p where p.tenant_id=m.tenant_id and p.source_input_id=m.id::text and p.input_display is not null) as entries
+    (select count(*)::int from pma_segments.messages p where p.tenant_id=m.tenant_id and (pma_segments.message_history_metadata(p.content)->>'inputId')=m.id::text and (pma_segments.message_history_metadata(p.content)->'inputDisplay') is not null) as entries
     from pma_segments.user_or_agent_messages m where m.id=$1`,
       [next.inputId],
     );

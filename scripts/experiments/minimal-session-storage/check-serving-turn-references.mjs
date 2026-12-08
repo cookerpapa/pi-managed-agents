@@ -278,7 +278,7 @@ export async function checkServingTurnReferences({
         await query(
           `select from pma_segments.user_or_agent_messages m
   join pma_segments.turns t on t.tenant_id=m.tenant_id and t.id=m.turn_id
-  join pma_segments.messages e on e.tenant_id=m.tenant_id and e.flow_id=t.flow_id and e.source_input_id=m.id::text
+  join pma_segments.messages e on e.tenant_id=m.tenant_id and e.flow_id=t.flow_id and (pma_segments.message_history_metadata(e.content)->>'inputId')=m.id::text
   join public.session_uploads u on u.id=$1 and u.accepted_at is not null
   join pma_segments.flow_input_assets a on a.run_id=m.turn_id and a.request_key=m.id::text and a.attachment_id=$3
   where m.id=$2 and m.state='placed' and not exists(select from public.session_upload_pins p where p.upload_id=u.id)`,
@@ -392,8 +392,8 @@ export async function checkScheduledSteer({
   );
   const placed = await pool.query(
     `select u.turn_id from pma_segments.messages m join pma_segments.user_or_agent_messages u
-      on u.tenant_id=m.tenant_id and u.id::text=m.source_input_id
-      where m.tenant_id=$1 and m.source_input_id=$2 and u.state='placed'`,
+      on u.tenant_id=m.tenant_id and u.id::text=(pma_segments.message_history_metadata(m.content)->>'inputId')
+      where m.tenant_id=$1 and (pma_segments.message_history_metadata(m.content)->>'inputId')=$2 and u.state='placed'`,
     [identity.tenantId, input.inputId],
   );
   assert.deepEqual(

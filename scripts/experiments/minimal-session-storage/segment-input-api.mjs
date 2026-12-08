@@ -135,12 +135,12 @@ export function installSegmentInputApi(app, inputs, authorize) {
         const {
           rows: [latest],
         } =
-          await sql`select m.source_input_id as "inputId",h.input_id as "openingInputId",m.input_display ? 'initial' as initial
+          await sql`select (message_history_metadata(m.content)->>'inputId') as "inputId",h.input_id as "openingInputId",(message_history_metadata(m.content)->'inputDisplay') ? 'initial' as initial
           from sessions s join messages m on m.tenant_id=s.tenant_id and m.flow_id=s.flow_id
           cross join lateral history_opening(m.tenant_id,m.flow_id,m.commit_seq,m.ordinal) h
-          join user_or_agent_messages u on u.tenant_id=s.tenant_id and u.session_id=s.id and u.id::text=m.source_input_id
+          join user_or_agent_messages u on u.tenant_id=s.tenant_id and u.session_id=s.id and u.id::text=(message_history_metadata(m.content)->>'inputId')
           where s.tenant_id=${a.tenant}::uuid and s.id=${a.session}::uuid and u.sender_id=${a.sender}::uuid and u.source='user'
-          and u.state='placed' and m.input_display is not null order by m.entry_id desc limit 1`.execute(
+          and u.state='placed' and (message_history_metadata(m.content)->'inputDisplay') is not null order by m.entry_id desc limit 1`.execute(
             tx,
           );
         const page = rows.filter((r) => Number(r.position) > after);

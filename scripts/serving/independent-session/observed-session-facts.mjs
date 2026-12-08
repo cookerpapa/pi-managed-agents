@@ -4,7 +4,7 @@ import { applySessionCommand } from "../../experiments/minimal-session-storage/s
 
 const terminal = sql`(m.role='pma.history-prune' or m.role='pma.writer-seal'
   or (m.role='pma.late-seal' and m.content::jsonb->>'outcome'='cancelled'))`;
-const placement = sql`(m.source_input_id is not null or m.compact_request_id is not null)`;
+const placement = sql`((message_history_metadata(m.content)->>'inputId') is not null or m.compact_request_id is not null)`;
 
 export class ObservedSessionFacts {
   constructor(db, topic) {

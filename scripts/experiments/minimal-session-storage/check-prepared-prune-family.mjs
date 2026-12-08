@@ -169,7 +169,7 @@ export async function checkPreparedPruneFamily({
       async () =>
         (
           await pool.query(
-            `select count(distinct source_input_id)::int as n from pma_segments.messages where tenant_id=$1 and flow_id=$2 and source_input_id=any($3::text[])`,
+            `select count(distinct pma_segments.message_history_metadata(content)->>'inputId')::int as n from pma_segments.messages where tenant_id=$1 and flow_id=$2 and (pma_segments.message_history_metadata(content)->>'inputId')=any($3::text[])`,
             [tenant, reservation.new_flow, accepted],
           )
         ).rows[0].n === 2,
