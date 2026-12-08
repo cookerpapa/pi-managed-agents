@@ -28,36 +28,29 @@ import { batchHash } from "./moving-checkpoint.mjs";
 // these parts of the original commit; every write keeps its native ordinal.
 function nativeObjectRow(batch, view) {
   const writes = [];
-  let maxObjectId = 0,
-    world;
+  let world;
   for (const [ordinal, write] of batch.writes.entries()) {
-    let id,
-      retained = write;
+    let retained = write;
     switch (write.type) {
       case "task":
       case "submission":
         assert(write.value.conversationId === 1, "Expected the root conversation");
-        id = write.value.id;
         break;
       case "conversation":
-        id = write.value.id;
-        assert(id === 1, "Expected the root conversation");
+        assert(write.value.id === 1, "Expected the root conversation");
         break;
       case "document.create":
-        id = write.record.id;
         // Document contents have their own projection. The address belongs
         // to the allocator even for transient live, usage and Inbox documents.
         retained = { type: write.type, record: write.record };
-        if (write.record.kind === worldKind) world = id;
+        if (write.record.kind === worldKind) world = write.record.id;
         break;
       case "document.retire":
-        id = write.id;
-        if (world === id || (world === undefined && view.worldDocs?.[id])) world = 0;
+        if (world === write.id || (world === undefined && view.worldDocs?.[write.id])) world = 0;
         break;
       default:
         continue;
     }
-    maxObjectId = Math.max(maxObjectId, id);
     writes.push({ ordinal, write: retained });
   }
   if (writes.length)
@@ -65,7 +58,6 @@ function nativeObjectRow(batch, view) {
       role: "pi.native",
       conversation: 1,
       ordinal: -1,
-      native_max_id: maxObjectId,
       native_world_change: world,
       content: JSON.stringify({ writes }),
     };

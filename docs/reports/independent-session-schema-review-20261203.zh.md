@@ -1,5 +1,11 @@
 # #52 数据库与职责审查
 
+## v73 从原生记录恢复编号
+
+独立库移除了 `messages.native_max_id` 和 `native_object_number` 索引。模型上下文沿用可见压缩或重置边界。编号读取在选定的提交截止点内，从 `pi.native` 原始写入计算对象编号，并保留 Entry、Inbox 和继承 Flow 的编号下界。编号读取只提取数字，含特殊 Unicode 转义的原始记录逐字保留。
+
+隔离新装通过八项投影测试。实际 v72 镜像升级时，构造的「旧最大值与原生记录不符」使迁移回滚。恢复一致后升级成功，原坐标与重放行为保留。压缩之后新建 Task 45 再更新 Task 8，封口处仍从 46 分配。封口之后的 Document 90 只影响更晚的读取，继承 Flow 的编号下界仍有效。[迁移](../../scripts/serving/independent-session/derive-native-ids.sql)
+
 ## v72 Agent 文档编号
 
 `messages.document_id` 移入 `pi.agent.content` 的 `documentId`。配置原文放在同一载荷的 `document`，退役记录在该处填 null。按 Flow、提交和批内位置查询时，部分索引改用 `role='pi.agent'`。Fork 的引用仍指向原记录位置，GC 按角色识别配置历史。配置文本保留原转义，冷 Projector 可从该版本继续应用原生增量。[迁移](../../scripts/serving/independent-session/embed-agent-document.sql)

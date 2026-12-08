@@ -1388,6 +1388,13 @@ export async function migrate(config) {
         await c.query("update installation set version=72");
         await c.query("commit");
       }
+      if (row.version < 73) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await deriveNativeIds(c);
+        await c.query("update installation set version=73");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1468,6 +1475,7 @@ export async function migrate(config) {
       await retireModelRetryCopy(c);
       await installSingleRootHistory(c);
       await embedAgentDocuments(c);
+      await deriveNativeIds(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1522,6 +1530,16 @@ async function embedAgentDocuments(db) {
     ],
   ]);
   await db.query(await readFile(new URL("./embed-agent-document.sql", import.meta.url), "utf8"));
+}
+async function deriveNativeIds(db) {
+  await reviseFunction(db, "append_flow_batches(text,integer,jsonb[])", [
+    [",native_max_id bigint", ""],
+    [",native_max_id", ""],
+    [",v.native_max_id", ""],
+    [",messages.native_max_id", ""],
+    [",excluded.native_max_id", ""],
+  ]);
+  await db.query(await readFile(new URL("./derive-native-ids.sql", import.meta.url), "utf8"));
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

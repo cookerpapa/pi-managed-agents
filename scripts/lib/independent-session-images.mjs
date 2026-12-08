@@ -70,6 +70,7 @@ export const independentSessionImages = [
       "scripts/serving/independent-session/retire-compact-range.sql",
       "scripts/serving/independent-session/retire-model-retry.sql",
       "scripts/serving/independent-session/embed-agent-document.sql",
+      "scripts/serving/independent-session/derive-native-ids.sql",
     ],
   ],
   ["tool-host", "control", "packages/control-plane/src/independent-session-tool-host-main.mjs", []],

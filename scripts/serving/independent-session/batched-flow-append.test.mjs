@@ -174,7 +174,6 @@ it("replays the native retry checkpoint once and rejects conflicting payloads", 
   const retry = (until) => ({
     role: "pi.native",
     conversation: 1,
-    native_max_id: 7,
     content: JSON.stringify({
       writes: [
         {
@@ -198,6 +197,43 @@ it("replays the native retry checkpoint once and rejects conflicting payloads", 
     code: "PZ002",
   });
   expect(await history(a)).toEqual([{ offset: "47", seq: "1", ordinal: -1, role: "pi.native" }]);
+});
+
+it("derives the next Pi object number at a seal from retained records after compaction", async () => {
+  const a = await flow();
+  const native = (write) => ({
+    conversation: 1,
+    ordinal: -1,
+    role: "pi.native",
+    content: JSON.stringify({ writes: [{ ordinal: 0, write }] }),
+  });
+  const summary = {
+    ...entry(42, "Summary"),
+    role: "user",
+    context_head: 40,
+    content: JSON.stringify({ id: 42, kind: "pi.compaction", head: 40 }),
+  };
+  const task = (id) => native({ type: "task", value: { id, input: { text: "x\u0000\uD800" } } });
+  await project(
+    frame(70, append(a, 1, [summary])),
+    frame(71, append(a, 2, [task(45)])),
+    frame(72, append(a, 3, [task(8)])),
+    frame(73, append(a, 4, [native({ type: "document.create", record: { id: 55 } })])),
+    frame(74, append(a, 5, [native({ type: "document.retire", id: 55 }), entry(60, "New entry")])),
+  );
+  const nextId = async (seq) =>
+    (await projector.query("select segment_next_native_id($1,$2,$3)::int as id", [...a, seq]))
+      .rows[0].id;
+  expect(await nextId(1)).toBe(43);
+  expect(await nextId(3)).toBe(46);
+  expect(await nextId(4)).toBe(56);
+  expect(await nextId(5)).toBe(61);
+  expect(
+    (
+      await admin.query(`select from pg_attribute where attrelid='messages'::regclass
+      and attname='native_max_id' and not attisdropped`)
+    ).rowCount,
+  ).toBe(0);
 });
 
 it("rejects non-root entries without storing a conversation column", async () => {
