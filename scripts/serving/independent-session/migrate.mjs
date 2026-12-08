@@ -1395,6 +1395,13 @@ export async function migrate(config) {
         await c.query("update installation set version=73");
         await c.query("commit");
       }
+      if (row.version < 74) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await deriveHistoryMarkers(c);
+        await c.query("update installation set version=74");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1476,6 +1483,7 @@ export async function migrate(config) {
       await installSingleRootHistory(c);
       await embedAgentDocuments(c);
       await deriveNativeIds(c);
+      await deriveHistoryMarkers(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1540,6 +1548,41 @@ async function deriveNativeIds(db) {
     [",excluded.native_max_id", ""],
   ]);
   await db.query(await readFile(new URL("./derive-native-ids.sql", import.meta.url), "utf8"));
+}
+async function deriveHistoryMarkers(db) {
+  const {
+    rows: [{ definition }],
+  } = await db.query("select pg_get_viewdef('model_context_entries'::regclass) as definition");
+  if (
+    !definition.includes("messages.context_head,") ||
+    !definition.includes("NULL::bigint AS context_head,")
+  )
+    throw Error("Unexpected model context view");
+  const view = definition
+    .replace("    messages.context_head,\n", "")
+    .replace("    NULL::bigint AS context_head,\n", "");
+  await db.query("drop view model_context_entries restrict");
+  await reviseFunction(db, "append_flow_batches(text,integer,jsonb[])", [
+    [",context_head bigint", ""],
+    [",context_head", ""],
+    [",v.context_head", ""],
+    ["messages.context_head,", ""],
+    ["excluded.context_head,", ""],
+    ["native_world_change bigint,", ""],
+    [",native_world_change", ""],
+    [",v.native_world_change", ""],
+    ["messages.native_world_change,", ""],
+    ["excluded.native_world_change,", ""],
+  ]);
+  await db.query(await readFile(new URL("./derive-history-markers.sql", import.meta.url), "utf8"));
+  await reviseFunction(db, "segment_previous_cut(uuid,uuid,bigint)", [
+    [
+      "m.context_head is not null",
+      "m.entry_id is not null and m.role in ('pi.compaction','pi.reset')",
+    ],
+    ["select m.context_head", "select (native_metadata_json(m.content)->>'head')::bigint"],
+  ]);
+  await db.query("create view model_context_entries as " + view);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

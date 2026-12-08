@@ -57,11 +57,16 @@ export class SegmentHistoryReader {
                and destination_flow=${s.flow_id}::uuid and segment_no=${range.segment_no})
               and (${range.interrupted_entry_id == null} or source_offset<${String(range.cut_offset)}::bigint)))`
           : sql``;
+      const body =
+        marker && !independent ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`;
+      const markers = independent
+        ? sql`role in ('pi.compaction','pi.reset')`
+        : sql`context_head is not null`;
       const page =
-        await sql`select entry_id,commit_seq,ordinal${marker ? sql`,context_head` : coordinatesOnly ? sql`` : sql`,content`} from ${modelContext && (this.independent || this.inputs) ? sql`model_context_entries` : sql`message_entries`}
+        await sql`select entry_id,commit_seq,ordinal${body} from ${modelContext && (this.independent || this.inputs) ? sql`model_context_entries` : sql`message_entries`}
         where tenant_id=${t}::uuid and flow_id=${range.source_flow}::uuid
         ${independent ? sql`` : sql`and conversation_id=${range.conversation_id}`}
-        and entry_id is not null ${marker ? sql`and context_head is not null` : sql``}
+        and entry_id is not null ${marker ? sql`and ${markers}` : sql``}
         and entry_id>=${Math.max(floor, Number(range.first_entry))}
         ${independent && range.cut_offset != null ? sql`and source_topic=${range.cut_topic} and source_partition=${range.cut_partition} and (source_offset,ordinal)<=(${String(range.cut_offset)}::bigint,${range.through_ordinal}::int)` : sql`and entry_id<=${range.entry_hi}`}
         ${virtualBound} ${independent ? sql`` : sql`and (commit_seq,ordinal)<=(${range.through_seq}::bigint,${range.through_ordinal ?? 2147483647}::int)`} ${before == null ? sql`` : sql`and entry_id<${before}`}
@@ -84,6 +89,7 @@ export class SegmentHistoryReader {
   }
   async contextFloor(tx, t, s, cursor) {
     const [head] = await this.readPage(tx, t, s, 1, cursor, 1, { marker: true });
+    if (head && (this.independent || this.inputs)) return Number(JSON.parse(head.content).head);
     return Number(head?.context_head ?? 1);
   }
   async coldRecords(tx, t, s, inheritedOnly = false, onReadBytes, minimum = 1) {

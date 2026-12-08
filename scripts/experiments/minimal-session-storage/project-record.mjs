@@ -6,7 +6,7 @@ import {
   retainedAttachmentReferences,
   retainedUploadReferences,
 } from "../../../packages/session-attachments/src/retain.ts";
-import { reopenWorld, worldKind, worldRoutes } from "./conversation-world.mjs";
+import { reopenWorld, worldRoutes } from "./conversation-world.mjs";
 import { agentLane, agentVersion } from "./agent-configuration.mjs";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
@@ -26,9 +26,8 @@ import { batchHash } from "./moving-checkpoint.mjs";
 // Entries keep their own rows. Pi can also allocate an ID for an accepted
 // submission or a task which never produces an entry. Reserve ordinal -1 for
 // these parts of the original commit; every write keeps its native ordinal.
-function nativeObjectRow(batch, view) {
+function nativeObjectRow(batch) {
   const writes = [];
-  let world;
   for (const [ordinal, write] of batch.writes.entries()) {
     let retained = write;
     switch (write.type) {
@@ -43,10 +42,8 @@ function nativeObjectRow(batch, view) {
         // Document contents have their own projection. The address belongs
         // to the allocator even for transient live, usage and Inbox documents.
         retained = { type: write.type, record: write.record };
-        if (write.record.kind === worldKind) world = write.record.id;
         break;
       case "document.retire":
-        if (world === write.id || (world === undefined && view.worldDocs?.[write.id])) world = 0;
         break;
       default:
         continue;
@@ -58,7 +55,6 @@ function nativeObjectRow(batch, view) {
       role: "pi.native",
       conversation: 1,
       ordinal: -1,
-      native_world_change: world,
       content: JSON.stringify({ writes }),
     };
 }
@@ -305,6 +301,12 @@ export async function projectRecord(
     if (w.type === "entry") {
       const role = w.value.model?.[0]?.role;
       if (stage?.integrated || ["user", "assistant", "toolResult"].includes(role)) {
+        const head = w.value.head;
+        if (stage?.independentSessions && head !== undefined)
+          assert(
+            w.value.kind === "pi.compaction" || w.value.kind === "pi.reset",
+            "Unsupported native context marker",
+          );
         const assistant =
           stage?.rootPresentation && role === "toolResult" && w.value.byTaskId != null
             ? (batch.writes.find(
@@ -324,12 +326,15 @@ export async function projectRecord(
             : [];
         messages.push({
           id: w.value.id,
-          ...(w.value.head === undefined ? {} : { context_head: w.value.head }),
+          ...(head === undefined || stage?.independentSessions ? {} : { context_head: head }),
           ...(attachments.length
             ? { refs: Object.fromEntries(attachments.map((ref) => [ref.id, ref])) }
             : {}),
           conversation: w.value.conversationId,
-          role: role ?? w.value.kind,
+          role:
+            stage?.independentSessions && head !== undefined
+              ? w.value.kind
+              : (role ?? w.value.kind),
           ...(assistant != null ? { task: w.value.byTaskId, assistant } : {}),
           ...(stage?.rootPresentation ? { caption: nativeNavigation(w.value).preview } : {}),
           content,
@@ -362,7 +367,7 @@ export async function projectRecord(
     if (through !== undefined) messages.at(-1).display_through = through;
   }
   if (stage?.independentSessions) {
-    const native = nativeObjectRow(batch, s);
+    const native = nativeObjectRow(batch);
     if (native) {
       if (messages.length) messages.push(native);
       else draft.frame.nativeObjects = native;

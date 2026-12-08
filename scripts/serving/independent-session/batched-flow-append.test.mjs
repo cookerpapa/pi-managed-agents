@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { agentVersion } from "../../experiments/minimal-session-storage/agent-configuration.mjs";
+import { SegmentHistoryReader } from "../../experiments/minimal-session-storage/segment-history-reader.mjs";
 import { testKafka } from "../../lib/test-kafka.mjs";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { openStore, paths } from "./config.mjs";
@@ -209,8 +210,7 @@ it("derives the next Pi object number at a seal from retained records after comp
   });
   const summary = {
     ...entry(42, "Summary"),
-    role: "user",
-    context_head: 40,
+    role: "pi.compaction",
     content: JSON.stringify({ id: 42, kind: "pi.compaction", head: 40 }),
   };
   const task = (id) => native({ type: "task", value: { id, input: { text: "x\u0000\uD800" } } });
@@ -232,6 +232,75 @@ it("derives the next Pi object number at a seal from retained records after comp
     (
       await admin.query(`select from pg_attribute where attrelid='messages'::regclass
       and attname='native_max_id' and not attisdropped`)
+    ).rowCount,
+  ).toBe(0);
+});
+
+it("loads the latest visible context marker by role, including a Fork before a reset", async () => {
+  const original = await flow();
+  const fork = await flow(original[0]);
+  const marker = (id, role, head) => ({
+    ...entry(id, ""),
+    role,
+    content: JSON.stringify({
+      id,
+      kind: role,
+      head,
+      model: [{ role: "user", content: "x\u0000" }],
+    }),
+  });
+  await project(
+    frame(80, append(original, 1, [marker(42, "pi.compaction", 20)])),
+    frame(81, append(original, 2, [entry(50, "ordinary")])),
+    frame(82, append(original, 3, [marker(60, "pi.reset", 60)])),
+  );
+  await admin.query(
+    `insert into flow_segments(tenant_id,destination_flow,segment_no,source_flow,first_entry,through_seq,
+      through_position,through_ordinal,cut_topic,cut_partition,cut_offset)
+      values($1,$3,1,$2,1,1,1,0,$4,0,80)`,
+    [...original, fork[1], topic],
+  );
+  const history = new SegmentHistoryReader(admin, true);
+  expect(await history.contextFloor(history.db, original[0], { flow_id: original[1] })).toBe(60);
+  expect(await history.contextFloor(history.db, fork[0], { flow_id: fork[1] })).toBe(20);
+});
+
+it("recovers the world document from the latest creation and its own retirement", async () => {
+  const a = await flow();
+  const create = (id) => ({
+    type: "document.create",
+    record: { id, kind: "pi-cloud.runtime_world_state" },
+  });
+  const retire = (id) => ({ type: "document.retire", id });
+  const native = (...writes) => ({
+    conversation: 1,
+    ordinal: -1,
+    role: "pi.native",
+    content: JSON.stringify({ writes: writes.map((write, ordinal) => ({ ordinal, write })) }),
+  });
+  await project(
+    frame(90, append(a, 1, [native(create(5))])),
+    frame(91, append(a, 2, [native(retire(4))])),
+    frame(92, append(a, 3, [native(retire(5))])),
+    frame(93, append(a, 4, [native(create(6), retire(6))])),
+    frame(94, append(a, 5, [native(create(7))])),
+  );
+  const address = async (seq) =>
+    (
+      await projector.query("select id::int,commit_seq::int from native_world_at($1,$2,$3)", [
+        ...a,
+        seq,
+      ])
+    ).rows[0];
+  expect(await address(0)).toBeUndefined();
+  expect(await address(2)).toEqual({ id: 5, commit_seq: 1 });
+  expect(await address(3)).toBeUndefined();
+  expect(await address(4)).toBeUndefined();
+  expect(await address(5)).toEqual({ id: 7, commit_seq: 5 });
+  expect(
+    (
+      await admin.query(`select from pg_attribute where attrelid='messages'::regclass and not attisdropped
+      and attname in ('context_head','native_max_id','native_world_change')`)
     ).rowCount,
   ).toBe(0);
 });

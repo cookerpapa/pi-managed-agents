@@ -1,5 +1,11 @@
 # #52 数据库与职责审查
 
+## v74 上下文与环境文档标记
+
+压缩与重置行分别按 `pi.compaction`、`pi.reset` 归类。模型上下文按 Flow 和 Fork 的可见位置查最近一条标记，再解码原生 `content.head`，独立 `context_head` 列退役。故障接手用 `pi.native` 的文档创建和退役还原旧环境文档的地址，环境状态仍取原来的记录。升级核对旧标记后移除 `native_world_change` 及其索引。[迁移](../../scripts/serving/independent-session/derive-history-markers.sql)
+
+十项隔离投影测试及实际 v73 升级均通过。测试在压缩后、重置前截出 Fork，原 Flow 的上下文下界是 60，Fork 仍是 20。旧文档创建后恢复出 ID 5，原生退役后地址为空。故意让旧列与创建记录不一致会回滚升级，正确记录的 Kafka 位置、载荷及历史重放保持一致。
+
 ## v73 从原生记录恢复编号
 
 独立库移除了 `messages.native_max_id` 和 `native_object_number` 索引。模型上下文沿用可见压缩或重置边界。编号读取在选定的提交截止点内，从 `pi.native` 原始写入计算对象编号，并保留 Entry、Inbox 和继承 Flow 的编号下界。编号读取只提取数字，含特殊 Unicode 转义的原始记录逐字保留。

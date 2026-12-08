@@ -132,7 +132,7 @@ async function readRecoveryCut(tx, scope, topic) {
     rows: [cut],
   } =
     await sql`select b.content::jsonb as seal,b.source_offset,b.source_partition,b.sealed_writer_id,
-      prior.source_offset as after_offset,prior.native_seq as prior_seq,world.native_world_change as world_id,
+      prior.source_offset as after_offset,prior.native_seq as prior_seq,world.id as world_id,
       world.commit_seq as world_seq,w.state as world_state,selection.content::jsonb as selection,
       segment_next_native_id(b.tenant_id,b.flow_id,(b.content::jsonb->>'nativeSequence')::bigint) as next_id
     from messages b
@@ -144,9 +144,8 @@ async function readRecoveryCut(tx, scope, topic) {
     left join lateral (select m.content from messages m where m.tenant_id=b.tenant_id and m.flow_id=b.flow_id
       and m.role='pma.tool-catalog' and m.source_topic=b.source_topic and m.source_partition=b.source_partition
       and m.source_offset between coalesce(prior.source_offset,-1)+1 and b.source_offset-1 order by m.source_offset desc limit 1) selection on true
-    left join lateral (select m.native_world_change,m.commit_seq from messages m where m.tenant_id=b.tenant_id and m.flow_id=b.flow_id
-      and m.native_world_change is not null and m.commit_seq<=(b.content::jsonb->>'nativeSequence')::bigint order by m.commit_seq desc limit 1) world on true
-    left join conversation_worlds w on world.native_world_change>0 and w.tenant_id=b.tenant_id and w.pi_session_id=b.flow_id and w.conversation_id=1
+    left join lateral native_world_at(b.tenant_id,b.flow_id,(b.content::jsonb->>'nativeSequence')::bigint) world on true
+    left join conversation_worlds w on world.id is not null and w.tenant_id=b.tenant_id and w.pi_session_id=b.flow_id and w.conversation_id=1
       and (w.seen_offset is null or w.seen_offset<b.source_offset)
     where b.tenant_id=${scope.tenantId}::uuid and b.flow_id=${scope.piSessionId}::uuid and b.source_topic=${topic}
       and b.sealed_writer_id is not null and b.content::jsonb->>'sessionId'=${scope.leaseSessionId}
@@ -281,8 +280,10 @@ export async function readIndependentRecovery(
             pins.add(input.entry);
       const {
         rows: [marker],
-      } = await sql`select min(coalesce((select context_head from messages where ${source}
-       and context_head is not null and entry_id<=goal and commit_seq<=${seq} order by entry_id desc limit 1),1)) as floor
+      } =
+        await sql`select min(coalesce((select (native_metadata_json(content)->>'head')::bigint from messages where ${source}
+       and entry_id is not null and role in ('pi.compaction','pi.reset') and entry_id<=goal and commit_seq<=${seq}
+       order by entry_id desc limit 1),1)) as floor
        from unnest(${bounds}::bigint[]) goal`.execute(tx);
       const floor = Number(marker.floor);
       assert(

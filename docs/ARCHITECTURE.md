@@ -2,6 +2,8 @@
 
 The #52 target after v64 gives each logical Session one ordered observation loop inside a replicated observer service. Projector history remains asynchronously committed. The observer owns synchronous control settlement and external dispatch admission, while the fixed Guest owns sandbox execution. [Session observation and dispatch](adr/0397-session-observation-and-dispatch.md).
 
+The v74 candidate locates context boundaries by the stored compaction and reset roles and decodes the original Pi head. Retained world document addresses are derived from native creation and retirement history. [Native Flow history](adr/0398-native-flow-history.md).
+
 The v73 candidate derives the next Pi object ID from retained history at the seal. The model still loads its context from the latest visible compaction or reset. [Native Flow history](adr/0398-native-flow-history.md).
 
 The v72 candidate stores the Pi Agent Document ID with the configuration text in `pi.agent` history. Configuration lookup uses the Flow and native position through a partial index on the role. [Native Flow history](adr/0398-native-flow-history.md).
