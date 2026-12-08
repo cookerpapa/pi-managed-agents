@@ -64,6 +64,10 @@ export class SessionHistoryProjector {
   partitionAssignment(partition) {
     return this.#assignments.get(partition)?.controller.signal;
   }
+  activeWriter(tenant, session, turn) {
+    const owner = this.#owners.get(tenant + "/" + session);
+    return owner?.turn === turn ? owner : undefined;
+  }
   async replayOffsets(bounds) {
     const view = this.projection.view;
     const terms = bounds.map(({ partition, low }) => {

@@ -1,14 +1,15 @@
+import { displaySections } from "@pi-cloud/protocol";
 import type { ConversationDetailResource, PiCloudEvent, ToolProgress } from "@pi-cloud/protocol";
 
 /** Per-open-stream eligibility, reconstructed from the normal conversation snapshot. */
 export class ToolProgressView {
   readonly #running = new Map<string, Map<string, { operationId?: string; revision: number }>>();
-  constructor(conversation: ConversationDetailResource) {
-    for (const turn of conversation.turns) {
-      if (!turn.turnId || !["running", "cancelling"].includes(turn.state)) continue;
+  constructor(conversation: Pick<ConversationDetailResource, "turns" | "timeline">) {
+    for (const turn of displaySections(conversation)) {
+      const id = turn.turnId ?? turn.openingInputId;
+      if (!id || !["running", "cancelling"].includes(turn.state)) continue;
       for (const item of turn.transcript?.items ?? []) {
-        if (item.kind === "tool" && item.status === "running")
-          this.#start(turn.turnId, item.toolCallId);
+        if (item.kind === "tool" && item.status === "running") this.#start(id, item.toolCallId);
       }
     }
   }

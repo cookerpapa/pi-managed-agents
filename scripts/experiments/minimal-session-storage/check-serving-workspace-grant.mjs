@@ -2,6 +2,7 @@ import { browserPosition } from "./check-stop-position.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { KafkaToolReplyPublisher } from "@pi-cloud/event-log";
+import { TOOL_PROGRESS_PATH, ToolPreviewBuffer, previewUpdate } from "@pi-cloud/protocol";
 import { kafkaProducerLane } from "@pi-cloud/runtime-core/kafka-accepted-fact";
 import { SandboxControlServer } from "../../../packages/sandbox-control/src/sandbox-control-server.ts";
 
@@ -88,6 +89,138 @@ export async function heldWorkspaceExecution(
     throw e;
   }
 }
+
+export async function checkWorkspaceToolPreview({
+  peer,
+  api,
+  session,
+  fake,
+  until,
+  startWorker,
+  claimedInput,
+  projector,
+  token,
+}) {
+  await startWorker(0);
+  const input = await claimedInput(
+    session,
+    fake.prompt("live_bash_preview", { kind: "guest", rounds: 1 }),
+    randomUUID(),
+  );
+  const grant = await until("Bash accepted by execution", () => peer.grants[0]);
+  const op = grant.operation;
+  const toolCallId = `task:${op.taskId}`;
+  const watchers = [];
+  const open = () => {
+    const abort = new AbortController(),
+      preview = new ToolPreviewBuffer(),
+      events = [];
+    const watcher = { abort, preview, events };
+    watchers.push(watcher);
+    watcher.stream = api.streamSession({
+      sessionId: session,
+      signal: abort.signal,
+      onStatus() {},
+      onSnapshot(snapshot) {
+        watcher.snapshot = snapshot.conversation;
+      },
+      onOutput(event) {
+        events.push(event);
+      },
+      onToolProgress(progress) {
+        assert.equal(progress.turnId, input.inputId);
+        assert.equal(progress.toolCallId, toolCallId);
+        assert.equal(progress.operationId, op.operationId);
+        preview.accept(progress.update);
+      },
+    });
+    return watcher;
+  };
+  const post = ({ update, turnId = op.scope.turnId, credential = token }) =>
+    fetch(new URL(TOOL_PROGRESS_PATH, projector), {
+      method: "POST",
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        tenantId: op.scope.tenantId,
+        partition: grant.source.partition,
+        progress: {
+          type: "tool.progress",
+          version: 2,
+          sessionId: session,
+          turnId,
+          toolCallId,
+          operationId: op.operationId,
+          update,
+        },
+      }),
+    });
+  try {
+    const page = open();
+    await until("snapshot contains the running tool", () =>
+      page.snapshot?.turns.some(
+        (turn) =>
+          turn.openingInputId === input.inputId &&
+          turn.transcript?.items.some(
+            (item) => item.toolCallId === toolCallId && item.status === "running",
+          ),
+      ),
+    );
+    const prefix = "building fixture\n".repeat(16);
+    const first = { revision: 1, text: prefix + "PREVIEW_ONLY 25%" };
+    const reset = { kind: "reset", ...first };
+    assert.equal((await post({ update: reset, credential: "invalid" })).status, 401);
+    assert.equal((await post({ update: reset, turnId: randomUUID() })).status, 204);
+    assert.equal((await post({ update: reset })).status, 204);
+    await until("preview reached the open page", () => page.preview.current?.text === first.text);
+
+    const next = { revision: 2, text: prefix + "PREVIEW_ONLY 50%" };
+    const change = previewUpdate(first, next);
+    assert.equal(change.kind, "delta");
+    assert.equal((await post({ update: change })).status, 204);
+    await until(
+      "progress bar replaced on the open page",
+      () => page.preview.current?.text === next.text,
+    );
+
+    const fresh = open();
+    await until("second page subscribed mid-command", () => fresh.snapshot);
+    const latest = { revision: 3, text: prefix + "PREVIEW_ONLY 75%" };
+    assert.equal((await post({ update: { kind: "reset", ...latest } })).status, 204);
+    await until("both pages receive the fresh preview", () =>
+      watchers.every(({ preview }) => preview.current?.text === latest.text),
+    );
+    assert(!JSON.stringify(await api.getConversation(session)).includes("PREVIEW_ONLY"));
+    await peer.reply(grant);
+    await until("both pages receive the formal result", () =>
+      watchers.every(({ events }) =>
+        events.some(
+          (event) => event.type === "tool.completed" && event.payload.toolCallId === toolCallId,
+        ),
+      ),
+    );
+    const late = { kind: "reset", revision: 4, text: "STALE_PREVIEW" };
+    assert.equal((await post({ update: late })).status, 204);
+    await until("both pages receive the seal", () =>
+      watchers.every(({ events }) => events.some((event) => event.type === "turn.completed")),
+    );
+    assert(watchers.every(({ preview }) => preview.current?.revision === latest.revision));
+    const history = await api.getConversation(session);
+    assert(JSON.stringify(history).includes("GRANTED_WORKSPACE_RESULT"));
+    assert(!JSON.stringify(history).includes("PREVIEW_ONLY"));
+    console.log(
+      JSON.stringify({
+        event: "session.tool.preview",
+        pages: watchers.length,
+        persistedPreview: false,
+        finalResults: 1,
+      }),
+    );
+  } finally {
+    for (const { abort } of watchers) abort.abort();
+    await Promise.all(watchers.map(({ stream }) => stream));
+  }
+}
+
 export async function checkServingWorkspaceGrant({
   observedRequests,
   peer,

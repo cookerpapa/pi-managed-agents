@@ -1,5 +1,11 @@
 # #52 独立 Session 上线实施方案
 
+## Bash 实时输出预览
+
+#52 的 Projector 复用 `tool-completion` 的内部 HTTP 入口。预览按 Kafka 分区送到所有者，归到已采用开场信下的工具卡片，经既有 WebSocket 和 Session API SSE 推送。刷新得到的会话快照也可识别运行中的工具。预览不写 Kafka 或 PG，正式结果到达后结束预览。
+
+配套镜像以 `--load --workspace-tool-preview --native-partition-queues` 验收了两个会话页面、进度条覆盖、过时消息丢弃，以及历史只保留正式工具结果。加 `--owned-cube-files` 的实机验收中，一次性 Cube Guest 通过 HTTPS 回传 25% 和 75% 两次进度，网页流收到的第二条预览覆盖第一条，两条预览和正式结果使用同一个工具标识。
+
 ## 按 Session 统一观察与派发
 
 2026 年 12 月 7 日定案，待在 v64 之后统筹实施。观察器是一种可横向扩容的服务，每个副本托管多个 Session 循环。同一逻辑 Session 同一时刻只有一个循环。Projector 按分区准入和投影，投影事务关闭 `synchronous_commit`。PG 返回提交成功后，Projector 发布可重新取得的观察上界，并以 Session 和位置提醒观察器。观察器内部的处理函数接管原 Tool host、会话管理控制器和控制观察器的工作。资源管理器负责物理分配、撤销与回收。固定 Guest 负责运行 Bash 等本地工具，HTTPS 完成入口负责交付原回包。 [ADR-0397](../adr/0397-session-observation-and-dispatch.md)

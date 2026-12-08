@@ -2,6 +2,8 @@
 
 The #52 target after v64 gives each logical Session one ordered observation loop inside a replicated observer service. Projector history remains asynchronously committed. The observer owns synchronous control settlement and external dispatch admission, while the fixed Guest owns sandbox execution. [Session observation and dispatch](adr/0397-session-observation-and-dispatch.md).
 
+Guest Tool previews pass through Tool Completion to the #52 Projector that owns the Session partition. The Projector matches the current writer's work and routes the preview to the tool card under its adopted opening input. Session API relays it over the existing multiplexed connection and browser SSE. Previews are disposable HTTP observations. Formal Tool results retain their existing Kafka and PostgreSQL path. [Session streams](adr/0384-first-output-and-session-stream-multiplexing.md#public-session-streams).
+
 The v80 candidate reconciles the independent Session history page and the live draft by Kafka source position. Seal payloads retain the terminal event sequence for presentation and handover. Ordinary history writes carry no display coverage counter. [Native Flow history](adr/0398-native-flow-history.md).
 
 The v79 candidate accepts fresh upload tickets and retires the saved-attachment reuse operation. Downloads and collection use attachment references keyed by the native message position. Physical history deletion releases those references. [Native Flow history](adr/0398-native-flow-history.md).

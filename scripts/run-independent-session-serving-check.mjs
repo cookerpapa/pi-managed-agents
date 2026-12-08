@@ -1345,11 +1345,15 @@ try {
       token: (await readFile(resourceFile, "utf8")).trim(),
       dispatchToken: (await readFile(dispatchFile, "utf8")).trim(),
       address: process.env.PI_CLOUD_CHECK_COMPLETION_ADDRESS,
+      ...(process.argv.includes("--workspace-tool-preview") && {
+        observation: { url: runtimeUrl, token: (await readFile(management, "utf8")).trim() },
+      }),
     });
     clean.push(() => workspacePeer.close());
   } else if (
     pictureCheck ||
     workspacePickerFixture ||
+    process.argv.includes("--workspace-tool-preview") ||
     process.argv.includes("--workspace-first-binding") ||
     process.argv.includes("--workspace-files-handoff") ||
     process.argv.includes("--workspace-ownership")
@@ -2038,9 +2042,12 @@ try {
       replaceWorker: skillHandoff ? (worker) => docker(["kill", worker]) : undefined,
     });
   } else if (load && realCube) {
-    const { checkOwnedCubeFiles } =
+    const { checkOwnedCubeFiles, checkOwnedCubePreview } =
       await import("./experiments/minimal-session-storage/check-serving-cube-files.mjs");
-    await checkOwnedCubeFiles({
+    const check = process.argv.includes("--workspace-tool-preview")
+      ? checkOwnedCubePreview
+      : checkOwnedCubeFiles;
+    await check({
       unified,
       peer: workspacePeer,
       api,
@@ -2091,6 +2098,20 @@ try {
       fake,
       until,
       killWorker: (name) => docker(["kill", name]),
+    });
+  } else if (load && process.argv.includes("--workspace-tool-preview")) {
+    const { checkWorkspaceToolPreview } =
+      await import("./experiments/minimal-session-storage/check-serving-workspace-grant.mjs");
+    await checkWorkspaceToolPreview({
+      peer: workspacePeer,
+      api,
+      session,
+      fake,
+      until,
+      startWorker,
+      claimedInput,
+      projector: runtimeUrl,
+      token: (await readFile(management, "utf8")).trim(),
     });
   } else if (load && workspacePeer) {
     const { checkServingWorkspaceGrant } =

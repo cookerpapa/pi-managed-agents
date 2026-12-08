@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ConversationDetailResource, PiCloudEvent, ToolProgress } from "@pi-cloud/protocol";
 import { SessionEventHub } from "../src/session-event-hub.ts";
 import { ToolProgressView } from "../src/tool-progress-view.ts";
-import { ToolPreviewBuffer, previewUpdate } from "@pi-cloud/protocol";
+import { packSessionTimeline, ToolPreviewBuffer, previewUpdate } from "@pi-cloud/protocol";
 
 const progress: ToolProgress = {
   type: "tool.progress",
@@ -35,43 +35,47 @@ describe("lossy progress independent from durable ordering", () => {
     expect(await reconnected.next()).toEqual({ throughSequence: null });
     hub.onApplicationShutdown();
   });
-  it("accepts running snapshot Tools only and rejects duplicates/late output after result or seal", () => {
-    const view = new ToolProgressView({
-      turns: [
+  it.each([false, true])(
+    "accepts running snapshot Tools only and rejects late output (positioned: %s)",
+    (positioned) => {
+      const turns = [
         {
-          turnId: "turn",
+          ...(positioned ? { openingInputId: "turn" } : { turnId: "turn" }),
           state: "running",
           transcript: { items: [{ kind: "tool", status: "running", toolCallId: "tool" }] },
         },
-      ],
-    } as unknown as ConversationDetailResource);
-    expect(view.accept(progress)).toBe(true);
-    expect(view.accept(progress)).toBe(false);
-    expect(
-      view.accept({
-        ...progress,
-        update: { kind: "reset", revision: 2, text: "wrong" },
-        operationId: "wrong",
-      }),
-    ).toBe(false);
-    view.event({
-      type: "tool.completed",
-      turnId: "turn",
-      payload: { toolCallId: "tool" },
-    } as PiCloudEvent);
-    expect(view.accept({ ...progress, update: { kind: "reset", revision: 2, text: "late" } })).toBe(
-      false,
-    );
-    view.event({
-      type: "tool.started",
-      turnId: "turn",
-      payload: { toolCallId: "tool" },
-    } as PiCloudEvent);
-    view.event({ type: "turn.failed", turnId: "turn" } as PiCloudEvent);
-    expect(view.accept({ ...progress, update: { kind: "reset", revision: 3, text: "late" } })).toBe(
-      false,
-    );
-  });
+      ] as ConversationDetailResource["turns"];
+      const view = new ToolProgressView(
+        positioned ? { turns: [], timeline: packSessionTimeline(turns) } : { turns },
+      );
+      expect(view.accept(progress)).toBe(true);
+      expect(view.accept(progress)).toBe(false);
+      expect(
+        view.accept({
+          ...progress,
+          update: { kind: "reset", revision: 2, text: "wrong" },
+          operationId: "wrong",
+        }),
+      ).toBe(false);
+      view.event({
+        type: "tool.completed",
+        turnId: "turn",
+        payload: { toolCallId: "tool" },
+      } as PiCloudEvent);
+      expect(
+        view.accept({ ...progress, update: { kind: "reset", revision: 2, text: "late" } }),
+      ).toBe(false);
+      view.event({
+        type: "tool.started",
+        turnId: "turn",
+        payload: { toolCallId: "tool" },
+      } as PiCloudEvent);
+      view.event({ type: "turn.failed", turnId: "turn" } as PiCloudEvent);
+      expect(
+        view.accept({ ...progress, update: { kind: "reset", revision: 3, text: "late" } }),
+      ).toBe(false);
+    },
+  );
   it("coalesces slow-reader edits against their sent base and drops unsynchronized suffixes", async () => {
     const hub = new SessionEventHub(),
       sub = hub.subscribe("a", "s"),

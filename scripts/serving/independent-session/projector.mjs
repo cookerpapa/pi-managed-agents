@@ -19,6 +19,7 @@ import { SessionEventStream } from "@pi-cloud/runtime-core/session-event-stream"
 import { SessionLiveView } from "../../../packages/runtime-core/src/session-live-view.ts";
 import { SessionLiveService } from "../../../packages/control-plane/src/session-live-service.ts";
 import { SupervisorControlRuntime } from "../../../packages/control-plane/src/supervisor-control-runtime.ts";
+import { ToolProgressIngress } from "../../../packages/control-plane/src/tool-progress-ingress.ts";
 import {
   SupervisorBootProvisioner,
   SupervisorProvisioningGateway,
@@ -136,13 +137,13 @@ export async function startIndependentProjector() {
     )
       await reader.waitForPartition(partition, 10000, BigInt(parts[5]));
   };
-  live.owner = async (_tenant, session) => {
-    const partition = kafkaProducerLane(session, config.partitions);
+  const partitionOwner = async (partition) => {
     if (reader.ownsPartition(partition)) return;
     const target = projectorAddress(await reader.ownerClientId(partition));
     if (!target || target === advertised) throw Error("Session partition assignment is settling");
     return target;
   };
+  live.owner = (_tenant, session) => partitionOwner(kafkaProducerLane(session, config.partitions));
   const compacts = new WatchedSessionView({
     read: async (tenant, session) => {
       const { historyFlow, command } = await readSessionCompactionView(
@@ -270,6 +271,12 @@ export async function startIndependentProjector() {
   new SessionLiveService({
     stream: new SessionEventStream(live, live.eventHub),
     token,
+  }).install(control.server);
+  new ToolProgressIngress(token, partitionOwner, ({ tenantId, partition, progress }) => {
+    if (partition !== kafkaProducerLane(progress.sessionId, config.partitions)) return;
+    const writer = rt.activeWriter(tenantId, progress.sessionId, progress.turnId);
+    const opening = writer && displayOpenings.get(writer);
+    if (opening) live.eventHub.publishProgress(tenantId, { ...progress, turnId: opening });
   }).install(control.server);
   let scheduler;
   const close = async () => {

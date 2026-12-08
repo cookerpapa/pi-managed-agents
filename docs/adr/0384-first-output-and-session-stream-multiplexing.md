@@ -14,6 +14,14 @@ Browsers retain the tenant-authorized SSE endpoint. Session API instances subscr
 
 Use a source cursor scoped to the authorized history incarnation, topic, partition, offset and event ordinal. Fresh viewers subscribe, capture and receive a snapshot. A reconnecting viewer with retained state may resume from its last applied cursor. A recovering owner reconstructs the draft first, suppresses duplicates, replays missing events and announces readiness even when no more text arrives. On socket loss or partition transfer, invalidate stale subscriptions and re-register the active local set. A late subscriber cannot reuse another viewer's delivery cursor. If a prune changes history or the suffix is unavailable, send a replacement snapshot for that viewer. Propagate backpressure and cap in-flight work per connection and subscriber. Keep per-tenant routing, authorization and logical message identity intact. Reuse the pinned fastify-websocket/WS transport on the existing private port. Browser Last-Event-ID advances only after applying the whole SSE value, including the last part of a large frame. [Fastify WebSocket](https://github.com/fastify/fastify-websocket) · [SSE Last-Event-ID](https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header).
 
+Guest output previews use the existing Tool completion HTTP observation path. The
+partition owner forwards a preview only for the current observed work and uses
+the adopted opening input to address the same tool card as the Session timeline.
+The Session API uses its existing WebSocket subscription and emits `tool.progress`
+only while the tool is running, including when it appears in the initial snapshot.
+An unavailable preview may be dropped. The formal result and the source cursor
+remain independent of preview delivery. [Ephemeral preview contract](0252-tool-receipt-and-ephemeral-preview.md).
+
 Run the source and transport losses together on the serving path. Include mixed traffic, cold ownership, disconnect during the snapshot, duplicate and missing fragments, multiple events in one Kafka record, two viewers at unequal cursors, last-viewer cancellation and an idle viewer that receives no more tokens. Verify counted physical upstream sockets, logical subscriptions, bounded memory and visible messages/s separately. [Integrated plan](../reports/independent-session-cutover-plan-20261128.zh.md).
 
 The independent Projector stores accepted public text in a Kafka compacted

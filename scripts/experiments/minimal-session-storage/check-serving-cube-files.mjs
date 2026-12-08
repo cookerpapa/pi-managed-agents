@@ -8,7 +8,8 @@ import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isIPv4 } from "node:net";
-import { KafkaToolReplyPublisher } from "@pi-cloud/event-log";
+import { KafkaToolReplyPublisher, ToolProgressPublisher } from "@pi-cloud/event-log";
+import { ToolPreviewBuffer } from "@pi-cloud/protocol";
 import { ToolCompletionCapabilities } from "@pi-cloud/protocol/completion-capability";
 import { CubeCompletionAdapter } from "../../../packages/cube-completion/src/adapter.ts";
 import { completionServer } from "../../../packages/cube-completion/src/http-server.ts";
@@ -19,7 +20,15 @@ import { SandboxControlServer } from "../../../packages/sandbox-control/src/sand
 import { studyCubeConfig } from "./study-cube-config.mjs";
 import { withMountedFileGuest } from "./fork-cube-workspace.mjs";
 
-export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, db, address }) {
+export async function startOwnedCubeFiles({
+  tmp,
+  token,
+  dispatchToken,
+  brokers,
+  db,
+  address,
+  observation,
+}) {
   await sql`select pma_segments.publish_managed_environment(id,'owned-cube-fixture') from public.sandbox_domains`.execute(
     db,
   );
@@ -51,12 +60,13 @@ export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, 
     ca = await readFile(cert, "utf8");
   const replies = new KafkaToolReplyPublisher(brokers, "owned-cube-" + randomUUID());
   const completed = [];
+  const progress = observation && new ToolProgressPublisher(observation.url, observation.token);
   const adapter = new CubeCompletionAdapter({
     publish: async (topic, reply) => {
       await replies.publish(topic, reply);
       if (reply.kind === "tool_result") completed.push(reply);
     },
-    progress: { update() {}, forget() {} },
+    progress: progress ?? { update() {}, forget() {} },
   });
   const server = completionServer({
     key: await readFile(key, "utf8"),
@@ -173,6 +183,7 @@ export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, 
           await vm;
         } finally {
           await server.close();
+          await progress?.close();
           await replies.close();
         }
       },
@@ -183,11 +194,82 @@ export async function startOwnedCubeFiles({ tmp, token, dispatchToken, brokers, 
       await vm;
     } finally {
       await server.close();
+      await progress?.close();
       await replies.close();
     }
     throw e;
   }
 }
+
+export async function checkOwnedCubePreview({
+  api,
+  session,
+  fake,
+  startWorker,
+  claimedInput,
+  until,
+}) {
+  await startWorker(0);
+  const abort = new AbortController(),
+    preview = new ToolPreviewBuffer(),
+    updates = [];
+  let connected = false,
+    result;
+  const stream = api.streamSession({
+    sessionId: session,
+    signal: abort.signal,
+    onStatus() {},
+    onSnapshot() {
+      connected = true;
+    },
+    onToolProgress(progress) {
+      if (preview.accept(progress.update))
+        updates.push({ ...progress, text: preview.current.text });
+    },
+    onOutput(event) {
+      if (event.type === "tool.completed") result = event;
+    },
+  });
+  try {
+    await until("browser subscribed before Bash", () => connected);
+    const input = await claimedInput(
+      session,
+      fake.prompt("cube_tool_preview", { kind: "guest", toolName: "workspace_preview", rounds: 1 }),
+      randomUUID(),
+    );
+    const first = await until(
+      "Guest emitted the first progress line",
+      () => updates.find(({ text }) => text.includes("25%")),
+      30000,
+    );
+    const change = await until(
+      "Guest replaced the progress line",
+      () => updates.find(({ text }) => text.includes("75%")),
+      15000,
+    );
+    assert(!change.text.includes("25%"));
+    assert.equal(first.turnId, input.inputId);
+    assert.equal(change.operationId, first.operationId);
+    assert.equal(change.toolCallId, first.toolCallId);
+    assert.equal(result, undefined);
+    await until("Guest's formal result arrived", () => result, 30000);
+    assert.equal(result.payload.outcome, "completed");
+    assert.equal(result.payload.toolCallId, first.toolCallId);
+    assert(JSON.stringify(result.payload.output).includes("PMA_PREVIEW_DONE"));
+    console.log(
+      JSON.stringify({
+        event: "workspace.cube_tool_preview",
+        sameTool: true,
+        replacedLine: true,
+        completed: true,
+      }),
+    );
+  } finally {
+    abort.abort();
+    await stream;
+  }
+}
+
 export async function checkOwnedCubeFiles({
   peer,
   api,
