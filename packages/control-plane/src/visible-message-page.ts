@@ -88,7 +88,8 @@ export async function visiblePresentationSource(
     from messages m cross join installation i
     where m.tenant_id=${tenant}::uuid and m.flow_id=${flow}::uuid and m.source_offset is not null
       and m.source_topic=i.topic and m.source_partition=public.pi_cloud_session_hash(${session}::text)%i.partitions
-      and (m.role in ('assistant','user','toolResult','pma.tool-intent','pma.delegation','pma.writer-seal')
+      and (m.role in ('assistant','user','toolResult','pma.delegation','pma.writer-seal')
+        or (m.role='pi.native' and pma_segments.message_history_metadata(m.content) ? 'toolIntents')
         or (m.role='pma.late-seal' and m.content::jsonb->>'outcome'='cancelled'))
     order by m.source_offset desc limit 1`.execute(db);
   return source ?? null;
@@ -188,16 +189,17 @@ export async function visibleMessagePage(
     // Limit each seek before combining it with the sparse frozen-draft stream.
     // Applying LIMIT only above the union can sort an entire long conversation.
     const candidates = (
-      frozen: boolean,
+      source: "messages" | "chat_frozen_history" | "native_tool_intents",
     ) => sql`select coalesce(m.entry_id,m.tool_task_id,0)::text as id,m.commit_seq as seq,m.ordinal,m.role,m.source_topic,m.source_partition,m.source_offset,
         m.assistant_entry_id::text as assistant,(case when m.role='user' and (pma_segments.message_history_metadata(m.content)->'inputDisplay') ? 'text' then 0 else octet_length(pma_segments.message_history_body(m.content)) end)
           +coalesce(octet_length((pma_segments.message_history_metadata(m.content)->'inputDisplay')::text),0) as bytes,
-        coalesce((pma_segments.message_history_metadata(m.content)->'inputDisplay') ? 'initial',false) as initial from ${frozen ? sql`chat_frozen_history` : sql`messages`} m where ${bounds(range, frozen ? "frozen" : "native")} ${seek} ${end} ${settled}
+        coalesce((pma_segments.message_history_metadata(m.content)->'inputDisplay') ? 'initial',false) as initial from ${sql.table(source)} m where ${bounds(range, source === "chat_frozen_history" ? "frozen" : "native")} ${seek} ${end} ${settled}
       order by m.commit_seq ${order},m.ordinal ${order},m.source_offset ${order} limit ${limit}`;
     const { rows } = await sql<
       Omit<Point, "range"> & { visible_assistant: string | null }
     >`select p.*,h.input_id::text as opening_id,a.entry_id::text as visible_assistant,coalesce(octet_length(a.content),0) as proposal_bytes from (
-      select * from ((${candidates(false)}) union all (${candidates(true)})) bounded
+      select * from ((${candidates("messages")}) union all (${candidates("chat_frozen_history")})
+        ${range.through_position === null ? sql`union all (${candidates("native_tool_intents")})` : sql``}) bounded
       order by bounded.seq ${order},bounded.ordinal ${order},bounded.source_offset ${order} limit ${limit}
       ) p cross join lateral history_opening(${tenant}::uuid,${range.physical}::uuid,p.seq,p.ordinal) h left join lateral(select a.entry_id,a.content from messages a where p.assistant is not null and a.tenant_id=${tenant}::uuid and a.flow_id=${range.physical}::uuid
         and a.entry_id=p.assistant::bigint

@@ -112,6 +112,15 @@ export async function checkScopedDirectories({
     [inputs.map((i) => i.inputId)],
   );
   assert.equal(counts.workers, 2, "Set PI_CLOUD_CHECK_WORKER_SLOTS=1 for multi-Worker acceptance");
+  await until("both directory test Turns completed", async () => {
+    const { rows } = await pool.query(
+      `select count(*)::int as complete from pma_segments.user_or_agent_messages m
+        join pma_segments.turns t on t.tenant_id=m.tenant_id and t.id=m.turn_id
+        where m.id=any($1::uuid[]) and t.state='completed'`,
+      [inputs.map((i) => i.inputId)],
+    );
+    return rows[0].complete === inputs.length;
+  });
   const [{ turn_id: turnId }] = (
     await pool.query(
       "select turn_id from pma_segments.user_or_agent_messages where tenant_id=$1 and session_id=$2 and id=$3",
@@ -377,9 +386,9 @@ export async function checkScopedDirectories({
         rows: [source],
       } = await pool.query(
         `select m.source_partition as partition,
-        m.content::jsonb#>>'{delivery,sourceId}' as source, max(m.source_offset)::text as through
-        from pma_segments.messages m where m.tenant_id=$1 and m.role in ('pma.tool-intent','pma.delegation')
-          and m.content::jsonb#>>'{delivery,scope,sessionId}'=$2 group by 1,2`,
+        m.source_id as source, max(m.source_offset)::text as through
+        from pma_segments.tool_observations m where m.tenant_id=$1 and m.role in ('pma.tool-intent','pma.delegation')
+          and m.session_id=$2 group by 1,2`,
         [identity.tenantId, sessionId],
       );
       assert(source);
@@ -498,8 +507,8 @@ export async function checkPlainSkill({
     assert.equal(
       (
         await pool.query(
-          `select from pma_segments.messages where tenant_id=$1 and
-      flow_id=(select flow_id from pma_segments.sessions where id=$2) and role='pma.tool-intent'`,
+          `select from pma_segments.native_tool_intents where tenant_id=$1 and
+      flow_id=(select flow_id from pma_segments.sessions where id=$2)`,
           [identity.tenantId, session],
         )
       ).rowCount,
@@ -547,10 +556,10 @@ export async function checkPlainSkill({
     assert(!JSON.stringify(rows[1].result.content).includes(marker));
     const { rows: intents } = await pool.query(
       `select w.write#>>'{value,state,checkpoint,arguments,versionId}' as version
-      from pma_segments.messages i join pma_segments.messages n using(tenant_id,flow_id,commit_seq)
+      from pma_segments.native_tool_intents i join pma_segments.messages n using(tenant_id,flow_id,commit_seq)
       cross join lateral json_to_recordset(n.content::json->'writes') w(write json)
       where i.tenant_id=$1 and i.flow_id=(select flow_id from pma_segments.sessions where id=$2)
-        and i.role='pma.tool-intent' and n.role='pi.native' and w.write->>'type'='task'
+        and n.role='pi.native' and w.write->>'type'='task'
         and w.write#>>'{value,state,checkpoint,phase}'='execute' and w.write#>>'{value,id}'=i.tool_task_id::text
       order by i.commit_seq,i.ordinal`,
       [identity.tenantId, session],

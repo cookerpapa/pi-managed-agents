@@ -11,6 +11,7 @@ import { testKafka } from "../../lib/test-kafka.mjs";
 import { testPostgres } from "../../lib/test-postgres.mjs";
 import { openStore, paths } from "./config.mjs";
 import { migrate } from "./migrate.mjs";
+import { ObservedToolDeliveries } from "./observed-tool-delivery.mjs";
 
 import { visiblePresentationSource } from "../../../packages/control-plane/src/visible-message-page.ts";
 import { kafkaProducerLane } from "@pi-cloud/protocol";
@@ -282,6 +283,103 @@ it("takes the presentation boundary from visible source facts and skips quiet na
   });
 });
 
+it("observes two embedded tools in order and rejects conflicting replay without another PG row", async () => {
+  const target = await flow(),
+    session = { tenantId: target[0], sessionId: randomUUID() };
+  const owner = { sourceId: randomUUID(), partition: 0, term: "1" };
+  const scope = { ...session, turnId: randomUUID(), writerId: randomUUID(), fencingToken: 7 };
+  const writes = [],
+    intents = [];
+  for (const ordinal of [1, 3]) {
+    const taskId = 20 + ordinal,
+      operationId = randomUUID(),
+      call = "call-" + ordinal;
+    const reply = {
+      topic: "pi-cloud.tool-replies.v4." + randomUUID(),
+      partition: 0,
+      offset: "0",
+      deadlineAt: Date.now() + 10000,
+      toolCallId: call,
+      toolName: "bash",
+    };
+    writes.push({
+      ordinal,
+      write: {
+        type: "task",
+        value: {
+          id: taskId,
+          conversationId: 1,
+          kind: "pi.tool",
+          input: { assistant: 10, callId: call },
+          state: {
+            status: "running",
+            checkpoint: { phase: "execute", arguments: { command: `command-${ordinal}\0` } },
+          },
+        },
+      },
+    });
+    intents.push({
+      ordinal,
+      taskId,
+      operationId,
+      assistantEntry: 10,
+      toolName: "bash",
+      nativeCallId: call,
+      conversationId: 1,
+      sequence: 1,
+      delivery: {
+        kind: "workspace",
+        scope,
+        sourceId: owner.sourceId,
+        reference: {
+          taskId,
+          operationId,
+          conversationId: 1,
+          action: "execute",
+          reply,
+          timeoutMs: 1000,
+          maximumOutputBytes: 1024,
+        },
+      },
+    });
+  }
+  const content = JSON.stringify({ writes });
+  const native = (selected = intents) => ({
+    conversation: 1,
+    role: "pi.native",
+    ordinal: -1,
+    content,
+    tool_intents: selected,
+  });
+  const commit = (offset, selected) =>
+    project(frame(offset, append(target, 1, [native(selected)])));
+  await commit(150);
+  await commit(151);
+  expect(await history(target)).toEqual([
+    { offset: "150", seq: "1", ordinal: -1, role: "pi.native" },
+  ]);
+  const bound = { firstOffset: "150", throughOffset: "151" };
+  const tools = new ObservedToolDeliveries(new SegmentHistoryReader(admin, true).db, topic);
+  expect(await tools.discover(owner, bound, 10)).toEqual([{ ...session, first: "150" }]);
+  const a = await tools.readNext(owner, session, undefined, bound);
+  const b = await tools.readNext(owner, session, a, bound);
+  expect([a.ordinal, b.ordinal]).toEqual([1, 3]);
+  expect(b.command.operation.args.command).toBe("command-3\0");
+  expect(b.command.operation.operationId).toBe(intents[1].operationId);
+  expect(await tools.readNext(owner, session, b, bound)).toBeUndefined();
+  const changed = [intents[0], { ...intents[1], operationId: randomUUID() }];
+  await expect(commit(152, changed)).rejects.toMatchObject({ code: "PZ002" });
+
+  const archived = await flow();
+  const archive = (offset, value) => project(frame(offset, append(archived, 1, [native(value)])));
+  await archive(
+    153,
+    intents.map(({ delivery, ...intent }) => intent),
+  );
+  await archive(154, intents);
+  expect(await tools.discover(owner, { firstOffset: "153", throughOffset: "154" }, 10)).toEqual([]);
+});
+
 it("rolls back the entire projection when a later append conflicts", async () => {
   const a = await flow();
   await project(frame(20, append(a, 1, [entry(10, "Original")])));
@@ -542,28 +640,37 @@ it("registers late workspace bindings from the admitted Turn across a history cu
     [turn, tenant, oldFlow],
   );
   const workspaceIntent = {
-    conversation: 1,
-    role: "pma.tool-intent",
     ordinal: 0,
-    task: 10,
-    assistant: 9,
-    content: JSON.stringify({
-      toolName: "bash",
-      operationId: randomUUID(),
-      delivery: {
-        kind: "workspace",
-        scope: {
-          tenantId: tenant,
-          sessionId: session,
-          turnId: turn,
-          writerId: writer,
-          fencingToken: 7,
-        },
-        reference: { action: "execute" },
+    taskId: 10,
+    assistantEntry: 9,
+    toolName: "bash",
+    operationId: randomUUID(),
+    delivery: {
+      kind: "workspace",
+      scope: {
+        tenantId: tenant,
+        sessionId: session,
+        turnId: turn,
+        writerId: writer,
+        fencingToken: 7,
       },
-    }),
+      reference: { action: "execute" },
+    },
   };
-  await project(frame(100, append([tenant, oldFlow], 1, [workspaceIntent])));
+  await project(
+    frame(
+      100,
+      append([tenant, oldFlow], 1, [
+        {
+          conversation: 1,
+          role: "pi.native",
+          ordinal: -1,
+          content: '{"writes":[]}',
+          tool_intents: [workspaceIntent],
+        },
+      ]),
+    ),
+  );
   const control = await admin.connect();
   try {
     await control.query("begin");

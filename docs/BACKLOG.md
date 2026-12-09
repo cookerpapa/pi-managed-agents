@@ -3,6 +3,7 @@
 ## Minimal Session storage feasibility
 
 - [ ] Qualify the unified #52 roles in the production matched release, including resource allocation, provider-specific acceptance and retirement of the old dispatch roles. Compare same-partition isolation, visible messages per second and synchronous PG cost. [Observation and dispatch plan](reports/independent-session-cutover-plan-20261128.zh.md#按-session-统一观察与派发).
+- [x] Store ordinary Tool intent metadata in the same native commit row in v82. Preserve source positions, original parameters, delivery eligibility, and pending Tool presentation across a drained upgrade. [Session observation and dispatch](adr/0397-session-observation-and-dispatch.md).
 - [x] Connect the existing Guest output preview to the owning #52 Projector and multiplex it through Session API. Verify a mid-command snapshot, replacement output, and dismissal on the formal Tool result. [Session streams](adr/0384-first-output-and-session-stream-multiplexing.md#public-session-streams).
 - [x] Install the Pi Durable 1.0.0 SQLite-shaped PostgreSQL task comparison table in v81. Match the task columns and secondary index key order. [Native Flow history](adr/0398-native-flow-history.md).
 - [x] Retire the per-message display coverage column in v80. Match the live draft to PostgreSQL by source position and carry the seal event sequence in the seal payload. Qualify snapshot races, Projector handoff and frozen Fork history. [Native Flow history](adr/0398-native-flow-history.md).

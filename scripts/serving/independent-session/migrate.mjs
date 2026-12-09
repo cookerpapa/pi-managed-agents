@@ -1450,6 +1450,13 @@ export async function migrate(config) {
         await c.query("update installation set version=81");
         await c.query("commit");
       }
+      if (row.version < 82) {
+        await c.query("begin");
+        await lockDrainedWriters(c);
+        await embedNativeToolIntents(c);
+        await c.query("update installation set version=82");
+        await c.query("commit");
+      }
       if (row.version >= 59) await migratePublicStore(config);
       return;
     }
@@ -1539,6 +1546,7 @@ export async function migrate(config) {
       await installAttachmentPositions(c);
       await retireMessageDisplayCoverage(c);
       await installNativeTasksTable(c);
+      await embedNativeToolIntents(c);
     });
   } catch (e) {
     await c.query("rollback").catch(() => {});
@@ -1854,6 +1862,54 @@ async function retireMessageDisplayCoverage(db) {
 }
 async function installNativeTasksTable(db) {
   await db.query(await readFile(new URL("./native-tasks-table.sql", import.meta.url), "utf8"));
+}
+async function embedNativeToolIntents(db) {
+  await db.query(await readFile(new URL("./native-tool-intents.sql", import.meta.url), "utf8"));
+  await reviseFunction(db, "append_flow_batches(text,integer,jsonb[])", [
+    [
+      "assistant bigint,task bigint,refs jsonb,",
+      "assistant bigint,task bigint,refs jsonb,tool_intents jsonb,",
+    ],
+    [
+      "when input is null and display is null then content",
+      "when input is null and display is null then embed_native_tool_intents(content,tool_intents)",
+    ],
+    [
+      "when messages.role in ('pma.tool-intent','pma.delegation')",
+      "when messages.role='pma.delegation'",
+    ],
+    [
+      "    and messages.source_offset<=excluded.source_offset",
+      `    and (messages.role<>'pi.native' or same_native_tool_intents(
+        message_history_metadata(messages.content)->'toolIntents',message_history_metadata(excluded.content)->'toolIntents'))
+    and messages.source_offset<=excluded.source_offset`,
+    ],
+  ]);
+  await reviseFunction(db, "register_turn_binding()", [
+    [
+      "exists(select from pma_segments.messages m",
+      "exists(select from pma_segments.native_tool_intents m",
+    ],
+    ["m.flow_id=t.flow_id and m.role='pma.tool-intent'", "m.flow_id=t.flow_id"],
+  ]);
+  await reviseFunction(db, "has_workspace_intent(uuid,uuid,bigint,text,integer,bigint)", [
+    ["select exists(select from messages m", "select exists(select from native_tool_intents m"],
+    ["and m.role='pma.tool-intent' and m.content", "and m.content"],
+  ]);
+  const {
+    rows: [{ definition }],
+  } = await db.query("select pg_get_viewdef('model_context_entries'::regclass) as definition");
+  const tools = "FROM messages i\n";
+  if (!definition.includes(tools)) throw Error("Missing interrupted tool history reader");
+  await db.query(
+    "create or replace view model_context_entries as " +
+      definition
+        .replace(tools, "FROM flow_tool_admissions i\n")
+        .replace(
+          " AND (i.role = ANY (ARRAY['pma.tool-intent'::text, 'pma.delegation'::text]))",
+          "",
+        ),
+  );
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = await installation();

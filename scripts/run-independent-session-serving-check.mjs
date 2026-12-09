@@ -281,6 +281,7 @@ try {
       !process.argv.includes("--binding-upgrade") &&
       !process.argv.includes("--receipt-upgrade") &&
       !process.argv.includes("--retired-fence-upgrade") &&
+      !process.argv.includes("--native-tool-intent-upgrade") &&
       !process.argv.includes("--attachment-read-upgrade")
       ? { PI_CLOUD_SEGMENT_TOPIC: topic + "-prior" }
       : {},
@@ -383,7 +384,123 @@ try {
     try {
       await c.query("set search_path=pma_segments,public");
       const before = (await c.query("select version from installation")).rows[0].version;
-      if (before === 63 && process.argv.includes("--machine-fault-upgrade")) {
+      if (before === 81 && process.argv.includes("--native-tool-intent-upgrade")) {
+        await c.query("insert into flows(tenant_id,flow_id) values($1,$2)", [
+          identity.tenantId,
+          logical,
+        ]);
+        const tool = (ordinal) => ({
+          ordinal,
+          conversationId: 1,
+          taskId: 20 + ordinal,
+          assistantEntry: 10,
+          operationId: randomUUID(),
+          nativeCallId: `call-${ordinal}`,
+          toolName: "bash",
+          sequence: 1,
+        });
+        const active = {
+          ...tool(1),
+          delivery: { sourceId: randomUUID(), scope: { sessionId: logical } },
+        };
+        const archived = tool(3);
+        const body = JSON.stringify({
+          writes: [active, archived].map((i) => ({
+            ordinal: i.ordinal,
+            write: {
+              type: "task",
+              value: { id: i.taskId, conversationId: 1, kind: "pi.tool" },
+            },
+          })),
+        });
+        const native = { conversation: 1, role: "pi.native", ordinal: -1, content: body };
+        const old = [
+          native,
+          ...[active, archived].map((i) => ({
+            conversation: 1,
+            role: "pma.tool-intent",
+            ordinal: i.ordinal,
+            task: i.taskId,
+            assistant: i.assistantEntry,
+            content: JSON.stringify(
+              Object.fromEntries(Object.entries(i).filter(([key]) => key !== "ordinal")),
+            ),
+          })),
+        ];
+        const append = (offset, rows) =>
+          c.query("select * from project_flow_frames($1,0,$2::jsonb)", [
+            topic,
+            JSON.stringify([
+              {
+                offset,
+                generation: 1,
+                ops: [
+                  { kind: "message", args: [identity.tenantId, logical, 1, JSON.stringify(rows)] },
+                ],
+              },
+            ]),
+          ]);
+        await append(100, old);
+        const read = () =>
+          c.query(
+            `select source_offset::int as offset,ordinal,content::jsonb as intent
+          from chat_history_records where tenant_id=$1 and flow_id=$2 order by ordinal`,
+            [identity.tenantId, logical],
+          );
+        const expected = (await read()).rows;
+        const upgrade = (label) => {
+          const name = role(label, "migrate", {}, []);
+          const status = docker(["wait", name]).trim();
+          if (status !== "0" && label.startsWith("drained")) console.error(docker(["logs", name]));
+          return status;
+        };
+        assert.notEqual(upgrade("live-native-tool-intent-guard"), "0");
+        assert.equal((await c.query("select version from installation")).rows[0].version, 81);
+        await c.query(
+          "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1",
+          [owner],
+        );
+        assert.equal(upgrade("drained-native-tool-intent-upgrade"), "0");
+        assert.equal(
+          (await c.query("select version from installation")).rows[0].version,
+          installationVersion,
+        );
+        assert.deepEqual((await read()).rows, expected);
+        const physical = await c.query(
+          `select role,message_history_body(content) as body from messages
+          where tenant_id=$1 and flow_id=$2`,
+          [identity.tenantId, logical],
+        );
+        assert.deepEqual(physical.rows, [{ role: "pi.native", body }]);
+        await append(101, [
+          { ...native, tool_intents: [active, { ...archived, delivery: active.delivery }] },
+        ]);
+        assert.deepEqual((await read()).rows, expected);
+        const observed = await c.query(
+          "select ordinal from tool_observations where flow_id=$1 order by ordinal",
+          [logical],
+        );
+        assert.deepEqual(observed.rows, [{ ordinal: 1 }]);
+        // The migration fixture wrote PG positions directly. Remove them before
+        // starting a Projector on the real, initially empty Session topic.
+        await c.query("delete from messages where tenant_id=$1 and flow_id=$2", [
+          identity.tenantId,
+          logical,
+        ]);
+        await c.query("delete from flows where tenant_id=$1 and flow_id=$2", [
+          identity.tenantId,
+          logical,
+        ]);
+        console.log(
+          JSON.stringify({
+            event: "native_tool_intent_upgrade",
+            from: before,
+            to: installationVersion,
+            oldRows: old.length,
+            newRows: physical.rowCount,
+          }),
+        );
+      } else if (before === 63 && process.argv.includes("--machine-fault-upgrade")) {
         await c.query(
           "update public.supervisor_connections set state='expired',close_reason='heartbeat_timeout',closed_at=clock_timestamp() where worker_id=$1 and state='active'",
           [owner],
@@ -2371,8 +2488,8 @@ try {
       rows: [paused],
     } = await pool.query(
       `select t.state, p.source_offset::text as observed,
-      (select count(*)::int from pma_segments.messages m where m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
-        and m.role='pma.tool-intent' and m.content::jsonb->>'toolName'=$3 and m.source_offset<=p.source_offset) as calls
+      (select count(*)::int from pma_segments.native_tool_intents m where m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+        and m.content::jsonb->>'toolName'=$3 and m.source_offset<=p.source_offset) as calls
       from pma_segments.turns t join pma_segments.session_observation_positions p on p.tenant_id=t.tenant_id
         and p.session_id=$2 and p.partition=$4 where t.id=$1`,
       [turnId, session, external.name, partition],
@@ -2436,8 +2553,8 @@ try {
         async () =>
           (
             await pool.query(
-              `select from pma_segments.messages where tenant_id=$1 and flow_id=$2
-          and role='pma.tool-intent' and content::jsonb->>'toolName'='send_message'`,
+              `select from pma_segments.native_tool_intents where tenant_id=$1 and flow_id=$2
+          and content::jsonb->>'toolName'='send_message'`,
               [identity.tenantId, session],
             )
           ).rowCount,
@@ -2500,8 +2617,8 @@ try {
         rows: [intent],
       } = await pool.query(
         `select t.lease_id as writer,m.content::jsonb as intent,m.source_partition,m.source_offset
-        from pma_segments.turns t join pma_segments.messages m on m.tenant_id=t.tenant_id and m.pi_session_id=t.session_id
-        where t.id=$1 and m.role='pma.tool-intent' and m.content::jsonb->>'toolName'=$2`,
+        from pma_segments.turns t join pma_segments.native_tool_intents m on m.tenant_id=t.tenant_id and m.flow_id=t.flow_id
+        where t.id=$1 and m.content::jsonb->>'toolName'=$2`,
         [turnId, external.name],
       );
       return external.remote.state.calls.length === 1 && intent;

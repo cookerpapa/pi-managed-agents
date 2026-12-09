@@ -62,20 +62,20 @@ export async function acceptSessionMutationIn(tx, inputs, o, releaseId) {
   }
   const evidence =
     o.tool === "skill"
-      ? await sql`select 1 from messages m join turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and t.id=${o.root}::uuid
+      ? await sql`select 1 from native_tool_intents m join turns t on t.tenant_id=m.tenant_id and t.flow_id=m.flow_id and t.id=${o.root}::uuid
       join sessions s on s.tenant_id=m.tenant_id and s.id=${o.session}::uuid
       where m.tenant_id=${o.tenant}::uuid and (s.flow_id=m.flow_id or
-        m.content::jsonb#>>'{delivery,scope,sessionId}'=s.id::text) and m.role='pma.tool-intent'
+        m.content::jsonb#>>'{delivery,scope,sessionId}'=s.id::text)
       and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
       and m.content::jsonb @> ${JSON.stringify({ toolName: o.tool, operationId: o.operation, nativeCallId: o.input.call })}::jsonb`.execute(
           tx,
         )
-      : await sql`select 1 from messages m join sessions s on s.tenant_id=m.tenant_id and s.flow_id=m.flow_id
+      : await sql`select 1 from native_tool_intents m join sessions s on s.tenant_id=m.tenant_id and s.flow_id=m.flow_id
       join turns t on t.tenant_id=s.tenant_id and t.flow_id=s.flow_id and t.id=${o.root}::uuid
       where m.tenant_id=${o.tenant}::uuid and s.id=${o.session}::uuid and s.parent_session_id is null
       and m.source_offset<=coalesce(t.output_seal_offset,9223372036854775807)
       and m.source_offset>coalesce((select max(p.output_seal_offset) from turns p where p.tenant_id=t.tenant_id and p.flow_id=t.flow_id and p.mailbox_position<t.mailbox_position),-1)
-      and m.role='pma.tool-intent' and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
+      and m.tool_task_id=${o.task} and m.commit_seq=${o.input.seq}
       and m.content::jsonb @> ${JSON.stringify({ toolName: o.tool, operationId: o.operation, nativeCallId: o.input.call })}::jsonb`.execute(
           tx,
         );

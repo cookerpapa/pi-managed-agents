@@ -153,60 +153,85 @@ class Draft {
 
 // The SQL port receives only Flow coordinates, native contents and source stamps.
 function flowFrames(frames) {
-  return frames.map((frame) => ({
-    offset: frame.offset,
-    generation: frame.generation,
-    ops: frame.ops.map((op) => {
-      const a = op.args,
-        [tenant, flow] = a;
-      switch (op.kind) {
-        case "message":
-          return { kind: "message", args: [tenant, flow, a[3], a[4]] };
-        case "inbox":
-          return { kind: "inbox", args: a.slice(0, 7) };
-        case "world":
-          return { kind: "world", args: [tenant, flow, a[4]], state: op.state };
-        case "catalog-selection":
-          return { kind: op.kind, args: [tenant, flow, a[3]], source: op.source };
-      }
-      let seq, row, manualTask;
-      if (op.kind === "tool-admission" || op.kind === "delegation-intent") {
-        const intent = a[4];
-        seq = intent.sequence;
-        row = {
-          conversation: intent.conversationId,
-          ordinal: a[3],
-          role: op.kind === "tool-admission" ? "pma.tool-intent" : "pma.delegation",
-          content: JSON.stringify(op.delivery ? { ...intent, delivery: op.delivery } : intent),
-          task: intent.taskId,
-          assistant: intent.assistantEntry,
-        };
-      } else {
-        seq = a[4];
-        row = { conversation: a[3], ordinal: a[5] };
+  return frames.map((frame) => {
+    const intents = frame.ops
+      .filter((op) => op.kind === "tool-admission")
+      .map(({ args, delivery }) => ({
+        ...args[4],
+        ordinal: args[3],
+        ...(delivery && { delivery }),
+      }))
+      .sort((a, b) => a.ordinal - b.ordinal);
+    let folded = false;
+    const ops = frame.ops
+      .filter((op) => op.kind !== "tool-admission")
+      .map((op) => {
+        const a = op.args,
+          [tenant, flow] = a;
         switch (op.kind) {
-          case "compact-command":
-            Object.assign(row, {
-              role: "pma.compact-request",
-              compact_request_id: a[6],
-              content: a[7],
-            });
-            break;
-          case "compact-transition":
-            Object.assign(row, { role: a[7], compact_task_id: a[6], content: a[8] });
-            if (a[7] === "pma.compact-submission") manualTask = a[6];
-            break;
-          case "tool-delivery":
-            Object.assign(row, { role: a[6], content: JSON.stringify({ delivery: op.delivery }) });
-            break;
-          default:
-            throw Error("Unrecognized independent history operation: " + op.kind);
+          case "message": {
+            let content = a[4];
+            if (intents.length && !folded) {
+              const rows = JSON.parse(content);
+              const native = rows.find((row) => row.role === "pi.native");
+              if (native) {
+                native.tool_intents = intents;
+                content = JSON.stringify(rows);
+                folded = true;
+              }
+            }
+            return { kind: "message", args: [tenant, flow, a[3], content] };
+          }
+          case "inbox":
+            return { kind: "inbox", args: a.slice(0, 7) };
+          case "world":
+            return { kind: "world", args: [tenant, flow, a[4]], state: op.state };
+          case "catalog-selection":
+            return { kind: op.kind, args: [tenant, flow, a[3]], source: op.source };
         }
-      }
-      if (op.source) row.source_session_id = op.source[0];
-      return { kind: "message", args: [tenant, flow, seq, JSON.stringify([row])], manualTask };
-    }),
-  }));
+        let seq, row, manualTask;
+        if (op.kind === "delegation-intent") {
+          const intent = a[4];
+          seq = intent.sequence;
+          row = {
+            conversation: intent.conversationId,
+            ordinal: a[3],
+            role: "pma.delegation",
+            content: JSON.stringify(op.delivery ? { ...intent, delivery: op.delivery } : intent),
+            task: intent.taskId,
+            assistant: intent.assistantEntry,
+          };
+        } else {
+          seq = a[4];
+          row = { conversation: a[3], ordinal: a[5] };
+          switch (op.kind) {
+            case "compact-command":
+              Object.assign(row, {
+                role: "pma.compact-request",
+                compact_request_id: a[6],
+                content: a[7],
+              });
+              break;
+            case "compact-transition":
+              Object.assign(row, { role: a[7], compact_task_id: a[6], content: a[8] });
+              if (a[7] === "pma.compact-submission") manualTask = a[6];
+              break;
+            case "tool-delivery":
+              Object.assign(row, {
+                role: a[6],
+                content: JSON.stringify({ delivery: op.delivery }),
+              });
+              break;
+            default:
+              throw Error("Unrecognized independent history operation: " + op.kind);
+          }
+        }
+        if (op.source) row.source_session_id = op.source[0];
+        return { kind: "message", args: [tenant, flow, seq, JSON.stringify([row])], manualTask };
+      });
+    assert(!intents.length || folded, "Tool admissions require their original native commit");
+    return { offset: frame.offset, generation: frame.generation, ops };
+  });
 }
 
 export class ReadyProjection {

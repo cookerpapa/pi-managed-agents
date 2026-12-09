@@ -8,9 +8,6 @@ import {
 import { parseSubagentOffer } from "../../../packages/control-plane/src/named-subagent-client.ts";
 import { sql } from "kysely";
 
-const eligible = sql`m.role in ('pma.tool-intent','pma.delegation','pma.tool-cancel','pma.tool-recovery')
-  and m.content::jsonb ? 'delivery'`;
-
 export class ObservedToolDeliveries {
   constructor(db, topic) {
     this.db = db;
@@ -19,14 +16,14 @@ export class ObservedToolDeliveries {
 
   async discover(owner, bound, limit) {
     const { rows } = await sql`
-      select m.tenant_id as "tenantId", (m.content::jsonb#>>'{delivery,scope,sessionId}') as "sessionId",
+      select m.tenant_id as "tenantId",m.session_id as "sessionId",
         min(m.source_offset)::text as first
-      from messages m
+      from tool_observations m
       left join session_observation_positions p on p.source_id=${owner.sourceId} and p.partition=m.source_partition
-        and p.tenant_id=m.tenant_id and p.session_id=(m.content::jsonb#>>'{delivery,scope,sessionId}')::uuid
-      where ${eligible} and m.source_topic=${this.topic} and m.source_partition=${owner.partition}
+        and p.tenant_id=m.tenant_id and p.session_id=m.session_id::uuid
+      where m.source_topic=${this.topic} and m.source_partition=${owner.partition}
         and m.source_offset between ${bound.firstOffset}::bigint and ${bound.throughOffset}::bigint
-        and m.content::jsonb#>>'{delivery,sourceId}'=${owner.sourceId}
+        and m.source_id=${owner.sourceId}
         and (p.source_offset is null or (m.source_offset,m.ordinal)>(p.source_offset,p.ordinal))
       group by m.tenant_id,"sessionId" order by min(m.source_offset),m.tenant_id,"sessionId" limit ${limit}
     `.execute(this.db);
@@ -34,22 +31,23 @@ export class ObservedToolDeliveries {
   }
 
   async readNext(owner, session, after, bound) {
+    const afterOffset = after?.offset ?? "-1";
     const {
       rows: [row],
     } = await sql`
       with next as materialized (
-        select m.tenant_id,m.flow_id,m.source_offset,m.ordinal,m.commit_seq,m.role,m.content::jsonb as intent
-        from messages m where ${eligible} and m.tenant_id=${session.tenantId}::uuid
-          and m.content::jsonb#>>'{delivery,scope,sessionId}'=${session.sessionId}
-          and m.content::jsonb#>>'{delivery,sourceId}'=${owner.sourceId}
+        select m.tenant_id,m.flow_id,m.source_offset,m.ordinal,m.commit_seq,m.role,m.intent,m.native_body
+        from tool_observations m where m.tenant_id=${session.tenantId}::uuid
+          and m.session_id=${session.sessionId} and m.source_id=${owner.sourceId}
           and m.source_topic=${this.topic} and m.source_partition=${owner.partition}
           and m.source_offset between ${bound.firstOffset}::bigint and ${bound.throughOffset}::bigint
-          and (m.source_offset,m.ordinal)>(${after?.offset ?? "-1"}::bigint,${after?.ordinal ?? 0})
+          and m.source_offset>=${afterOffset}::bigint
+          and (m.source_offset,m.ordinal)>(${afterOffset}::bigint,${after?.ordinal ?? 0})
         order by m.source_offset,m.ordinal limit 1
       )
       select x.source_offset::text as offset,x.ordinal,x.commit_seq::text as sequence,x.intent,x.role,
-        n.content::jsonb->'writes' as writes
-      from next x left join messages n on x.role in ('pma.tool-intent','pma.delegation')
+        coalesce(x.native_body,n.content) as native_body
+      from next x left join messages n on x.role='pma.delegation'
         and n.tenant_id=x.tenant_id and n.flow_id=x.flow_id and n.commit_seq=x.commit_seq
         and n.ordinal=-1 and n.role='pi.native' and n.source_offset=x.source_offset
     `.execute(this.db);
@@ -75,7 +73,8 @@ function decodeObservedTool(topic, owner, session, row) {
   };
   let native;
   if (role === "pma.tool-intent" || role === "pma.delegation") {
-    const task = row.writes?.find((value) => value.ordinal === ordinal)?.write;
+    const writes = row.native_body && JSON.parse(row.native_body).writes;
+    const task = writes?.find((value) => value.ordinal === ordinal)?.write;
     native = task?.type === "task" && durableToolState(task.value);
     if (
       !native?.intent ||

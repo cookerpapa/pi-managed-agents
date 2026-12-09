@@ -46,7 +46,24 @@ The installation records one cutover position per source partition. Projector, c
 
 Starting with v67, a completed cutover is required for serving. Migration uses the old checkpoints once to validate a previously drained installation. It then retires the partition settlement functions and their checkpoint table. Historical Agent inputs below the recorded cutover remain visible, and newer inputs use their Session observation position. The command manifest and durable reply publisher run in the observer process. The cutover regression starts the predecessor from a matching v66 image. Source for earlier loopback studies is available through their recorded Git revision.
 
-The Projector stores the delivery descriptor on the admitted tool intent row, in the same commit as the native task. That descriptor retains the original delivery scope, reply route and version selection. The task still owns the arguments. Native cancellations and delegation recovery references have their own source positions. A historical intent written before this contract has no descriptor. Replaying such an intent preserves its historical row and does not create new eligibility for dispatch. The enabled observers start after the verified drained boundary.
+From v67 through v81 the Projector stored the delivery descriptor on a separate
+admitted tool intent row in the same commit as the native task. The descriptor
+retains the original delivery scope, reply route and version selection. The task
+owns the arguments. Native cancellations and delegation recovery references have
+their own source positions. Intents admitted before observer cutover have no
+delivery descriptor. The enabled observers start after the verified drained
+boundary.
+
+The v82 Session projection stores ordinary Tool admissions alongside the matching
+Task updates in the `pi.native` row for that commit. Each admission retains its
+native write ordinal, operation identity and original delivery descriptor. An
+indexed metadata header identifies candidate commits for observation. Within a
+commit the observer compares the cursor with each action's ordinal and advances
+one action at a time. The original native writes, arguments and dispatch
+guarantees retain their separate meanings. The drained upgrade moves existing
+ordinary admissions into their native commits and removes their physical rows.
+It preserves the original position and the absence of a delivery descriptor on
+historical admissions.
 
 ## Projector batching and native fetch
 

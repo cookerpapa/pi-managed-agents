@@ -337,10 +337,8 @@ export async function readIndependentRecovery(
       const ids = [...new Set([...awaiting.map((t) => t.id), ...addressed])];
       const originals = ids.length
         ? (
-            await sql`select tool_task_id,content from messages where ${suffix} and tool_task_id=any(${ids}::bigint[])
-        and role in ('pma.delegation','pma.tool-intent') and commit_seq<=${seq} and source_offset<${cut.source_offset}::bigint`.execute(
-              tx,
-            )
+            await sql`select tool_task_id,content from flow_tool_admissions where ${suffix} and tool_task_id=any(${ids}::bigint[])
+        and commit_seq<=${seq}`.execute(tx)
           ).rows
         : [];
       const admitted = new Map(
