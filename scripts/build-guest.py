@@ -54,6 +54,10 @@ def binary(root, src, dest):
                 shutil.copy(lib, target)
 
 def development_tools(root):
+    # Native npm modules such as Rollup still link against glibc's compatibility libraries.
+    libdir = Path("/lib") / sysconfig.get_config_var("MULTIARCH")
+    for name in ("librt.so.1", "libpthread.so.0", "libdl.so.2"):
+        shutil.copy(libdir/name, root/libdir.relative_to("/")/name)
     git = Path(subprocess.check_output(["git", "--exec-path"], text=True).strip())
     binary(root, git/"git-remote-http", root/"usr/lib/git-core/git-remote-http")
     (root/"usr/lib/git-core/git-remote-https").symlink_to("git-remote-http")

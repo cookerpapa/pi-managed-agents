@@ -13,6 +13,7 @@ import { isToolRequest } from "./sandbox-tools.ts";
 
 import { isLease, isRoute } from "./sandbox-protocol.ts";
 import { sandboxDispatch } from "./sandbox-dispatch.ts";
+import { installPreviewConnections, probeApplication } from "./preview-connect.ts";
 export { sandboxClient } from "./sandbox-protocol.ts";
 
 type Options = ManagerOptions & {
@@ -108,7 +109,7 @@ export async function startSandboxService(options: Options) {
             return;
         }
         const catalog = req.url === "/skills";
-        if (stopped || (!browserSkills && !catalog && !browserMcp && req.url !== "/mcp" && req.url !== "/tools" && req.url !== "/prepare") || req.method !== "POST") {
+        if (stopped || (!browserSkills && !catalog && !browserMcp && req.url !== "/mcp" && req.url !== "/tools" && req.url !== "/prepare" && req.url !== "/preview") || req.method !== "POST") {
             res.writeHead(404).end();
             return;
         }
@@ -143,7 +144,10 @@ export async function startSandboxService(options: Options) {
             }
             const forwarded = req.headers["pma-forwarded"] !== undefined;
             let result;
-            if (req.url === "/prepare") {
+            if (req.url === "/preview") {
+                if (!isLease(body?.lease)) throw new ControlError(400);
+                result = { allocation: await probeApplication(options, body.lease, body.port, forwarded) };
+            } else if (req.url === "/prepare") {
                 if (!isLease(body)) throw new ControlError(400);
                 result = await dispatch.prepare(body, forwarded);
             } else if (isToolRequest(body) && (body.command.name === "skill" || body.command.name.startsWith("mcp__"))) {
@@ -159,6 +163,7 @@ export async function startSandboxService(options: Options) {
             res.writeHead(e instanceof ControlError ? e.status : e instanceof SyntaxError ? 400 : 503).end();
         }
     });
+    const stopPreviews = fileKey ? installPreviewConnections(server, options, fileKey) : undefined;
     try {
         await manager.start();
         server.listen(options.port ?? 0, options.host ?? "127.0.0.1");
@@ -175,6 +180,7 @@ export async function startSandboxService(options: Options) {
         manager,
         async close() {
             stopped = true;
+            stopPreviews?.();
             await new Promise<void>((resolve) => server.close(() => resolve()));
             await Promise.allSettled(pending);
             await manager.close();

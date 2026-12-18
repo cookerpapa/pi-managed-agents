@@ -117,6 +117,18 @@ Use the same CephFS mount on the manager and every eligible Cubelet. Explicitly 
 
 The API key goes only to the management endpoint. The [Cube envd Process API](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/cube-envd/doc/cube-envd-api.md) carries the fixed tool and its bounded result. Incomplete Connect framing or a dropped reply produces an unknown outcome. An ambiguous create without its private receipt stays blocked. Reconcile it with the cluster operator. A list or HTTP 404 alone cannot prove that the old sandbox stopped writing.
 
+## Private application previews
+
+Use the [private file service](#workspace-files-in-the-browser) between accounts and the sandbox service. Both share its dedicated secret. Execution peers forwarding previews must use the same file-service credential. The browser cannot select a host, VM or arbitrary proxy target. Leave provider public ingress off. Rebuild the BoxLite Guest for the glibc compatibility libraries used by Rollup. Cube needs a template with Node and a private envd endpoint supporting Start, SendInput and SendSignal.
+
+For local development keep the main origin at `http://127.0.0.1:8320`. On accounts set `PMA_PREVIEW_ORIGIN=http://localhost:8323`. The browser must resolve subdomains of localhost to loopback. On every sandbox-enabled Worker set `PMA_PREVIEW_ENABLED=true`. The preview listener runs in the accounts process on `PMA_PREVIEW_HOST` and `PMA_PREVIEW_PORT` (defaults `127.0.0.1` and `8323`). The features are off by default.
+
+In a hosted deployment set the base origin to an HTTPS address on a dedicated site separate from the login application, e.g. `https://preview.example.net`. Route its wildcard subdomains to the preview listener only. Preserve the Host header, request path and WebSocket upgrades, turn off buffering and caching, and protect the internal link. Never log handoff queries, cookies or credentials. Do not route preview hosts to the account API.
+
+The authenticated `GET /v1/tenants/{tenantId}/sessions/{id}/previews/{position}` accepts a visible, successful preview result. Each click uses a fresh host and a 30-second signed redirect, exchanged for a host-only HttpOnly cookie valid for up to one hour. Reopen the card for a new grant. Requests must still pass the live login, workspace, history and allocation checks. An open stream rechecks access every 15 seconds. A missing grant returns 403, expired allocation 410, and an unavailable application 502. A loaded static page may remain visible after expiry.
+
+HTTP and WebSocket connections target Guest loopback. Each connection uses a short-lived unprivileged relay process, so capacity depends on available Guest memory. Previews never open a Turn, create an allocation, restart a process or extend a deadline. See [tool usage](tools.md#open-an-application-preview) and [decision 13](adr/0013-application-preview.md).
+
 ## Reading images
 
 Run `npm ci` before the Guest build. The image includes the pinned Pi image processor and its WASM under `/opt/pma`. Rebuild and drain old VM allocations before switching. Cube templates must install the same files at that path. The regular text-only tools keep their output limits. No model or platform keys are installed in the Guest.

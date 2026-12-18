@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { realpath, readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { publicEgress } from "./public-egress.ts";
+import { relayArgs, relayStream } from "./preview-stream.ts";
 import { label, type Instance, type SandboxProvider } from "./sandbox-provider.ts";
 
 type Info = {
@@ -18,6 +19,12 @@ type Box = {
     id: string;
     start(): Promise<void>;
     stop(): Promise<void>;
+    exec(command: string, args: string[], env: null, tty: false, user: null, timeout: number, cwd: string): Promise<{
+        stdin(): Promise<{ write(data: Buffer): Promise<void> }>;
+        stdout(): Promise<{ next(): Promise<string | null> }>;
+        wait(): Promise<unknown>;
+        kill(): Promise<void>;
+    }>;
     execSync(
         command: string,
         args: string[],
@@ -47,7 +54,8 @@ async function stopped(pid: number) {
         const stat = await readFile("/proc/" + pid + "/stat", "utf8");
         return stat.slice(stat.lastIndexOf(") ") + 2, stat.lastIndexOf(") ") + 3) === "Z";
     } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") return true;
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ESRCH") return true;
         throw e;
     }
 }
@@ -111,6 +119,33 @@ export async function boxliteProvider(options: {
             const info = await exact(target);
             if (info.state.running) return "running";
             return info.state.status === "stopped" ? "stopped" : "unknown";
+        },
+        async application(target, port, signal) {
+            if (!(await exact(target)).state.running) throw Error("BoxLite unavailable");
+            const box = await rt.get(target.instance);
+            if (box?.id !== target.instance) throw Error("BoxLite unavailable");
+            signal.throwIfAborted();
+            const relay = await box.exec("/usr/bin/node", relayArgs(port), null, false, null, 3600, "/");
+            try {
+                const [input, output] = await Promise.all([relay.stdin(), relay.stdout()]);
+                return relayStream({
+                    output: (async function* () {
+                        for (;;) {
+                            const chunk = await output.next();
+                            if (chunk === null) return;
+                            yield chunk;
+                        }
+                    })(),
+                    write: data => input.write(data),
+                    async close() {
+                        await relay.kill().catch(() => {});
+                        await relay.wait();
+                    },
+                }, signal);
+            } catch (error) {
+                await relay.kill().catch(() => {});
+                throw error;
+            }
         },
         async execute(target, process) {
             if (!(await exact(target)).state.running) throw Error("BoxLite unavailable");

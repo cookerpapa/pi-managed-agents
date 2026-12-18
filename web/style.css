@@ -985,6 +985,25 @@ dialog form {
 .work {
     margin: 10px 0;
 }
+.app-preview {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px;
+    margin: 10px 0;
+    background: white;
+    border: 1px solid var(--edge);
+    border-radius: 13px;
+    color: var(--accent);
+    font-size: 14px;
+    text-decoration: none;
+}
+.app-preview:hover { border-color: currentColor; }
+.app-preview > span { flex: 1; min-width: 0; }
+.app-preview strong { display: block; color: #33384a; overflow-wrap: anywhere; }
+.app-preview small { color: var(--dim); }
+.app-preview b { display: flex; align-items: center; gap: 3px; font-size: 13px; }
+.app-preview b svg { width: 16px; }
 .work button {
     min-width: 0;
     width: 100%;

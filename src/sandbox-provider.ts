@@ -11,6 +11,7 @@ export type Instance = { allocation: string; instance: string };
 export type Result = { text: string; isError: boolean; image?: ImageContent; cwdUnavailable?: true };
 export type GuestProcess = { args: string[]; timeout: number; imageRead?: boolean };
 export type SandboxProvider = {
+    application?(target: Instance, port: number, signal: AbortSignal): Promise<import("node:stream").Duplex>;
     create(allocation: string, volume: Volume): Promise<string>;
     find(allocation: string): Promise<string | undefined>;
     inspect(target: Instance): Promise<"running" | "stopped" | "unknown">;

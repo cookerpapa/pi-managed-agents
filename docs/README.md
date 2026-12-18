@@ -6,6 +6,7 @@
 |---|---|
 | Set up sign-in, workspaces and live transcripts | [Web client and API](accounts.md) |
 | Connect BoxLite or CubeSandbox and persist files | [Sandbox setup](sandboxes.md) |
+| Open a running website in a private tab | [Application preview](tools.md#open-an-application-preview) |
 | Use images, Skills or workspace MCP connections | [Tools](tools.md) |
 | Delegate, send mail, schedule work or fork history | [Agent sessions and mail](agents.md) |
 | Configure Workers, Kafka, recovery and upgrades | [Runtime operations](runtime.md) |

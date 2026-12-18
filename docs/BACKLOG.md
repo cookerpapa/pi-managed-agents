@@ -1,5 +1,7 @@
 # Open work
 
+Validate [application preview](sandboxes.md#private-application-previews) against a live Cube cluster. The local checks cover Cube's process protocol and a real BoxLite Guest.
+
 [Distributed load testing · #55](https://github.com/cookerpapa/pi-managed-agents/issues/55)
 
 - Compare a multi-host replay with the [single-host run](performance/tool-trace-and-soak.md#fifteen-minutes-of-scheduled-writes-for-10000-sessions). Track sender delay as well as Kafka lag.

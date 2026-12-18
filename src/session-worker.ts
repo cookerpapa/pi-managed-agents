@@ -51,7 +51,7 @@ type WorkerOptions = {
     extensions?: readonly Extension[];
     skills?: SkillAccess;
     mcp?: McpAccess;
-    sessionExtensions?: (jobs: SessionJobs) => readonly Extension[];
+    sessionExtensions?: (jobs: SessionJobs, claim: TurnClaim) => readonly Extension[];
     underMemoryPressure?: () => boolean;
     sampleLoad?: () => Load;
     memoryCheckMs?: number;
@@ -392,7 +392,7 @@ export function startSessionWorker(options: WorkerOptions) {
             const jobs = new SessionJobs(options.pool, lease, refuse, () => canSend(lease.sessionId, owner), owner.short);
             registry.install(jobs.extension());
             if (lease.managed && options.skills) registry.install(skillExtension(options.skills,lease,jobs));
-            for (const extension of options.sessionExtensions?.(jobs) ?? []) registry.install(extension);
+            for (const extension of options.sessionExtensions?.(jobs, lease) ?? []) registry.install(extension);
             for (const extension of options.extensions ?? []) registry.install(extension);
             const delivery = createPlatformMailDelivery(mailbox, lease.sessionId, () => harness!, lease, mailHints,
                 abort.signal, deliveryFailed, kafkaStorage?.beginReservedDelivery.bind(kafkaStorage), async conversationId => ({

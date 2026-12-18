@@ -13,6 +13,7 @@ import {
     ChevronRight,
     Copy,
     FileText,
+    Globe,
     GitFork,
     Scissors,
     SquareTerminal,
@@ -82,13 +83,24 @@ function Tool({ call, running, nav }: { call: ToolPart; running: boolean; nav: N
     const { result, name } = call;
     const image = result?.image && nav.sessionPath ? "/v1/" + nav.sessionPath + "/images/" + result.position : undefined;
     const args = call.arguments as Record<string, unknown> | null;
+    const app = result?.application;
+    if (app && nav.sessionPath) {
+        return (
+            <a className="app-preview" href={"/v1/" + nav.sessionPath + "/previews/" + result.position}
+                target="_blank" rel="noopener noreferrer">
+                <Globe aria-hidden="true" />
+                <span><strong>{app.title}</strong><small>端口 {app.port} · 开发环境释放后失效</small></span>
+                <b>打开预览 <ArrowUpRight aria-hidden="true" /></b>
+            </a>
+        );
+    }
     const label = name === "tool_search" ? "搜索工具" :
         name.replace(/^mcp__([a-z][a-z0-9_]{0,19})_[a-f0-9]{20}__(\w+)$/, "$1 · $2");
     const created = name === "subagent";
     const mail = name === "send_message";
     const destination = agentLink(nav, result?.agentSessionId, created);
     const verb =
-        name === "skill"
+        name === "preview" ? "检查应用端口" : name === "skill"
             ? "Skill"
             : name === "schedule"
               ? "定时任务"

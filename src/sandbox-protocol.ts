@@ -30,11 +30,11 @@ export function sandboxClient(url: string, secret: string, forwarded = false) {
         (endpoint.protocol !== "https:" &&
             !(endpoint.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname))))
         throw Error("Invalid sandbox endpoint");
-    async function post(path: string, body: unknown) {
+    async function post(path: string, body: unknown, signal?: AbortSignal) {
         const response = await fetch(new URL(path, endpoint), {
             method: "POST",
             redirect: "error",
-            signal: AbortSignal.timeout(15000),
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
             headers: {
                 authorization: "Bearer " + secret,
                 "content-type": "application/json",
@@ -49,6 +49,10 @@ export function sandboxClient(url: string, secret: string, forwarded = false) {
         return response.json();
     }
     return {
+        async probe({ sessionId, epoch, leaseId }: SessionLease, port: number, signal?: AbortSignal) {
+            const reply = await post("/preview", { lease: { sessionId, epoch, leaseId }, port }, signal);
+            return Value.Check(uuid, reply.allocation) ? reply.allocation : undefined;
+        },
         async submit(request: ToolRequest): Promise<Admission> {
             const { decision } = await post("/tools", request) as { decision: Admission };
             if (!outcomes.includes(decision)) throw Error("Invalid admission response");

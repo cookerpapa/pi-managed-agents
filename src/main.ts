@@ -77,12 +77,14 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         const secret = await liveSecret();
         const files = await fileSecret();
         const api=createAccountServer({
+            previewOrigin: process.env.PMA_PREVIEW_ORIGIN,
             mcpEnabled: process.env.PMA_MCP_ENABLED==="true",
             files: files ? { url: required("PMA_FILES_URL"), secret: files } : undefined,
             ...await login(),allowRegistration:process.env.PMA_ALLOW_REGISTRATION==="true",
             live: secret ? {secret, schedulerUrl:required("PMA_SCHEDULER_URL")} : undefined,
             defaults:openaiDefaults(required("PMA_MODEL_ID"), process.env.PMA_MODEL_IDS),
         });
+        api.previews?.listen(positiveInteger("PMA_PREVIEW_PORT",8323),process.env.PMA_PREVIEW_HOST??"127.0.0.1");
         api.server.listen(positiveInteger("PMA_API_PORT",8320),process.env.PMA_API_HOST??"127.0.0.1");
         onShutdown(async()=>{await api.close();await pool.end();});
     } else {
@@ -299,13 +301,17 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
               }
             : undefined;
     const { sandboxTools }=await import("./sandbox-tools.ts");
+    const { previewExtension }=await import("./app-preview.ts");
     const secret = await liveSecret();
     const worker = startSessionWorker({
         live: secret ? {secret,host:process.env.PMA_LIVE_HOST,port:positiveInteger("PMA_LIVE_PORT",8322)} : undefined,
         skills,
         mcp: process.env.PMA_MCP_ENABLED==="true" && endpoint && token && sandbox
             ? { submit: sandbox.submit, catalog: (await import("./catalog-client.ts")).mcpCatalog(endpoint, token) } : undefined,
-        sessionExtensions:sandbox ? jobs=>[sandboxTools(jobs,sandbox)] : undefined,
+        sessionExtensions:sandbox ? (jobs, lease)=>[
+            sandboxTools(jobs,sandbox),
+            ...(process.env.PMA_PREVIEW_ENABLED === "true" && lease.managed ? [previewExtension(lease,sandbox)] : []),
+        ] : undefined,
         pool,
         models,
         usageProxy: process.env.PMA_CPA_USAGE === "true" ? baseUrl : undefined,

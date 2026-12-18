@@ -28,6 +28,7 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         networking = true,
         complete = true;
     let stdout = "guest reply";
+    let input: Buffer | undefined;
     const calls: string[] = [];
     const server = createServer(async (req, res) => {
         const chunks = [];
@@ -62,6 +63,14 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
                 }),
             );
         }
+        if (req.url === "/" + instance + "/process.Process/SendInput" ||
+            req.url === "/" + instance + "/process.Process/SendSignal") {
+            const command = JSON.parse(raw.toString());
+            if (command.process.pid !== 7 || req.headers["cube-traffic-access-token"] !== traffic ||
+                req.headers["x-api-key"]) return res.writeHead(403).end();
+            if (command.input) input = Buffer.from(command.input.stdin, "base64");
+            return res.end("{}");
+        }
         if (
             req.url !== "/" + instance + "/process.Process/Start" ||
             req.headers["cube-traffic-access-token"] !== traffic ||
@@ -73,6 +82,14 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         execution = JSON.parse(raw.subarray(5).toString());
         res.writeHead(200, { "Content-Type": "application/connect+json" });
         res.write(frame({ event: { start: { pid: 7 } } }));
+        if (execution.stdin) {
+            const prefix = frame({ event: { data: { stdout: Buffer.from("rea").toString("base64") } } });
+            res.write(prefix.subarray(0, 3));
+            res.write(prefix.subarray(3));
+            res.write(frame({ event: { data: { stdout: Buffer.from("dy\nAP8=\n").toString("base64") } } }));
+            res.write(frame({ event: { end: { exited: true } } }));
+            return res.end(frame({}, 2));
+        }
         res.write(frame({ event: { data: { stdout: Buffer.from(stdout).toString("base64") } } }));
         res.write(frame({ event: { end: { exited: true } } }));
         res.end(complete ? frame({}, 2) : undefined);
@@ -129,6 +146,14 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         stdout = "guest reply";
         complete = false;
         await expect(other.execute(target, cmd)).rejects.toThrow("Incomplete");
+        const stream = await other.application!(target, 5173, AbortSignal.timeout(5000));
+        expect(execution.process.args.at(-1)).toBe("5173");
+        await new Promise<void>((resolve, reject) => stream.write(Buffer.from("hello"), err => err ? reject(err) : resolve()));
+        await expect.poll(() => input?.toString()).toBe("hello");
+        const binary = [];
+        for await (const part of stream) binary.push(part);
+        expect(Buffer.concat(binary)).toEqual(Buffer.from([0, 255]));
+        await expect(other.application!(target, 49983, AbortSignal.timeout(5000))).rejects.toThrow("Invalid application port");
         await expect(other.destroy({ ...target, instance: "unknown" })).rejects.toThrow();
         await expect(other.destroy(target)).rejects.toThrow("not confirmed");
         expect(await other.find(allocation)).toBe(instance);

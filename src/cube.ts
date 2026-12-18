@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { publicEgress } from "./public-egress.ts";
 import { uuid } from "./tenant-control.ts";
 import type { Instance, SandboxProvider } from "./sandbox-provider.ts";
+import { relayArgs, relayStream } from "./preview-stream.ts";
 
 export type CubeOptions = {
     api: string;
@@ -66,6 +67,38 @@ function output(data: Buffer) {
     throw Error("Incomplete guest result");
 }
 
+async function* relayOutput(response: Response, processId: (pid: number | undefined) => void) {
+    if (!response.ok || !response.body) {
+        await response.body?.cancel();
+        throw Error("Cube relay unavailable");
+    }
+    let buffer = Buffer.alloc(0), running = false, ended = false;
+    for await (const part of response.body) {
+        buffer = Buffer.concat([buffer, part]);
+        while (buffer.length >= 5) {
+            const size = buffer.readUInt32BE(1);
+            if (size > 512 * 1024) throw Error("Oversized Cube frame");
+            if (buffer.length < size + 5) break;
+            const flags = buffer[0];
+            const { event, error } = JSON.parse(buffer.toString("utf8", 5, size + 5));
+            buffer = buffer.subarray(size + 5);
+            if (flags === 2 && !error && ended) return;
+            if (flags || !event || ended) throw Error("Invalid Cube stream");
+            if (!running && Number.isSafeInteger(event.start?.pid) && event.start.pid > 0) {
+                processId(event.start.pid);
+                running = true;
+            } else if (running && event.data?.stdout) yield Buffer.from(event.data.stdout, "base64").toString();
+            else if (running && event.end?.exited) {
+                processId(undefined);
+                if (event.end.error || event.end.exitCode) throw Error("Cube relay failed");
+                ended = true;
+            }
+            else if (!event.keepalive && !event.data?.stderr) throw Error("Cube relay failed");
+        }
+    }
+    throw Error("Incomplete Cube stream");
+}
+
 export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider> {
     if (
         !config.apiKey ||
@@ -100,6 +133,30 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
         const info = await receipt(target.allocation);
         if (info.sandboxID !== target.instance) throw Error("Cube identity mismatch");
         return info;
+    }
+    async function processApi(target: Instance) {
+        const access = await exact(target);
+        const token = access.trafficAccessToken;
+        if (!token) throw Error("Missing private ingress credential");
+        const base = url(config.envd.replace("{id}", target.instance)).href.replace(/\/?$/, "/");
+        return (method: "Start" | "SendInput" | "SendSignal", value: object, signal: AbortSignal, timeout?: number) => {
+            const input = Buffer.from(JSON.stringify(value));
+            const head = Buffer.alloc(5);
+            head.writeUInt32BE(input.length, 1);
+            return fetch(new URL("process.Process/" + method, base), {
+                method: "POST", redirect: "error", signal,
+                headers: {
+                    "Content-Type": method === "Start" ? "application/connect+json" : "application/json",
+                    "Connect-Protocol-Version": "1",
+                    ...(timeout ? { "Connect-Timeout-Ms": String(timeout) } : {}),
+                    "Cube-Traffic-Access-Token": token,
+                    "E2b-Traffic-Access-Token": token,
+                    ...(access.envdAccessToken ? { "X-Access-Token": access.envdAccessToken } : {}),
+                    Authorization: "Basic " + Buffer.from(config.user + ":").toString("base64"),
+                },
+                body: method === "Start" ? Buffer.concat([head, input]) : input,
+            });
+        };
     }
     return {
         async create(allocation, volume) {
@@ -167,34 +224,36 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
                 return "unknown";
             return detail.state === "running" ? "running" : "unknown";
         },
-        async execute(target, process) {
-            const access = await exact(target);
-            const token = access.trafficAccessToken;
-            if (!token) throw Error("Missing private ingress credential");
-            const host = url(config.envd.replace("{id}", target.instance));
-            const input = Buffer.from(
-                JSON.stringify({
-                    process: { cmd: "/usr/bin/node", args: process.args, cwd: "/" },
-                    stdin: false,
-                }),
-            );
-            const head = Buffer.alloc(5);
-            head.writeUInt32BE(input.length, 1);
-            const response = await fetch(new URL("process.Process/Start", host.href.replace(/\/?$/, "/")), {
-                method: "POST",
-                redirect: "error",
-                signal: AbortSignal.timeout(process.timeout),
-                headers: {
-                    "Content-Type": "application/connect+json",
-                    "Connect-Protocol-Version": "1",
-                    "Connect-Timeout-Ms": String(process.timeout),
-                    "Cube-Traffic-Access-Token": token,
-                    "E2b-Traffic-Access-Token": token,
-                    ...(access.envdAccessToken ? { "X-Access-Token": access.envdAccessToken } : {}),
-                    Authorization: "Basic " + Buffer.from(config.user + ":").toString("base64"),
+        async application(target, port, signal) {
+            const send = await processApi(target);
+            const controller = new AbortController();
+            const active = AbortSignal.any([signal, controller.signal]);
+            const response = await send("Start", {
+                process: { cmd: "/usr/bin/node", args: relayArgs(port), cwd: "/" }, stdin: true,
+            }, active, 3600000);
+            let pid: number | undefined;
+            return relayStream({
+                output: relayOutput(response, value => { pid = value; }),
+                async write(data) {
+                    const reply = await send("SendInput", { process: { pid }, input: { stdin: data.toString("base64") } },
+                        AbortSignal.any([active, AbortSignal.timeout(15000)]));
+                    await reply.body?.cancel();
+                    if (!reply.ok) throw Error("Cube input failed");
                 },
-                body: Buffer.concat([head, input]),
-            });
+                async close() {
+                    controller.abort();
+                    if (pid) {
+                        const reply = await send("SendSignal", { process: { pid }, signal: "SIGNAL_SIGTERM" },
+                            AbortSignal.timeout(3000));
+                        await reply.body?.cancel();
+                    }
+                },
+            }, signal);
+        },
+        async execute(target, process) {
+            const send = await processApi(target);
+            const response = await send("Start", { process: { cmd: "/usr/bin/node", args: process.args, cwd: "/" },
+                stdin: false }, AbortSignal.timeout(process.timeout), process.timeout);
             return output(await body(response, process.imageRead ? 8 * 1024 * 1024 : 512 * 1024));
         },
         async destroy(target) {

@@ -4,6 +4,18 @@
 
 Use the [sandbox runbook](sandboxes.md) to start the private execution service and enable Bash, read, write and edit on Workers. [Workspace ownership](adr/0004-workspace-sandboxes.md) covers shared compute, persistence, handoff and idle expiry. Pure conversation does not allocate a VM.
 
+### Open an application preview
+
+Ask the agent to run your development server in the background, wait for the port and call `preview`. For example, in a project with Vite installed it can run `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort </dev/null >/tmp/vite.log 2>&1 &` and check readiness in a later Bash call. The tool accepts a port from 1024 through 49151, an optional title and a root-relative path (default `/`).
+
+```json
+{"port":5173,"title":"Login page","path":"/login"}
+```
+
+Select **打开预览** on the confirmed result to open a private tab. The browser talks to the running application, so its requests can change application data. The allocation can expire while the page is open. Viewing never extends the 30-minute idle period. If the environment has been released, ask the agent to start the server and create a new preview. An old link cannot follow a replacement VM. Restarting an application on the same port of the same VM can change what the preview shows.
+
+[Enable application previews](sandboxes.md#private-application-previews)
+
 ### Read images
 
 Paste a screenshot, drop files on the composer or use the paperclip. Ask the Agent to read the attached image. For existing workspace files, use **文件** and **引用**. A remote `read` of a supported image returns the pixels to a vision-capable model. The Guest preserves originals that meet the model limits and otherwise prepares a smaller image. Expand the confirmed tool result to see the version the Agent read. Click the preview to open it at its stored size.

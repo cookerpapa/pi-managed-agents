@@ -9,7 +9,8 @@ import { fileClient, type FileService } from "./file-transfer.ts";
 import { ScheduleError } from "./schedule-time.ts";
 import { catalogEndpoint } from "./catalog-client.ts";
 import { serveWeb } from "./web.ts";
-import { transcriptImage, transcriptPage } from "./transcript.ts";
+import { transcriptImage, transcriptPage, transcriptPreview } from "./transcript.ts";
+import { previewGateway } from "./preview-gateway.ts";
 
 async function parseBody(req: IncomingMessage) {
     if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
@@ -32,10 +33,12 @@ async function parseBody(req: IncomingMessage) {
 }
 
 export function createAccountServer(
-    options: AccountOptions & { defaults: SessionDefaults; live?: LiveAccess; files?: FileService; mcpEnabled?: boolean },
+    options: AccountOptions & { defaults: SessionDefaults; live?: LiveAccess; files?: FileService; mcpEnabled?: boolean; previewOrigin?: string },
 ) {
     const auth = accountAuthentication(options);
     const files = options.files && fileClient(options.files);
+    if (options.previewOrigin && !options.files) throw Error("Previews require the private file service");
+    const previews = options.previewOrigin ? previewGateway(options.previewOrigin, options.origin, options.secret, options.files!) : undefined;
     const wake = new SessionWakeNotifier(options.pool.options);
     const control = new TenantControl(options.pool, options.defaults, wake);
     const events = new SessionEvents(options.pool, options.live);
@@ -83,6 +86,15 @@ export function createAccountServer(
             if (!files) throw new ControlError(404);
             const owner = { ...actor, loginId: identity.loginId, workspaceId: uuid(path[4]) };
             return files(req, res, owner, path[5] === "download");
+        }
+        if (method === "GET" && path.length === 7 && path[3] === "sessions" && path[5] === "previews" && previews) {
+            const position = Number(path[6]);
+            if (!Number.isSafeInteger(position) || position < 1) throw new ControlError(400);
+            const sessionId = uuid(path[4]);
+            const app = await transcriptPreview(options.pool, actor, sessionId, position);
+            const location = previews.open({ ...actor, loginId: identity.loginId, sessionId, position }, app);
+            res.writeHead(303, { location, "referrer-policy": "no-referrer" }).end();
+            return;
         }
         if (method === "GET" && path.length === 7 && path[3] === "sessions" && path[5] === "images") {
             const position = Number(path[6]);
@@ -152,7 +164,9 @@ export function createAccountServer(
     });
     return {
         server,
+        previews: previews?.server,
         async close() {
+            await previews?.close();
             await events.close();
             if (server.listening)
                 await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));

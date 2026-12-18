@@ -8,6 +8,7 @@ import type { WorkspaceChoice } from "./turn-record.ts";
 import { unavailableDirectory } from "./workspace-context.ts";
 import { readImage } from "./read-image.ts";
 import { ControlError } from "./tenant-control.ts";
+import { appPreview } from "./app-preview.ts";
 
 export type Reader = { tenantId: string; userId: string };
 export const historyWindow = 50;
@@ -24,7 +25,7 @@ export type TranscriptEntry = { position: number } & (
           text: string;
       }
     | { type: "assistant"; parts: Part[]; outcome: "complete" | "interrupted" | "error" | "tools" }
-    | { type: "toolResult"; callId: string; name: string; text: string; failed: boolean; image?: true; agentSessionId?: string; unavailableDirectory?: WorkspaceChoice }
+    | { type: "toolResult"; callId: string; name: string; text: string; failed: boolean; image?: true; agentSessionId?: string; unavailableDirectory?: WorkspaceChoice; application?: { title: string; port: number } }
     | { type: "compaction" | "reset" }
 );
 
@@ -74,6 +75,7 @@ export function displayEntry(entry: EntryRecord, local = true, confirmed = true)
     }
     if (entry.kind === "pi.tool-result" && m?.role === "toolResult") {
         const image = !m.isError && m.toolName === "read" && m.content[0]?.type === "image";
+        const app = confirmed && !m.isError && m.toolName === "preview" && appPreview(m.details);
         return {
             position,
             type: "toolResult",
@@ -82,13 +84,14 @@ export function displayEntry(entry: EntryRecord, local = true, confirmed = true)
             text: visibleText(image ? m.content.slice(1) : m.content),
             ...(image && confirmed && { image: true as const }),
             failed: m.isError,
+            ...(app && { application: { title: app.title, port: app.port } }),
             ...(local && !m.isError && { agentSessionId: agentDestination(m.toolName, m.details) }),
             ...(m.isError && { unavailableDirectory: unavailableDirectory(entry) }),
         };
     }
 }
 
-export async function transcriptImage(pool: Pool, actor: Reader, sessionId: string, position: number) {
+async function visibleTool(pool: Pool, actor: Reader, sessionId: string, position: number) {
     const { rows: [row] } = await pool.query<{ record: string }>(`
         SELECT e.record FROM pma_platform.sessions s
         JOIN pma_platform.tenant_members m ON (m.tenant_id,m.user_id)=(s.tenant_id,s.assigned_user_id)
@@ -100,8 +103,21 @@ export async function transcriptImage(pool: Pool, actor: Reader, sessionId: stri
     if (!row) throw new ControlError(404);
     const entry: EntryRecord = JSON.parse(row.record);
     const message = entry.model?.[0];
-    const image = entry.kind === "pi.tool-result" && message?.role === "toolResult" &&
-        message.toolName === "read" && !message.isError && readImage(message.content[0]);
+    if (entry.kind !== "pi.tool-result" || message?.role !== "toolResult" || message.isError)
+        throw new ControlError(404);
+    return message;
+}
+
+export async function transcriptPreview(pool: Pool, actor: Reader, sessionId: string, position: number) {
+    const message = await visibleTool(pool, actor, sessionId, position);
+    const app = message.toolName === "preview" && appPreview(message.details);
+    if (!app) throw new ControlError(404);
+    return app;
+}
+
+export async function transcriptImage(pool: Pool, actor: Reader, sessionId: string, position: number) {
+    const message = await visibleTool(pool, actor, sessionId, position);
+    const image = message.toolName === "read" && readImage(message.content[0]);
     if (!image) throw new ControlError(404);
     return image;
 }

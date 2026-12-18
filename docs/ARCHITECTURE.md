@@ -16,4 +16,6 @@ When a Kafka Worker loses its lease, the fence publisher orders a newer epoch in
 
 [Sandbox commands](adr/0009-sandbox-delivery.md) have a separate delivery path. The execution service checks admission and consumes a one-use number. A lost reply can leave the result unknown. Recovery cannot infer that a shell command never ran. Persistent workspace files live outside disposable compute.
 
+[Application previews](adr/0013-application-preview.md) open from a confirmed tool result on an isolated origin. Browser requests use the authenticated sandbox channel to reach the original allocation. They never renew compute or enter Pi history.
+
 [Runtime settings](runtime.md) · [Design decisions](adr/README.md) · [Repository transition](adr/0012-managed-runtime.md)

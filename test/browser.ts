@@ -27,6 +27,7 @@ import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { exampleMcp } from "./fixtures/mcp.ts";
 import { mcpCatalog, skillCatalog } from "../src/catalog-client.ts";
 import { sandboxTools } from "../src/sandbox-tools.ts";
+import { previewExtension } from "../src/app-preview.ts";
 import { sandboxClient, startSandboxService } from "../src/sandbox-service.ts";
 
 const base = process.env.PMA_TEST_DATABASE_URL;
@@ -141,10 +142,15 @@ try {
             await rm(root, { recursive: true });
         });
         const url = "http://127.0.0.1:" + service.port;
-        return { ...sandboxClient(url, key), mcp:mcpCatalog(url,key), catalog: skillCatalog(url,key), files: { url, secret: fileSecret } };
+        return { ...sandboxClient(url, key), mcp:mcpCatalog(url,key), catalog: skillCatalog(url,key), files: { url, secret: fileSecret },
+            sweep: () => service.manager.sweep() };
     }
     const transport = image ? await sandbox(image) : undefined;
+    const previewPort = transport && createServer().listen(0, "127.0.0.1");
+    if (previewPort) await once(previewPort, "listening");
+    const preview = previewPort && (previewPort.address() as AddressInfo).port;
     const api = createAccountServer({
+        previewOrigin: preview ? "http://localhost:" + preview : undefined,
         files: transport?.files,
         mcpEnabled: !!transport,
         pool,
@@ -161,6 +167,11 @@ try {
         live: { secret: liveSecret, schedulerUrl },
     });
     await new Promise((resolve) => reserve.close(resolve));
+    if (api.previews && previewPort) {
+        await new Promise(resolve => previewPort.close(resolve));
+        api.previews.listen(preview, "127.0.0.1");
+        await once(api.previews, "listening");
+    }
     api.server.listen(port, "127.0.0.1");
     await once(api.server, "listening");
     cleanup.push(() => api.close());
@@ -313,7 +324,7 @@ try {
         kafka,
         skills: transport,
         mcp:transport && {catalog:transport.mcp,submit:transport.submit},
-        sessionExtensions: transport ? (jobs) => [sandboxTools(jobs, transport)] : undefined,
+        sessionExtensions: transport ? (jobs, claim) => [sandboxTools(jobs, transport), previewExtension(claim, transport)] : undefined,
         agent: { model },
         maxSessions: 2,
         leaseMs: 30000,
@@ -904,6 +915,70 @@ try {
             "Large PNG on a real Guest, model input, authenticated image, source replacement, history and Fork passed",
             png.length,
         );
+        await p.locator(".new").click();
+        await visible(".welcome");
+        const server = `require("node:http").createServer((req,res)=>{
+          if(req.url==="/root.js"){
+            res.setHeader("Content-Type","application/javascript");
+            return res.end("document.title=\\"Asset loaded\\"");
+          }
+          if(req.url==="/headers")return res.end(JSON.stringify(req.headers));
+          res.setHeader("Content-Type","text/html; charset=utf-8");
+          res.end("<body>Preview ready<script src=\\"/root.js\\"></script></body>");
+        }).listen(5173,"127.0.0.1")`;
+        faux.setResponses([
+            answer(tool("bash", { command: "node -e '" + server + "' </dev/null >/tmp/app.log 2>&1 & sleep 0.4" }), { stopReason: "toolUse" }),
+            answer(tool("preview", { port: 5173, title: "演示应用", path: "/example?test=1" }), { stopReason: "toolUse" }),
+            answer("演示应用已启动。"),
+        ]);
+        await send("预览网页");
+        const card = p.getByRole("link", { name: /演示应用.*打开预览/ });
+        await card.waitFor();
+        await p.locator(".status").filter({ hasText: "空闲" }).waitFor();
+        const until = async () => (await pool.query(
+            "SELECT turn_id,allocation_id,release_at FROM pma_platform.sandbox_turn_uses ORDER BY turn_id"
+        )).rows;
+        const before = await until();
+        assert.ok(before.length && before.every(r => r.release_at));
+        await p.reload();
+        await card.waitFor();
+        await shot("app-preview");
+        const opened = p.context().waitForEvent("page");
+        await card.click();
+        const tab = await opened;
+        await tab.waitForLoadState("load");
+        assert.match(tab.url(), /^http:\/\/[a-f0-9]{32}\.localhost:\d+\/example\?test=1$/);
+        assert.equal(await tab.title(), "Asset loaded");
+        const headers = await tab.evaluate(async () => (await fetch("/headers")).json());
+        assert.equal(headers.cookie, undefined);
+        assert.equal(headers.authorization, undefined);
+        assert.equal(headers.host, "127.0.0.1:5173");
+        assert.deepEqual(await until(), before);
+        await pool.query("UPDATE pma_platform.sandbox_turn_uses SET release_at=now()-interval '1 second'");
+        assert.equal((await tab.reload())!.status(), 410);
+        await transport.sweep();
+        for (let attempt = 0; attempt < 40 && (await allocation()).length; ++attempt) await p.waitForTimeout(100);
+        assert.deepEqual(await allocation(), []);
+        faux.setResponses([
+            answer(tool("preview", { port: 5173 }), { stopReason: "toolUse" }),
+            answer("应用已停止。"),
+        ]);
+        await send("再检查端口");
+        await p.getByText("应用已停止。", { exact: true }).waitFor();
+        await p.locator(".status").filter({ hasText: "空闲" }).waitFor();
+        assert.deepEqual(await allocation(), []);
+        faux.setResponses([
+            answer(tool("bash", { command: "node -e '" + server + "' </dev/null >/tmp/app.log 2>&1 & sleep 0.4" }), { stopReason: "toolUse" }),
+            answer("已重新启动。"),
+        ]);
+        await send("重新启动应用");
+        await p.getByText("已重新启动。", { exact: true }).waitFor();
+        const replacement = await allocation();
+        assert.equal(replacement.length, 1);
+        assert.ok(!before.some(row => row.allocation_id === replacement[0].allocation_id));
+        assert.equal((await tab.reload())!.status(), 410);
+        await tab.close();
+        console.log("Private application, root assets, cookie isolation and expiry without renewal passed");
     }
     await p.locator(".new").click();
     await visible(".welcome");
