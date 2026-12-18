@@ -1,6 +1,0 @@
-[leveldb2]
-enabled = false
-
-[sqlite]
-enabled = true
-dbFile = "file:/data/filer.db?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"

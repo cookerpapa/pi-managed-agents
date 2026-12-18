@@ -1,47 +1,6 @@
-# Secrets and local configuration
+node_modules/
+coverage/
+web/dist/
 .env
 .env.*
-!.env.example
-*.pem
-*.key
-auth.json
-
-# Agent/session data and user workspaces
-.pi/
-sessions/
-workspaces/
-artifacts/
-snapshots/
-crash-dumps/
-
-# Java
-.gradle/
-build/
-target/
-*.class
-
-# Node / frontend
-node_modules/
-dist/
-coverage/
-.next/
-*.tsbuildinfo
-
-# IDE and OS
-.idea/
-.vscode/
-*.iml
-.DS_Store
-Thumbs.db
-
-# Logs and local runtime data
-*.log
-logs/
-tmp/
-.cache/
-deploy/helm/*/charts/*.tgz
-
-# Generated self-hosted production credentials and persistent runtime metadata
-deploy/production/runtime/
-deploy/production/runtime-*/
-deploy/gitlab/runtime/
+gateway/*.so
