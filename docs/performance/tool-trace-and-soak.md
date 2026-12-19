@@ -77,3 +77,35 @@ Two host-level effects coincided with the slow periods.
 The final Kafka confirmation arrived 177.36 seconds after the window closed. It took a further 47.60 seconds to catch up. Lag peaked at 3,423,443 after the window. Including ramp and warmup, all 37,426,522 Kafka positions were matched individually to 311,661 projected batches. The final sequence, fence, partition and initial mail checks passed for all 10,000 Sessions. Recorded counts matched 5,755,504 new Entries, including 3,014,244 tool results.
 
 This is a write-path test. Child timelines, ongoing lease renewal, later user mail admission, model inference, platform command execution and Guest work were outside the replay. The numbers characterize this shared host. They cannot set independent service limits or establish a safe production concurrency target.
+
+## Single-host retest on 2026-12-19
+
+The [retest revision](https://github.com/cookerpapa/pi-managed-agents/tree/a02e8ee9e51aa02645734cf3ddf18b8bba6ab6d1) kept the same Kafka writer, Projector and bulk projection SQL. We repeated the preceding two-drive experiment after cooling maintenance on the same computer. The observed CPU frequency limit also changed from 3.6 to 4.2 GHz. This comparison cannot isolate the effect of the maintenance.
+
+### Source workload
+
+Recreate the [sustained workload](../../test/mixed-load/README.md#sustained-continuations) with 910 seconds of measurement, the same seed, one 256-slot Worker and two Projectors. The original Kafka bodies were discarded, so this used a fresh trace. Across matching 900-second intervals the original and fresh runs produced 1,033 and 1,036 records/s respectively. Worker publication p95 was 4.22 and 2.90 ms, mean CPU temperature 61.4 and 50.9°C. The new run, including warmup and drain, settled 7,684 Turns in 282 Sessions. All 78,491 proposed tools matched their results.
+
+### Replay
+
+We captured 960,939 records from the parent timelines through second 902. We replayed them with the same process counts, CPU assignments, partitioning, source selection and staggering described above. The 15-minute target was 36,409,388 records at 65.93 MB/s. This represents 10,000 concurrent write timelines. The test did not run 10,000 Harnesses.
+
+| Minutes | Due/s | Kafka ACK/s | PG returns/s | Due but not yet published at cutoff | Kafka device write wait |
+|---|---:|---:|---:|---:|---:|
+| 0–5 | 40,605 | 40,603 | 40,603 | 1,343 | 2.27 ms |
+| 5–10 | 40,349 | 38,424 | 38,382 | 570,864 | 19.94 ms |
+| 10–15 | 40,411 | 29,980 | 29,977 | 3,700,636 | 303.96 ms |
+| Full 15 minutes | 40,455 | 36,336 | 36,321 | 3,700,636 | 84.36 ms |
+
+The host kept pace for about nine minutes. At minute nine just 2,175 scheduled records had yet to start publication. By minute 15, 3,724,241 scheduled records still awaited projection. Of those, 3,700,636 had not been sent, 8,206 were awaiting ACK and 15,399 were acknowledged but awaiting the PG return. These are per-record timestamps for the scheduled cohort. The last partition sample inside the interval showed zero lag and missed this queue. Peak sampled lag was 444,844. The last ACK came 163.79 s after the window, with the last PG return another 46.52 ms later.
+
+| p95 for the scheduled cohort | Previous | Retest |
+|---|---:|---:|
+| Schedule to publication start | 143.83 s | 134.48 s |
+| Publication to ACK callback | 626 ms | 601 ms |
+| Publication to PG return | 138.59 s | 5.64 s |
+| Schedule to PG return | 238.62 s | 134.91 s |
+
+The maximum CPU sensor reading dropped from 79.6 to 68.5°C. In the common frequency sampling period (replay seconds 387–902), 137 of 471 previous samples averaged below 2 GHz across 32 logical CPUs. None of 500 retest samples did. During seconds 310–391, projection rose from 12,076 to 40,229 records/s. The later throughput loss coincided with rising write wait on the Kafka device after about 126 GB of device writes, measured across the whole device from warmup. In the final five minutes PG device write wait averaged 1.55 ms. The measurements do not establish why the Kafka device slowed down.
+
+All 37,535,256 positions including warmup and drain matched 332,643 projection batches, 5,771,859 new Entries and 3,023,494 tool results. All 10,000 final sequence, epoch and first-mail checks passed. No Projector errors or lock retries were reported. [Multi-host validation](https://github.com/cookerpapa/pi-managed-agents/issues/55) remains open.

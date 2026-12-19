@@ -8,6 +8,8 @@ Validate [application preview](sandboxes.md#private-application-previews) agains
 
 [Distributed load testing · #55](https://github.com/cookerpapa/pi-managed-agents/issues/55)
 
+The [single-host retest](performance/tool-trace-and-soak.md#single-host-retest-on-2026-12-19) kept pace for nine minutes. In the multi-host run, track overdue publications separately from broker lag and record disk write latency on each broker.
+
 - Compare a multi-host replay with the [single-host run](performance/tool-trace-and-soak.md#fifteen-minutes-of-scheduled-writes-for-10000-sessions). Track sender delay as well as Kafka lag.
 - Measure sustained active Pi loops with the [mixed workload](../test/mixed-load/README.md), including real scheduling and lease renewal. Distinguish simulated and real endpoints.
 - Verify takeover, catch-up and every tool outcome. Keep unexplained dispatches visible in the report.
