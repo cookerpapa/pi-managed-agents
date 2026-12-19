@@ -25,7 +25,8 @@ BEGIN
 
     UPDATE pma_platform.turns
     SET state = 'completed', finished_at = clock_timestamp(), lease_id = NULL, lease_until = NULL
-    WHERE session_id = target_session AND (state = 'running' OR (empty_only AND state = 'queued' AND continued_from IS NULL));
+    WHERE session_id = target_session AND (state = 'running' OR (empty_only AND state = 'queued'
+        AND continued_from IS NULL AND NOT manual_compaction));
     settled := FOUND;
     IF settled THEN
         DELETE FROM pma_platform.tool_operations o

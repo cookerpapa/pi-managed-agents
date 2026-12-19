@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import type { EntryId } from "@earendil-works/pi-durable";
 import { forkInTransaction, HistoryConflict } from "./branch-history.ts";
-import { editInTransaction } from "./history-edits.ts";
+import { editInTransaction, historyVersion } from "./history-edits.ts";
 import { PlatformMailbox } from "./platform-mailbox.ts";
 import type { Pool, PoolClient } from "pg";
 import { inTransaction } from "./postgres.ts";
@@ -181,7 +181,7 @@ async function sessionList(db: PoolClient, actor: Actor, member?: string) {
         `
         SELECT s.session_id AS "sessionId",s.workspace_id AS "workspaceId",s.cwd,s.auto_wake_paused AS paused,
             t.id AS "turnId",t.state, a.name AS "agentName",a.parent_session_id AS "parentSessionId",
-            coalesce(a.root_session_id,s.session_id) AS "rootSessionId",
+            coalesce(a.root_session_id,s.session_id) AS "rootSessionId", s.display_title, s.sidebar,
             (SELECT CASE WHEN strpos(m.content,'\\u')>0 THEN m.content
                          WHEN left(m.content,1)='"' THEN to_json(left(m.content::json #>> '{}',192))::text END
                 FROM pma_platform.user_or_agent_messages m WHERE m.session_id=s.session_id
@@ -207,13 +207,14 @@ async function sessionList(db: PoolClient, actor: Actor, member?: string) {
         member ? [actor.tenantId, actor.userId, member] : [actor.tenantId, actor.userId],
     );
     if (member && !rows.length) throw new ControlError(404);
-    return rows.map(({ first_mail, ...row }) => {
+    return rows.map(({ first_mail, display_title, sidebar, ...row }) => {
         const first = first_mail && JSON.parse(first_mail);
         const title =
-            row.agentName ||
+            display_title || row.agentName ||
             (typeof first === "string" && first.slice(0, 192).replace(/\s+/g, " ").trim()) ||
             "";
-        return { ...row, title: [...title].slice(0, 96).join("") };
+        return { ...row, title: [...title].slice(0, 96).join(""),
+            ...(display_title && { renamed: true }), ...(sidebar !== "normal" && { sidebar }) };
     });
 }
 
@@ -264,11 +265,11 @@ async function historyAction(
     db: PoolClient,
     actor: Actor,
     sessionId: string,
-    operation: "fork" | "prune",
+    operation: "fork" | "prune" | "delete",
     body: Body,
 ) {
     const position = body.position;
-    if (typeof position !== "number" || !Number.isSafeInteger(position) || position < 1)
+    if (operation !== "delete" && (typeof position !== "number" || !Number.isSafeInteger(position) || position < 1))
         throw new ControlError(400);
     const through = position as EntryId;
     const owned = async (ids: string[]) => {
@@ -292,8 +293,7 @@ async function historyAction(
             db,
             sessionId,
             {
-                kind: "prune",
-                through,
+                ...(operation === "delete" ? { kind: "delete" as const } : { kind: "prune" as const, through }),
                 requestId: uuid(body.requestKey),
                 version: body.revision,
             },
@@ -430,9 +430,42 @@ export class TenantControl {
                 if (body.agent !== undefined) throw new ControlError(400);
                 return send(db, actor, sessionId, body, undefined);
             }
-            if (operation === "fork" || operation === "prune")
+            if (operation === "fork" || operation === "prune" || operation === "delete")
                 return historyAction(db, actor, sessionId, operation, body);
             await ownSession(db, actor, sessionId);
+            if (operation === "display") {
+                if (Object.keys(body).length !== 1) throw new ControlError(400);
+                if (typeof body.title === "string") {
+                    const title = body.title.trim().replace(/\s+/g, " ");
+                    if ([...title].length > 96 || title.includes("\0")) throw new ControlError(400);
+                    await db.query("UPDATE pma_platform.sessions SET display_title=$2 WHERE session_id=$1",
+                        [sessionId, title || null]);
+                } else if (body.sidebar === "pinned" || body.sidebar === "normal" || body.sidebar === "archived") {
+                    const changed = await db.query(`UPDATE pma_platform.sessions SET sidebar=$2 WHERE session_id=$1
+                        AND NOT EXISTS(SELECT FROM pma_platform.agent_links WHERE child_session_id=$1)`,
+                        [sessionId, body.sidebar]);
+                    if (!changed.rowCount) throw new ControlError(409);
+                } else throw new ControlError(400);
+                return { status: "updated" };
+            }
+            if (operation === "compact") {
+                const id = uuid(body.requestKey);
+                const previous = await db.query("SELECT FROM pma_platform.turns WHERE session_id=$1 AND id=$2 AND manual_compaction",
+                    [sessionId, id]);
+                if (previous.rowCount) return { status: "already_requested" };
+                if (typeof body.revision !== "string" || await historyVersion(db, sessionId) !== body.revision)
+                    throw new ControlError(409);
+                const result = await db.query(`
+                    INSERT INTO pma_platform.turns(session_id,id,workspace_snapshot,manual_compaction)
+                    SELECT s.session_id,$2,pma_platform.workspace_choice(s),true FROM pma_platform.sessions s
+                    WHERE s.session_id=$1 AND NOT s.auto_wake_paused AND pma_platform.available(s)
+                      AND NOT EXISTS (SELECT FROM pma_platform.user_or_agent_messages WHERE session_id=$1
+                          AND state IN ('pending','sending'))
+                      AND EXISTS (SELECT FROM pma_platform.history_links WHERE session_id=$1)
+                    ON CONFLICT DO NOTHING`, [sessionId,id]);
+                if (!result.rowCount) throw new ControlError(409);
+                return { status: "queued" };
+            }
             if (operation === "agent") {
                 const agent = changeSettings(await readAgent(db, actor, sessionId), body, this.defaults);
                 if (!agent) throw new ControlError(400);
@@ -463,6 +496,10 @@ export class TenantControl {
             }
             throw new ControlError(404);
         });
+        if (parts[2] === "display" || (parts[2] === "compact" && response.status === "queued")) {
+            if (parts[2] === "compact") this.wake?.markDirty();
+            membersCommitted(this.pool, this.wake, [parts[1]]);
+        }
         if (parts[2] === "mail" && body.action === "mode" && response.status === "updated")
             this.wake?.markDirty({ sessionId: parts[1] });
         if (response.notify !== undefined) {

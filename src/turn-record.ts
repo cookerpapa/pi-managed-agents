@@ -12,6 +12,7 @@ export type TurnRow = {
     state: TurnState;
     stop_requested: boolean;
     continued_from: string | null;
+    manual_compaction?: boolean;
     wake_at: Date | null;
 };
 
@@ -23,6 +24,7 @@ export function turnFromRow(row: TurnRow) {
         state: row.state,
         ...(row.stop_requested ? { stopRequested: true } : {}),
         ...(row.continued_from ? { continuedFrom: row.continued_from } : {}),
+        ...(row.manual_compaction ? { manualCompaction: true } : {}),
         ...(row.wake_at ? { wakeAt: row.wake_at } : {}),
     };
 }

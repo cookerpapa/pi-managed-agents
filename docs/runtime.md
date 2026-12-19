@@ -133,6 +133,8 @@ For each projected partition the first retained offset is its PG `next_offset`. 
 
 ### Matched upgrade
 
+For [session management](adr/0014-session-management.md), stop new admissions and drain Turns and pending changes before upgrading. The migration adds `sessions.display_title`, `sessions.sidebar` and `turns.manual_compaction` in `pma_platform` and updates the claim and settlement functions. The compact endpoint requires all Workers to recognize the new flag. Before rolling back, disable that endpoint and finish every manual compaction. Preserve the new columns for a later upgrade.
+
 For [provisional drafts](adr/0001-session-leases-and-directed-wakes.md#recovery-and-retention), pause retention and ingress, drain the old writers and verify that projection has reached the last acknowledged offsets. Stop the old roles and run `migratePostgres(pool)`. This removes `documents.kafka_draft_start` and its dependent index. Deploy the new Workers, Projectors and retention job together before resuming traffic and retention. The Kafka record format is unchanged. Returning to an older reader requires a drained cluster and restoring its column and index. A preview already discarded cannot be recovered.
 
 The [history indexes](performance/history-indexes.md) cover non-root Entries and Submissions, unfinished and unanswered receipts, Conversation owners and document bases. Drain writers and let the Projector catch up before upgrading. Run `migratePostgres(pool)` once before reopening traffic. Allow time for six index builds and exclusive table locks on existing databases. The transaction preserves records, primary keys and partition positions. No Turn or draft index changes are required.

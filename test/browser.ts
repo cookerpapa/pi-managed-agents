@@ -1106,6 +1106,68 @@ try {
     console.log(
         "Agent reminder, browser create, edit, pause, resume, delete, timer wake and retained metadata passed",
     );
+    await p.locator(".new").click();
+    await visible(".welcome");
+    await input.fill("草稿保留到刷新之后");
+    await p.getByLabel("投递方式", { exact:true }).selectOption("followUp");
+    await p.reload();
+    await visible(".welcome");
+    assert.equal(await input.inputValue(), "草稿保留到刷新之后");
+    assert.equal(await p.getByLabel("投递方式", { exact:true }).inputValue(), "followUp");
+    faux.setResponses([answer("欢迎使用会话管理。")]);
+    const sendUrl = "**/v1/tenants/*/sessions";
+    let lost: { requestKey:string; sessionId:string } | undefined;
+    await p.route(sendUrl, async route => {
+        if (route.request().method() !== "POST" || lost) return route.continue();
+        lost = route.request().postDataJSON();
+        assert.equal((await route.fetch()).status(), 200);
+        await route.abort();
+    });
+    await input.press("Enter");
+    await p.locator(".issue").waitFor();
+    await p.unroute(sendUrl);
+    await p.reload();
+    await visible(".welcome");
+    assert.equal(await input.inputValue(), "草稿保留到刷新之后");
+    const retried = p.waitForRequest(req => req.url().endsWith("/sessions") && req.method() === "POST");
+    await input.press("Enter");
+    assert.deepEqual((await retried).postDataJSON(), lost);
+    await p.getByText("欢迎使用会话管理。", { exact: true }).waitFor();
+    await p.locator(".status").filter({ hasText:"空闲" }).waitFor();
+    const more = p.locator(".tree-row:has(.sess.active) .session-more");
+    await more.click();
+    await shot("session-menu");
+    await button("重命名").click();
+    await p.getByLabel("会话名称").fill("周报整理");
+    await button("保存").click();
+    await p.locator("header h1").filter({hasText:"周报整理"}).waitFor();
+    await more.click();
+    await button("置顶").click();
+    await p.locator("nav h2").filter({hasText:"置顶"}).waitFor();
+    await more.click();
+    await button("归档").click();
+    await p.locator(".archive-filter").click();
+    await p.locator("nav h2").filter({hasText:"已归档"}).waitFor();
+    await more.click();
+    await button("取消归档").click();
+    await p.locator(".archive-filter").click();
+    await more.click();
+    const downloaded = p.waitForEvent("download");
+    await p.getByRole("link", { name: "导出 Markdown" }).click();
+    assert.match(await readFile(await (await downloaded).path(), "utf8"), /欢迎使用会话管理/);
+    await p.getByTitle("上下文与用量").click();
+    await button("压缩上下文").waitFor();
+    await shot("session-usage");
+    await button("压缩上下文").click();
+    await p.getByText("上下文较短，无需压缩。").waitFor();
+    await p.locator("dialog button[title=关闭]").click();
+    await more.click();
+    await button("删除会话").click();
+    await button("确认删除").click();
+    await visible(".welcome");
+    assert.equal(await input.inputValue(), "");
+    await p.locator(".sess").filter({hasText:"周报整理"}).waitFor({state:"detached"});
+    console.log("Browser draft recovery, lost ACK, organization, export, compaction and retirement passed");
     const retained = (await pool.query("SELECT session_id FROM pma_platform.sessions WHERE auto_wake_paused"))
         .rows[0].session_id;
     const entries: object[] = Array.from({ length: 134 }, (_, i) =>
@@ -1154,7 +1216,14 @@ try {
         SELECT $1,(v->>'id')::bigint,1,1,v::text FROM jsonb_array_elements($2) v`,
         [retained, JSON.stringify(entries)],
     );
-    await p.goto(original.slice(0, original.lastIndexOf("/") + 1) + retained);
+    const search = p.getByLabel("搜索会话", { exact: true });
+    await search.fill("第 3 次检查已完成");
+    const match = p.locator(".body-results button").filter({hasText:"第 3 次检查已完成"});
+    await match.waitFor();
+    await shot("session-search");
+    await match.click();
+    await p.locator(".search-match").filter({hasText:"第 3 次检查已完成"}).waitFor();
+    await p.reload();
     await button("第 67 次检查").waitFor();
     assert.equal(await p.locator("#ticks button").count(), 20);
     await visible(".human:text-is('第 67 次检查')");
@@ -1192,10 +1261,12 @@ try {
     await p.locator("#shade").click({ position: { x: 385, y: 120 } });
     await visible(".human:text-is('第 67 次检查')");
     await shot("mobile");
+    await input.fill("离开时清除草稿");
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.locator("#open").click();
     await p.getByTitle("退出登录").click();
     await button("登录").waitFor();
+    assert.equal(await p.evaluate(() => Object.keys(localStorage).some(k => k.startsWith("pma:draft:"))),false);
     assert.deepEqual(errors, []);
     console.log("Browser virtual history, navigation, mobile and logout passed");
 } catch (err) {

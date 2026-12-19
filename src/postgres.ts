@@ -93,6 +93,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
     await inTransaction(pool, "write", async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(795281, 1)");
         const { rows: [schema] } = await client.query<{
+            management: boolean;
             mcp: boolean; schedules: boolean; tree: boolean; agentCommands: boolean; claim_turns: boolean; dispatch: boolean; legacy_dispatch: boolean; sandboxes: boolean; base: boolean; history: boolean; tenants: boolean; legacy_sandbox_type: boolean; session_settings: boolean; parking: boolean; continuation: boolean; operations: boolean; commandState: boolean; routes: boolean; turn_model: boolean; queue_index: boolean; projection: boolean; initial_epoch: boolean; turn_recovery: boolean; session_turns: boolean; turn_leases: boolean;
             history_indexes: boolean; task_index: boolean; session_events: boolean; sleeping: boolean; turn_task_settlement: boolean; single_reservation: boolean; legacy_projection_state: boolean; legacy_handoff_offset: boolean; legacy_input: boolean; legacy_fence_position: boolean; document_delta: boolean; native_projection: boolean; legacy_draft_start: boolean;
         }>(`
@@ -100,6 +101,8 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                 to_regprocedure('pma_platform.agent_path(uuid)') IS NOT NULL AS tree,
                 to_regprocedure('pma_platform.apply_agent_command(uuid,bigint,uuid)') IS NOT NULL AS "agentCommands",
                 to_regclass('pma_platform.mcp_grants') IS NOT NULL AS mcp,
+                EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('pma_platform.turns')
+                    AND attname='manual_compaction' AND NOT attisdropped) AS management,
                 to_regprocedure('pma_platform.claim_turns(integer,uuid[],uuid,text,bigint)') IS NOT NULL AS claim_turns,
                 to_regprocedure('pma_platform.prepare_sandbox(uuid,bigint,uuid,text,uuid)') IS NOT NULL AS dispatch,
                 to_regprocedure('pma_platform.check_sandbox_dispatch(uuid,bigint,uuid,bigint,uuid,timestamptz,bytea,text,uuid,uuid)')
@@ -240,7 +243,15 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             `);
             await client.query(await readFile(new URL("./tool-operations.sql", import.meta.url), "utf8"));
         }
-        if (!schema.claim_turns) await install("claim-turns");
+        if (!schema.management) {
+            await client.query(`
+                ALTER TABLE pma_platform.sessions ADD COLUMN display_title text CHECK(length(display_title) BETWEEN 1 AND 96),
+                    ADD COLUMN sidebar text NOT NULL DEFAULT 'normal' CHECK(sidebar IN ('normal','pinned','archived'));
+                ALTER TABLE pma_platform.turns ADD COLUMN manual_compaction boolean NOT NULL DEFAULT false;
+                DROP FUNCTION IF EXISTS pma_platform.claim_turns(integer,uuid[],uuid,text,bigint);
+            `);
+        }
+        if (!schema.claim_turns || !schema.management) await install("claim-turns");
         await install("worker-queries");
         if (!schema.mcp) await install("mcp");
         if (!schema.sandboxes) await install("sandbox");
@@ -306,7 +317,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                   AND s.request_id=to_json('platform-mail:' || m.id::text)::text
             `);
         }
-        if (!schema.commandState || !schema.session_events || !schema.session_settings || !schema.continuation || !schema.sleeping || !schema.turn_task_settlement || schema.legacy_handoff_offset || schema.single_reservation) {
+        if (!schema.management || !schema.commandState || !schema.session_events || !schema.session_settings || !schema.continuation || !schema.sleeping || !schema.turn_task_settlement || schema.legacy_handoff_offset || schema.single_reservation) {
             await client.query(await readFile(new URL("./turn-settlement.sql", import.meta.url), "utf8"));
         }
         if (!schema.session_turns || schema.single_reservation) {

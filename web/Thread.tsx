@@ -78,8 +78,9 @@ function CopyText({ text }: { text: string }) {
 }
 
 type ToolPart = Extract<Extract<Row, { type: "assistant" }>["parts"][number], { type: "toolCall" }>;
-function Tool({ call, running, nav }: { call: ToolPart; running: boolean; nav: Navigation }) {
+function Tool({ call, running, nav, hit }: { call: ToolPart; running: boolean; nav: Navigation; hit: boolean }) {
     const [show, setShow] = useState(false);
+    useEffect(() => { if (hit) setShow(true); }, [hit]);
     const { result, name } = call;
     const image = result?.image && nav.sessionPath ? "/v1/" + nav.sessionPath + "/images/" + result.position : undefined;
     const args = call.arguments as Record<string, unknown> | null;
@@ -183,12 +184,14 @@ function Receipt({ read }: { read: boolean }) {
 type Edit = (action: "fork" | "prune", position: number) => void;
 function EntryRow({
     item,
+    match,
     read,
     running,
     edit,
     nav,
 }: {
     item: Row;
+    match?: number;
     read: boolean;
     running: boolean;
     edit?: Edit;
@@ -253,7 +256,7 @@ function EntryRow({
                 p.type === "text" ? (
                     <Body key={i} text={p.text} />
                 ) : (
-                    <Tool key={i} call={p} running={running} nav={nav} />
+                    <Tool key={i} call={p} running={running} nav={nav} hit={!!match && (p.result?.position === match || item.position === match)} />
                 ),
             )}
             {item.outcome === "interrupted" && <div className="muted">已中断</div>}
@@ -303,10 +306,12 @@ const initialIndex = 1_000_000;
 export function Thread({
     live,
     feed,
+    target,
     edit,
     nav,
 }: {
     live: ReturnType<typeof useFeed>;
+    target?: { position: number };
     feed: Feed;
     edit?: Edit;
     nav: Navigation;
@@ -346,6 +351,30 @@ export function Thread({
         });
     }
     const end = () => list.current?.scrollToIndex({ index: "LAST", align: "end" });
+    const reached = useRef<typeof target>(undefined);
+    const [highlight, mark] = useState<number>();
+    const index = target ? rows.findIndex(row => row.position === target.position ||
+        (row.type === "assistant" && row.parts.some(p => p.type === "toolCall" && p.result?.position === target.position))) : -1;
+    const locating = target && target !== reached.current && index < 0 && before;
+    useEffect(() => {
+        if (!target || reached.current === target) return;
+        if (index === -1) {
+            if (before && !loading && !olderError) void earlier();
+            return;
+        }
+        const frame = requestAnimationFrame(() => {
+            if (!list.current) return;
+            reached.current = target;
+            mark(rows[index].position);
+            jump(index);
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [target, index, rows, earlier, before, loading, olderError]);
+    useEffect(() => {
+        if (!target) mark(undefined);
+        const timer = setTimeout(() => mark(undefined), 5000);
+        return () => clearTimeout(timer);
+    }, [target, highlight]);
     useEffect(() => {
         if (!loading && !olderError && before && (result.missingCall || !rows.length)) void earlier();
     }, [before, result.missingCall, rows.length, loading, olderError, earlier]);
@@ -362,13 +391,14 @@ export function Thread({
                     重新加载较早的消息
                 </button>
             )}
-            {rows.length > 0 && (
+            {locating && !olderError && <p className="empty muted">正在定位消息…</p>}
+            {rows.length > 0 && !locating && (
                 <Virtuoso
                     className="scroller"
                     ref={list}
                     data={rows}
                     firstItemIndex={start}
-                    initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+                    initialTopMostItemIndex={index >= 0 ? { index, align: "center" } : { index: "LAST", align: "end" }}
                     defaultItemHeight={120}
                     increaseViewportBy={{ top: 0, bottom: 350 }}
                     atBottomThreshold={64}
@@ -380,7 +410,7 @@ export function Thread({
                     }}
                     computeItemKey={(_, item) => item.position}
                     itemContent={(_, item) => (
-                        <div className="column item">
+                        <div className={"column item" + (item.position === highlight ? " search-match" : "")}>
                             {item.type === "draft" ? (
                                 <>
                                     <div className="row author">
@@ -392,6 +422,7 @@ export function Thread({
                             ) : (
                                 <EntryRow
                                     nav={nav}
+                                    match={target?.position}
                                     item={item}
                                     running={status?.state !== "idle"}
                                     read={

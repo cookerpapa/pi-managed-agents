@@ -30,6 +30,8 @@ export type Session = {
     cwd: string;
     lastActiveAt: string | null;
     title: string;
+    sidebar?: "pinned" | "archived";
+    renamed?: boolean;
     state: Status["state"] | null;
     parentSessionId: string | null;
     rootSessionId: string;

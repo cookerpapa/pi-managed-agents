@@ -3,7 +3,7 @@ CREATE OR REPLACE FUNCTION pma_platform.claim_turns(
 ) RETURNS TABLE(
     id uuid, session_id uuid, state text, workspace_snapshot jsonb, stop_requested boolean,
     continued_from uuid, wake_at timestamptz, epoch bigint, lease_id uuid,
-    projected_next_seq bigint, tenant_id uuid, assigned_user_id uuid, agent_path text
+    projected_next_seq bigint, tenant_id uuid, assigned_user_id uuid, agent_path text, manual_compaction boolean
 ) LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     kafka boolean := binding <> 'postgres';
@@ -90,6 +90,7 @@ BEGIN
         END IF;
         RETURN QUERY SELECT candidate.id,candidate.session_id,candidate.state,candidate.workspace_snapshot,
             candidate.stop_requested,candidate.continued_from,candidate.wake_at,candidate.epoch,candidate.lease_id,
-            candidate.next_seq,candidate.tenant_id,candidate.assigned_user_id,pma_platform.agent_path(candidate.session_id);
+            candidate.next_seq,candidate.tenant_id,candidate.assigned_user_id,pma_platform.agent_path(candidate.session_id),
+            candidate.manual_compaction;
     END LOOP;
 END $$;

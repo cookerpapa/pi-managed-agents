@@ -41,6 +41,13 @@ The remaining paths are relative to `/v1/tenants/{tenantId}`. Only the signed-in
 | GET `/workspaces/{id}/download?path=…` | Stream a regular file as an attachment |
 | POST `/workspaces/{id}/delete` | Retire an owned non-default workspace. Send an empty JSON object. Physical cleanup follows asynchronously |
 | GET `/sessions` | List assigned Sessions with their active work, title, parent, rootSessionId and agent name. Ordered by newest retained user mail, then Session ID |
+| POST `/sessions/{id}/display` | Set `{title}` (up to 96 characters, empty restores the default) or `{sidebar}` (normal, pinned or archived, root Sessions only) |
+| POST `/search` | Search visible messages with `{query, cursor?}`. The case-insensitive literal is limited to 128 characters. Return up to 30 excerpts with Session and Entry positions. Pass `next` back as `cursor` to continue |
+| GET `/sessions/{id}/export` | Download the confirmed, visible transcript as Markdown in chronological order. Tool images are represented by placeholders |
+| GET `/sessions/{id}/usage` | Estimated context, selected model window when known, visible assistant token totals and manual compaction status |
+| GET `/sessions/{id}/progress` | Read the current revision and whether a manual compaction is active without scanning history |
+| POST `/sessions/{id}/compact` | Request native compaction with a fresh UUID `requestKey` and the displayed `revision`. Retry an uncertain submission with the original key |
+| POST `/sessions/{id}/delete` | Retire a Session and its managed descendants with `requestKey` and `revision`. Same constraints as a history edit. Independent forks and workspace files survive |
 | GET `/sessions/{id}/family` | Same fields, restricted to the visible family of the selected Session. An unavailable or unauthorized member returns 404 |
 | POST `/sessions` | First delivery. Supply fresh UUIDs for sessionId and requestKey, mode (`steer` or `followUp`), content and optional workspaceId, cwd and agent settings |
 | POST `/sessions/{id}/messages` | Subsequent delivery with requestKey, mode and content. Include the displayed workspaceId and cwd to reject a stale choice on a fresh request with 409 |
@@ -67,7 +74,19 @@ Only the open Session holds a live stream. The sidebar groups children under the
 
 The live stream emits `family.changed` with an empty JSON object on membership or Turn changes. Load the family on connection and reconnect, then coalesce subsequent hints. The browser uses an 80 ms window and one outstanding family read. This feed carries no other member's transcript.
 
-The hash selects the space and Session. Each unsent draft stays in the current tab's memory within that space. Switching spaces, signing out or refreshing drops these drafts. The sidebar title comes from the child agent's name or the first retained user letter. The latest such letter supplies `lastActiveAt`. Withdrawn and trimmed content cannot populate the sidebar. A single partial mailbox index supports both lookups.
+The hash selects the space and Session. The browser saves unsent text and mode locally after 300 ms and when leaving the page. Each account and space has separate keys for existing Sessions and a new conversation. Text-only retries preserve their original request identity. Acknowledged delivery clears that draft. Sign-out removes this account's stored drafts. The browser may block or clear local storage. Unsent attachments only exist in the current tab.
+
+### Manage sessions
+
+Use **…** beside a conversation to rename, pin, archive, export or delete it. A custom title never changes an Agent address. Without one, the name comes from the child agent or first retained user letter. The latest retained user letter supplies `lastActiveAt`. Withdrawing or trimming that mail also changes the default display. A pinned or archived root keeps its children together. Archiving leaves schedules and running work alone.
+
+Press **Ctrl K** or **⌘ K** to search titles, agent paths and confirmed messages across your space, including archived sessions. Select a body result to load earlier pages and reveal the message. Search uses the existing visible history ranges, so large histories can take longer. Pending mail, internal system entries and live drafts stay out of exports and body results.
+
+Choose **上下文与用量** or click the status beside the composer. Context uses the latest post-compaction response's reported tokens plus estimates for subsequent messages. Without a measurement, the UI estimates the retained context. Totals cover the visible assistant history including inherited replies. Missing reports and summary requests without an assistant Entry are excluded. These figures cannot be used for billing.
+
+**压缩上下文** requires an idle Session with no queued mail or active pause. Pi may keep short histories unchanged. Longer histories use the model to summarize earlier messages while retaining recent context. New mail waits until that operation finishes. The full web history remains available.
+
+Delete requires idle descendants and no pending user mail. The API can return a pending receipt during Kafka fencing. Once retired, a Session disappears from the list and its read endpoints return 404. See [history collection](agents.md#postgresql-history-collection) for delayed physical cleanup.
 
 Choose a workspace and working directory before first send, or when idle. With the file service enabled, select **浏览目录**, navigate from `/workspace`, choose **选用当前目录** and save. Manual entry remains available. A new workspace starts at `/workspace`. Deletion requires separate confirmation. It permanently retires the selected workspace and its files. The default workspace cannot be deleted. Conversations keep their history and can be assigned another workspace.
 

@@ -11,6 +11,7 @@ import { catalogEndpoint } from "./catalog-client.ts";
 import { serveWeb } from "./web.ts";
 import { transcriptImage, transcriptPage, transcriptPreview } from "./transcript.ts";
 import { previewGateway } from "./preview-gateway.ts";
+import { exportSession, searchHistory, sessionProgress, sessionUsage } from "./session-library.ts";
 
 async function parseBody(req: IncomingMessage) {
     if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json")
@@ -74,6 +75,10 @@ export function createAccountServer(
             });
         if (path[1] !== "tenants" || path.length < 4) throw new ControlError(404);
         const actor = { tenantId: uuid(path[2]), userId: identity.userId };
+        if (method === "POST" && path.length === 4 && path[3] === "search") {
+            const { query, cursor } = await parseBody(req);
+            return Response.json(await searchHistory(options.pool, actor, query, cursor));
+        }
         if (path.length === 6 && path[3] === "workspaces" && (path[5] === "skills" || path[5] === "mcp")) {
             if (!options.files || (path[5] === "mcp" && !options.mcpEnabled)) throw new ControlError(404);
             const viewer = { ...actor, loginId: identity.loginId, workspaceId: uuid(path[4]) };
@@ -111,6 +116,12 @@ export function createAccountServer(
         if (method === "GET" && path.length === 6 && path[3] === "sessions") {
             const query = new URLSearchParams(req.url?.split("?")[1]);
             const id = uuid(path[4]);
+            if (path[5] === "progress") return Response.json(await sessionProgress(options.pool, actor, id));
+            if (path[5] === "usage") return Response.json(await sessionUsage(options.pool, actor, id));
+            if (path[5] === "export") {
+                await exportSession(options.pool, actor, id, res);
+                return;
+            }
             if (path[5] === "messages") {
                 const before = query.has("before") ? Number(query.get("before")) : undefined;
                 if (before !== undefined && (!Number.isSafeInteger(before) || before < 1))

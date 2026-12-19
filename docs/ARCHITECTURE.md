@@ -18,4 +18,6 @@ When a Kafka Worker loses its lease, the fence publisher orders a newer epoch in
 
 [Application previews](adr/0013-application-preview.md) open from a confirmed tool result on an isolated origin. Browser requests use the authenticated sandbox channel to reach the original allocation. They never renew compute or enter Pi history.
 
+[Session management](adr/0014-session-management.md) reads the retained history ranges for search, export and usage. Manual compaction uses an ordinary leased Turn. The Worker calls Pi's compact API once or resumes an active native Task after handoff. A terminal Task triggers settlement and pending mail can start the next Turn.
+
 [Runtime settings](runtime.md) · [Design decisions](adr/README.md) · [Repository transition](adr/0012-managed-runtime.md)

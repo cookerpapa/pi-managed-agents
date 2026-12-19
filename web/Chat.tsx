@@ -21,6 +21,7 @@ import {
     X,
 } from "lucide-react";
 import type { SessionTree } from "./agents.ts";
+import type { Drafts } from "./drafts.ts";
 import { missingDirectory } from "./model.ts";
 import type { AgentSelection, AgentSettings, ModelChoice, Mail, Mode, Session, Workspace } from "./model.ts";
 import { api, explain, Refusal, useFeed } from "./feed.ts";
@@ -53,14 +54,16 @@ type Props = {
     family: (members: Session[]) => void;
     models: ModelChoice[];
     workspaces: Workspace[];
-    drafts: Map<string, Draft>;
+    drafts: Drafts;
+    target?: { position: number };
+    inspect: () => void;
     reload: () => Promise<void>;
     open: (id: string) => void;
     sidebar: () => void;
     unavailable: () => void;
 };
 
-function Dialog({ children, close, title }: { children: ReactNode; close: () => void; title: string }) {
+export function Dialog({ children, close, title }: { children: ReactNode; close: () => void; title: string }) {
     const ref = useRef<HTMLDialogElement>(null);
     useEffect(() => {
         const el = ref.current!;
@@ -512,6 +515,8 @@ export function Chat({
     tree,
     family,
     drafts,
+    target,
+    inspect,
     reload,
     open,
     sidebar,
@@ -701,7 +706,9 @@ export function Chat({
                           workspaceId,
                           cwd,
                       };
-            setDraft({ ...next, mode: delivery, retry: attempt });
+            const sending = { ...next, mode: delivery, retry: attempt };
+            drafts.set(id, sending);
+            setDraft(sending);
             const receipt = await api<{ sessionId: string }>(
                 path ? path + "/messages" : base + "sessions",
                 attempt,
@@ -777,7 +784,7 @@ export function Chat({
                         <ArrowUpLeft />
                     </button>
                 )}
-                <h1 title={title}>{parent ? tree.addresses.get(id) : title}</h1>
+                <h1 title={parent ? tree.addresses.get(id) : title}>{parent && !session?.renamed ? tree.addresses.get(id) : title}</h1>
                 <span className="divider" />
                 <button
                     className="location"
@@ -825,7 +832,7 @@ export function Chat({
                     <h1>今天想做什么？</h1>
                 </div>
             ) : feed ? (
-                <Thread live={live} feed={feed} nav={{ current: session!, tree, open, sessionPath: path }}
+                <Thread live={live} feed={feed} target={target} nav={{ current: session!, tree, open, sessionPath: path }}
                     edit={active || frozen ? undefined : history} />
             ) : (
                 <div className="empty muted">{offline ? "连接已断开，正在重试…" : "正在加载会话…"}</div>
@@ -974,10 +981,11 @@ export function Chat({
                                     </button>
                                 </>
                             )}
-                            <span className={"row status" + (active ? " doing" : "")}>
+                            <button className={"row status" + (active ? " doing" : "")}
+                                title="上下文与用量" disabled={!id} onClick={inspect}>
                                 <i className="dot" />
                                 {hint}
-                            </span>
+                            </button>
                             <button
                                 className="cwd"
                                 title={cwd}
@@ -1001,7 +1009,7 @@ export function Chat({
                                     aria-label="投递方式"
                                     value={mode}
                                     disabled={busy}
-                                    onChange={(e) => setDraft({ ...draft, mode: e.target.value as Mode })}
+                                    onChange={(e) => setDraft({ ...draft, mode: e.target.value as Mode, retry: undefined })}
                                 >
                                     <option value="steer">即时引导</option>
                                     <option value="followUp">排队跟进</option>

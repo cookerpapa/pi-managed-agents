@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { replaceFamily, sessionTree, type SessionTree } from "./agents.ts";
-import { ChevronRight, CornerDownRight, LogOut, PanelLeftClose, Plus, Search, X } from "lucide-react";
+import { Archive, ChevronRight, CornerDownRight, Ellipsis, LogOut, PanelLeftClose, Plus, Search, X } from "lucide-react";
 import { api, explain, Refusal } from "./feed.ts";
 import type { Account, Session, Space, Workspace } from "./model.ts";
 import { Logo } from "./Thread.tsx";
-import { Chat, type Draft } from "./Chat.tsx";
+import { Chat } from "./Chat.tsx";
+import { Drafts, clearDrafts } from "./drafts.ts";
+import { SessionActions, type Selection } from "./SessionActions.tsx";
+import { SearchResults } from "./SearchResults.tsx";
 import "./style.css";
+import "./library.css";
 
 const openRegistration = document.querySelector<HTMLMetaElement>("meta[name=registration]")?.content === "true";
 
@@ -99,7 +103,7 @@ export function label(s: Session) {
 }
 
 type Item = { session: Session; depth: number; branch: boolean };
-function groups(tree: SessionTree, search: string, folded: Set<string>) {
+function groups(tree: SessionTree, search: string, folded: Set<string>, archived: boolean) {
     const { roots, children, nodes, addresses } = tree;
     if (search) {
         const matches = [...nodes.values()].filter((s) =>
@@ -121,13 +125,15 @@ function groups(tree: SessionTree, search: string, folded: Set<string>) {
             for (const child of members) append(child, list, depth + 1);
     }
     for (const root of roots) {
+        if ((root.sidebar === "archived") !== archived) continue;
         const time = root.lastActiveAt ? Date.parse(root.lastActiveAt) : 0;
-        const key = time >= today ? "今天" : time >= yesterday ? "昨天" : time ? "更早" : "其他会话";
+        const key = archived ? "已归档" : root.sidebar === "pinned" ? "置顶" :
+            time >= today ? "今天" : time >= yesterday ? "昨天" : time ? "更早" : "其他会话";
         const list = buckets.get(key) ?? [];
         append(root, list, 0);
         buckets.set(key, list);
     }
-    return Array.from(buckets);
+    return Array.from(buckets).sort(([a],[b]) => Number(b === "置顶") - Number(a === "置顶"));
 }
 
 const spaceName = (space: Space) => (space.personal ? "个人空间" : space.name);
@@ -152,7 +158,21 @@ function Client({
     const [collapsed, collapse] = useState(false);
     const [drawer, show] = useState(false);
     const input = useRef<HTMLInputElement>(null);
-    const drafts = useRef(new Map<string, Draft>());
+    const [drafts] = useState(() => new Drafts(user.userId, space.tenantId));
+    const [menu, select] = useState<Selection>();
+    const close = useCallback(() => select(undefined), []);
+    const [archive, showArchive] = useState(false);
+    const [jump, target] = useState<{ sessionId: string; position: number }>();
+    useEffect(() => {
+        window.addEventListener("pagehide", drafts.flush);
+        const signedOut = () => { drafts.close(); clearDrafts(user.userId); };
+        window.addEventListener("signed-out", signedOut);
+        return () => {
+            window.removeEventListener("pagehide", drafts.flush);
+            window.removeEventListener("signed-out", signedOut);
+            drafts.close();
+        };
+    }, [drafts, user.userId]);
     const current = useRef<AbortController | null>(null);
     const base = "tenants/" + space.tenantId + "/";
     const reload = useCallback(async () => {
@@ -165,6 +185,7 @@ function Client({
                 api<Workspace[]>(base + "workspaces", undefined, task.signal),
             ]);
             if (!task.signal.aborted) {
+                drafts.prune(new Set(sessions.map(session => session.sessionId)));
                 set({ sessions, workspaces });
                 fail("");
             }
@@ -175,15 +196,17 @@ function Client({
                 fail("当前空间不可用，请切换空间或重新登录");
             } else fail(explain(err));
         }
-    }, [base]);
+    }, [base, drafts]);
     const unavailable = useCallback(() => {
         go(space);
         void reload();
     }, [space, reload]);
     const open = useCallback(
-        (id = "") => {
+        (id = "", position?: number) => {
             show(false);
             search("");
+            target(position ? { sessionId: id, position } : undefined);
+            if (!id) showArchive(false);
             go(space, id);
         },
         [space],
@@ -234,7 +257,9 @@ function Client({
             return next.size === old.size ? old : next;
         });
     }, [reveal]);
-    const sections = groups(tree, query.trim(), folded);
+    const choice = menu && tree.nodes.get(menu.id);
+    const sections = groups(tree, query.trim(), folded, archive);
+    const archives = tree.roots.filter(r => r.sidebar === "archived").length;
     return (
         <div className={"shell" + (collapsed ? " collapsed" : "") + (drawer ? " drawer" : "")}>
             <button id="shade" aria-label="关闭菜单" onClick={() => show(false)} />
@@ -265,7 +290,8 @@ function Client({
                     <input
                         ref={input}
                         aria-label="搜索会话"
-                        placeholder="搜索会话"
+                        placeholder="搜索会话和消息"
+                        maxLength={128}
                         value={query}
                         onChange={(e) => search(e.target.value)}
                     />
@@ -293,7 +319,7 @@ function Client({
                                     idle: "空闲",
                                     paused: "已停止",
                                 }[status];
-                                const title = sub && path ? path : label(s);
+                                const title = sub && path ? (s.renamed ? label(s) + " · " + path : path) : label(s);
                                 return (
                                     <div
                                         key={id}
@@ -338,17 +364,26 @@ function Client({
                                                 />
                                             )}
                                         </button>
+                                        <button className="session-more" title="会话操作" aria-label={"管理会话 " + title}
+                                            aria-expanded={menu?.id === id}
+                                            onClick={e => select({ id, anchor: e.currentTarget.getBoundingClientRect() })}>
+                                            <Ellipsis/>
+                                        </button>
                                     </div>
                                 );
                             })}
                         </section>
                     ))}
-                    {!sections.length && (
+                    {query.trim() && <SearchResults key={query.trim()} tree={tree} base={base} query={query.trim()} jump={open}/>}
+                    {!sections.length && !query.trim() && (
                         <div className="nav-empty">
-                            {query ? "没有匹配的会话" : data ? "还没有会话" : "正在加载…"}
+                            {archive ? "暂无归档会话" : data ? "还没有会话" : "正在加载…"}
                         </div>
                     )}
                 </nav>
+                {(archives > 0 || archive) && <button className="archive-filter" onClick={() => {
+                    search(""); showArchive(!archive);
+                }}><Archive/>{archive ? "返回会话列表" : "已归档 · " + archives}</button>}
                 <div className="row profile">
                     <span className="avatar">{user.username[0].toUpperCase()}</span>
                     <div className="fill">
@@ -370,7 +405,7 @@ function Client({
                             </select>
                         )}
                     </div>
-                    <button className="icon" title="退出登录" onClick={logout}>
+                    <button className="icon" title="退出登录" onClick={() => { drafts.flush(); logout(); }}>
                         <LogOut />
                     </button>
                 </div>
@@ -403,7 +438,9 @@ function Client({
                         filesEnabled={user.workspaceFiles}
                         mcpEnabled={user.mcpEnabled}
                         models={user.models}
-                        drafts={drafts.current}
+                        drafts={drafts}
+                        target={jump?.sessionId === selected ? jump : undefined}
+                        inspect={() => select({ id: selected })}
                         reload={reload}
                         open={open}
                         unavailable={unavailable}
@@ -414,6 +451,13 @@ function Client({
                     />
                 )}
             </main>
+            {choice && menu && <SessionActions key={menu.id} selection={menu} session={choice}
+                tree={tree} path={base + "sessions/" + menu.id} close={close} refresh={reload}
+                retired={ids => {
+                    for (const id of ids) drafts.delete(id);
+                    const [, tenant, id] = location.hash.split("/");
+                    if (tenant === space.tenantId && ids.includes(id)) go(space);
+                }}/>}
         </div>
     );
 }
@@ -445,6 +489,7 @@ function App() {
     async function logout() {
         try {
             await api("auth/logout", {});
+            if (user) clearDrafts(user.userId);
             location.hash = "";
             set(null);
         } catch {

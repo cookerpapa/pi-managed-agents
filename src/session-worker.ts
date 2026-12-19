@@ -462,7 +462,12 @@ export function startSessionWorker(options: WorkerOptions) {
                 await current.root(context, { agent: options.agent });
             };
 
-            if (!owner.stop && busy) {
+            if (lease.turn.manualCompaction) {
+                if (!owner.stop && !busy) {
+                    const root = await current.root(context, { agent: options.agent });
+                    if (!owner.stop) await root.compact(undefined, context);
+                }
+            } else if (!owner.stop && busy) {
                 await delivery.start(context, true);
             } else {
                 while (!abort.signal.aborted && !owner.stop) {
@@ -512,8 +517,10 @@ export function startSessionWorker(options: WorkerOptions) {
                 }
                 if (owner.stop) continue;
                 if (deadlineAt !== undefined && deadlineAt <= Date.now()) current.resume();
-                await delivery.deliverReserved(context);
-                await delivery.deliverNotified(context);
+                if (!lease.turn.manualCompaction) {
+                    await delivery.deliverReserved(context);
+                    await delivery.deliverNotified(context);
+                }
                 if (owner.stop) continue;
                 const wakeState=current.wake();
                 deadlineAt=wakeState.at;

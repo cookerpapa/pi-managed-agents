@@ -1,3 +1,4 @@
+import type { TranscriptEntry } from "../src/transcript.ts";
 import { LiveSessions } from "../src/live-session.ts";
 import { SessionWakeNotifier } from "../src/session-wake-notifier.ts";
 import { executeNextCommand } from "../src/platform-executor.ts";
@@ -910,6 +911,94 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         expect(dispatch).toEqual([workspace]);
     });
 
+    it("organizes visible sessions and runs native compaction without manufacturing a chat message", async () => {
+        await listen();
+        const a = await account("librarian"), b = await account("foreign");
+        const root = "tenants/" + a.tenant + "/sessions";
+        const search = "tenants/" + a.tenant + "/search";
+        const first = { ...letter("开始 %_ 测试"), agent: { instructions: "never_display_this" } };
+        const path = root + "/" + first.sessionId;
+        const scheduler = await startWakeScheduler({ databaseUrl, secret });
+        const models = createModels();
+        const faux = fauxProvider({ api: "pma-test-model", provider: "pma-test", tokensPerSecond: 1_000_000 });
+        models.setProvider(faux.provider);
+        const errors: unknown[] = [];
+        const worker = startSessionWorker({ pool, models, secret, agent: defaults.agent, maxSessions: 1, leaseMs: 30000,
+            schedulerUrl: "ws://127.0.0.1:" + scheduler.port + "/worker", onError: error => errors.push(error) });
+        const post = (suffix: string, body: object) => call(path + "/" + suffix, a.cookie, body);
+        const idle = async () => {
+            await expect.poll(() => new PlatformTurns(pool).active(first.sessionId), { timeout: 10000 }).toBeUndefined();
+        };
+        const get = async (suffix: string) => {
+            const r = await call(path + "/" + suffix, a.cookie);
+            expect(r.status).toBe(200);
+            return r.json();
+        };
+        const find = async (query: string) => (await (await call(search, a.cookie, {query})).json()).hits;
+        let release!: () => void, entered = false;
+        const barrier = new Promise<void>(resolve => { release = resolve; });
+        try {
+            faux.setResponses([message("Visible Answer"), message("later-only"), async () => {
+                entered = true;
+                await barrier;
+                return message("Compressed summary");
+            }, message("after compression")]);
+            expect((await call(root, a.cookie, first)).ok).toBe(true);
+            await idle();
+            const page = await get("messages");
+            const position = page.entries.at(-1).position;
+            expect((await post("display", { title: "  Display  name " })).status).toBe(200);
+            expect((await post("display", { sidebar: "pinned" })).ok).toBe(true);
+            expect((await (await call(root, a.cookie)).json())[0]).toMatchObject({ title: "Display name", sidebar: "pinned" });
+            expect((await post("display", { sidebar: "archived" })).ok).toBe(true);
+            expect((await post("display", { sidebar: "hidden" })).status).toBe(400);
+            expect((await post("display", { title: "a".repeat(97) })).status).toBe(400);
+            expect((await call(search, b.cookie, {query:"answer"})).status).toBe(404);
+            for (const action of ["usage","export"]) expect((await call(path+"/"+action, b.cookie)).status).toBe(404);
+            for (const action of ["display","delete","compact"]) expect((await call(path+"/"+action, b.cookie,
+                { title: "x", requestKey: randomUUID(), revision: page.revision })).status).toBe(404);
+            expect(await find("never_display_this")).toEqual([]);
+            expect(await find("%_")).toHaveLength(1);
+            expect(await find("visible answer")).toMatchObject([{ position, sessionId: first.sessionId }]);
+            const fork = randomUUID();
+            expect((await post("fork", { position, sessionId: fork })).ok).toBe(true);
+            expect(await find("visible answer")).toHaveLength(2);
+            expect((await post("messages", letter("long ".repeat(15000)))).ok).toBe(true);
+            await idle();
+            expect(await find("later-only")).toHaveLength(1);
+            const before = await get("usage");
+            expect((await post("compact", { requestKey: randomUUID(), revision: page.revision })).status).toBe(409);
+            const compact = { requestKey: randomUUID(), revision: before.revision };
+            expect((await post("compact", compact)).status).toBe(200);
+            await expect.poll(() => entered).toBe(true);
+            expect(await get("progress")).toMatchObject({ compacting: true });
+            expect(await (await post("compact", compact)).json()).toMatchObject({ status:"already_requested" });
+            const mid = await get("messages");
+            expect((await post("delete", {requestKey:randomUUID(),revision:mid.revision})).status).toBe(409);
+            expect((await post("compact", {requestKey:randomUUID(),revision:mid.revision})).status).toBe(409);
+            expect((await post("messages", letter("arrived during summary"))).ok).toBe(true);
+            expect((await get("messages")).pending).toHaveLength(1);
+            release();
+            await idle();
+            const after = await get("usage");
+            expect(after).toMatchObject({ compactResult:"completed", compacting:false });
+            const history = await get("messages");
+            expect(history.entries.filter((e: TranscriptEntry) => e.type==="input")).toHaveLength(3);
+            expect(history.entries.slice(-3).map((e: TranscriptEntry) => e.type)).toEqual(["compaction","input","assistant"]);
+            expect(after.usage.measured).toBe(3);
+            const exported = await (await call(path + "/export", a.cookie)).text();
+            expect(exported).toContain("later-only");
+            expect(exported).not.toContain("never_display_this");
+            expect((await post("prune", { requestKey:randomUUID(), revision:history.revision, position })).ok).toBe(true);
+            expect(await find("later-only")).toEqual([]);
+            const deletion = { requestKey:randomUUID(), revision:(await get("messages")).revision };
+            expect((await post("delete", deletion)).ok).toBe(true);
+            expect(await find("visible answer")).toMatchObject([{ sessionId:fork }]);
+            expect((await call(path+"/export",a.cookie)).status).toBe(404);
+            expect((await (await call(root+"/"+fork+"/export",a.cookie)).text())).toContain("Visible Answer");
+            expect(errors).toEqual([]);
+        } finally { release(); await worker.stop(1500); await scheduler.close(); }
+    }, 30000);
     it("runs the initial message and keeps delegated agents and forks with their assigned member", async () => {
         await listen();
         const a = await account("one"),
@@ -1024,6 +1113,11 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
                 agentName: "helper",
             });
             expect(await (await loadFamily(source.sessionId)).json()).toEqual(branch);
+            const childBase = prefix + "sessions/" + child.sessionId;
+            expect((await call(childBase + "/display", a.cookie, { sidebar:"archived" })).status).toBe(409);
+            expect((await call(childBase + "/display", a.cookie, { title:"Review notes" })).ok).toBe(true);
+            expect((await (await loadFamily(child.sessionId)).json()).find((row: {sessionId:string}) =>
+                row.sessionId === child.sessionId)).toMatchObject({title:"Review notes", agentName:"helper"});
             expect(await (await loadFamily(fork)).json()).toMatchObject([
                 { sessionId: fork, rootSessionId: fork },
             ]);
@@ -1050,6 +1144,12 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
                     },
                 ),
             ).rejects.toMatchObject({ code: "PMA07" });
+            const rootPath = prefix + "sessions/" + source.sessionId;
+            const { revision } = await (await call(rootPath + "/messages", a.cookie)).json();
+            expect(await (await call(rootPath + "/delete", a.cookie, {requestKey:randomUUID(), revision})).json())
+                .toMatchObject({ state:"completed", sessions:2 });
+            expect((await loadFamily(child.sessionId)).status).toBe(404);
+            expect((await loadFamily(fork)).status).toBe(200);
             expect(errors).toEqual([]);
         } finally {
             await worker.stop(1500);

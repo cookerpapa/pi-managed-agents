@@ -13,3 +13,4 @@
 - [Publish web hints after mail admission and claims](0011-post-commit-session-hints.md)
 - [Maintain one Pi Managed Agents runtime](0012-managed-runtime.md)
 - [Private application previews](0013-application-preview.md)
+- [Manage private sessions](0014-session-management.md)

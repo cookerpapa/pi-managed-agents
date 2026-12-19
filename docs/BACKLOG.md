@@ -1,5 +1,7 @@
 # Open work
 
+Measure [session search and export](accounts.md#manage-sessions) on large, long-lived workspaces before adding history indexes. These operations currently scan visible entries on demand.
+
 Validate [application preview](sandboxes.md#private-application-previews) against a live Cube cluster. The local checks cover Cube's process protocol and a real BoxLite Guest.
 
 [Distributed load testing · #55](https://github.com/cookerpapa/pi-managed-agents/issues/55)
