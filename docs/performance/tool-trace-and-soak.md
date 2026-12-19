@@ -109,3 +109,28 @@ The host kept pace for about nine minutes. At minute nine just 2,175 scheduled r
 The maximum CPU sensor reading dropped from 79.6 to 68.5°C. In the common frequency sampling period (replay seconds 387–902), 137 of 471 previous samples averaged below 2 GHz across 32 logical CPUs. None of 500 retest samples did. During seconds 310–391, projection rose from 12,076 to 40,229 records/s. The later throughput loss coincided with rising write wait on the Kafka device after about 126 GB of device writes, measured across the whole device from warmup. In the final five minutes PG device write wait averaged 1.55 ms. The measurements do not establish why the Kafka device slowed down.
 
 All 37,535,256 positions including warmup and drain matched 332,643 projection batches, 5,771,859 new Entries and 3,023,494 tool results. All 10,000 final sequence, epoch and first-mail checks passed. No Projector errors or lock retries were reported. [Multi-host validation](https://github.com/cookerpapa/pi-managed-agents/issues/55) remains open.
+
+### Sustained writes on the Kafka drive
+
+A separate test on December 19 reproduced a drop in sustained write speed without the replay pipeline. The three Kafka replicas of a synthetic stream at 40,000 records/s needed about **209 MB/s** of log space on one NVMe. A single file on that device averaged **152 MB/s** over the slower part of a long write. This makes storage a plausible contributor to the replay slowdown. We could not isolate its contribution to producer latency.
+
+**File test.** On the same SL7000 40Pro 2 TB system drive, fio 3.39 wrote a fresh 128 GiB ext4 file in 675.36 seconds. One job used direct sequential writes, libaio, 128 KiB blocks, queue depth 8, refilled buffers, POSIX preallocation and a final fsync. The rate limit was 224 MiB/s (234.88 MB/s). The test brokers were idle. There was no PG replay or projection workload.
+
+| Elapsed seconds | Mean file write rate | Mean fio latency |
+|---|---:|---:|
+| 0–419 | 234.94 MB/s | 0.17 ms |
+| 419–675 | 152.25 MB/s | 6.86 ms |
+| Last 180 whole seconds | 158.59 MB/s | 6.60 ms |
+
+We split the one-second samples at the first ten consecutive seconds under 210 MB/s. At that point the file contained about 98.4 GB. The [whole device](https://www.kernel.org/doc/html/latest/admin-guide/iostats.html) had received 113.8 GB of writes since monitoring started, including the preceding Kafka and short file tests. The SSD sensor stayed between 44.85 and 46.85°C during the long write. Media error and temperature warning counters did not increase. These measurements cannot identify a fixed cache size or a firmware mechanism.
+
+**Kafka comparison.** On [the same writer revision](https://github.com/cookerpapa/pi-managed-agents/tree/5534a6512b3af02a11349fceaa8948056424c4f6), 40 Node processes each shared one idempotent producer across 250 serial timelines. Each timeline scheduled a padded record of about 1,635 bytes every 250 ms with staggered starts. Three local Kafka 4.1.1 brokers shared the drive, with 12 partitions, replication factor 3, minimum ISR 2, all acknowledgements, zero linger and no compression. Both runs used fresh topics without Projectors. We checked every returned position against partition ends and compared replica log lengths.
+
+| Run | Duration | Confirmed positions | Three copies of log segments | Publish to callback p95, full run | p95 for records due at 10–50 s |
+|---|---:|---:|---:|---:|---:|
+| Before long write | 50 s | 2,000,000 | 10.42 GB | 26.92 ms | 4.26 ms |
+| After long write and pause | 100 s | 4,000,000 | 20.88 GB | 5.32 ms | 4.95 ms |
+
+A script error between completed stages left an 18-second pause after the long write. A 4 GiB test then reached its 805 MB/s cap, just as it had before the long write. Kafka started 3.6 seconds later. Both Kafka runs kept pace. Neither sampled publication while fio was in the slower regime. A follow-up aiming for a 200 ms gap stopped during preconditioning after 7.64 GB of a planned 36 GiB. The host I/O pressure guard tripped before those producers sent any records.
+
+For [the distributed test](https://github.com/cookerpapa/pi-managed-agents/issues/55), place the brokers on separate devices. The observed log growth implies roughly 69.5 MB/s per broker with one copy per drive. Measure actual device writes and replication latency through sustained load and recovery before using that estimate for sizing.
