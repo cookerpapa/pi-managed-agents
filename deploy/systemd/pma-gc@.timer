@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly Pi Managed Agents %i collection
+PartOf=pma-local.target
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=pma-local.target

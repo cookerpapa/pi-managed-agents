@@ -1,0 +1,11 @@
+[Unit]
+Description=Pi Managed Agents %i collection
+PartOf=pma-local.target
+Requires=docker.service
+After=docker.service postgresql@17-main.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/pma-local/bin/run-role %i --apply
+TimeoutStartSec=10min
+LimitCORE=0

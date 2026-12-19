@@ -326,11 +326,14 @@ async function runDraftHandoff(pool: Pool, writer: Awaited<ReturnType<typeof con
         const { rows: [owner] } = await pool.query(
             "SELECT kafka_partition FROM pma_platform.session_fencing WHERE session_id=$1", [sessionId],
         );
-        const preview = await retainSessionLog(pool, admin, writer.topic);
+        const recent = await retainSessionLog(pool, admin, writer.topic, true);
+        expect(recent.every(r => r.keepFrom === r.earliest)).toBe(true);
+        const afterWeek = Date.now() + 8 * 86400000;
+        const preview = await retainSessionLog(pool, admin, writer.topic, false, afterWeek);
         const boundary = preview.find(r => r.partition === owner.kafka_partition)!;
         expect(boundary.keepFrom).toBe(boundary.next);
         expect(boundary.next).toBeGreaterThan(boundary.earliest);
-        expect(await retainSessionLog(pool, admin, writer.topic, true)).toEqual(preview);
+        expect(await retainSessionLog(pool, admin, writer.topic, true, afterWeek)).toEqual(preview);
         if (crashPostgres) {
             await promisify(execFile)(crashPostgres, []);
             expect(await projectedLive()).toEqual(anchor);
@@ -395,7 +398,7 @@ async function runDraftHandoff(pool: Pool, writer: Awaited<ReturnType<typeof con
                 await commitWrites(third, [{ type: "document.change", id: docId, content: base }], context);
                 await third.waitUntilProjected(signal);
                 expect(await projectedLive()).toEqual([{ kind: "base", content: {} }]);
-                const final = await retainSessionLog(pool, admin, writer.topic, true);
+                const final = await retainSessionLog(pool, admin, writer.topic, true, afterWeek);
                 expect(final.every(row => row.keepFrom === row.next)).toBe(true);
                 expect((await retainSessionLog(pool, admin, writer.topic)).every(row => row.earliest === row.next)).toBe(true);
             } finally { await third.close(context); }

@@ -11,6 +11,7 @@
 | Use images, Skills or workspace MCP connections | [Tools](tools.md) |
 | Delegate, send mail, schedule work or fork history | [Agent sessions and mail](agents.md) |
 | Configure Workers, Kafka, recovery and upgrades | [Runtime operations](runtime.md) |
+| Preview, schedule or pause log and history cleanup | [Maintenance](maintenance.md) |
 | Embed the SDK with PostgreSQL | [Storage](storage.md) |
 | Collect optional model usage | [Model gateway](model-gateway.md) |
 | Run integration checks or reproduce benchmarks | [Testing](testing.md) · [Mixed workload](../test/mixed-load/README.md) |
