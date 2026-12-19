@@ -134,3 +134,29 @@ We split the one-second samples at the first ten consecutive seconds under 210 M
 A script error between completed stages left an 18-second pause after the long write. A 4 GiB test then reached its 805 MB/s cap, just as it had before the long write. Kafka started 3.6 seconds later. Both Kafka runs kept pace. Neither sampled publication while fio was in the slower regime. A follow-up aiming for a 200 ms gap stopped during preconditioning after 7.64 GB of a planned 36 GiB. The host I/O pressure guard tripped before those producers sent any records.
 
 For [the distributed test](https://github.com/cookerpapa/pi-managed-agents/issues/55), place the brokers on separate devices. The observed log growth implies roughly 69.5 MB/s per broker with one copy per drive. Measure actual device writes and replication latency through sustained load and recovery before using that estimate for sizing.
+
+### Single-replica replay with one and three brokers
+
+On December 19, 2026, three brokers on a single NVMe kept up with **40,464 scheduled records/s for 15 minutes** when the test topic had one replica. One broker reached similar throughput in a repeat, with about five times the producer acknowledgement latency at p95. The three-broker result is useful as a local projection baseline. These single-replica topics cannot survive the loss of their only copy.
+
+We used [revision 28dc1bd9](https://github.com/cookerpapa/pi-managed-agents/tree/28dc1bd9d0a4c9d3e71153ffb4aa7845f492e33d) with the CPU placement and PG settings above. A fresh 910-second capture from 256 Pi slots with simulated models and tools matched all 78,520 proposals to results. The write replay reused the same 961,085 parent records, initial PG image, 10,000 destination Session IDs, first mail IDs, per-partition counts and scheduled times in each trial. This exercised 40 independent producers, 12 partitions and two Projectors. The test clusters used one replica, minimum ISR 1, idempotent production and all acknowledgements. The maintained [runtime configuration](../runtime.md) still requires three replicas.
+
+Each 900-second window scheduled 36,417,278 records at 65.95 MB/s. Rates count events during that window. Latencies and remaining work cover the records due in that window, including late returns. The final column measures time after the cutoff until the last of those records was projected. It excludes records deliberately staggered past the cutoff.
+
+| Brokers, in test order | Kafka ACK/s | PG returns/s | Send delay p95 | ACK p95 | Publish to PG p95 | Pending at cutoff | Time to catch up |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Three | 40,464 | 40,464 | 2.31 ms | 2.92 ms | 109 ms | 1,602 | 55 ms |
+| One | 40,462 | 40,225 | 54.31 ms | 16.34 ms | 2,103 ms | 215,970 | 7.53 s |
+| One, repeat | 40,463 | 40,463 | 41.54 ms | 14.64 ms | 1,954 ms | 1,976 | 140 ms |
+
+The first one-broker trial hit a late stall. In the last minute mean Kafka device write wait reached 144.77 ms and sampled projection lag peaked at 360,723. At the cutoff 214,199 of the 215,970 pending records already had producer acknowledgements. We removed the stopped test clusters, waited 100 seconds and repeated with a fresh copy of the same seed. Lag peaked at 160,213 and subsided before the cutoff. Both one-broker trials had substantial projection delays despite similar average throughput.
+
+| Brokers | Kafka CPU cores | Kafka drive MB/s | Mean Kafka drive write wait | Mean PG drive write wait | ACK p95 over first 14 minutes |
+|---|---:|---:|---:|---:|---:|
+| Three | 6.72 | 74.03 | 1.89 ms | 2.00 ms | 2.87 ms |
+| One | 3.74 | 72.75 | 10.31 ms | 4.63 ms | 14.55 ms |
+| One, repeat | 3.79 | 72.93 | 7.43 ms | 6.09 ms | 14.62 ms |
+
+The ACK latency gap preceded the late stall. In the repeat, the three broker network threads together used about 2.45 CPU cores. The eight request handlers each used about 0.15 cores. Network thread count is a candidate for a controlled test. Broker count also changes connection fan-out and the number of network threads across the cluster. Device conditions varied across these sequential trials, so attributing the gap to any one factor would require another comparison.
+
+All 37,540,995 positions per trial, including warmup and drain, matched projected batches. Each trial added 5,771,937 Entries including 3,023,416 tool results. Final sequence, epoch and first-mail checks passed for all 10,000 Sessions. No projection errors or lock retries occurred. The previous three-replica test used a separate capture. [Multi-host validation](https://github.com/cookerpapa/pi-managed-agents/issues/55) still needs independent broker drives, replication and actual active Workers.

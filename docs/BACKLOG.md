@@ -8,8 +8,9 @@ Validate [application preview](sandboxes.md#private-application-previews) agains
 
 [Distributed load testing · #55](https://github.com/cookerpapa/pi-managed-agents/issues/55)
 
-The [single-host retest](performance/tool-trace-and-soak.md#single-host-retest-on-2026-12-19) kept pace for nine minutes. The [isolated disk test](performance/tool-trace-and-soak.md#sustained-writes-on-the-kafka-drive) reproduced a sustained write slowdown. Give each broker its own drive, track overdue publications separately from broker lag, and measure device writes and replication latency through catch-up.
+The [three-replica single-host retest](performance/tool-trace-and-soak.md#single-host-retest-on-2026-12-19) kept pace for nine minutes. The [isolated disk test](performance/tool-trace-and-soak.md#sustained-writes-on-the-kafka-drive) reproduced a sustained write slowdown. Give each broker its own drive, track overdue publications separately from broker lag, and measure device writes and replication latency through catch-up.
 
+- The [one- and three-broker replay](performance/tool-trace-and-soak.md#single-replica-replay-with-one-and-three-brokers) found higher ACK latency with one broker even before the final stall. Hold broker count and storage fixed while varying network threads.
 - Compare a multi-host replay with the [single-host run](performance/tool-trace-and-soak.md#fifteen-minutes-of-scheduled-writes-for-10000-sessions). Track sender delay as well as Kafka lag.
 - Measure sustained active Pi loops with the [mixed workload](../test/mixed-load/README.md), including real scheduling and lease renewal. Distinguish simulated and real endpoints.
 - Verify takeover, catch-up and every tool outcome. Keep unexplained dispatches visible in the report.
