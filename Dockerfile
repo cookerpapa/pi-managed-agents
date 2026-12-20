@@ -11,8 +11,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY src ./src
 COPY --from=web /app/web/dist ./web/dist
-COPY LICENSE-PI-DURABLE ./
-RUN chmod -R a+rX ./src package.json LICENSE-PI-DURABLE
+COPY licenses/pi-durable.txt ./licenses/
+RUN chmod -R a+rX ./src package.json ./licenses
 USER node
 ENV PMA_LIVENESS_PORT=8319
 HEALTHCHECK --interval=15s --timeout=3s --retries=3 --start-period=30s CMD ["node", "-e", "fetch('http://127.0.0.1:'+process.env.PMA_LIVENESS_PORT).then(r=>process.exit(r.status===204?0:1))"]

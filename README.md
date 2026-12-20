@@ -28,4 +28,4 @@ PostgreSQL holds messages, execution leases and conversation history. Workers ru
 
 The previous implementation is available on [legacy](https://github.com/cookerpapa/pi-managed-agents/tree/legacy). Use a fresh environment for this version.
 
-[MIT License](LICENSE) · [Pi Durable notice](LICENSE-PI-DURABLE)
+[MIT License](LICENSE) · [Pi Durable notice](licenses/pi-durable.txt)

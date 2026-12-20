@@ -26,4 +26,4 @@ PMA_TEST_DATABASE_URL=postgresql://user:password@localhost:5432/test_db \
 npm run test:subagent:live
 ```
 
-The storage implementation is adapted from [Pi Durable 1.0.0's SQLite backend](https://github.com/earendil-works/pi/blob/a13d35a742c6ef8462812a28fbe1d8c8b7431c32/packages/durable/src/storage/sqlite/storage.ts). The upstream MIT notice is in [LICENSE-PI-DURABLE](../LICENSE-PI-DURABLE).
+The storage implementation is adapted from [Pi Durable 1.0.0's SQLite backend](https://github.com/earendil-works/pi/blob/a13d35a742c6ef8462812a28fbe1d8c8b7431c32/packages/durable/src/storage/sqlite/storage.ts). The upstream MIT notice is in [licenses/pi-durable.txt](../licenses/pi-durable.txt).

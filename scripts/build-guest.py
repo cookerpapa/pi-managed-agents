@@ -98,7 +98,7 @@ def image_runtime(root):
     shutil.copytree(packages/"pi-durable/dist/images", durable/"dist/images")
     for file in ("package.json", "dist/tools/image.js", "dist/tools/image-processor.js"):
         shutil.copy(packages/"pi-durable"/file, durable/file)
-    shutil.copy(Path(__file__).resolve().parents[1]/"LICENSE-PI-DURABLE", durable/"LICENSE")
+    shutil.copy(Path(__file__).resolve().parents[1]/"licenses/pi-durable.txt", durable/"LICENSE")
 
 
 def python_runtime(root):

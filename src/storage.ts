@@ -1,5 +1,5 @@
 import { collectCommands, enqueueCommands, type PlatformCommands } from "./platform-command.ts";
-// Adapted from Pi Durable 1.0.0 SQLite storage (Earendil Inc., MIT). See LICENSE-PI-DURABLE.
+// Adapted from Pi Durable 1.0.0 SQLite storage (Earendil Inc., MIT). See licenses/pi-durable.txt.
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { apply, type Op } from "@earendil-works/chord/delta";
