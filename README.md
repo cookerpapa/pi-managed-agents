@@ -1,6 +1,8 @@
 # Pi Managed Agents
 
-A self-hosted runtime for coding agents built on [Pi Durable](https://github.com/earendil-works/pi/tree/v1.10.0/packages/durable). Start a task in the browser, close the tab, and come back to the conversation later.
+Self-hosted infrastructure for distributed coding agents built on [Pi Durable](https://github.com/earendil-works/pi/tree/v1.10.0/packages/durable). Start a task in the browser and close the tab. Your agents keep working, and another worker can resume a session after a failure.
+
+Our goal is to run **[10K concurrent agent loops across multiple hosts](https://github.com/cookerpapa/pi-managed-agents/issues/55)**. In a [single-host write replay](docs/performance/tool-trace-and-soak.md#single-replica-replay-with-one-and-three-brokers) for **10,000 sessions**, PostgreSQL applied **40,464 records/s** over 15 minutes with one Kafka replica per partition.
 
 - **Steer a running agent** or queue a follow-up. Fork a conversation from an earlier answer to try another approach.
 - **Delegate work** to independently scheduled subagents. They can start fresh or inherit history, then exchange messages.
@@ -22,9 +24,9 @@ npm test
 
 ## How it works
 
-PostgreSQL holds messages, execution leases and conversation history. Workers run Pi. In distributed mode, Workers publish to Kafka and Projectors apply ordered batches to PostgreSQL. A replacement Worker can resume committed work. An interrupted shell command can have an unknown outcome and is never automatically repeated.
+PostgreSQL holds messages, execution leases and conversation history. Workers run Pi. In distributed mode, Workers publish to Kafka and Projectors apply ordered batches to PostgreSQL. An interrupted shell command can have an unknown outcome and is never automatically repeated.
 
-[Architecture](docs/ARCHITECTURE.md) · [Single-host measurements](docs/performance/tool-trace-and-soak.md) · [Distributed test plan](https://github.com/cookerpapa/pi-managed-agents/issues/55)
+[Architecture](docs/ARCHITECTURE.md) · [Single-host measurements](docs/performance/tool-trace-and-soak.md) · [Run a benchmark](test/mixed-load/README.md)
 
 The previous implementation is available on [legacy](https://github.com/cookerpapa/pi-managed-agents/tree/legacy). Use a fresh environment for this version.
 
