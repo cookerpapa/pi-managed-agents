@@ -629,6 +629,55 @@ async function runManagedTurn(pool: Pool, writer: Awaited<ReturnType<typeof conn
     }
 }
 
+it.skipIf(!databaseUrl)("loads and binds cold Sessions once and discards speculative state after rollback", async () => {
+    const pool = new Pool({ connectionString: databaseUrl, max: 1 });
+    const topic = randomUUID();
+    const ids = Array.from({ length: 32 }, () => randomUUID());
+    const commit = (sessionId: string, offset: number, seq = 1, epoch = "1") => ({
+        offset: BigInt(offset),
+        record: { kind: "commit" as const, sessionId, epoch, seq: seq as Seq, nextId: 2, writes: [] },
+    });
+    const fence = (sessionId: string) => ({
+        offset: 32n, record: { kind: "fence" as const, sessionId, epoch: "2" },
+    });
+    try {
+        await migratePostgres(pool);
+        await pool.query(`INSERT INTO pma_platform.session_fencing(session_id,storage_binding,epoch_reserved)
+            SELECT id,$2,id=$3 FROM unnest($1::uuid[]) id`, [ids, "kafka:" + topic, ids[0]]);
+        await pool.query("INSERT INTO pi_durable.sessions(session_id) SELECT unnest($1::uuid[])", [ids]);
+        const projector = new PartitionProjection(pool, topic, 4, 0n);
+        const batch = ids.map((id, index) => commit(id, index));
+        // Both the first binding and native writes have flushed before the unreserved fence fails.
+        await expect(projector.apply([...batch, fence(ids[1])])).rejects.toThrow("reservation");
+        expect(await projectionOffset(pool, topic, 4)).toBe(0n);
+        expect((await pool.query(`SELECT FROM pma_platform.session_fencing JOIN pi_durable.sessions USING(session_id)
+            WHERE session_id=ANY($1) AND kafka_partition IS NULL AND next_seq=1`, [ids])).rowCount).toBe(ids.length);
+
+        const client = await pool.connect();
+        const calls = vi.spyOn(client, "query");
+        client.release();
+        try {
+            await projector.apply([...batch, fence(ids[0]), commit(ids[0], 33, 2), commit(ids[0], 34, 2, "2")]);
+            await projector.apply([commit(ids[1], 35, 2)]);
+            const sql = calls.mock.calls.map(call => String(call[0]));
+            expect(sql.filter(q => q.includes("AS live_versions"))).toHaveLength(1);
+            expect(sql.filter(q => /SET kafka_partition=/.test(q))).toHaveLength(1);
+        } finally {
+            calls.mockRestore();
+        }
+        expect(await projectionOffset(pool, topic, 4)).toBe(36n);
+        const { rows } = await pool.query(`SELECT session_id,epoch,kafka_partition,next_seq FROM pma_platform.session_fencing
+            JOIN pi_durable.sessions USING(session_id) WHERE session_id=ANY($1)`, [ids]);
+        expect(rows).toHaveLength(ids.length);
+        for (const row of rows) expect(row).toMatchObject({
+            epoch: row.session_id === ids[0] ? "2" : "1", kafka_partition: 4,
+            next_seq: ids.slice(0, 2).includes(row.session_id) ? "3" : "2",
+        });
+    } finally {
+        await pool.end();
+    }
+});
+
 it.skipIf(!databaseUrl)("recovers the committed position after losing the COMMIT response", async () => {
     const pool = new Pool({ connectionString: databaseUrl });
     const topic = "pma-uncertain-" + randomUUID();

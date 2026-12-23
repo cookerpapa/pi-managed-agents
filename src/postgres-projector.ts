@@ -1,5 +1,5 @@
 import { collectCommands, enqueueCommands, type PlatformCommands } from "./platform-command.ts";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { projectLive, type LiveVersions } from "./kafka-drafts.ts";
 import { applyNativeProjection, canBatchNativeCommit, type NativeCommit } from "./native-projection.ts";
 import { inTransaction, SessionQueries } from "./postgres.ts";
@@ -22,14 +22,22 @@ export async function projectionOffset(pool: Pool, topic: string, partition: num
     return BigInt(rows[0]?.next_offset ?? "0");
 }
 
-async function bindPartition(db: SessionQueries, state: ProjectionSession, partition: number, epoch: string) {
-    const grant = await db.get<{ kafka_partition: number }>(
-        `UPDATE pma_platform.session_fencing SET kafka_partition=$3
-         WHERE session_id=$1 AND epoch = $2 AND (kafka_partition IS NULL OR kafka_partition=$3)
-         RETURNING kafka_partition`, epoch, partition,
-    );
-    if (!grant) throw new Error("Kafka record does not match its Session grant");
-    state.kafka_partition = grant.kafka_partition;
+async function loadSessions(client: PoolClient, topic: string, ids: Set<string>, changed: Map<string, ProjectionSession>) {
+    const { rows } = await client.query<ProjectionSession & { session_id: string }>(`
+        SELECT f.session_id, f.epoch, s.next_seq, f.kafka_partition, COALESCE((
+            SELECT jsonb_object_agg(d.id, latest.version)
+            FROM pi_durable.documents d
+            LEFT JOIN LATERAL (
+                SELECT version FROM pi_durable.document_revisions r
+                WHERE (r.session_id,r.document_id)=(d.session_id,d.id) ORDER BY seq DESC LIMIT 1
+            ) latest ON true
+            WHERE d.session_id=f.session_id AND d.kind='"pi.live"' AND d.scope_kind='conversation'
+              AND d.retired_at IS NULL AND d.record::json->>'history'='latest'
+        ), '{}'::jsonb) AS live_versions
+        FROM pma_platform.session_fencing f LEFT JOIN pi_durable.sessions s USING (session_id)
+        WHERE f.session_id=ANY($1::uuid[]) AND f.storage_binding='kafka:'||$2`, [[...ids], topic]);
+    if (rows.length !== ids.size) throw new Error("Session is not bound to this Kafka topic");
+    for (const row of rows) changed.set(row.session_id, row);
 }
 
 export class PartitionProjection {
@@ -53,13 +61,20 @@ export class PartitionProjection {
     async apply(batch: readonly ProjectionRecord[]): Promise<void> {
         if (!batch.length) return;
         const expected = this.next;
+        // Stage mutable copies. Neither failed batches nor ambiguous commits may warm the cache.
+        const changed = new Map<string, ProjectionSession>();
+        const missing = new Set<string>();
         let offset = expected - 1n;
         for (const message of batch) {
             if (message.offset <= offset) throw new Error("Kafka projection batch is out of order");
             offset = message.offset;
+            const id = message.record.sessionId;
+            if (changed.has(id)) continue;
+            const cached = this.sessions.get(id);
+            if (cached) changed.set(id, { ...cached, live_versions: { ...cached.live_versions } });
+            else missing.add(id);
         }
         const next = offset + 1n;
-        const changed = new Map<string, ProjectionSession>();
         await inTransaction(this.pool, "projection", async (client) => {
             const position = [this.topic, this.partition];
             if (expected === 0n) await client.query(
@@ -70,35 +85,28 @@ export class PartitionProjection {
                 position,
             );
             if (rows[0]?.next_offset !== expected.toString()) throw new Error("Kafka projection position changed");
+            if (missing.size) await loadSessions(client, this.topic, missing, changed);
+            const bindings: { session_id: string; epoch: string }[] = [];
             const commands: PlatformCommands = [];
             const commits: NativeCommit[] = [];
             async function flush() {
+                if (bindings.length) {
+                    const result = await client.query(`
+                        UPDATE pma_platform.session_fencing f SET kafka_partition=$2
+                        FROM jsonb_to_recordset($3::jsonb) AS b(session_id uuid, epoch bigint)
+                        WHERE f.session_id=b.session_id AND f.epoch=b.epoch AND f.storage_binding='kafka:'||$1
+                          AND (f.kafka_partition IS NULL OR f.kafka_partition=$2)`,
+                        [...position, JSON.stringify(bindings)]);
+                    if (result.rowCount !== bindings.length) throw new Error("Kafka record does not match its Session grant");
+                    bindings.length = 0;
+                }
                 if (!commits.length) return;
                 await applyNativeProjection(client, commits);
                 commits.length = 0;
             }
             for (const { record } of batch) {
                 const db = new SessionQueries(client, record.sessionId);
-                let state = changed.get(record.sessionId);
-                if (!state) {
-                    const current = this.sessions.get(record.sessionId) ?? await db.get<ProjectionSession>(
-                        `SELECT epoch, next_seq, kafka_partition, COALESCE((
-                            SELECT jsonb_object_agg(d.id, latest.version)
-                            FROM pi_durable.documents d
-                            LEFT JOIN LATERAL (
-                                SELECT version FROM pi_durable.document_revisions r
-                                WHERE (r.session_id,r.document_id)=(d.session_id,d.id) ORDER BY seq DESC LIMIT 1
-                            ) latest ON true
-                            WHERE d.session_id=$1 AND d.kind='"pi.live"' AND d.scope_kind='conversation'
-                              AND d.retired_at IS NULL AND d.record::json->>'history'='latest'
-                        ), '{}'::jsonb) AS live_versions
-                        FROM pma_platform.session_fencing LEFT JOIN pi_durable.sessions USING (session_id)
-                         WHERE session_id=$1 AND storage_binding='kafka:'||$2`, this.topic,
-                    );
-                    if (!current) throw new Error("Session is not bound to this Kafka topic");
-                    state = { ...current, live_versions: { ...current.live_versions } };
-                    changed.set(record.sessionId, state);
-                }
+                const state = changed.get(record.sessionId)!;
                 const incoming = BigInt(record.epoch);
                 const applied = BigInt(state.epoch);
                 if (incoming < applied) continue;
@@ -127,8 +135,10 @@ export class PartitionProjection {
                     continue;
                 }
                 if (String(record.seq) !== state.next_seq) throw new Error("Kafka native commit sequence is out of order");
-                if (state.kafka_partition === null) await bindPartition(db, state, this.partition, record.epoch);
-                else if (state.kafka_partition !== this.partition) throw new Error("Kafka Session partition changed");
+                if (state.kafka_partition === null) {
+                    bindings.push({ session_id: record.sessionId, epoch: record.epoch });
+                    state.kafka_partition = this.partition;
+                } else if (state.kafka_partition !== this.partition) throw new Error("Kafka Session partition changed");
                 collectCommands(commands, record.sessionId, record.writes);
                 const projected = projectLive(record, state.live_versions);
                 if (canBatchNativeCommit(projected)) commits.push(projected);
