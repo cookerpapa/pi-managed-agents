@@ -2,7 +2,7 @@
 
 A Session represents one managed agent. A Turn is the unit of scheduling. One Session has at most one active Turn, and a single Turn can handle several messages. A child agent has an independent Session.
 
-1. **Accept mail.** The API stores the message in PostgreSQL. An idle, eligible Session gets a queued Turn in the same transaction. A busy agent can pick up steer and follow-up mail at Pi's input boundaries.
+1. **Accept mail.** The API stores the message in PostgreSQL. An idle, eligible Session gets a queued Turn in the same transaction. A busy agent can pick up steer and follow-up mail at Pi's input boundaries. Each lease tracks one root mailbox. A native receipt releases only the reservation with the matching request ID.
 2. **Claim work.** The scheduler wakes Workers with capacity. A Worker claims the Turn in PostgreSQL. A trigger assigns the lease. Missed notifications are recoverable from durable state.
 3. **Run Pi.** The Worker drives Pi Durable. Direct mode writes to PostgreSQL. In Kafka mode, each Worker shares a producer across its Sessions. Acknowledged text can appear as a provisional preview.
 4. **Project commits.** In Kafka mode a Projector checks the Session’s topic binding and writer epoch and applies ordered batches to PostgreSQL. Native state and the partition cursor commit together. A replacement Projector resumes from that cursor. The database can recover a lost asynchronous tail while those records remain in Kafka.

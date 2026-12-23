@@ -2,7 +2,7 @@ import { EventEmitter, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
-import { createRegistry, defineExtension, hook, GenerationTask, LiveDoc, ROOT_CONVERSATION_ID, type Harness, type LiveState, type Wake, type AgentChange, type ConversationId, type Extension } from "@earendil-works/pi-durable";
+import { createRegistry, defineExtension, hook, GenerationTask, LiveDoc, ROOT_CONVERSATION_ID, type Harness, type LiveState, type Wake, type AgentChange, type Extension } from "@earendil-works/pi-durable";
 import type { Pool } from "pg";
 import { WebSocket } from "ws";
 import type { KafkaWriter } from "./kafka-writer.ts";
@@ -248,7 +248,7 @@ export function startSessionWorker(options: WorkerOptions) {
                 if (item.stop_id === owner.turnId) stopWork(owner);
                 continue;
             }
-            if (item.conversation_id !== null) owner.mailHints.mark(Number(item.conversation_id) as ConversationId);
+            if (item.conversation_id !== null) owner.mailHints.mark();
             else owner.reply = true;
             owner.events.emit("progress");
         }
@@ -733,8 +733,8 @@ export function startSessionWorker(options: WorkerOptions) {
                 const [sessionId, epoch, rawConversation] = kind.slice("mail:".length).split(":");
                 const conversation = Number(rawConversation);
                 const owner = sessions.get(sessionId);
-                if (owner && owner.epoch === epoch && Number.isSafeInteger(conversation) && conversation > 0) {
-                    owner.mailHints.mark(conversation as ConversationId);
+                if (owner && owner.epoch === epoch && conversation === ROOT_CONVERSATION_ID) {
+                    owner.mailHints.mark();
                     owner.events.emit("progress");
                 }
                 return;

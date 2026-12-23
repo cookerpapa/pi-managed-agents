@@ -3,7 +3,7 @@ import {
     ROOT_CONVERSATION_ID, configure, defineEntry, defineExtension, GenerationTask, hook, hookTask, InboxDoc, LiveDoc,
     type AgentChange, type CommitPublication, type Conversation, type ConversationId, type EntryId, type Harness, type InputSubmissionDraft, type SubmissionId, type Tx,
 } from "@earendil-works/pi-durable";
-import { platformMailRequestId, type PlatformMailbox, type ScheduledInput } from "./platform-mailbox.ts";
+import { platformMailRequestId, requireRoot, type PlatformMailbox, type ScheduledInput } from "./platform-mailbox.ts";
 import type { SessionLease } from "./session-leases.ts";
 import { endWorkspaceRound, unavailableDirectory } from "./workspace-context.ts";
 import type { MailHints } from "./mail-hints.ts";
@@ -121,56 +121,56 @@ export function createPlatformMailDelivery(
     let closed = false;
     let observedAssistant: EntryId | undefined;
     let unavailableResult: EntryId | undefined;
-    const reserved = new Map<ConversationId, Reservation[]>();
+    const rootId = ROOT_CONVERSATION_ID;
+    const reserved = new Map<string, Reservation>();
 
-    function remember(id: ConversationId, mail: Reservation) {
-        const queue = reserved.get(id) ?? [];
-        queue.push(mail);
-        reserved.set(id, queue);
+    function remember(batch: readonly Reservation[]) {
+        for (const mail of batch) reserved.set(platformMailRequestId(mail.id), mail);
     }
 
     function observe({ changes }: CommitPublication) {
         for (const change of changes) {
-            if (change.type === "entry" && change.value.conversationId === ROOT_CONVERSATION_ID) {
+            if (change.type === "entry" && change.value.conversationId === rootId) {
                 if (change.value.kind === "pi.assistant") observedAssistant = change.value.id;
                 if (unavailableDirectory(change.value)) unavailableResult = change.value.id;
             }
-            if (change.type === "task" && change.value.kind === "pi.generation" && change.value.state.status === "terminal") {
-                hints?.recheck(change.value.conversationId);
+            if (change.type === "task" && change.value.conversationId === rootId &&
+                change.value.kind === "pi.generation" && change.value.state.status === "terminal") {
+                hints?.recheck();
             }
-            if (change.type !== "submission" || change.value.status === "queued") continue;
-            const { conversationId, requestId } = change.value;
-            const queue = reserved.get(conversationId);
-            if (!queue) continue;
-            const index = queue.findIndex(mail => platformMailRequestId(mail.id) === requestId);
-            if (index >= 0) queue.splice(index, 1);
-            if (!queue.length) reserved.delete(conversationId);
+            if (change.type === "submission" && change.value.conversationId === rootId &&
+                change.value.status !== "queued" && change.value.requestId) {
+                reserved.delete(change.value.requestId);
+            }
         }
     }
 
-    async function reserve(id: ConversationId, boundary: "steer" | "yield" | "idle") {
+    async function reserve(boundary: "steer" | "yield" | "idle") {
         signal?.throwIfAborted();
-        const batch = await mailbox.reserveBatch({ sessionId, conversationId: id }, boundary, lease).catch(error => {
+        const batch = await mailbox.reserveBatch({ sessionId, conversationId: rootId }, boundary, lease).catch(error => {
             onDeliveryError?.(error);
             throw error;
         });
-        for (const mail of batch) remember(id, mail);
-        return batch;
+        remember(batch);
     }
 
-    async function submit(id: ConversationId, batch: readonly Reservation[], context: Context, steer = false) {
-        if (closed || !batch.length) return;
+    async function submit(context: Context, steer = false) {
+        if (closed || !reserved.size) return;
         signal?.throwIfAborted();
         const harness = getHarness();
-        if (!steer && (await harness.snapshot(LiveDoc, id, context))?.run) return;
-        const recipient = await harness.conversation(id, context);
+        if (!steer && (await harness.snapshot(LiveDoc, rootId, context))?.run) return;
+        const selected: Selected[] = [];
+        for (const mail of reserved.values()) {
+            if (!steer || mail.mode === "steer") selected.push(input(mail));
+        }
+        if (!selected.length) return;
+        const recipient = await harness.conversation(rootId, context);
         if (!recipient) throw new Error("Missing recipient Conversation");
-        const selected = batch.map(input);
-        const change = steer ? undefined : await settings?.(id);
+        const change = steer ? undefined : await settings?.(rootId);
         const end: (() => void)[] = [];
         try {
             signal?.throwIfAborted();
-            if (lease && beginDelivery) for (const mail of selected) end.push(beginDelivery(lease, id, mail.requestId));
+            if (lease && beginDelivery) for (const mail of selected) end.push(beginDelivery(lease, rootId, mail.requestId));
             if (closed) return;
             return await recipient.commit(tx => closed ? Promise.resolve(undefined) : admitBatch(tx, recipient, selected, steer, change), context);
         } finally {
@@ -179,12 +179,16 @@ export function createPlatformMailDelivery(
     }
 
     async function deliverIdle(id: ConversationId, context: Context) {
-        if ((await getHarness().snapshot(LiveDoc, id, context))?.run) return;
-        return submit(id, reserved.get(id) ?? await reserve(id, "idle"), context);
+        requireRoot({ sessionId, conversationId: id });
+        if (!reserved.size) {
+            if ((await getHarness().snapshot(LiveDoc, id, context))?.run) return;
+            await reserve("idle");
+        }
+        return submit(context);
     }
 
     async function deliverReserved(context: Context) {
-        for (const [id, queue] of [...reserved]) await submit(id, queue, context);
+        if (reserved.size) await submit(context);
     }
 
     return {
@@ -207,24 +211,20 @@ export function createPlatformMailDelivery(
         close() { closed = true; },
         get hasReservations() { return reserved.size > 0; },
         async deliverNotified(context: Context) {
-            if (!hints) return;
-            for (const id of hints.takeIdleChecks()) {
-                const h = getHarness();
-                if (id !== ROOT_CONVERSATION_ID || reserved.has(id) || (await h.snapshot(LiveDoc, id, context))?.run) continue;
-                if (!(await h.inspect(context)).tasks.length) return;
-                await submit(id, await reserve(id, "idle"), context);
-            }
+            if (!hints?.takeIdleCheck() || reserved.size) return;
+            const h = getHarness();
+            if ((await h.snapshot(LiveDoc, rootId, context))?.run || !(await h.inspect(context)).tasks.length) return;
+            await reserve("idle");
+            await submit(context);
         },
         extension: defineExtension({
             name: "platform-mail",
             tasks: [endWorkspaceRound],
             hooks: [hook(GenerationTask, {
                 async afterTools(assistant, results, api, context) {
-                    if (closed || api.conversationId !== ROOT_CONVERSATION_ID) return;
-                    const id = api.conversationId;
-                    const hint = hints?.get(id);
-                    const held = reserved.get(id);
-                    const noMail = !held && hints && !hint;
+                    if (closed || api.conversationId !== rootId) return;
+                    const hint = hints?.current;
+                    const noMail = !reserved.size && hints && !hint;
                     if (noMail && results.length <= 1) return;
                     // When taking over mid-round, earlier results predate this Worker's commit subscription.
                     let blocked = unavailableResult !== undefined && results.includes(unavailableResult);
@@ -238,20 +238,18 @@ export function createPlatformMailDelivery(
                     }
                     if (blocked && results.length > 1) return { tasks: [hookTask(endWorkspaceRound, null)] };
                     if (blocked || noMail) return;
-                    const batch = held ? held.filter(m => m.mode === "steer") : await reserve(id, "steer");
-                    await submit(id, batch, context, true).catch(error => {
+                    if (!reserved.size) await reserve("steer");
+                    await submit(context, true).catch(error => {
                         onDeliveryError?.(error);
                         throw error;
                     });
-                    if (hint) hints?.clear(id, hint);
+                    if (hint) hints?.clear(hint);
                 },
                 async onYield(_answer, api): Promise<undefined> {
-                    if (closed || api.conversationId !== ROOT_CONVERSATION_ID) return;
-                    const id = api.conversationId;
-                    if (reserved.has(id)) return;
-                    const hint = hints?.get(id);
-                    await reserve(id, "yield");
-                    if (hint) hints?.clear(id, hint);
+                    if (closed || api.conversationId !== rootId || reserved.size) return;
+                    const hint = hints?.current;
+                    await reserve("yield");
+                    if (hint) hints?.clear(hint);
                 },
             })],
         }),
@@ -259,7 +257,7 @@ export function createPlatformMailDelivery(
             signal?.throwIfAborted();
             const initial = await mailbox.reserveSession(sessionId, lease, busy);
             if (!initial.length) return false;
-            for (const mail of initial) remember(mail.conversationId, mail);
+            remember(initial);
             await prepare?.();
             await deliverReserved(context);
             return true;

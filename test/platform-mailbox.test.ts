@@ -27,6 +27,23 @@ function user(requestKey: string, content: string, mode: UserMailMode = "followU
     return { source: "user" as const, senderId: "alice", requestKey, mode, content };
 }
 
+it("clears only the observed mail hint, including its idle check", () => {
+    const hints = new MailHints();
+    hints.mark();
+    const first = hints.current!;
+    hints.mark();
+    hints.clear(first);
+    expect(hints.takeIdleCheck()).toBe(true);
+    expect(hints.takeIdleCheck()).toBe(false);
+    hints.recheck();
+    expect(hints.takeIdleCheck()).toBe(true);
+    hints.mark();
+    hints.clear(hints.current!);
+    hints.recheck();
+    expect(hints.takeIdleCheck()).toBe(false);
+    expect(hints.current).toBeUndefined();
+});
+
 describe.skipIf(!connectionString)("platform mail admission", () => {
     let pool: Pool;
     let mailbox: PlatformMailbox;
@@ -194,7 +211,7 @@ describe.skipIf(!connectionString)("platform mail admission", () => {
             const batch = await original(...args);
             if (args[0].conversationId === root.id && args[1] === "yield" && !late) {
                 late = (await mailbox.accept(address, user("late", "arrived after yield"))).id;
-                hints.mark(root.id);
+                hints.mark();
                 await delivery.deliverNotified(context);
             }
             return batch;
@@ -230,7 +247,7 @@ describe.skipIf(!connectionString)("platform mail admission", () => {
             if (selected[0]?.id === first && !third) {
                 expect(selected.map(item => item.id)).toEqual([first, second]);
                 third = (await mailbox.accept(address, user("third", "third steer", "steer"))).id;
-                hints.mark(address.conversationId);
+                hints.mark();
             }
             return selected;
         });
@@ -243,7 +260,7 @@ describe.skipIf(!connectionString)("platform mail admission", () => {
                     emptyQueries = steerQueries();
                     first = (await mailbox.accept(address, user("first", "first steer", "steer"))).id;
                     second = (await mailbox.accept(address, user("second", "second steer", "steer"))).id;
-                    hints.mark(address.conversationId);
+                    hints.mark();
                     return tool("first steer boundary");
                 },
                 tool("second steer boundary"),

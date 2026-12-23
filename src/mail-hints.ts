@@ -1,30 +1,29 @@
-import type { ConversationId } from "@earendil-works/pi-durable";
-
-/** A Worker owns one set for the lifetime of a physical Session lease. */
+/** One platform mailbox per Session lease. A notice during a reservation must survive its completion. */
 export class MailHints {
-    private readonly pending = new Map<ConversationId, symbol>();
-    private readonly idle = new Set<ConversationId>();
+    private pending?: symbol;
+    private idle = false;
 
-    takeIdleChecks() {
-        const ready = [...this.idle];
-        this.idle.clear();
+    mark() {
+        this.pending = Symbol();
+        this.idle = true;
+    }
+
+    get current() { return this.pending; }
+
+    clear(observed: symbol) {
+        if (this.pending === observed) {
+            this.pending = undefined;
+            this.idle = false;
+        }
+    }
+
+    recheck() {
+        if (this.pending) this.idle = true;
+    }
+
+    takeIdleCheck() {
+        const ready = this.idle;
+        this.idle = false;
         return ready;
-    }
-
-    recheck(conversationId: ConversationId): void {
-        if (this.pending.has(conversationId)) this.idle.add(conversationId);
-    }
-
-    mark(conversationId: ConversationId): void {
-        this.idle.add(conversationId);
-        this.pending.set(conversationId, Symbol());
-    }
-
-    get(conversationId: ConversationId): symbol | undefined {
-        return this.pending.get(conversationId);
-    }
-
-    clear(conversationId: ConversationId, observed: symbol): void {
-        if (this.pending.get(conversationId) === observed) this.pending.delete(conversationId);
     }
 }
