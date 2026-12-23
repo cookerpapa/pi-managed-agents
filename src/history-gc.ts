@@ -1,7 +1,7 @@
-import type { Pool } from "pg";
-import { inTransaction, SessionQueries } from "./postgres.ts";
+import type { Pool, PoolClient } from "pg";
+import { inTransaction } from "./postgres.ts";
 
-const due = `finished_at <= statement_timestamp() - interval '7 days'`;
+const due = `finished_at <= transaction_timestamp() - interval '7 days'`;
 const dueSources = `
     SELECT source FROM pma_platform.history_edits,unnest(gc_sources) source
     WHERE finished_at IS NOT NULL GROUP BY source
@@ -32,41 +32,25 @@ const retiredTables = [
     "pi_durable.sessions",
 ];
 
-async function reclaim(db: SessionQueries, retired: boolean, limit: number) {
+async function reclaim(db: PoolClient, sessionId: string, retired: boolean, limit: number) {
     let remaining = limit;
-    async function remove(table: string, condition: string) {
+    async function remove(table: string, condition = "true", owner = "session_id") {
         if (!remaining) return;
-        const { n } = (await db.get<{ n: number }>(
-            `
-            WITH batch AS (
-                SELECT t.ctid FROM ${table} t WHERE t.session_id=$1 AND ${condition} LIMIT $2
-            ), removed AS (
-                DELETE FROM ${table} t USING batch WHERE t.ctid=batch.ctid RETURNING 1
-            ) SELECT count(*)::int AS n FROM removed
-        `,
-            remaining,
-        ))!;
-        remaining -= n;
+        const result = await db.query(`
+            DELETE FROM ${table} WHERE ctid IN (
+                SELECT t.ctid FROM ${table} t WHERE t.${owner}=$1 AND ${condition} LIMIT $2
+            )`, [sessionId, remaining]);
+        remaining -= result.rowCount!;
     }
     await remove("pi_durable.entries", retired ? unreferenced : "conversation_id=1 AND " + unreferenced);
     if (retired) {
-        for (const table of retiredTables) await remove(table, "true");
+        for (const table of retiredTables) await remove(table);
         await remove(
             "pi_durable.record_ids",
             `NOT EXISTS (
             SELECT FROM pi_durable.entries e WHERE e.session_id=$1 AND e.id=t.id)`,
         );
-        if (remaining) {
-            const { n } = (await db.get<{ n: number }>(
-                `
-                WITH removed AS (DELETE FROM pma_platform.agent_links WHERE child_session_id IN (
-                    SELECT child_session_id FROM pma_platform.agent_links WHERE root_session_id=$1 LIMIT $2
-                ) RETURNING 1) SELECT count(*)::int AS n FROM removed
-            `,
-                remaining,
-            ))!;
-            remaining -= n;
-        }
+        await remove("pma_platform.agent_links", "true", "root_session_id");
     } else {
         await remove(
             "pi_durable.submissions",
@@ -109,16 +93,13 @@ export async function collectHistory(pool: Pool, limit = 512) {
         `);
         let removed = 0;
         if (source) {
-            const db = new SessionQueries(client, source.session_id);
-            const changed = await db.get(`SELECT FROM pma_platform.history_edits
-                WHERE $1=ANY(gc_sources) AND NOT (${due}) LIMIT 1`);
-            if (!changed) {
-                removed = await reclaim(db, source.retired, limit);
-                if (removed < limit) {
-                    if (!source.retired) await db.run("SELECT pma_platform.merge_empty_gaps($1)");
-                    await db.run(`UPDATE pma_platform.history_edits SET gc_sources=array_remove(gc_sources,$1)
-                        WHERE $1=ANY(gc_sources) AND ${due}`);
-                }
+            // dueSources already checked every release of this source in the same snapshot.
+            const id = source.session_id;
+            removed = await reclaim(client, id, source.retired, limit);
+            if (removed < limit) {
+                if (!source.retired) await client.query("SELECT pma_platform.merge_empty_gaps($1)", [id]);
+                await client.query(`UPDATE pma_platform.history_edits SET gc_sources=array_remove(gc_sources,$1)
+                    WHERE $1=ANY(gc_sources) AND ${due}`, [id]);
             }
         }
         const purged = await client.query(

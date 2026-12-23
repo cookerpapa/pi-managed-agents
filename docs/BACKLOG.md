@@ -2,7 +2,7 @@
 
 For the next schema change, compare the [fresh installation](adr/0016-postgres-bootstrap.md) with a populated upgrade from the preceding release. Check the claim, history and projection paths on both.
 
-[Collection jobs](maintenance.md) cover the local systemd deployment. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load.
+[Collection jobs](maintenance.md) cover the local systemd deployment. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. Include sources shared by forks with different release times.
 
 Repeat the [search comparison](performance/history-search.md) on long-lived workspaces with many forks and large tool replies. Track rows scanned, temporary disk use and export times before adding history indexes.
 

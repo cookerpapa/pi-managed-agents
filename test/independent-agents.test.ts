@@ -976,6 +976,25 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
     const change = async (id: string, kind: "delete" | "clear") =>
         changeHistory(pool, id, { kind, version: await version(id), requestId: randomUUID() });
 
+    it("waits for the most recent release of a shared source and counts only the bounded deletes", async () => {
+        const id = randomUUID();
+        await pool.query("INSERT INTO pma_platform.session_fencing(session_id,retired_at) VALUES($1,now())", [id]);
+        await pool.query(`
+            INSERT INTO pma_platform.history_edits(request_id,root_session_id,session_id,epoch,next_seq,finished_at,gc_sources)
+            SELECT gen_random_uuid(), $1, $1, 1, 1, now() - age, ARRAY[$1]::uuid[]
+            FROM unnest(ARRAY[interval '8 days', interval '1 day']) age`, [id]);
+        await pool.query(`
+            INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            SELECT $1,i,1,i,'{}' FROM generate_series(2,4) i`, [id]);
+        expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 1 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 0 });
+        await pool.query("UPDATE pma_platform.history_edits SET finished_at=now()-interval '7 days'");
+        expect(await historyGcPlan(pool)).toEqual({ sources: 1, requests: 2 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 2, receipts: 0 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 1, receipts: 2 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 0 });
+    });
+
     it("protects active history and checks outstanding leases independently during edits and GC", async () => {
         const { create, open } = setup(false);
         const id = randomUUID();
