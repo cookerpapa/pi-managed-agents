@@ -1,5 +1,7 @@
 # Testing Pi Managed Agents
 
+The [history search comparison](performance/history-search.md) covers frequent hits, misses and matches confined to native metadata.
+
 The [mixed load driver](../test/mixed-load/README.md) runs real Pi loops against local model and Guest simulators. The [slot and admission study](performance/mixed-load.md) compares steady continuations with independently scheduled new sessions and reports queue age, Worker resources, tool start and projection latency. The [30-minute stability and scaling study](performance/sustained-mixed-load.md) includes a recovered projection stall, Stop races and separate write-path replays. The [notification lock experiment](performance/notification-locks.md) measures the effect of moving wakeups and narrowing rollback recovery. See the [tool identity checks and sustained retest](performance/tool-trace-and-soak.md) for the Stop boundaries, 30-minute retest and a 15-minute write-path replay.
 
 The [continuous loop benchmark](performance/loop-capacity.md) compares direct PG and Kafka with independent tool admission, durable replies and active projection. The [remote admission experiment](performance/tool-admission.md) measures Kafka ACK through dispatch with projection stopped. The [tool reply experiment](performance/tool-reply-recovery.md) exercises delayed delivery, Kafka fencing and PostgreSQL rollback in an isolated database.

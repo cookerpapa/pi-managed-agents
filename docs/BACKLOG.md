@@ -4,7 +4,7 @@ For the next schema change, compare the [fresh installation](adr/0016-postgres-b
 
 [Collection jobs](maintenance.md) cover the local systemd deployment. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load.
 
-Measure [session search and export](accounts.md#manage-sessions) on large, long-lived workspaces before adding history indexes. These operations currently scan visible entries on demand.
+Repeat the [search comparison](performance/history-search.md) on long-lived workspaces with many forks and large tool replies. Track rows scanned, temporary disk use and export times before adding history indexes.
 
 Validate [application preview](sandboxes.md#private-application-previews) against a live Cube cluster. The local checks cover Cube's process protocol and a real BoxLite Guest.
 

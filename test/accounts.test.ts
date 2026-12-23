@@ -911,6 +911,29 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         expect(dispatch).toEqual([workspace]);
     });
 
+    it("pages visible search hits through batches of hidden metadata without repeating the boundary", async () => {
+        await listen();
+        const a = await account("searcher");
+        const base = "tenants/" + a.tenant;
+        const first = letter("not yet adopted");
+        expect((await call(base + "/sessions", a.cookie, first)).ok).toBe(true);
+        // Every entry matches the raw string. Only the oldest 31 are visible to the reader.
+        await pool.query(`
+            INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            SELECT $1,i,1,i,json_build_object('id',i,'conversationId',1,
+                'kind',CASE WHEN i<=32 THEN 'pi.user' ELSE 'pi.system' END,
+                'model',json_build_array(json_build_object('role','user','content','needle '||i)))::text
+            FROM generate_series(2,326) i`, [first.sessionId]);
+        const find = async (cursor?: unknown) =>
+            (await call(base + "/search", a.cookie, { query: "Needle", cursor })).json();
+        const page = await find();
+        expect(page.hits.map((h: { position: number }) => h.position)).toEqual(Array.from({ length: 30 }, (_, i) => 32 - i));
+        expect(page.next).toEqual({ sessionId: first.sessionId, position: 3 });
+        expect(await find(page.next)).toEqual({ hits: [
+            { sessionId: first.sessionId, position: 2, label: "用户", snippet: "needle 2" },
+        ], next: null });
+    });
+
     it("organizes visible sessions and runs native compaction without manufacturing a chat message", async () => {
         await listen();
         const a = await account("librarian"), b = await account("foreign");

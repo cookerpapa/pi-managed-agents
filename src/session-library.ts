@@ -5,7 +5,7 @@ import type { EntryRecord } from "@earendil-works/pi-durable";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { ControlError, uuid } from "./tenant-control.ts";
-import { displayEntry, type Reader, type TranscriptEntry } from "./transcript.ts";
+import { displayEntry, transcriptRecord, type Reader, type TranscriptEntry } from "./transcript.ts";
 import { inTransaction } from "./postgres.ts";
 import { historyVersion } from "./history-edits.ts";
 
@@ -15,9 +15,6 @@ const assigned = `FROM pma_platform.sessions s
 const visible = `JOIN pma_platform.history_links h ON h.session_id=s.session_id
     JOIN pi_durable.entries e ON e.session_id=h.source_session_id AND e.id <@ h.spans AND e.conversation_id=1`;
 const allowed = `s.tenant_id=$1 AND s.assigned_user_id=$2 AND m.disabled_at IS NULL AND f.retired_at IS NULL`;
-const body = `CASE WHEN octet_length(e.record)>65536 AND
-        e.record::json #>> '{model,0,content,0,type}'='image'
-    THEN (e.record::jsonb #- '{model,0,content,0,data}')::text ELSE e.record END`;
 
 async function session(db: PoolClient, actor: Reader, id: string) {
     const { rows: [item] } = await db.query(`SELECT s.desired_agent,s.display_title,s.auto_wake_paused,
@@ -64,39 +61,49 @@ export async function searchHistory(pool: Pool, actor: Reader, query: unknown, c
         const term = text.toLowerCase();
         const { rows: [member] } = await db.query("SELECT FROM pma_platform.tenant_members WHERE tenant_id=$1 AND user_id=$2 AND disabled_at IS NULL", [actor.tenantId, actor.userId]);
         if (!member) throw new ControlError(404);
-        for (;;) {
-            const { rows } = await db.query<{ session_id: string; id: string; record: string }>(`
-                SELECT s.session_id, e.id, ${body} AS record ${assigned} ${visible}
-                WHERE ${allowed} AND ($4::uuid IS NULL OR s.session_id > $4 OR (s.session_id=$4 AND e.id<$5))
-                  AND strpos(lower(e.record),lower($3))>0
-                ORDER BY s.session_id, e.id DESC LIMIT 80`,
-                [actor.tenantId, actor.userId, JSON.stringify(text).slice(1,-1), after?.sessionId ?? null, after?.position ?? null]);
-            for (const row of rows) {
-                after = { sessionId: row.session_id, position: Number(row.id) };
-                const item = displayEntry(JSON.parse(row.record));
-                if (!item) continue;
-                const [label, value] = parts(item);
-                const index = value.toLowerCase().indexOf(term);
-                if (index < 0) continue;
-                const from = Math.max(index - 36, 0), end = index + text.length + 56;
-                hits.push({ ...after, label, snippet: (from ? "…" : "") + value.slice(from, end).replace(/\s+/g, " ") +
-                    (end < value.length ? "…" : "") });
-                if (hits.length === 30) return { hits, next: after };
-            }
-            if (rows.length < 80) return { hits, next: null };
+        for await (const row of historyRows(db, actor, { text, after })) {
+            const item = displayEntry(JSON.parse(row.record));
+            if (!item) continue;
+            const [label, value] = parts(item);
+            const index = value.toLowerCase().indexOf(term);
+            if (index < 0) continue;
+            const from = Math.max(index - 36, 0), end = index + text.length + 56;
+            const position = { sessionId: row.session_id, position: Number(row.id) };
+            hits.push({ ...position, label, snippet: (from ? "…" : "") + value.slice(from, end).replace(/\s+/g, " ") +
+                (end < value.length ? "…" : "") });
+            if (hits.length === 30) return { hits, next: position };
         }
+        return { hits, next: null };
     });
 }
 
-async function* entries(db: PoolClient, actor: Reader, id: string, order: "ASC" | "DESC") {
-    // The transaction owns the cursor. Fetch in bounded batches even for a long-lived fork.
-    await db.query(`DECLARE session_history NO SCROLL CURSOR FOR
-        SELECT ${body} AS record ${assigned} ${visible}
-        WHERE ${allowed} AND s.session_id=$3 ORDER BY e.id ${order}`, [actor.tenantId, actor.userId, id]);
+type HistoryRow = { session_id: string; id: string; record: string };
+type HistoryQuery = { id: string; order: "ASC" | "DESC" } | { text: string; after?: Cursor };
+
+async function* historyRows(db: PoolClient, actor: Reader, query: HistoryQuery) {
+    const batch = 96;
+    const select = `SELECT s.session_id, e.id, ${transcriptRecord} AS record ${assigned} ${visible} WHERE ${allowed}`;
+    const user = [actor.tenantId, actor.userId];
+    if ("text" in query) {
+        const sql = `${select} AND ($4::uuid IS NULL OR s.session_id > $4 OR (s.session_id=$4 AND e.id<$5))
+            AND strpos(lower(e.record),lower($3))>0 ORDER BY s.session_id, e.id DESC`;
+        const needle = JSON.stringify(query.text).slice(1, -1);
+        // Keep the small top-N sort for ordinary hits. Metadata-only matches can exhaust many batches.
+        const { rows } = await db.query<HistoryRow>(sql + " LIMIT " + batch,
+            [...user, needle, query.after?.sessionId ?? null, query.after?.position ?? null]);
+        yield* rows;
+        if (rows.length < batch) return;
+        const last = rows.at(-1)!;
+        await db.query("DECLARE session_history NO SCROLL CURSOR FOR " + sql, [...user, needle, last.session_id, last.id]);
+    } else {
+        await db.query(`DECLARE session_history NO SCROLL CURSOR FOR
+            ${select} AND s.session_id=$3 ORDER BY e.id ${query.order}`, [...user, query.id]);
+    }
+    // The transaction closes the cursor, even if the caller stops after one page.
     for (;;) {
-        const { rows } = await db.query<{ record: string }>("FETCH FORWARD 96 FROM session_history");
-        for (const row of rows) yield JSON.parse(row.record) as EntryRecord;
-        if (rows.length < 96) return;
+        const { rows } = await db.query<HistoryRow>(`FETCH FORWARD ${batch} FROM session_history`);
+        yield* rows;
+        if (rows.length < batch) return;
     }
 }
 
@@ -108,7 +115,8 @@ export async function sessionUsage(pool: Pool, actor: Reader, id: string) {
         const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, measured: 0, missing: 0 };
         const edits = new Map<number, NonNullable<EntryRecord["edits"]>[number]>();
         let context = 0, head = 0, keep = 0, measured = false;
-        for await (const entry of entries(db, actor, id, "DESC")) {
+        for await (const row of historyRows(db, actor, { id, order: "DESC" })) {
+            const entry = JSON.parse(row.record) as EntryRecord;
             for (const m of entry.model ?? []) {
                 if (m.role !== "assistant" || m.stopReason === "deferred") continue;
                 const count = m.usage && calculateContextTokens(m.usage);
@@ -157,8 +165,8 @@ export async function exportSession(pool: Pool, actor: Reader, id: string, res: 
             if (!res.write(text)) await once(res, "drain", { signal: AbortSignal.timeout(15000) });
         };
         await write("# " + (display_title || "Pi Managed Agents") + "\n");
-        for await (const entry of entries(db, actor, id, "ASC")) {
-            const item = displayEntry(entry);
+        for await (const row of historyRows(db, actor, { id, order: "ASC" })) {
+            const item = displayEntry(JSON.parse(row.record));
             if (!item) continue;
             const [label, text] = parts(item);
             let value = text;

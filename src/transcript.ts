@@ -13,6 +13,10 @@ import { appPreview } from "./app-preview.ts";
 export type Reader = { tenantId: string; userId: string };
 export const historyWindow = 50;
 
+export const transcriptRecord = `CASE WHEN octet_length(e.record)>65536 AND
+        e.record::json #>> '{model,0,content,0,type}'='image'
+    THEN (e.record::jsonb #- '{model,0,content,0,data}')::text ELSE e.record END`;
+
 type Part = { type: "text"; text: string } | { type: "toolCall"; callId: string; name: string; arguments: unknown };
 export type TranscriptEntry = { position: number } & (
     | {
@@ -145,9 +149,7 @@ export async function transcriptPage(pool: Pool, actor: Reader, sessionId: strin
         if (!access) throw new ControlError(404);
         const { rows } = await db.query<{ id: string; record: string; local_seq: string | null }>(
             `
-            SELECT e.id,CASE WHEN octet_length(e.record)>65536 AND
-                      e.record::json #>> '{model,0,content,0,type}'='image'
-                    THEN (e.record::jsonb #- '{model,0,content,0,data}')::text ELSE e.record END AS record,
+            SELECT e.id,${transcriptRecord} AS record,
                 CASE WHEN h.source_session_id=$1 THEN e.commit_seq END AS local_seq
             FROM pma_platform.history_links h
             CROSS JOIN LATERAL unnest(h.spans) span
