@@ -95,8 +95,8 @@ export class PartitionProjection {
                         FROM pma_platform.session_fencing LEFT JOIN pi_durable.sessions USING (session_id)
                          WHERE session_id=$1 AND storage_binding='kafka:'||$2`, this.topic,
                     );
-                    state = current ? { ...current, live_versions: { ...current.live_versions } }
-                        : { epoch: "0", next_seq: null, kafka_partition: null, live_versions: {} };
+                    if (!current) throw new Error("Session is not bound to this Kafka topic");
+                    state = { ...current, live_versions: { ...current.live_versions } };
                     changed.set(record.sessionId, state);
                 }
                 const incoming = BigInt(record.epoch);

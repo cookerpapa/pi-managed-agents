@@ -879,6 +879,14 @@ it.skipIf(!databaseUrl)("requeues the original Turn when a reserved Kafka epoch 
         } finally {
             await replacementPublisher.close();
         }
+        // The same partition number on a different log cannot release this Turn.
+        const other = new PartitionProjection(pool, topic + "-other", 0, 0n);
+        await expect(other.apply([{ offset: 0n, record: recovery }])).rejects.toThrow("not bound to this Kafka topic");
+        expect(other.nextOffset).toBe(0n);
+        expect(await projectionOffset(pool, topic + "-other", 0)).toBe(0n);
+        expect(await reservation()).toBe(true);
+        expect(await turnState()).toBe("running");
+
         // The recovery fence is the first Kafka record when the first Worker never wrote.
         await projector.apply([{ offset: 0n, record: recovery }]);
         expect(await turnState()).toBe("queued");

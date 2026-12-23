@@ -15,4 +15,4 @@ The [three-replica single-host retest](performance/tool-trace-and-soak.md#single
 - The [one- and three-broker replay](performance/tool-trace-and-soak.md#single-replica-replay-with-one-and-three-brokers) found higher ACK latency with one broker even before the final stall. Hold broker count and storage fixed while varying network threads.
 - Compare a multi-host replay with the [single-host run](performance/tool-trace-and-soak.md#fifteen-minutes-of-scheduled-writes-for-10000-sessions). Track sender delay as well as Kafka lag.
 - Measure sustained active Pi loops with the [mixed workload](../test/mixed-load/README.md), including real scheduling and lease renewal. Distinguish simulated and real endpoints.
-- Verify takeover, catch-up and every tool outcome. Keep unexplained dispatches visible in the report.
+- Verify takeover, catch-up and every tool outcome. Include a misrouted recovery fence on a second topic with the same partition number. Keep unexplained dispatches visible in the report.
