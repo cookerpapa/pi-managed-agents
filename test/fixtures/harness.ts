@@ -7,7 +7,6 @@ import {
     createRegistry,
     defineExtension,
     defineTool,
-    Harness,
     type Extension,
     type HookRegistration,
     type Storage,
