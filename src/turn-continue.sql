@@ -1,7 +1,6 @@
-ALTER TABLE pma_platform.turns ADD COLUMN IF NOT EXISTS continued_from uuid;
-CREATE UNIQUE INDEX IF NOT EXISTS platform_turns_continuation ON pma_platform.turns (continued_from)
+CREATE UNIQUE INDEX platform_turns_continuation ON pma_platform.turns (continued_from)
     WHERE continued_from IS NOT NULL;
-CREATE INDEX IF NOT EXISTS platform_turns_stopped ON pma_platform.turns (session_id, finished_at DESC)
+CREATE INDEX platform_turns_stopped ON pma_platform.turns (session_id, finished_at DESC)
     WHERE stop_requested AND state='completed';
 
 CREATE OR REPLACE FUNCTION pma_platform.continuation_offer(s uuid)

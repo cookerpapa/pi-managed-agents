@@ -1,16 +1,3 @@
-LOCK TABLE pma_platform.session_fencing,pma_platform.session_settings,pma_platform.history_links IN ACCESS EXCLUSIVE MODE;
-DO $$
-BEGIN
-    IF EXISTS (SELECT FROM pma_platform.turns WHERE lease_id IS NOT NULL)
-       OR EXISTS (SELECT FROM pma_platform.session_fencing WHERE epoch_reserved) THEN
-        RAISE EXCEPTION 'Drain writers and pending fences before upgrading history';
-    END IF;
-END $$;
-
-ALTER TABLE pma_platform.session_fencing ADD COLUMN retired_at timestamptz;
-ALTER TABLE pma_platform.user_or_agent_messages ALTER COLUMN content DROP NOT NULL,
-    ADD CHECK (content IS NOT NULL OR state='handed_off');
-
 CREATE TABLE pma_platform.history_edits (
     request_id uuid NOT NULL,
     root_session_id uuid NOT NULL,
@@ -32,42 +19,18 @@ CREATE FUNCTION pma_platform.edit_pending(s uuid) RETURNS boolean LANGUAGE sql S
     SELECT EXISTS(SELECT FROM pma_platform.history_edits WHERE session_id=s AND finished_at IS NULL)
 $$;
 
-DROP TRIGGER guard_history_link ON pma_platform.history_links;
-ALTER TABLE pma_platform.history_links RENAME TO old_history_links;
 CREATE TABLE pma_platform.history_links (
-    session_id uuid CONSTRAINT history_reader REFERENCES pma_platform.session_settings(session_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+    session_id uuid CONSTRAINT history_reader REFERENCES pma_platform.sessions(session_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
     source_session_id uuid REFERENCES pma_platform.session_fencing(session_id),
     spans int8multirange NOT NULL,
     CONSTRAINT history_sources PRIMARY KEY (session_id,source_session_id),
-    CHECK (NOT isempty(spans) AND lower(spans) IS NOT NULL AND lower(spans)>0
+    CONSTRAINT history_links_check1 CHECK (NOT isempty(spans) AND lower(spans) IS NOT NULL AND lower(spans)>0
            AND (upper(spans) IS NULL)=(session_id=source_session_id))
 );
 
-WITH RECURSIVE visible(reader,source,cap) AS (
-    SELECT session_id,session_id,NULL::bigint FROM pma_platform.session_settings
-    UNION ALL
-    SELECT v.reader,h.source_session_id,h.through_entry_id
-    FROM visible v JOIN pma_platform.old_history_links h ON h.session_id=v.source
-    WHERE v.cap IS NULL OR h.through_entry_id<v.cap
-)
-INSERT INTO pma_platform.history_links
-SELECT reader,source,int8multirange(int8range(coalesce(h.through_entry_id,0)+1,v.cap,'[]'))
-FROM visible v LEFT JOIN pma_platform.old_history_links h ON h.session_id=v.source;
-
-DO $$
-BEGIN
-    IF EXISTS (
-        SELECT FROM pma_platform.old_history_links h JOIN pma_platform.session_settings s USING(session_id)
-        LEFT JOIN pma_platform.history_links r USING(session_id,source_session_id)
-        WHERE r.spans IS NULL OR NOT r.spans @> h.through_entry_id
-    ) THEN RAISE EXCEPTION 'Incomplete inherited history'; END IF;
-END $$;
-DROP TABLE pma_platform.old_history_links;
-SET CONSTRAINTS pma_platform.history_reader IMMEDIATE;
-SET CONSTRAINTS pma_platform.history_reader DEFERRED;
 CREATE INDEX history_links_by_source ON pma_platform.history_links(source_session_id);
 
-CREATE OR REPLACE FUNCTION pma_platform.retain_branch_history() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION pma_platform.retain_branch_history() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF OLD.conversation_id=1 AND EXISTS (
         SELECT FROM pma_platform.history_links WHERE source_session_id=OLD.session_id AND spans @> OLD.id
@@ -78,12 +41,15 @@ BEGIN
     RETURN NEW;
 END $$;
 
+CREATE TRIGGER retain_branch_history BEFORE UPDATE OR DELETE ON pi_durable.entries
+    FOR EACH ROW EXECUTE FUNCTION pma_platform.retain_branch_history();
+
 CREATE FUNCTION pma_platform.initialize_history() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     INSERT INTO pma_platform.history_links VALUES(NEW.session_id,NEW.session_id,'{[1,)}') ON CONFLICT DO NOTHING;
     RETURN NULL;
 END $$;
-CREATE TRIGGER initialize_history AFTER INSERT ON pma_platform.session_settings
+CREATE TRIGGER initialize_history AFTER INSERT ON pma_platform.sessions
     FOR EACH ROW EXECUTE FUNCTION pma_platform.initialize_history();
 
 CREATE FUNCTION pma_platform.inherit_history(origin uuid,destination uuid,anchor bigint) RETURNS void LANGUAGE plpgsql AS $$
@@ -108,7 +74,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END $$;
-CREATE TRIGGER guard_settings BEFORE INSERT ON pma_platform.session_settings
+CREATE TRIGGER guard_settings BEFORE INSERT ON pma_platform.sessions
     FOR EACH ROW EXECUTE FUNCTION pma_platform.guard_settings();
 
 CREATE FUNCTION pma_platform.merge_empty_gaps(s uuid) RETURNS void LANGUAGE plpgsql AS $$
@@ -120,3 +86,20 @@ BEGIN
       AND NOT EXISTS (SELECT FROM pma_platform.history_links other WHERE other.session_id=s
           AND other.source_session_id<>s AND other.spans && int8multirange(range_merge(h.spans)));
 END $$;
+
+CREATE FUNCTION pma_platform.guard_history_link() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='UPDATE' AND OLD.session_id=OLD.source_session_id AND NEW.session_id=OLD.session_id
+       AND NEW.source_session_id=OLD.source_session_id AND NEW.spans=int8multirange(range_merge(OLD.spans))
+       AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=OLD.session_id
+           AND e.conversation_id=1 AND e.id <@ NEW.spans AND NOT e.id <@ OLD.spans)
+    THEN RETURN NEW; END IF;
+    IF EXISTS (SELECT FROM pma_platform.sessions WHERE session_id=OLD.session_id)
+       AND NOT pma_platform.edit_pending(OLD.session_id) THEN
+        RAISE EXCEPTION 'Existing Session still uses this history' USING ERRCODE='23503';
+    END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER guard_history_link BEFORE UPDATE OR DELETE ON pma_platform.history_links
+    FOR EACH ROW EXECUTE FUNCTION pma_platform.guard_history_link();

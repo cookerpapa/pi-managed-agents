@@ -1,18 +1,3 @@
-ALTER TABLE pma_platform.conversation_settings ADD COLUMN auto_wake_paused boolean NOT NULL DEFAULT false;
-ALTER TABLE pma_platform.turns
-    DROP CONSTRAINT turns_state_check,
-    ADD CONSTRAINT turns_state_check CHECK (state IN ('queued','running','sleeping','completed')),
-    ADD COLUMN wake_at timestamptz,
-    ADD COLUMN stop_requested boolean NOT NULL DEFAULT false,
-    ADD CHECK (state <> 'sleeping' OR lease_id IS NULL),
-    ADD CHECK (state = 'sleeping' OR wake_at IS NULL);
-
-DROP INDEX pma_platform.platform_turns_one_active;
-CREATE UNIQUE INDEX platform_turns_one_active ON pma_platform.turns (session_id)
-    WHERE state IN ('queued','running','sleeping');
-CREATE INDEX platform_turns_due ON pma_platform.turns (wake_at,session_id)
-    WHERE state='sleeping' AND wake_at IS NOT NULL;
-
 CREATE FUNCTION pma_platform.park_turn(s uuid, generation bigint, owner uuid, due timestamptz)
 RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN

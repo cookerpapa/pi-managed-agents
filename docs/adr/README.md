@@ -15,3 +15,4 @@
 - [Private application previews](0013-application-preview.md)
 - [Manage private sessions](0014-session-management.md)
 - [Schedule history and Session log collection](0015-scheduled-collection.md)
+- [Install the managed Session schema directly](0016-postgres-bootstrap.md)

@@ -325,6 +325,35 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         expect(await activeTurnId(address.sessionId)).toBe(first);
     });
 
+    it("bootstraps the current platform tables directly and preserves a live lease on repeated startup", async () => {
+        const { rows } = await pool.query(`
+            SELECT attrelid::regclass::text FROM pg_attribute
+            WHERE attrelid IN ('pma_platform.turns'::regclass, 'pma_platform.session_fencing'::regclass,
+                'pma_platform.user_or_agent_messages'::regclass, 'pma_platform.sessions'::regclass)
+              AND attisdropped
+        `);
+        expect(rows).toEqual([]);
+        const address = target();
+        await admit(address);
+        const leases = new SessionLeases(pool, 30_000);
+        const claim = (await leases.claimNext())!;
+        await Promise.all([migratePostgres(pool), migratePostgres(pool)]);
+        expect(await leases.renew(claim)).toBe(true);
+        expect(await activeTurnId(address.sessionId)).toBe(claim.turn.id);
+    });
+
+    it("refuses an incomplete platform schema before applying any changes", async () => {
+        const address = target();
+        const mail = await admit(address);
+        await pool.query("ALTER TABLE pma_platform.sessions RENAME TO session_settings");
+        await expect(migratePostgres(pool)).rejects.toThrow("Unsupported or partial Pi database");
+        const { rows } = await pool.query(`
+            SELECT to_regclass('pma_platform.sessions') AS installed, content
+            FROM pma_platform.user_or_agent_messages WHERE id=$1
+        `, [mail.id]);
+        expect(rows).toEqual([{ installed: null, content: JSON.stringify(input.content) }]);
+    });
+
     it("upgrades both the Task constraint and the existing settlement function for sleeping tasks", async () => {
         await pool.query(`
             ALTER TABLE pi_durable.tasks DROP CONSTRAINT tasks_status_check,

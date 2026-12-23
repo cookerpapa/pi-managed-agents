@@ -1,21 +1,3 @@
-ALTER TABLE pma_platform.session_leases RENAME TO session_fencing;
-ALTER TABLE pma_platform.turns ADD COLUMN lease_id uuid, ADD COLUMN lease_until timestamptz;
-
--- A live lease may still be draining after its Turn completes.
-WITH previous AS (
-    SELECT DISTINCT ON (t.session_id) t.id, f.lease_id, f.lease_until
-    FROM pma_platform.turns t JOIN pma_platform.session_fencing f USING (session_id)
-    WHERE f.lease_id IS NOT NULL AND f.lease_until IS NOT NULL AND t.state IN ('running','completed')
-    ORDER BY t.session_id,(t.state='running') DESC,t.created_at DESC,t.id
-)
-UPDATE pma_platform.turns t SET lease_id=p.lease_id, lease_until=p.lease_until FROM previous p WHERE t.id=p.id;
-
-ALTER TABLE pma_platform.session_fencing DROP COLUMN lease_id, DROP COLUMN lease_until;
-CREATE INDEX platform_session_fences_pending ON pma_platform.session_fencing (session_id) WHERE epoch_reserved;
-ALTER TABLE pma_platform.turns ADD CHECK ((lease_id IS NULL) = (lease_until IS NULL));
-CREATE UNIQUE INDEX platform_turns_one_lease ON pma_platform.turns (session_id) WHERE lease_id IS NOT NULL;
-CREATE INDEX platform_turns_lease_expiry ON pma_platform.turns (lease_until,session_id) WHERE lease_id IS NOT NULL;
-
 CREATE FUNCTION pma_platform.grant_turn_lease()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
