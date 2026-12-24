@@ -67,8 +67,8 @@ export class Drafts {
         this.save(id);
     }
 
-    prune(sessions: ReadonlySet<string>) {
-        for (const id of this.drafts.keys()) if (id && !sessions.has(id)) this.delete(id);
+    saved() {
+        return [...this.drafts.keys()].filter(id => id && this.drafts.get(id)?.text);
     }
 
     flush = () => {

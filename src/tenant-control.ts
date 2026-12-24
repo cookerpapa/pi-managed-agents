@@ -176,12 +176,18 @@ function publicAgent(agent: AgentSettings) {
     };
 }
 
-async function sessionList(db: PoolClient, actor: Actor, member?: string) {
+export async function sessionList(db: PoolClient, actor: Actor, member?: string, selection?: { ids: string[]; roots?: boolean }) {
     const { rows } = await db.query(
         `
         SELECT s.session_id AS "sessionId",s.workspace_id AS "workspaceId",s.cwd,s.auto_wake_paused AS paused,
             t.id AS "turnId",t.state, a.name AS "agentName",a.parent_session_id AS "parentSessionId",
             coalesce(a.root_session_id,s.session_id) AS "rootSessionId", s.display_title, s.sidebar,
+            ${selection ? `CASE WHEN a.child_session_id IS NOT NULL THEN pma_platform.agent_path(s.session_id)
+                              ELSE 'main' END AS address,
+                coalesce((SELECT true FROM pma_platform.agent_links l
+                        CROSS JOIN LATERAL (SELECT FROM pma_platform.sessions c WHERE c.session_id=l.child_session_id
+                            AND c.tenant_id=$1 AND c.assigned_user_id=$2 LIMIT 1) live
+                        WHERE l.parent_session_id=s.session_id ORDER BY l.name LIMIT 1),false) AS "hasChildren",` : ""}
             (SELECT CASE WHEN strpos(m.content,'\\u')>0 THEN m.content
                          WHEN left(m.content,1)='"' THEN to_json(left(m.content::json #>> '{}',192))::text END
                 FROM pma_platform.user_or_agent_messages m WHERE m.session_id=s.session_id
@@ -194,6 +200,7 @@ async function sessionList(db: PoolClient, actor: Actor, member?: string) {
         LEFT JOIN pma_platform.turns t ON t.session_id=s.session_id AND t.state IN ('queued','running','sleeping')
         LEFT JOIN pma_platform.agent_links a ON a.child_session_id=s.session_id
         WHERE s.tenant_id=$1 AND s.assigned_user_id=$2
+        ${selection ? `AND (s.session_id=ANY($3::uuid[])${selection.roots ? " OR a.child_session_id IS NULL" : ""})` : ""}
         ${member ? `AND s.session_id IN (
             WITH family AS (
                 SELECT coalesce(l.root_session_id,p.session_id) AS root
@@ -204,7 +211,7 @@ async function sessionList(db: PoolClient, actor: Actor, member?: string) {
             SELECT child_session_id FROM pma_platform.agent_links JOIN family ON root_session_id=root
         )` : ""}
         ORDER BY "lastActiveAt" DESC NULLS LAST,s.session_id`,
-        member ? [actor.tenantId, actor.userId, member] : [actor.tenantId, actor.userId],
+        [actor.tenantId, actor.userId, ...(selection ? [selection.ids] : member ? [member] : [])],
     );
     if (member && !rows.length) throw new ControlError(404);
     return rows.map(({ first_mail, display_title, sidebar, ...row }) => {
@@ -393,6 +400,15 @@ export class TenantControl {
                 );
                 return { ok: true };
             }
+            if (method === "GET" && resource === "workspaces" && parts.length === 3 && operation === "usage") {
+                const { rows: [row] } = await db.query(`
+                    SELECT count(s.session_id)::int AS sessions FROM pma_platform.workspaces w
+                    LEFT JOIN pma_platform.sessions s USING(tenant_id,assigned_user_id,workspace_id)
+                    WHERE w.tenant_id=$1 AND w.assigned_user_id=$2 AND w.workspace_id=$3 AND w.deleted_at IS NULL
+                    GROUP BY w.workspace_id`, [tenantId,userId,uuid(target)]);
+                if (!row) throw new ControlError(404);
+                return row;
+            }
             if (resource === "workspaces" && parts.length === 1) {
                 if (method === "GET")
                     return (
@@ -418,6 +434,19 @@ export class TenantControl {
                 return manageSchedule(db, session, method === "GET" ? { action: "list" } : body);
             }
             if (method === "GET" && parts.length === 1) return sessionList(db, actor);
+            if (method === "GET" && parts.length === 3 && operation === "subtree") {
+                const id = uuid(target);
+                const { rows } = await db.query<{ id: string; active: boolean }>(`
+                    SELECT s.session_id AS id, t.id IS NOT NULL AS active
+                    FROM pma_platform.sessions origin
+                    CROSS JOIN LATERAL pma_platform.history_members(origin.session_id, NULL) m(id)
+                    JOIN pma_platform.sessions s ON s.session_id=m.id
+                    LEFT JOIN pma_platform.turns t ON t.session_id=s.session_id AND t.state IN ('queued','running','sleeping')
+                    WHERE origin.session_id=$3 AND origin.tenant_id=$1 AND origin.assigned_user_id=$2
+                        AND s.tenant_id=$1 AND s.assigned_user_id=$2`, [tenantId,userId,id]);
+                if (!rows.length) throw new ControlError(404);
+                return { ids: rows.map(r => r.id), active: rows.some(r => r.active) };
+            }
             if (method === "GET" && parts.length === 3 && operation === "family")
                 return sessionList(db, actor, uuid(target));
             if (method === "GET" && parts.length === 3 && operation === "agent")

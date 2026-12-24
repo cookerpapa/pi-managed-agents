@@ -19,7 +19,7 @@ import {
     SquareTerminal,
     Wrench,
 } from "lucide-react";
-import { agentLink, type Navigation } from "./agents.ts";
+import { agentLink, useReferences, type Navigation } from "./agents.ts";
 import { draftPlayback, navigators, timeline, type Feed, type Row } from "./model.ts";
 import type { useFeed } from "./feed.ts";
 
@@ -326,7 +326,7 @@ export function Thread({
     );
     const confirmed = entries.at(-1)?.position ?? 0;
     const [atBottom, bottom] = useState(true);
-    const [visible, setVisible] = useState(0);
+    const [{ startIndex: visible, endIndex }, setVisible] = useState({ startIndex: 0, endIndex: 0 });
     const [offset, setOffset] = useState({ index: initialIndex, first: rows[0]?.position });
     let start = offset.index;
     const first = rows[0]?.position;
@@ -335,6 +335,7 @@ export function Thread({
         start = added > 0 ? offset.index - added : initialIndex;
         setOffset({ index: start, first });
     }
+    const links = useReferences(nav.base, nav.tree, rows.slice(Math.max(0, visible - start), Math.max(0, endIndex - start + 1)));
     const navigation = useMemo(
         () => navigators(rows, atBottom ? rows.length : visible - start),
         [rows, atBottom, visible, start],
@@ -404,7 +405,7 @@ export function Thread({
                     atBottomThreshold={64}
                     atBottomStateChange={bottom}
                     followOutput="auto"
-                    rangeChanged={(range) => setVisible(range.startIndex)}
+                    rangeChanged={setVisible}
                     startReached={() => {
                         if (!olderError) void earlier();
                     }}
@@ -421,7 +422,7 @@ export function Thread({
                                 </>
                             ) : (
                                 <EntryRow
-                                    nav={nav}
+                                    nav={{ ...nav, links }}
                                     match={target?.position}
                                     item={item}
                                     running={status?.state !== "idle"}

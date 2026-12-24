@@ -813,6 +813,10 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
                     send("/backend/reviewer", "cross"),
                 ),
                 tools(call("list_agents", {})),
+                tools(call("list_agents", { parent: "main", limit: 1 })),
+                tools(call("list_agents", { parent: "main", after: "backend", limit: 1 })),
+                tools(call("list_agents", { parent: "/backend" })),
+                tools(call("list_agents", { parent: unrelated })),
                 tools(
                     send("reviewer", "local"),
                     send("../backend/reviewer", "relative"),
@@ -839,12 +843,14 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
                 "cross",
             ]);
             const results = entries.flatMap((e) => e.model ?? []).filter((m) => m.role === "toolResult");
-            const directory = results.find((m) => m.toolName === "list_agents");
-            const text = directory?.content.map((b) => (b.type === "text" ? b.text : "")).join("");
-            expect(text).toContain('"/frontend"  running (you)');
-            expect(text).toContain('"/frontend/reviewer"  queued');
-            expect(text).toContain('"/backend/reviewer"  queued');
-            expect(results.filter((r) => r.isError)).toHaveLength(5);
+            const directory = [...results].reverse().filter(m => m.toolName === "list_agents")
+                .map(m => m.content.map(b => b.type === "text" ? b.text : "").join(""));
+            expect(directory[0]).toBe('"/frontend/reviewer"  queued');
+            expect(directory[1]).toBe('"/backend"  idle\nnext "backend" (pass as after)');
+            expect(directory[2]).toBe('"/frontend"  running (you)');
+            expect(directory[3]).toBe('"/backend/reviewer"  queued');
+            expect(directory[4]).toContain("unavailable");
+            expect(results.filter((r) => r.isError)).toHaveLength(6);
             expect(JSON.stringify(entries.filter((e) => e.kind === "pi.system"))).toContain("/frontend");
             await work(right.sessionId, [
                 tools(send("main", "reply"), send("parent", "local reply"), send(left.sessionId, "exact")),

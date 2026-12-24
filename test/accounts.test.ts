@@ -636,6 +636,58 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         expect((await call("me", cookie)).status).toBe(401);
         expect((await pool.query("SELECT FROM pma_platform.sessions")).rowCount).toBe(0);
     });
+    it("reads only expanded sibling pages and selected paths with private search and full deletion scope", async () => {
+        await listen();
+        const a = await account("owner"), b = await account("member");
+        const { tenantId } = await createOrganization(pool, a.userId, "Work");
+        const org = "tenants/" + tenantId + "/";
+        await call(org + "members/" + b.userId + "/add", a.cookie, {});
+        const root = letter("Research");
+        const id = root.sessionId;
+        expect((await call(org + "sessions", b.cookie, root)).ok).toBe(true);
+        const members = Array.from({length: 36}, () => randomUUID());
+        const leaf = members.at(-1)!;
+        await pool.query(`INSERT INTO pma_platform.agent_links
+            SELECT child,$1,CASE WHEN i=36 THEN $3::uuid ELSE $1::uuid END,i,
+                CASE WHEN i=36 THEN 'leaf' ELSE 'peer-'||lpad(i::text,2,'0') END
+            FROM unnest($2::uuid[]) WITH ORDINALITY x(child,i)`, [id,members,members[33]]);
+        // peer-01 is retired and its name is still reserved.
+        await pool.query("INSERT INTO pma_platform.session_fencing(session_id) SELECT unnest($1::uuid[])", [members]);
+        await pool.query(`INSERT INTO pma_platform.sessions
+                (session_id,desired_agent,tenant_id,assigned_user_id,workspace_id,cwd)
+            SELECT unnest($2::uuid[]),desired_agent,tenant_id,assigned_user_id,workspace_id,cwd
+            FROM pma_platform.sessions WHERE session_id=$1`, [id,members.slice(1)]);
+        const directory = async (body: object, cookie = b.cookie) => {
+            const result = await call(org + "directory", cookie, body);
+            expect(result.status).toBe(200);
+            return result.json();
+        };
+        const list = await directory({roots:true});
+        expect(list.members).toMatchObject([{sessionId:id,hasChildren:true}]);
+        const branch = {branches:[{id}]};
+        const first = await directory(branch);
+        expect(first.members).toHaveLength(32);
+        expect(first.next[id]).toBe("peer-33");
+        const last = await directory({branches:[{id, after:first.next[id]}]});
+        expect(last.next).toEqual({});
+        expect(last.members.map((m: {address:string})=>m.address).sort()).toEqual(["/peer-34","/peer-35"]);
+        expect((await directory({focus:leaf})).members.map((m:{sessionId:string})=>m.sessionId).sort())
+            .toEqual([id,members[33],leaf].sort());
+        expect((await directory({query:"34/lea"})).members).toMatchObject([{sessionId:leaf,address:"/peer-34/leaf"}]);
+        for (const body of [branch, {focus:leaf}, {ids:[id,leaf]}, {query:"peer"}])
+            expect((await directory(body,a.cookie)).members).toEqual([]);
+        const subtree = org + "sessions/" + id + "/subtree";
+        expect((await call(subtree,a.cookie)).status).toBe(404);
+        const scope = await (await call(subtree,b.cookie)).json();
+        expect(scope.active).toBe(true);
+        expect(scope.ids.sort()).toEqual([id,...members.slice(1)].sort());
+        const usage = org + "workspaces/" + list.members[0].workspaceId + "/usage";
+        expect((await call(usage,a.cookie)).status).toBe(404);
+        expect(await (await call(usage,b.cookie)).json()).toEqual({sessions:36});
+        for (const invalid of [{branches:[null]}, {branches:[{id,after:42}]}, {ids:["bad"]}])
+            expect((await call(org + "directory", b.cookie, invalid)).status).toBe(400);
+    });
+
     it("scopes the sidebar, live control targets, mail edits and history changes to the assigned member", async () => {
         await listen();
         const a = await account("owner"), b = await account("member");

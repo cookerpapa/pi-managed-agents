@@ -49,9 +49,8 @@ type Props = {
     title: string;
     filesEnabled: boolean;
     mcpEnabled: boolean;
-    sessions: Session[];
     tree: SessionTree;
-    family: (members: Session[]) => void;
+    family: () => Promise<void>;
     models: ModelChoice[];
     workspaces: Workspace[];
     drafts: Drafts;
@@ -241,11 +240,10 @@ function ChooseWorkspace({
     workspaces,
     current,
     filesEnabled,
-    sessions,
     reload,
     save,
     close,
-}: Pick<Props, "base" | "workspaces" | "filesEnabled" | "sessions" | "reload"> & {
+}: Pick<Props, "base" | "workspaces" | "filesEnabled" | "reload"> & {
     current: Settings;
     save: (choice: Settings) => Promise<void>;
     close: () => void;
@@ -256,6 +254,7 @@ function ChooseWorkspace({
             : (workspaces[0]?.workspaceId ?? ""),
     );
     const [cwd, setCwd] = useState(id === current.workspaceId ? current.cwd : "/workspace");
+    const [count, setCount] = useState(0);
     const [screen, show] = useState<"edit" | "browse" | "delete">("edit");
     const [error, fail] = useState("");
     const [busy, wait] = useState(false);
@@ -278,7 +277,6 @@ function ChooseWorkspace({
             </Dialog>
         );
     if (selected && screen === "delete") {
-        const count = sessions.filter((s) => s.workspaceId === id).length;
         return (
             <Dialog title="删除工作区？" close={cancel}>
                 <p className="workspace-warning">将永久删除「{selected.name}」中的全部文件。此操作无法撤销。</p>
@@ -408,9 +406,15 @@ function ChooseWorkspace({
                             type="button"
                             className="delete-workspace"
                             disabled={busy}
-                            onClick={() => {
+                            onClick={async () => {
                                 fail("");
-                                show("delete");
+                                wait(true);
+                                try {
+                                    const usage = await api<{ sessions: number }>(base + "workspaces/" + id + "/usage");
+                                    setCount(usage.sessions);
+                                    show("delete");
+                                } catch (e) { fail(explain(e)); }
+                                finally { wait(false); }
                             }}
                         >
                             删除工作区
@@ -511,7 +515,6 @@ export function Chat({
     workspaces,
     filesEnabled,
     mcpEnabled,
-    sessions,
     tree,
     family,
     drafts,
@@ -832,7 +835,7 @@ export function Chat({
                     <h1>今天想做什么？</h1>
                 </div>
             ) : feed ? (
-                <Thread live={live} feed={feed} target={target} nav={{ current: session!, tree, open, sessionPath: path }}
+                <Thread live={live} feed={feed} target={target} nav={{ current: session!, tree, base, open, sessionPath: path }}
                     edit={active || frozen ? undefined : history} />
             ) : (
                 <div className="empty muted">{offline ? "连接已断开，正在重试…" : "正在加载会话…"}</div>
@@ -1081,7 +1084,6 @@ export function Chat({
                     current={{ workspaceId, cwd }}
                     base={base}
                     workspaces={workspaces}
-                    sessions={sessions}
                     reload={reload}
                     filesEnabled={filesEnabled}
                     close={() => choose(false)}

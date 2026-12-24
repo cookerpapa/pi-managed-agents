@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { snapshot, update, type Feed, type Page, type Session, type Status } from "./model.ts";
+import { snapshot, update, type Feed, type Page, type Status } from "./model.ts";
 
 export class Refusal extends Error {
     readonly code: number;
@@ -38,7 +38,7 @@ export function explain(error: unknown) {
     return error instanceof Refusal ? error.message : "网络连接中断，请重试";
 }
 
-export function useFeed(path: string | null, unavailable: () => void, family: (members: Session[]) => void) {
+export function useFeed(path: string | null, unavailable: () => void, family: () => Promise<void>) {
     const [feed, setFeed] = useState<Feed | null>(null);
     const [status, setStatus] = useState<Status>();
     const [offline, setOffline] = useState(false);
@@ -65,8 +65,7 @@ export function useFeed(path: string | null, unavailable: () => void, family: (m
             dirty = false;
             reading = true;
             try {
-                const members = await api<Session[]>(path + "/family", undefined, abort.signal);
-                if (!closed) family(members);
+                await family();
             } catch (error) {
                 if (closed) return;
                 if (error instanceof Refusal && [401, 403, 404].includes(error.code)) return unavailable();

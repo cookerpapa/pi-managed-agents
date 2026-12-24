@@ -34,6 +34,8 @@ export type Session = {
     renamed?: boolean;
     state: Status["state"] | null;
     parentSessionId: string | null;
+    address: string;
+    hasChildren: boolean;
     rootSessionId: string;
     agentName: string | null;
     paused: boolean;

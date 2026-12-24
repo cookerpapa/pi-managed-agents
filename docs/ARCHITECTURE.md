@@ -8,6 +8,10 @@ A Session represents one managed agent. A Turn is the unit of scheduling. One Se
 4. **Project commits.** In Kafka mode a Projector checks the Session’s topic binding and writer epoch and applies ordered batches to PostgreSQL. Native state and the partition cursor commit together. A replacement Projector resumes from that cursor. The database can recover a lost asynchronous tail while those records remain in Kafka.
 5. **Settle.** A receipt with an Entry marks mail as read. Once native tasks and reservations finish, a deferred trigger completes the Turn, clears its lease and can open the next Turn for pending mail.
 
+## Agent discovery
+
+The [directory](adr/0017-agent-directory.md) uses the existing sibling index to read direct children. A live Worker checks family membership when resolving the requested parent. The web client reads only its own roots, selected path, expanded pages and referenced agents. Tree expansion never grants delivery rights or changes which descendants retire with a history edit.
+
 ## Recovery and external effects
 
 When a Kafka Worker loses its lease, the fence publisher orders a newer epoch in the same partition. Projecting the fence retires the old writer and requeues unfinished work. A replacement Worker can recover the accepted history. A preview alone can disappear after failure.

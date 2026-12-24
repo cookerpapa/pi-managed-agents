@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { accountAuthentication, type AccountOptions } from "./authentication.ts";
+import { sessionDirectory } from "./session-directory.ts";
 import { ControlError, TenantControl, uuid } from "./tenant-control.ts";
 import { choices, type SessionDefaults } from "./agent-settings.ts";
 import { SessionWakeNotifier } from "./session-wake-notifier.ts";
@@ -75,6 +76,8 @@ export function createAccountServer(
             });
         if (path[1] !== "tenants" || path.length < 4) throw new ControlError(404);
         const actor = { tenantId: uuid(path[2]), userId: identity.userId };
+        if (method === "POST" && path.length === 4 && path[3] === "directory")
+            return Response.json(await sessionDirectory(options.pool, actor, await parseBody(req)));
         if (method === "POST" && path.length === 4 && path[3] === "search") {
             const { query, cursor } = await parseBody(req);
             return Response.json(await searchHistory(options.pool, actor, query, cursor));

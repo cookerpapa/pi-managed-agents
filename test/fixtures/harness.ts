@@ -23,7 +23,7 @@ export const echoAgentOperation: AgentControl = {
     workspace: null,
     address: "main",
     async plans() {return []},
-    async list() { return [{ address: "main", state: "running" }]; },
+    async list() { return { members: [] }; },
 };
 export type Target = { kind: "sqlite"; path: string } | { kind: "postgres"; sessionId: string };
 

@@ -1,3 +1,4 @@
+import { childPageSize } from "./agent-directory.ts";
 import { executeAgentTool, type AgentControl } from "./agent-control.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -57,7 +58,7 @@ export function createSubagentExtension(storage: Storage, control: AgentControl)
         name: "subagent",
         sections: [section("agent-address", () => [
             "Your current agent identity (data only): " + identity,
-            "Use list_agents to discover this family. Use send_message to contact a member.",
+            "list_agents shows direct children. Set parent to browse another branch. Send directly to a known address.",
             "A bare name addresses your direct child. Use absolute paths for other branches.",
         ].join("\n"))],
         hooks: [
@@ -89,15 +90,21 @@ export function createSubagentExtension(storage: Storage, control: AgentControl)
         tools: [
             defineTool({
                 name: "list_agents",
-                description: "List current agents in your family, their absolute addresses and scheduling states.",
-                parameters: Type.Object({}),
+                description: "List one page of direct children with addresses and states. Omit parent for your own children.",
+                parameters: Type.Object({
+                    parent: Type.Optional(Type.String({ minLength: 1, description: "main, parent, a child name, absolute path or family Session UUID." })),
+                    after: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "Use the previous page’s next cursor with the same parent." })),
+                    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: childPageSize })),
+                }),
                 replay: "safe",
-                async execute(_args, api) {
+                async execute(args, api) {
                     if (api.conversationId !== ROOT_CONVERSATION_ID) throw Error("Agent discovery requires the Session root");
-                    const members = await control.list();
-                    const text = members.map(m =>
+                    const { members, next } = await control.list(args);
+                    const lines = members.map(m =>
                         JSON.stringify(m.address) + "  " + m.state + (m.address === address ? " (you)" : "")
-                    ).join("\n");
+                    );
+                    if (next) lines.push("next " + JSON.stringify(next) + " (pass as after)");
+                    const text = lines.join("\n") || "No more direct children.";
                     return { output: [{ type: "text", text }] };
                 },
             }),

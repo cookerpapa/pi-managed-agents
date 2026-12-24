@@ -1007,6 +1007,12 @@ try {
     await send("前端代码审查");
     const row = (address: string) => p.locator('nav .sess[title="' + address + '"]');
     try {
+        await button("展开 前端代码审查").waitFor();
+        assert.equal(await row("/frontend").count(), 0);
+        await button("展开 前端代码审查").click();
+        await button("展开 /frontend").waitFor();
+        assert.equal(await row("/frontend/reviewer").count(), 0);
+        await button("展开 /frontend").click();
         await row("/frontend/reviewer").locator(".state-running").waitFor();
         await button("查看会话 /frontend").waitFor();
         await p.locator(".work").filter({ hasText: "已创建" }).waitFor();
@@ -1040,6 +1046,46 @@ try {
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await p.setViewportSize({ width: 1440, height: 940 });
     console.log("Live agent tree, delivery, collapse, three-level navigation and mobile passed");
+
+    const frontId = p.url().split("/").at(-1)!;
+    const peers = Array.from({ length: 34 }, () => uuid());
+    await pool.query(`INSERT INTO pma_platform.agent_links
+        SELECT child,a.root_session_id,a.child_session_id,i+100000,'zz-'||lpad(i::text,2,'0')
+        FROM pma_platform.agent_links a CROSS JOIN unnest($2::uuid[]) WITH ORDINALITY x(child,i)
+        WHERE a.child_session_id=$1`, [frontId, peers]);
+    await pool.query("INSERT INTO pma_platform.session_fencing(session_id) SELECT unnest($1::uuid[])", [peers]);
+    await pool.query(`INSERT INTO pma_platform.sessions
+        (session_id,desired_agent,tenant_id,assigned_user_id,workspace_id,cwd)
+        SELECT unnest($2::uuid[]),desired_agent,tenant_id,assigned_user_id,workspace_id,cwd
+        FROM pma_platform.sessions WHERE session_id=$1`, [frontId,peers]);
+    const unbounded: string[] = [];
+    p.on("request", request => {
+        if (request.method() === "GET" && /\/(sessions|family)$/.test(new URL(request.url()).pathname))
+            unbounded.push(new URL(request.url()).pathname);
+    });
+    await button("收起 /frontend").click();
+    await button("展开 /frontend").click();
+    await button("下一页").click();
+    await row("/frontend/zz-34").waitFor();
+    assert.equal(await row("/frontend/reviewer").count(), 0);
+    await button("上一页").click();
+    await row("/frontend/reviewer").click();
+    await p.locator("header h1").filter({hasText:"reviewer"}).waitFor();
+    await input.fill("折叠后保留我的草稿");
+    await button("返回上级会话").click();
+    await p.locator("header h1").filter({hasText:"frontend",hasNotText:"reviewer"}).waitFor();
+    await button("收起 /frontend").click();
+    await row("/frontend/reviewer").waitFor({state:"detached"});
+    await button("查看会话 /frontend/reviewer").waitFor();
+    const lookup = p.getByLabel("搜索会话", {exact:true});
+    await lookup.fill("/frontend/reviewer");
+    await p.locator(".body-results button[title='/frontend/reviewer']").click();
+    await p.locator("header h1").filter({hasText:"reviewer"}).waitFor();
+    await p.reload();
+    await row("/frontend/reviewer").waitFor();
+    assert.equal(await input.inputValue(), "折叠后保留我的草稿");
+    assert.deepEqual(unbounded,[]);
+    console.log("Paged siblings, collapsed links, hidden search, nested drafts and direct reload passed");
 
     await p.locator(".new").click();
     await visible(".welcome");

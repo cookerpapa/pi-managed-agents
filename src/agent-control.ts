@@ -1,3 +1,4 @@
+import { childPage, childPageSize } from "./agent-directory.ts";
 import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -26,7 +27,10 @@ export type AgentControl = {
     workspace: TurnClaim["turn"]["workspace"];
     address: string;
     plans(): Promise<Schedule[]>;
-    list(): Promise<{ address: string; state: string }[]>;
+    list(options?: { parent?: string; after?: string; limit?: number }): Promise<{
+        members: { address: string; state: string }[];
+        next?: string;
+    }>;
 };
 
 export function agentControl(
@@ -38,34 +42,37 @@ export function agentControl(
         workspace: lease.turn.workspace,
         address: lease.agentPath,
         plans: () => readPlans(pool, lease),
-        async list() {
-            const { rows } = await pool.query<{ address: string; state: string }>(
-                `WITH RECURSIVE origin AS (
-                    SELECT s.tenant_id,s.assigned_user_id,coalesce(a.root_session_id,s.session_id) AS root
+        async list({ parent, after = "", limit = childPageSize } = {}) {
+            if (!Number.isSafeInteger(limit) || limit < 1 || limit > childPageSize ||
+                (parent !== undefined && !parent.trim()) || !storable([parent ?? "", after]))
+                throw Error("Invalid agent directory request");
+            const { rows } = await pool.query<{ base: string; name: string | null; state: string }>(
+                `WITH origin AS MATERIALIZED (
+                    SELECT s.tenant_id,s.assigned_user_id,CASE WHEN $4::text IS NULL THEN s.session_id
+                        ELSE pma_platform.agent_target(s.session_id,$4) END AS target
                     FROM pma_platform.sessions s
-                    LEFT JOIN pma_platform.agent_links a ON a.child_session_id=s.session_id
-                    JOIN pma_platform.turns t ON t.session_id=s.session_id
-                    JOIN pma_platform.session_fencing f ON f.session_id=s.session_id
+                    JOIN pma_platform.turns t USING(session_id)
+                    JOIN pma_platform.session_fencing f USING(session_id)
                     WHERE s.session_id=$1 AND t.state='running' AND t.lease_id=$2 AND t.lease_until>clock_timestamp()
                         AND NOT t.stop_requested AND f.epoch=$3 AND NOT f.epoch_reserved AND pma_platform.available(s)
-                ), tree(id,path) AS (
-                    SELECT root,''::text FROM origin
-                    UNION ALL
-                    SELECT a.child_session_id,tree.path||'/'||a.name
-                    FROM tree JOIN pma_platform.agent_links a ON a.parent_session_id=tree.id
-                    JOIN pma_platform.sessions child ON child.session_id=a.child_session_id
+                ), directory AS MATERIALIZED (
+                    SELECT s.session_id,s.tenant_id,s.assigned_user_id,pma_platform.agent_path(s.session_id) AS base,
+                        $5::text AS after_name,$6::int AS page_size
+                    FROM origin o JOIN pma_platform.sessions s ON s.session_id=o.target
+                    WHERE (s.tenant_id,s.assigned_user_id) IS NOT DISTINCT FROM (o.tenant_id,o.assigned_user_id)
                 )
-                SELECT coalesce(nullif(tree.path,''),'main') AS address,
-                    coalesce(t.state,CASE WHEN s.auto_wake_paused THEN 'paused' ELSE 'idle' END) AS state
-                FROM tree JOIN pma_platform.sessions s ON s.session_id=tree.id
-                CROSS JOIN origin o
-                LEFT JOIN pma_platform.turns t ON t.session_id=tree.id AND t.state IN ('queued','running','sleeping')
-                WHERE (s.tenant_id,s.assigned_user_id) IS NOT DISTINCT FROM (o.tenant_id,o.assigned_user_id)
-                ORDER BY tree.path COLLATE "C"`,
-                [sessionId, leaseId, epoch],
+                SELECT p.base,m.name,coalesce(t.state,CASE WHEN m.auto_wake_paused THEN 'paused' ELSE 'idle' END) AS state
+                FROM directory p LEFT JOIN LATERAL (${childPage}) m ON true
+                LEFT JOIN pma_platform.turns t ON t.session_id=m.child_session_id AND t.state IN ('queued','running','sleeping')
+                ORDER BY m.name`,
+                [sessionId, leaseId, epoch, parent?.trim(), after, limit],
             );
             if (!rows.length) throw Error("Agent directory unavailable");
-            return rows;
+            const prefix = rows[0].base === "main" ? "/" : rows[0].base + "/";
+            return {
+                members: rows.slice(0, limit).flatMap(m => m.name ? [{ address: prefix + m.name, state: m.state }] : []),
+                ...(rows.length > limit && { next: rows[limit - 1].name! }),
+            };
         },
     };
 }

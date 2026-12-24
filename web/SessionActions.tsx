@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { Archive, ArchiveRestore, ChartPie, Download, PenLine, Pin, PinOff, Trash2 } from "lucide-react";
 import { api, explain, Refusal } from "./feed.ts";
 import type { Session } from "./model.ts";
-import type { SessionTree } from "./agents.ts";
 import { Dialog } from "./Chat.tsx";
 
 export type Selection = { id: string; anchor?: DOMRect };
@@ -12,21 +11,12 @@ type Props = {
     selection: Selection;
     session: Session;
     path: string;
-    tree: SessionTree;
     close: () => void;
     refresh: () => Promise<void>;
     retired: (ids: string[]) => void;
 };
 
-function descendants(tree: SessionTree, id: string) {
-    const ids = [id];
-    for (const member of ids) {
-        for (const child of tree.children.get(member) ?? []) ids.push(child.sessionId);
-    }
-    return ids;
-}
-
-export function SessionActions({ session, selection, tree, path, close, refresh, retired }: Props) {
+export function SessionActions({ session, selection, path, close, refresh, retired }: Props) {
     const [mode, show] = useState<Mode>(selection.anchor ? "menu" : "usage");
     const menu = useRef<HTMLDivElement>(null);
     const [title, setTitle] = useState(session.title);
@@ -35,8 +25,8 @@ export function SessionActions({ session, selection, tree, path, close, refresh,
     const [revision, setRevision] = useState<string>();
     const [requestKey] = useState(crypto.randomUUID());
     const pinned = session.sidebar === "pinned", archived = session.sidebar === "archived";
-    const ids = descendants(tree, session.sessionId);
-    const active = ids.some(id => tree.nodes.get(id)?.state);
+    const [scope, setScope] = useState<{ ids: string[]; active: boolean }>();
+    const {ids, active} = scope ?? {ids: [], active: false};
     useEffect(() => {
         if (mode !== "menu") return;
         menu.current?.querySelector("button")?.focus();
@@ -52,14 +42,21 @@ export function SessionActions({ session, selection, tree, path, close, refresh,
         };
     }, [mode, close]);
     useEffect(() => {
-        if (mode !== "delete" || active) return;
+        if (mode !== "delete") return;
         const controller = new AbortController();
         setRevision(undefined);
-        api<{revision: string | null}>(path + "/progress", undefined, controller.signal)
-            .then(r => r.revision ? setRevision(r.revision) : fail("会话正在同步，请稍后再试"))
+        void Promise.all([
+            api<{revision: string | null}>(path + "/progress", undefined, controller.signal),
+            api<{ids: string[]; active: boolean}>(path + "/subtree", undefined, controller.signal),
+        ]).then(([r, subtree]) => {
+            if (controller.signal.aborted) return;
+            setScope(subtree);
+            if (r.revision) setRevision(r.revision);
+            else fail("会话正在同步，请稍后再试");
+        })
             .catch(e => { if (!controller.signal.aborted) fail(explain(e)); });
         return () => controller.abort();
-    }, [mode, active, path]);
+    }, [mode, path]);
 
     async function update(change: object) {
         wait(true);
@@ -128,7 +125,7 @@ export function SessionActions({ session, selection, tree, path, close, refresh,
         </form>
     </Dialog>;
     return <Dialog title="删除会话？" close={close}>
-        <p className="delete-label">「{session.title || "未命名会话"}」{ids.length > 1 && "及其 " + (ids.length - 1) + " 个子会话"}的历史和定时计划将被删除，无法撤销。独立分支和工作区文件会保留。</p>
+        {!scope ? <p>正在检查子会话…</p> : <p className="delete-label">「{session.title || "未命名会话"}」{ids.length > 1 && "及其 " + (ids.length - 1) + " 个子会话"}的历史和定时计划将被删除，无法撤销。独立分支和工作区文件会保留。</p>}
         {active && <p className="muted">请等会话和子会话全部空闲后再删除。</p>}
         {error && <p role="alert">{error}</p>}
         <div className="row"><button className="secondary" onClick={close}>取消</button>

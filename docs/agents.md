@@ -13,7 +13,12 @@ Each managed agent has its own Session UUID, root Conversation, Turn, workspace 
 
 On success the child Session, its initial assignment and queued Turn have committed. The parent can continue before the child gets a slot. An unnamed agent gets `agent-<UUID>`. Put initial requirements in `task`. Creation returns the absolute address and Session UUID. A send to a name being created in the same model response fails before delivery to avoid ambiguity with an existing member. Unrelated tools can run concurrently. Use `listAgents(pool, sessionId)` to read the family members. The caller must authorize access to the supplied Session.
 
-The claim returns `agentPath`. The Pi system section `agent-address` identifies the current agent, parent and root. `list_agents({})` reads the current family and scheduling states in one query. It requires a live claim and makes no control changes.
+The claim returns `agentPath`. The Pi system section `agent-address` identifies the current agent, parent and root. [Directory reads](adr/0017-agent-directory.md) require a live claim and make no control changes.
+
+- `list_agents({})` returns at most 32 direct children and their scheduling states. `limit` accepts integers from 1 through 32.
+- `list_agents({parent: "main"})` lists the root's children. Use the address rules below to browse another branch. A missing or unrelated parent is unavailable.
+- When a page ends with `next "reviewer"`, pass `after: "reviewer"` with the same parent. The cursor is a sibling name, independent of renames in the browser. A concurrent insert earlier in name order appears on refresh. Retired siblings do not consume page slots.
+- Send directly to a known address. Directory discovery is optional. The trusted `listAgents` inventory helper still returns the whole family.
 
 | `send_message.target` from `/frontend` | Destination |
 |---|---|

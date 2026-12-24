@@ -231,6 +231,9 @@ section h2 {
 .fold-agent svg { width: 15px; }
 .fold-agent[aria-expanded="true"] svg { transform: rotate(90deg); }
 .tree-row .sess { min-width: 0; }
+.child-pages { display: flex; gap: 6px; margin: 2px 0 6px; }
+.child-pages button { color: var(--dim); font-size: 12px; padding: 5px 8px; border-radius: 6px; }
+.child-pages button:hover { color: inherit; background: #edeef2; }
 .sess.child {
     color: #646a74;
 }

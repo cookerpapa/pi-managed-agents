@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { replaceFamily, sessionTree, type SessionTree } from "./agents.ts";
+import { lookup, sessionTree, type Directory, type Branches, type SessionTree } from "./agents.ts";
 import { Archive, ChevronRight, CornerDownRight, Ellipsis, LogOut, PanelLeftClose, Plus, Search, X } from "lucide-react";
 import { api, explain, Refusal } from "./feed.ts";
 import type { Account, Session, Space, Workspace } from "./model.ts";
@@ -102,11 +102,11 @@ export function label(s: Session) {
     return s.title || "会话 " + s.sessionId.slice(0, 6);
 }
 
-type Item = { session: Session; depth: number; branch: boolean };
-function groups(tree: SessionTree, search: string, folded: Set<string>, archived: boolean) {
-    const { roots, children, nodes, addresses } = tree;
+type Item = { session: Session; depth: number; branch: boolean; pager?: boolean };
+function groups(tree: SessionTree, search: string, expanded: Branches, next: Directory["next"], archived: boolean) {
+    const { roots, children, addresses } = tree;
     if (search) {
-        const matches = [...nodes.values()].filter((s) =>
+        const matches = roots.filter((s) =>
             [label(s), addresses.get(s.sessionId)].some((value) =>
                 value?.toLowerCase().includes(search.toLowerCase()),
             ),
@@ -119,10 +119,12 @@ function groups(tree: SessionTree, search: string, folded: Set<string>, archived
     const yesterday = now.setDate(now.getDate() - 1);
     const buckets = new Map<string, Item[]>();
     function append(session: Session, list: Item[], depth: number) {
-        const members = children.get(session.sessionId);
-        list.push({ session, depth, branch: !!members });
-        if (members && !folded.has(session.sessionId))
-            for (const child of members) append(child, list, depth + 1);
+        const id = session.sessionId;
+        list.push({ session, depth, branch: session.hasChildren });
+        const cursors = expanded.get(id);
+        if (!cursors) return;
+        for (const child of children.get(id) ?? []) append(child, list, depth + 1);
+        if (cursors.length > 1 || next[id]) list.push({ session, depth: depth + 1, branch: false, pager: true });
     }
     for (const root of roots) {
         if ((root.sidebar === "archived") !== archived) continue;
@@ -152,7 +154,10 @@ function Client({
     selected: string;
     logout: () => void;
 }) {
-    const [data, set] = useState<{ sessions: Session[]; workspaces: Workspace[] }>();
+    const [data, set] = useState<{
+        sessions: Session[]; workspaces: Workspace[]; focus: string; next: Directory["next"]; expanded: Branches;
+    }>();
+    const requested = useRef<Branches>(new Map());
     const [error, fail] = useState("");
     const [query, search] = useState("");
     const [collapsed, collapse] = useState(false);
@@ -173,30 +178,55 @@ function Client({
             drafts.close();
         };
     }, [drafts, user.userId]);
-    const current = useRef<AbortController | null>(null);
+    const current = useRef<{ controller: AbortController; full: boolean } | undefined>(undefined);
     const base = "tenants/" + space.tenantId + "/";
-    const reload = useCallback(async () => {
-        current.current?.abort();
-        const task = new AbortController();
-        current.current = task;
+    const read = useCallback(async (full: boolean) => {
+        full ||= !!current.current?.full;
+        current.current?.controller.abort();
+        const controller = new AbortController();
+        const { signal } = controller;
+        current.current = { controller, full };
+        const expanded = requested.current;
+        const branches = [...expanded].map(([id, cursors]) => ({ id, after: cursors.at(-1) }));
+        const saved = full ? drafts.saved() : [];
         try {
-            const [sessions, workspaces] = await Promise.all([
-                api<Session[]>(base + "sessions", undefined, task.signal),
-                api<Workspace[]>(base + "workspaces", undefined, task.signal),
+            const [page, workspaces, retained] = await Promise.all([
+                api<Directory>(base + "directory", { roots: full, focus: selected || undefined, branches: branches.slice(0,128) }, signal),
+                full && api<Workspace[]>(base + "workspaces", undefined, signal),
+                lookup(base, saved, signal),
             ]);
-            if (!task.signal.aborted) {
-                drafts.prune(new Set(sessions.map(session => session.sessionId)));
-                set({ sessions, workspaces });
-                fail("");
+            for (let i=128; i<branches.length; i+=128) {
+                const part = await api<Directory>(base + "directory", {branches: branches.slice(i,i+128)}, signal);
+                page.members.push(...part.members);
+                Object.assign(page.next,part.next);
             }
+            if (signal.aborted) return;
+            for (const id of saved) if (!retained.has(id)) drafts.delete(id);
+            set(old => {
+                const members = new Map(page.members.map(s => [s.sessionId,s]));
+                if (!full) for (const s of old?.sessions ?? [])
+                    if (!s.parentSessionId && !members.has(s.sessionId)) members.set(s.sessionId,s);
+                const sessions = [...members.values()];
+                sessions.sort((a,b) => a.parentSessionId && b.parentSessionId
+                    ? (a.agentName ?? "").localeCompare(b.agentName ?? "")
+                    : Number(!!a.parentSessionId)-Number(!!b.parentSessionId) ||
+                        (b.lastActiveAt ?? "").localeCompare(a.lastActiveAt ?? "") || a.sessionId.localeCompare(b.sessionId));
+                return { sessions, workspaces: workspaces || old!.workspaces, focus: selected, next: page.next, expanded };
+            });
+            fail("");
         } catch (err) {
-            if (task.signal.aborted) return;
+            if (signal.aborted) return;
+            if (!full) throw err;
             if (err instanceof Refusal && err.code === 404) {
                 set(undefined);
                 fail("当前空间不可用，请切换空间或重新登录");
             } else fail(explain(err));
+        } finally {
+            if (!signal.aborted) current.current = undefined;
         }
-    }, [base, drafts]);
+    }, [base, drafts, selected]);
+    const reload = useCallback(() => read(true), [read]);
+    const family = useCallback(() => read(false), [read]);
     const unavailable = useCallback(() => {
         go(space);
         void reload();
@@ -215,7 +245,7 @@ function Client({
         void reload();
         window.addEventListener("focus", reload);
         return () => {
-            current.current?.abort();
+            current.current?.controller.abort();
             window.removeEventListener("focus", reload);
         };
     }, [reload]);
@@ -239,26 +269,38 @@ function Client({
     }, [open, drawer]);
     const tree = useMemo(() => sessionTree(data?.sessions ?? []), [data?.sessions]);
     const session = tree.nodes.get(selected);
-    const [folded, fold] = useState(new Set<string>());
-    const family = useCallback((members: Session[]) => {
-        set((old) => old && { ...old, sessions: replaceFamily(old.sessions, members) });
-    }, []);
+    const expanded = data?.expanded ?? new Map<string,string[]>();
+    function browse(next: Branches) {
+        requested.current = next;
+        void family().catch(e => fail(explain(e)));
+    }
+    function turnPage(id: string, direction: "toggle" | "next" | "back") {
+        const next = new Map(requested.current);
+        const stack = next.get(id);
+        if (!stack) next.set(id, [""]);
+        else {
+            for (const child of next.keys()) {
+                let node = tree.nodes.get(child);
+                while (node?.parentSessionId && node.parentSessionId !== id) node = tree.nodes.get(node.parentSessionId);
+                if (node?.parentSessionId === id) next.delete(child);
+            }
+            if (direction === "toggle") next.delete(id);
+            if (direction === "next" && data?.next[id]) next.set(id, stack.concat(data.next[id]));
+            if (direction === "back" && stack.length > 1) next.set(id, stack.slice(0,-1));
+        }
+        browse(next);
+    }
     const reveal = session?.sessionId;
     useEffect(() => {
         if (!reveal) return;
-        fold((old) => {
-            const next = new Set(old);
-            for (
-                let s: Session | undefined = session;
-                s?.parentSessionId;
-                s = tree.nodes.get(s.parentSessionId)
-            )
-                next.delete(s.parentSessionId);
-            return next.size === old.size ? old : next;
-        });
+        const next = new Map(requested.current);
+        for (let s: Session | undefined = session; s?.parentSessionId; s = tree.nodes.get(s.parentSessionId)) {
+            if (!next.has(s.parentSessionId)) next.set(s.parentSessionId, [""]);
+        }
+        if (next.size !== requested.current.size) browse(next);
     }, [reveal]);
     const choice = menu && tree.nodes.get(menu.id);
-    const sections = groups(tree, query.trim(), folded, archive);
+    const sections = groups(tree, query.trim(), expanded, data?.next ?? {}, archive);
     const archives = tree.roots.filter(r => r.sidebar === "archived").length;
     return (
         <div className={"shell" + (collapsed ? " collapsed" : "") + (drawer ? " drawer" : "")}>
@@ -307,9 +349,14 @@ function Client({
                     {sections.map(([title, items]) => (
                         <section key={title}>
                             <h2>{title}</h2>
-                            {items.map(({ session: s, depth, branch }) => {
+                            {items.map(({ session: s, depth, branch, pager }) => {
                                 const id = s.sessionId;
                                 const path = tree.addresses.get(id);
+                                if (pager) return <div key={id + "-page"} className="child-pages"
+                                    style={{paddingLeft: Math.min(depth,6)*16}}>
+                                    {(expanded.get(id)?.length ?? 0)>1 && <button onClick={() => turnPage(id,"back")}>上一页</button>}
+                                    {data?.next[id] && <button onClick={() => turnPage(id,"next")}>下一页</button>}
+                                </div>;
                                 const sub = !!s.parentSessionId;
                                 const status = s.state || (s.paused ? "paused" : "idle");
                                 const stateLabel = {
@@ -329,16 +376,9 @@ function Client({
                                         {branch && (
                                             <button
                                                 className="fold-agent"
-                                                aria-expanded={!folded.has(id)}
-                                                aria-label={(folded.has(id) ? "展开 " : "收起 ") + title}
-                                                onClick={() =>
-                                                    fold((old) => {
-                                                        const next = new Set(old);
-                                                        if (next.has(id)) next.delete(id);
-                                                        else next.add(id);
-                                                        return next;
-                                                    })
-                                                }
+                                                aria-expanded={expanded.has(id)}
+                                                aria-label={(expanded.has(id) ? "收起 " : "展开 ") + title}
+                                                onClick={() => turnPage(id,"toggle")}
                                             >
                                                 <ChevronRight />
                                             </button>
@@ -418,6 +458,8 @@ function Client({
                 )}
                 {!data ? (
                     <p className="empty muted">{error ? " " : "正在连接…"}</p>
+                ) : selected && !session && data.focus !== selected ? (
+                    <p className="empty muted">正在打开会话…</p>
                 ) : selected && !session ? (
                     <div className="empty">
                         <p>会话不可用</p>
@@ -432,7 +474,6 @@ function Client({
                         session={session}
                         title={session ? label(session) : "新会话"}
                         workspaces={data.workspaces}
-                        sessions={data.sessions}
                         tree={tree}
                         family={family}
                         filesEnabled={user.workspaceFiles}
@@ -452,7 +493,7 @@ function Client({
                 )}
             </main>
             {choice && menu && <SessionActions key={menu.id} selection={menu} session={choice}
-                tree={tree} path={base + "sessions/" + menu.id} close={close} refresh={reload}
+                path={base + "sessions/" + menu.id} close={close} refresh={reload}
                 retired={ids => {
                     for (const id of ids) drafts.delete(id);
                     const [, tenant, id] = location.hash.split("/");

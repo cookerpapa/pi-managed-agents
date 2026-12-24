@@ -48,6 +48,9 @@ The remaining paths are relative to `/v1/tenants/{tenantId}`. Only the signed-in
 | GET `/sessions/{id}/progress` | Read the current revision and whether a manual compaction is active without scanning history |
 | POST `/sessions/{id}/compact` | Request native compaction with a fresh UUID `requestKey` and the displayed `revision`. Retry an uncertain submission with the original key |
 | POST `/sessions/{id}/delete` | Retire a Session and its managed descendants with `requestKey` and `revision`. Same constraints as a history edit. Independent forks and workspace files survive |
+| POST `/directory` | Read roots, selected ancestry, specific IDs or expanded sibling pages in a private snapshot |
+| GET `/sessions/{id}/subtree` | Return live Session IDs in the deletion scope and whether any Turn is active. Deletion rechecks eligibility under lock |
+| GET `/workspaces/{id}/usage` | Count all assigned Sessions using the workspace, including collapsed branches |
 | GET `/sessions/{id}/family` | Same fields, restricted to the visible family of the selected Session. An unavailable or unauthorized member returns 404 |
 | POST `/sessions` | First delivery. Supply fresh UUIDs for sessionId and requestKey, mode (`steer` or `followUp`), content and optional workspaceId, cwd and agent settings |
 | POST `/sessions/{id}/messages` | Subsequent delivery with requestKey, mode and content. Include the displayed workspaceId and cwd to reject a stale choice on a fresh request with 409 |
@@ -72,7 +75,13 @@ The existing low-level library APIs remain trusted host interfaces. Their caller
 
 Only the open Session holds a live stream. The sidebar groups children under their parents and allows folding and path search. A child can return to its parent. Creation, delivery and sender links open the original Session if it is still in the displayed family. Inherited history keeps the historical labels without navigation links.
 
-The live stream emits `family.changed` with an empty JSON object on membership or Turn changes. Load the family on connection and reconnect, then coalesce subsequent hints. The browser uses an 80 ms window and one outstanding family read. This feed carries no other member's transcript.
+The live stream emits `family.changed` with an empty JSON object on membership or Turn changes. Refresh the selected path and expanded pages on connection and reconnect, then coalesce subsequent hints. The browser uses an 80 ms window and one outstanding family read. This feed carries no other member's transcript.
+
+### Browse the directory
+
+The browser loads `{"roots":true}` and keeps branches collapsed. Pass `focus` with a Session UUID to include the path up to its root. Pass `branches` with up to 128 objects such as `{"id":"<parent UUID>","after":"reviewer"}`. Each parent contributes at most 32 live children after that optional name, ordered by the database's sibling index. The response combines the requested Sessions in `members` with `address` and `hasChildren`. `next` maps parent IDs to exclusive name cursors when more siblings exist. Focus can keep the selected path visible outside the current page.
+
+Use `ids` with up to 128 UUIDs for links and draft checks. An unauthorized or retired ID contributes no rows. Search child addresses and custom titles with `query` and pass the returned `more` UUID as `after` for another page. Root titles are already available locally. Searching message content still uses `/search`. The full inventory and family GET endpoints remain available to explicit callers.
 
 The hash selects the space and Session. The browser saves unsent text and mode locally after 300 ms and when leaving the page. Each account and space has separate keys for existing Sessions and a new conversation. Text-only retries preserve their original request identity. Acknowledged delivery clears that draft. Sign-out removes this account's stored drafts. The browser may block or clear local storage. Unsent attachments only exist in the current tab.
 
