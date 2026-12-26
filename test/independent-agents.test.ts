@@ -982,7 +982,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
     const change = async (id: string, kind: "delete" | "clear") =>
         changeHistory(pool, id, { kind, version: await version(id), requestId: randomUUID() });
 
-    it("waits for the most recent release of a shared source and counts only the bounded deletes", async () => {
+    it("drains a shared source immediately and expires each edit receipt on its own clock", async () => {
         const id = randomUUID();
         await pool.query("INSERT INTO pma_platform.session_fencing(session_id,retired_at) VALUES($1,now())", [id]);
         await pool.query(`
@@ -992,12 +992,14 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await pool.query(`
             INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
             SELECT $1,i,1,i,'{}' FROM generate_series(2,4) i`, [id]);
-        expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 1 });
-        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 0 });
-        await pool.query("UPDATE pma_platform.history_edits SET finished_at=now()-interval '7 days'");
-        expect(await historyGcPlan(pool)).toEqual({ sources: 1, requests: 2 });
+        expect(await historyGcPlan(pool)).toEqual({ sources: 1, requests: 1 });
         expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 2, receipts: 0 });
-        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 1, receipts: 2 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 1, receipts: 1 });
+        expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 0 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 0 });
+        expect((await pool.query("UPDATE pma_platform.history_edits SET finished_at=now()-interval '7 days'")).rowCount).toBe(1);
+        expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 1 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 1 });
         expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 0 });
     });
 
@@ -1030,6 +1032,28 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await pool.query("UPDATE pma_platform.turns SET lease_id=NULL,lease_until=NULL WHERE session_id=$1", [id]);
         expect((await collectHistory(pool)).processed).toBe(true);
         expect((await change(id, "clear")).state).toBe("completed");
+    });
+
+    it("skips a locked source and keeps its release for the next pass", async () => {
+        const [busy, free] = [randomUUID(), randomUUID()].sort();
+        for (const id of [busy, free]) {
+            await turns.configure(address(id), config);
+            await change(id, "delete");
+        }
+        const lock = await pool.connect();
+        try {
+            await lock.query("BEGIN");
+            await lock.query("SELECT FROM pma_platform.session_fencing WHERE session_id=$1 FOR UPDATE", [busy]);
+            expect((await collectHistory(pool)).processed).toBe(true);
+            expect((await pool.query("SELECT unnest(gc_sources) AS source FROM pma_platform.history_edits")).rows)
+                .toEqual([{ source: busy }]);
+            expect((await collectHistory(pool)).processed).toBe(false);
+        } finally {
+            await lock.query("ROLLBACK");
+            lock.release();
+        }
+        expect((await collectHistory(pool)).processed).toBe(true);
+        expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 0 });
     });
 
     it.each([false, true])("prunes, clears and retires an independent history (Kafka %s)", async (kafka) => {
@@ -1129,6 +1153,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await writer.publish(records.find((r) => r.sessionId === id)!);
         await flush();
         expect(await historyChangeStatus(pool, id, edit.requestId)).toMatchObject({ state: "pending", sessions: 2 });
+        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, receipts: 0 });
         await expect(mail.accept(address(id), user("wait"))).rejects.toThrow("changing");
         const sender = await pool.connect();
         try {
@@ -1162,15 +1187,45 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
     });
 
     const collect = async () => {
-        await pool.query(
-            "UPDATE pma_platform.history_edits SET finished_at=now()-interval '8 days' WHERE finished_at IS NOT NULL",
-        );
         for (let i = 0; i < 100; ++i) {
             const gc = await collectHistory(pool, 3);
             if (!gc.processed && !gc.receipts) return;
         }
         throw new Error("History GC did not converge");
     };
+
+    it("collects each new suffix without expiring prior prune retries", async () => {
+        const { create, open } = setup(false);
+        const id = randomUUID();
+        const answer = async (text: string) => {
+            const h = await open(id);
+            try {
+                h.faux.setResponses([msg(text)]);
+                await h.start();
+                return (await h.root.entries({}, 1, undefined, ctx)).items[0].id;
+            } finally {
+                await h.harness.close(ctx);
+            }
+        };
+        await create(id, "start");
+        const through = await answer("keep");
+        const retained = () => pool.query("SELECT id FROM pi_durable.entries WHERE session_id=$1 ORDER BY id", [id]);
+        const prefix = (await retained()).rows;
+        const edits = [];
+        for (const text of ["first", "second", "third"]) {
+            await mail.accept(address(id), user(text));
+            expect(await answer(text)).toBeGreaterThan(through);
+            const edit = { kind: "prune" as const, through, requestId: randomUUID(), version: await version(id) };
+            edits.push(edit);
+            await changeHistory(pool, id, edit);
+            await collect();
+            expect((await retained()).rows).toEqual(prefix);
+            expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 0 });
+        }
+        const current = await version(id);
+        for (const edit of edits) expect((await changeHistory(pool, id, edit)).state).toBe("completed");
+        expect(await version(id)).toBe(current);
+    });
 
     it.each(["steer", "followUp"])("retains the actual sender of %s mail through a fork and GC", async (mode) => {
         const { create, open, flush, writer } = setup(true);
@@ -1293,9 +1348,9 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
             version: await version(source),
             requestId: randomUUID(),
         });
-        expect((await historyGcPlan(pool)).sources).toBe(0);
-        expect((await collectHistory(pool)).processed).toBe(false);
+        expect(await historyGcPlan(pool)).toEqual({ sources: 1, requests: 0 });
         await collect();
+        expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 0 });
         const has = async (entry: number) =>
             (await pool.query("SELECT FROM pi_durable.entries WHERE session_id=$1 AND id=$2", [source, entry]))
                 .rowCount;
@@ -1333,7 +1388,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await change(end, "delete");
         await collect();
         expect((await pool.query("SELECT FROM pi_durable.entries")).rowCount).toBe(0);
-        expect((await pool.query("SELECT FROM pma_platform.history_edits")).rowCount).toBe(0);
+        expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 0 });
         await expect(mail.accept(address(source), removedMail)).rejects.toThrow("retired");
     });
 
@@ -1439,6 +1494,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await writer.publish((await pendingKafkaFences(pool, 1, writer.topic))[0]);
         await flush();
         expect((await historyChangeStatus(pool, id, request.requestId))?.state).toBe("stale");
+        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, receipts: 0 });
         expect(await historyVersion(pool, id)).toBeDefined();
         await mail.accept(address(id), user("still here"));
         expect((await turns.active(id))?.state).toBe("queued");
@@ -1471,6 +1527,10 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await answer(young, [msg("C")]);
         expect(await changeHistory(pool, root, request)).toMatchObject({ sessions: 3, state: "completed" });
         await collect();
+        expect(await changeHistory(pool, root, request)).toMatchObject({ sessions: 3, state: "completed" });
+        await pool.query("UPDATE pma_platform.history_edits SET finished_at=now()-interval '8 days'");
+        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, receipts: 3 });
+        expect(await historyChangeStatus(pool, root, request.requestId)).toBeUndefined();
         expect((await listAgents(pool, root)).map((a) => a.name)).toEqual(["early"]);
         expect(await listAgents(pool, later)).toEqual([]);
         await expect(mail.accept(address(young), user("late"))).rejects.toThrow("retired");
@@ -1547,7 +1607,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
             try {
                 await turns.configure(address(id), config);
                 const first = (await step("first", "A"))[0];
-                await step("discarded", "B");
+                const discarded = (await step("discarded", "B"))[0];
                 await pool.query(`
                 CREATE SEQUENCE reject_once;
                 CREATE FUNCTION reject_once() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -1569,6 +1629,10 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
                     .poll(() => historyChangeStatus(pool, id, cut.requestId), { timeout: 20000 })
                     .toMatchObject({ state: "completed" });
                 expect(errors.length).toBeGreaterThan(0);
+                await collect();
+                const discardedRow = () =>
+                    pool.query("SELECT FROM pi_durable.entries WHERE session_id=$1 AND id=$2", [id, discarded.id]);
+                expect((await discardedRow()).rowCount).toBe(0);
                 expect((await changeHistory(pool, id, cut)).state).toBe("completed");
                 const late = await writer.publish({
                     kind: "commit",
@@ -1576,9 +1640,10 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
                     epoch: "1",
                     seq: 1 as Seq,
                     nextId: 2,
-                    writes: [],
+                    writes: [{ type: "entry", value: discarded }],
                 });
                 await waitForProjection(pool, topic, late, deadline);
+                expect((await discardedRow()).rowCount).toBe(0);
                 const visible = JSON.stringify(await step("again", "C"));
                 expect(visible).not.toContain("discarded");
                 expect(visible).toContain('"text":"A"');

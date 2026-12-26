@@ -71,6 +71,12 @@ Run [the history collector](../../src/history-gc.ts) with the existing budget of
 
 **Recommendation.** Keep hourly independent jobs and the reference checks. First record maximum age of due receipts, blocked sources, oldest eligible work and exhausted runs separately. On exhaustion, allow a bounded early continuation and rotate the starting source so one large source cannot monopolize the next window. Test restart with no cursor. Neither a larger batch nor faster wakeups resolves continuous releases. If that debt is material, investigate age per released range before changing the grace period. The [Kafka job](../maintenance.md) still guards both the recent week and unprojected data. Its real-broker tests ran separately.
 
+### Follow-up on independent receipt expiry
+
+After [decision 18](../adr/0018-history-collection-and-receipts.md), repeat the 528 invocations without a delay between simulated hours. Each daily clear drained before the next one. The shared source retained 1,024, then 256, then zero Entries as readers detached. All 3,642 receipts lasted through their retry window and drained by the end. The burst still took three invocations to clear.
+
+Two runs with early collection differed in how they chose the next source. Joining the source list to the entire fencing table let PostgreSQL check pending edits even for unrelated Sessions. A lateral lookup by released source reduced calls to the pending-edit check across the fixture from 5,338,697 to 21,874. Both runs made 4,355 selection queries. These counts include different planner choices as the tables grew.
+
 ## Asynchronous metering and pricing
 
 The [gateway](../model-gateway.md) reports upstream attempts. In the existing CLIProxyAPI test a failed attempt and its successful retry shared one request ID and produced distinct execution IDs. In another test a 110-token answer shared by 64 Sessions appeared as 7,040 tokens when adding up the visible usage counters. Clearing the original changed that sum to 6,930 without a new inference. Searchable history is unsuitable as a cost ledger.

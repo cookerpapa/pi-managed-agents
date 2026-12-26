@@ -17,3 +17,4 @@
 - [Schedule history and Session log collection](0015-scheduled-collection.md)
 - [Install the managed Session schema directly](0016-postgres-bootstrap.md)
 - [Read one level of the agent directory at a time](0017-agent-directory.md)
+- [Separate history collection from edit receipt expiry](0018-history-collection-and-receipts.md)

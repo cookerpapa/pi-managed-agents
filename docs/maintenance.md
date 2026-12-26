@@ -5,7 +5,7 @@ The [resource manager](sandboxes.md#lifecycle-and-failures) already expires comp
 | Command | What it can reclaim |
 |---|---|
 | `node src/main.ts retention` | Only the projected Session log prefix older than seven days by Kafka record timestamp. A lagging partition keeps its unprojected tail. |
-| `node src/main.ts history-gc` | History released by a completed edit at least seven days ago, subject to the [reference and idle checks](agents.md#postgresql-history-collection). |
+| `node src/main.ts history-gc` | Unreferenced history from completed edits on the next eligible pass, subject to the [idle and reference checks](agents.md#postgresql-history-collection). Edit receipts expire separately after seven days. |
 
 Both commands default to a dry run. The scheduled services pass `--apply`. Before enabling them, verify the PG primary, Kafka cluster and Session topic together. Keep automatic time and size expiry disabled on the topic. Use `message.timestamp.type=LogAppendTime` to date new records on the broker. With `CreateTime` a producer clock can change the age calculation. Changing this setting does not rewrite previous records. Keep clocks synchronized.
 
@@ -28,7 +28,9 @@ The timers use the top of each hour plus up to five minutes of jitter. A missed 
 journalctl -u pma-gc@retention.service -u pma-gc@history-gc.service -n 40
 ```
 
-For each tracked partition the candidate range starts at `earliest` and stops just before `keepFrom`. With the seven-day cutoff at 150 and PG `next_offset` at 120, deletion ends at 119. No cursor means no deletion. Record offsets describe the logical boundary. Disk space can be released later when whole segments are eligible. A history run reports candidate sources, deleted rows and receipts. The batch limit can leave more work for later runs.
+For each tracked partition the candidate range starts at `earliest` and stops just before `keepFrom`. With the seven-day cutoff at 150 and PG `next_offset` at 120, deletion ends at 119. No cursor means no deletion. Record offsets describe the logical boundary. Disk space can be released later when whole segments are eligible.
+
+The history preview counts distinct released sources before idle checks in `plan.sources` and requests at least seven days old in `plan.requests`. A run can remove history with zero expired requests or remove receipts with zero sources. The `receipts` count includes member rows. Outstanding sources delay expiry of the whole request. The first run after [upgrading the collector](adr/0018-history-collection-and-receipts.md) can reclaim unreferenced history released less than seven days ago.
 
 ## Pause or roll back
 

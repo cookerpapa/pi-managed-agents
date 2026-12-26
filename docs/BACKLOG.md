@@ -4,7 +4,7 @@ The [December runtime study](performance/runtime-study.md) measured five open qu
 
 For the next schema change, compare the [fresh installation](adr/0016-postgres-bootstrap.md) with a populated upgrade from the preceding release. Check the claim, history and projection paths on both.
 
-[Collection jobs](maintenance.md) cover the local systemd deployment. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. Track how often the batch budget is exhausted. Test fair continuation across large and small sources, and measure bytes retained by repeated releases of the same source inside the grace period.
+[Collection jobs](maintenance.md) cover the local systemd deployment. [Decision 18](adr/0018-history-collection-and-receipts.md) separates immediate eligibility of released history from receipt expiry. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. Track how often the batch budget is exhausted and test fair continuation across large and small sources.
 
 Extend the [search comparison](performance/history-search.md) to a bounded fallback that checks shared Entries once. Preserve per-Session results, snippets, permissions and cursors. Compare sparse matches and unshared histories before adding indexes.
 

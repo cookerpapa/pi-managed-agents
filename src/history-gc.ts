@@ -1,19 +1,18 @@
 import type { Pool, PoolClient } from "pg";
 import { inTransaction } from "./postgres.ts";
 
-const due = `finished_at <= transaction_timestamp() - interval '7 days'`;
-const dueSources = `
-    SELECT source FROM pma_platform.history_edits,unnest(gc_sources) source
-    WHERE finished_at IS NOT NULL GROUP BY source
-    HAVING bool_and(${due})`;
+const receiptExpired = `finished_at <= transaction_timestamp() - interval '7 days'`;
+const releasedSources = `
+    SELECT DISTINCT unnest(gc_sources) AS source FROM pma_platform.history_edits
+    WHERE finished_at IS NOT NULL AND cardinality(gc_sources)>0`;
 
 export async function historyGcPlan(pool: Pool) {
     const {
         rows: [plan],
     } = await pool.query<{ sources: number; requests: number }>(`
-        SELECT (SELECT count(*)::int FROM (${dueSources}) candidates) AS sources,
+        SELECT (SELECT count(*)::int FROM (${releasedSources}) candidates) AS sources,
           count(*)::int AS requests FROM pma_platform.history_edits
-        WHERE root_session_id=session_id AND ${due}
+        WHERE root_session_id=session_id AND ${receiptExpired}
     `);
     return plan;
 }
@@ -79,33 +78,35 @@ export async function collectHistory(pool: Pool, limit = 512) {
     return inTransaction(pool, "write", async (client) => {
         // A branch released after the snapshot must still pin its pages for this pass.
         await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+        // Probe fencing only for released sources, even when most receipts have no work left.
         const {
             rows: [source],
         } = await client.query<{ session_id: string; retired: boolean }>(`
-            SELECT f.session_id,f.retired_at IS NOT NULL AS retired FROM pma_platform.session_fencing f
-            JOIN (${dueSources}) d ON d.source=f.session_id
-            WHERE NOT f.epoch_reserved AND NOT pma_platform.edit_pending(f.session_id)
-              AND NOT EXISTS (SELECT FROM pma_platform.turns
-                WHERE session_id=f.session_id AND state IN ('queued','running','sleeping'))
-              AND NOT EXISTS (SELECT FROM pma_platform.turns
-                WHERE session_id=f.session_id AND lease_id IS NOT NULL)
-            ORDER BY f.session_id FOR UPDATE OF f SKIP LOCKED LIMIT 1
+            SELECT idle.* FROM (${releasedSources} ORDER BY source) d
+            CROSS JOIN LATERAL (
+                SELECT f.session_id,f.retired_at IS NOT NULL AS retired FROM pma_platform.session_fencing f
+                WHERE f.session_id=d.source AND NOT f.epoch_reserved AND NOT pma_platform.edit_pending(f.session_id)
+                  AND NOT EXISTS (SELECT FROM pma_platform.turns
+                    WHERE session_id=f.session_id AND state IN ('queued','running','sleeping'))
+                  AND NOT EXISTS (SELECT FROM pma_platform.turns
+                    WHERE session_id=f.session_id AND lease_id IS NOT NULL)
+                FOR UPDATE OF f SKIP LOCKED
+            ) idle LIMIT 1
         `);
         let removed = 0;
         if (source) {
-            // dueSources already checked every release of this source in the same snapshot.
             const id = source.session_id;
             removed = await reclaim(client, id, source.retired, limit);
             if (removed < limit) {
                 if (!source.retired) await client.query("SELECT pma_platform.merge_empty_gaps($1)", [id]);
                 await client.query(`UPDATE pma_platform.history_edits SET gc_sources=array_remove(gc_sources,$1)
-                    WHERE $1=ANY(gc_sources) AND ${due}`, [id]);
+                    WHERE finished_at IS NOT NULL AND $1=ANY(gc_sources)`, [id]);
             }
         }
         const purged = await client.query(
             `
             DELETE FROM pma_platform.history_edits WHERE request_id IN (
-                SELECT request_id FROM pma_platform.history_edits WHERE ${due}
+                SELECT request_id FROM pma_platform.history_edits WHERE ${receiptExpired}
                 GROUP BY request_id HAVING bool_and(cardinality(gc_sources)=0) LIMIT $1
             )
         `,
