@@ -9,3 +9,7 @@ The existing hourly collector can process a source as soon as a completed edit l
 The Projector commits the edit fence, visibility changes and next partition offset atomically. A subsequent synchronous GC write makes the WAL prefix it observed durable. Recovery uses that offset and the Session epoch. Preserve the retired fence, allocation guards and [independent Kafka retention](../runtime.md#session-log-retention). No additional timestamp, log or index is required.
 
 Upgrade the history job alone between runs. Existing releases can qualify on the first run. An older collector can delay remaining work but cannot restore deleted rows.
+
+## Concurrent settlement
+
+Two partitions can advance fences for the same pair of edits in opposite orders. PostgreSQL collects the matching request IDs locally in each transaction and checks each request once in UUID order at deferred settlement. Keep the request row lock through commit. Under READ COMMITTED, the last arrival can then see the earlier arrival's committed epoch and finish the edit. Skipping a locked row could leave both cursors past the fences with the edit still pending. The Projector keeps its original record order and has no edit-specific queries.

@@ -1128,6 +1128,45 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await answer(after, "new fork", ["A", "G"]);
     });
 
+    it("locks history requests in the same order across opposite partition batches", async () => {
+        const topic = randomUUID();
+        const [a, b, childA, childB] = Array.from({ length: 4 }, () => randomUUID());
+        for (const id of [a, b, childA, childB]) await turns.configure(address(id), config);
+        await pool.query("UPDATE pma_platform.session_fencing SET storage_binding=$1", ["kafka:" + topic]);
+        await pool.query(`
+            INSERT INTO pma_platform.agent_links(child_session_id,root_session_id,parent_session_id,creation_task_id,name)
+            VALUES ($1,$2,$2,7,'child'), ($3,$4,$4,7,'child')`, [childA, a, childB, b]);
+        const edits = [await change(a, "delete"), await change(b, "delete")];
+        const [first, second] = edits.map(e => e.requestId).sort();
+        const fences = await pendingKafkaFences(pool, 4, topic);
+        const project = (partition: number, ids: string[]) =>
+            new PartitionProjection(pool, topic, partition, 0n).apply(ids.map((id, i) => ({
+                offset: BigInt(i), record: fences.find(f => f.sessionId === id)!,
+            })));
+
+        // Hold the lower UUID. Both commits must wait here without locking the other request.
+        const gate = await pool.connect();
+        const root = "SELECT FROM pma_platform.history_edits WHERE request_id=$1 AND session_id=root_session_id";
+        const commits: Promise<void>[] = [];
+        try {
+            await gate.query("BEGIN");
+            await gate.query(root + " FOR UPDATE", [first]);
+            commits.push(project(0, [a, b]), project(1, [childB, childA]));
+            await expect.poll(async () => (await pool.query(`
+                SELECT FROM pg_stat_activity WHERE datname=current_database()
+                AND query='COMMIT' AND wait_event_type='Lock'`)).rowCount).toBe(2);
+            expect((await gate.query(root + " FOR UPDATE SKIP LOCKED", [second])).rowCount).toBe(1);
+        } finally {
+            await gate.query("ROLLBACK");
+            gate.release();
+            await Promise.all(commits);
+        }
+        for (const [i, id] of [a, b].entries()) {
+            expect(await historyChangeStatus(pool, id, edits[i].requestId)).toMatchObject({ state: "completed", sessions: 2 });
+        }
+        expect((await pool.query("SELECT FROM pma_platform.session_fencing WHERE retired_at IS NOT NULL AND epoch=2")).rowCount).toBe(4);
+    });
+
     it("keeps an edit pending until both partitions fence and admits mail only on the surviving Session", async () => {
         const { create, open, writer, flush, log, leases } = setup(true);
         const id = randomUUID();

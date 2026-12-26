@@ -73,16 +73,40 @@ BEGIN
     END LOOP;
 END $$;
 
-CREATE OR REPLACE FUNCTION pma_platform.observe_history_fence() RETURNS trigger LANGUAGE plpgsql AS $$
+-- One transaction can advance fences in several separate UPDATE statements.
+CREATE OR REPLACE FUNCTION pma_platform.collect_history_fence() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE op uuid;
 BEGIN
     SELECT request_id INTO op FROM pma_platform.history_edits
         WHERE session_id=NEW.session_id AND finished_at IS NULL AND epoch+1=NEW.epoch;
-    IF FOUND THEN PERFORM pma_platform.finish_history_edit(op); END IF;
+    IF FOUND THEN
+        PERFORM set_config('pma.history_edit_ids',
+            concat_ws(',',nullif(current_setting('pma.history_edit_ids',true),''),op::text),true);
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION pma_platform.observe_history_fence() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    ids text := nullif(current_setting('pma.history_edit_ids',true),'');
+    op uuid;
+BEGIN
+    -- The first deferred callback drains the batch. All partitions lock request rows in UUID order.
+    IF ids IS NULL THEN RETURN NULL; END IF;
+    PERFORM set_config('pma.history_edit_ids','',true);
+    FOR op IN SELECT DISTINCT id FROM unnest(string_to_array(ids,',')::uuid[]) AS t(id) ORDER BY id LOOP
+        PERFORM pma_platform.finish_history_edit(op);
+    END LOOP;
     RETURN NULL;
 END $$;
 DO $$
 BEGIN
+    IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='pma_platform.session_fencing'::regclass
+        AND tgname='collect_history_fence') THEN
+        CREATE TRIGGER collect_history_fence AFTER UPDATE OF epoch ON pma_platform.session_fencing
+            FOR EACH ROW WHEN (OLD.epoch_reserved AND NOT NEW.epoch_reserved AND NEW.epoch>OLD.epoch)
+            EXECUTE FUNCTION pma_platform.collect_history_fence();
+    END IF;
     IF NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid='pma_platform.session_fencing'::regclass
         AND tgname='observe_history_fence') THEN
         CREATE CONSTRAINT TRIGGER observe_history_fence AFTER UPDATE OF epoch ON pma_platform.session_fencing

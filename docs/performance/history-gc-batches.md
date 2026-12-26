@@ -80,4 +80,12 @@ Retire the 256 captured parents and their 26 managed descendants in the disposab
 
 One transaction visits at most one source. Here all 282 sources fit individually at 2,048. More rows per batch cannot reduce that count. If the number of waiting sources becomes the problem, measure bounded continuation of the hourly job before adding another limit.
 
-Separately, publishing all 282 edit fences in a burst produced a deadlock on the history edit rows in the deferred settlement trigger and lock timeouts. The Projector recovered and every retirement settled before GC started. This deserves an independent cross-partition regression test.
+Separately, publishing all 282 edit fences in a burst produced a deadlock on the history edit rows in the deferred settlement trigger and lock timeouts. The Projector recovered and every retirement settled before GC started.
+
+## Cross-partition settlement
+
+The [regression test](../../test/independent-agents.test.ts) sends two parent fences in order A, B and their children in order B, A. Hold the lower request UUID until both partition transactions are waiting to commit. On the old implementation one transaction has already locked the higher UUID. With [ordered settlement](../adr/0018-history-collection-and-receipts.md#concurrent-settlement) that row remains available. Releasing the lower UUID lets both commits complete and retires all four Sessions.
+
+In a separate two-partition Kafka run, synchronizing opposite-order commits reproduced a deadlock in all three trials on 9da4aa8f. The updated triggers completed 20 synchronized and 20 unsynchronized trials, plus four single-request and four same-order controls, without lock retries or consumer restarts. We checked the cursors, receipts and member retirements, then redelivered the same fences. The selected orderings cannot estimate the frequency of deadlocks in ordinary traffic.
+
+A six-partition check recreated the retirement counts with synthetic data. Each of 256 parents and 26 children had two answers. Fifteen independent forks retained the first answer of their respective sources. We published the 282 fences twice, checked that all 256 requests had completed and ran collection. All 282 retired epochs and the 15 referenced answers survived. The run needed no lock retries or consumer restarts.

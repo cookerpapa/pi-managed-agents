@@ -6,8 +6,6 @@ For the next schema change, compare the [fresh installation](adr/0016-postgres-b
 
 [Collection jobs](maintenance.md) cover the local systemd deployment. [Decision 18](adr/0018-history-collection-and-receipts.md) separates immediate eligibility of released history from receipt expiry. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. The [batch size experiment](performance/history-gc-batches.md) found slow final checks after large cuts. Test bounded gap lookups with fragmented references, concurrent forks and realistic Task populations. Track budget exhaustion and test fair continuation across large and small sources.
 
-Reproduce the cross-partition deadlock observed during the burst of 282 retirement fences. Verify recovery of every deferred history edit before collection.
-
 Extend the [search comparison](performance/history-search.md) to a bounded fallback that checks shared Entries once. Preserve per-Session results, snippets, permissions and cursors. Compare sparse matches and unshared histories before adding indexes.
 
 [Gateway usage](model-gateway.md) can support internal cost estimates. Decide how to handle conflicting events, missing usage and price revisions. Require evidence of accepted work before any customer billing.
