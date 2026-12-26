@@ -55,6 +55,7 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
                 JSON.stringify({
                     sandboxID: instance,
                     clientID: "node",
+                    cpuCount: 0, cpuMilli: 500, memoryMB: 768,
                     state: "running",
                     endAtStatus: "never",
                     allowInternetAccess: networking,
@@ -125,7 +126,7 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         const other = await cubeProvider(config);
         expect(await other.find(allocation)).toBe(instance);
         expect(await other.find(randomUUID())).toBeUndefined();
-        expect(await other.inspect(target)).toBe("running");
+        expect(await other.inspect(target)).toEqual({ cpuMilli: 500, memoryMib: 768 });
         valid = false;
         expect(await other.inspect(target)).toBe("unknown");
         valid = true;

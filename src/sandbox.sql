@@ -45,39 +45,6 @@ END $$;
 CREATE TRIGGER hint_allocations AFTER INSERT OR DELETE OR UPDATE OF phase,recheck_id ON pma_platform.workspace_allocations
 FOR EACH ROW EXECUTE FUNCTION pma_platform.hint_allocation();
 
-CREATE FUNCTION pma_platform.expire_sandbox_uses(batch integer DEFAULT 128)
-RETURNS TABLE(target uuid, action text) LANGUAGE plpgsql AS $$
-DECLARE a record;
-BEGIN
-    PERFORM set_config('synchronous_commit','on',true);
-    IF batch IS NULL OR batch<1 OR batch>1024 THEN RAISE EXCEPTION 'invalid batch size'; END IF;
-    FOR a IN
-        WITH due AS MATERIALIZED (
-           SELECT u.turn_id,u.allocation_id FROM pma_platform.sandbox_turn_uses u
-           WHERE u.release_at<=statement_timestamp() ORDER BY u.release_at,u.allocation_id LIMIT batch
-        ), grouped AS (
-           SELECT allocation_id,array_agg(turn_id) AS ids FROM due GROUP BY allocation_id
-        )
-        SELECT x.allocation_id,x.phase,g.ids FROM grouped g
-        JOIN pma_platform.workspace_allocations x ON x.allocation_id=g.allocation_id
-        ORDER BY x.allocation_id FOR UPDATE OF x SKIP LOCKED
-    LOOP
-        -- Fresh snapshot after owning this allocation, same exclusion as admission.
-        DELETE FROM pma_platform.sandbox_turn_uses WHERE turn_id=ANY(a.ids)
-            AND allocation_id=a.allocation_id AND release_at<=statement_timestamp();
-        IF NOT FOUND THEN CONTINUE; END IF;
-        IF EXISTS(SELECT FROM pma_platform.sandbox_turn_uses WHERE allocation_id=a.allocation_id) THEN
-            RETURN QUERY SELECT a.allocation_id,'kept'::text;
-        ELSIF a.phase='reserved' THEN
-            DELETE FROM pma_platform.workspace_allocations WHERE allocation_id=a.allocation_id AND phase='reserved';
-            RETURN QUERY SELECT a.allocation_id,'cancelled'::text;
-        ELSE
-            UPDATE pma_platform.workspace_allocations SET phase='retiring' WHERE allocation_id=a.allocation_id;
-            RETURN QUERY SELECT a.allocation_id,'retiring'::text;
-        END IF;
-    END LOOP;
-END $$;
-
 -- A never-issued reservation can be dropped. Other writers require positive closure.
 CREATE FUNCTION pma_platform.retire_workspace() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

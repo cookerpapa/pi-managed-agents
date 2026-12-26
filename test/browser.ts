@@ -557,6 +557,30 @@ try {
         console.log("Attachment-only send used the selected working directory");
 
         await editWorkspace();
+        await button("停止开发机").waitFor();
+        await p.locator(".sandbox-status").getByText(/1 vCPU · 0.5 GiB/).waitFor();
+        await shot("workspace-compute");
+        await button("停止开发机").click();
+        await button("确认停止开发机").click();
+        await p.locator(".sandbox-status").getByText("未运行", { exact: true }).waitFor();
+        await p.locator("dialog").getByTitle("关闭").click();
+        assert.deepEqual(await allocation(), []);
+        let retained = "";
+        faux.setResponses([
+            answer(tool("bash", { command: "cat result.txt" }), { stopReason: "toolUse" }),
+            ({ messages }) => {
+                retained = JSON.stringify(messages.filter(m => m.role === "toolResult").at(-1));
+                return answer("已验证重启。");
+            },
+        ]);
+        await send("检查保留的文件");
+        await p.getByText("已验证重启。", { exact: true }).waitFor();
+        await p.locator(".status").filter({ hasText: "空闲" }).waitFor();
+        assert.match(retained, /guest-ok/);
+        assert.notDeepEqual(await allocation(), prior);
+        console.log("Manual compute release, replacement and retained workspace passed");
+
+        await editWorkspace();
         await p.locator("dialog select").selectOption("");
         await p.getByLabel("工作区名称").fill("临时工作区");
         await button("保存").click();

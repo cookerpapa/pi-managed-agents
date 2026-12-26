@@ -28,6 +28,7 @@ import { api, explain, Refusal, useFeed } from "./feed.ts";
 import { AttachmentTray, stage, saveAttachment, type Attachments, type Transfer } from "./Attachments.tsx";
 import { failure } from "./upload.ts";
 import { WorkspaceFiles } from "./WorkspaceFiles.tsx";
+import { Sandbox } from "./Sandbox.tsx";
 import { Logo, Thread } from "./Thread.tsx";
 
 const Connections = lazy(() => import("./Connections.tsx"));
@@ -395,6 +396,7 @@ function ChooseWorkspace({
                     同一工作区的会话共享文件。
                     {!id ? "新工作区从 /workspace 开始。" : "工具会从选定目录开始执行。"}
                 </div>
+                {selected && <Sandbox key={id} path={base + "workspaces/" + id} />}
                 {error && (
                     <div role="alert" className="error">
                         {error}
@@ -791,8 +793,8 @@ export function Chat({
                 <span className="divider" />
                 <button
                     className="location"
-                    title={active ? "空闲后可以更改工作区" : "选择工作区"}
-                    disabled={active || frozen}
+                    title={active ? "查看开发机" : "选择工作区"}
+                    disabled={frozen}
                     onClick={() => choose(true)}
                 >
                     <Folder />
@@ -1079,7 +1081,13 @@ export function Chat({
                     />
                 </Dialog>
             )}
-            {workspace && (
+            {workspace && active && (
+                <Dialog title={name || "工作区"} close={() => choose(false)}>
+                    <Sandbox key={workspaceId} path={base + "workspaces/" + workspaceId} />
+                    <div className="tiny">会话空闲后可以更改工作区。</div>
+                </Dialog>
+            )}
+            {workspace && !active && (
                 <ChooseWorkspace
                     current={{ workspaceId, cwd }}
                     base={base}

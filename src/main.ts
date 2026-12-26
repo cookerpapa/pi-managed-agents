@@ -122,6 +122,7 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     } else {
         await migratePostgres(pool);
         const { startSandboxService }=await import("./sandbox-service.ts");
+        const { sandboxPrice } = await import("./sandbox-metering.ts");
         const backend=required("PMA_SANDBOX_BACKEND");
         const runtime=required("PMA_SANDBOX_RUNTIME");
         if(runtime!=="boxlite" && runtime!=="cube")throw Error("Unknown sandbox runtime");
@@ -156,6 +157,7 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         await mkdir(fileLocks, { mode: 0o700, recursive: true });
         const { mcpRemote, publicMcpFetch } = await import("./mcp-remote.ts");
         const service = await startSandboxService({
+            price: sandboxPrice(process.env.PMA_SANDBOX_PRICE),
             mcp: process.env.PMA_MCP_KEY_FILE ? {
                 key: await readFile(required("PMA_MCP_KEY_FILE")),
                 remote: mcpRemote(publicMcpFetch(denyCidrs)),
@@ -175,13 +177,16 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         console.log("Sandbox execution service listening on port "+service.port);
         onShutdown(async()=>{await service.close();await pool.end();});
     }
-} else if (mode === "metering" || mode === "usage-report") {
+} else if (mode === "metering" || mode === "usage-report" || mode === "sandbox-report") {
     const { runMetering, usageReport } = await import("./metering.ts");
     const { priceBook, UsageError } = await import("./model-usage.ts");
     const controller = new AbortController();
     onShutdown(async () => controller.abort());
     try {
-        if (mode === "usage-report") {
+        if (mode === "sandbox-report") {
+            const { sandboxReport } = await import("./sandbox-metering.ts");
+            console.log(JSON.stringify(await sandboxReport(pool, process.argv.slice(3))));
+        } else if (mode === "usage-report") {
             console.log(JSON.stringify(await usageReport(pool, process.argv.slice(3))));
         } else {
             const topic = required("PMA_USAGE_TOPIC");

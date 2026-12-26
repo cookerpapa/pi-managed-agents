@@ -8,13 +8,18 @@ import { readImage } from "./read-image.ts";
 import type { ToolCommand } from "./tool-executor.ts";
 
 export type Instance = { allocation: string; instance: string };
+export type Capacity = { cpuMilli: number; memoryMib: number };
+export function capacity(cpuMilli: number, memoryMib: number): Capacity | "running" {
+    if (![cpuMilli, memoryMib].every(x => Number.isInteger(x) && x > 0 && x <= 2147483647)) return "running";
+    return { cpuMilli, memoryMib };
+}
 export type Result = { text: string; isError: boolean; image?: ImageContent; cwdUnavailable?: true };
 export type GuestProcess = { args: string[]; timeout: number; imageRead?: boolean };
 export type SandboxProvider = {
     application?(target: Instance, port: number, signal: AbortSignal): Promise<import("node:stream").Duplex>;
     create(allocation: string, volume: Volume): Promise<string>;
     find(allocation: string): Promise<string | undefined>;
-    inspect(target: Instance): Promise<"running" | "stopped" | "unknown">;
+    inspect(target: Instance): Promise<Capacity | "running" | "stopped" | "unknown">;
     execute(target: Instance, process: GuestProcess): Promise<string>;
     destroy(target: Instance): Promise<void>;
     close(): Promise<void>;

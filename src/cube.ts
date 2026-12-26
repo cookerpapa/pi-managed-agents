@@ -2,7 +2,7 @@ import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { publicEgress } from "./public-egress.ts";
 import { uuid } from "./tenant-control.ts";
-import type { Instance, SandboxProvider } from "./sandbox-provider.ts";
+import { capacity, type Instance, type SandboxProvider } from "./sandbox-provider.ts";
 import { relayArgs, relayStream } from "./preview-stream.ts";
 
 export type CubeOptions = {
@@ -222,7 +222,9 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
                 detail.endAtStatus !== "never"
             )
                 return "unknown";
-            return detail.state === "running" ? "running" : "unknown";
+            if (detail.state !== "running") return "unknown";
+            const milli = detail.cpuMilli ?? (Number.isInteger(detail.cpuCount) ? detail.cpuCount * 1000 : 0);
+            return capacity(milli, detail.memoryMB);
         },
         async application(target, port, signal) {
             const send = await processApi(target);

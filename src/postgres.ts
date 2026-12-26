@@ -100,7 +100,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         const { rows: [schema] } = await client.query<{
             fresh: boolean; managed: boolean; manual_compaction: boolean; schedules: boolean;
             mcp: boolean; tree: boolean; agentCommands: boolean; claim_turns: boolean;
-            dispatch: boolean; legacy_dispatch: boolean; sandboxes: boolean; legacy_sandbox_type: boolean;
+            dispatch: boolean; legacy_dispatch: boolean; sandboxes: boolean; sandbox_periods: boolean; legacy_sandbox_type: boolean;
             commandState: boolean; turn_model: boolean; queue_index: boolean; history_indexes: boolean;
             task_index: boolean; session_events: boolean; sleeping: boolean; single_reservation: boolean;
             legacy_input: boolean; legacy_draft_start: boolean;
@@ -126,6 +126,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                 to_regprocedure('pma_platform.check_sandbox_dispatch(uuid,bigint,uuid,bigint,uuid,timestamptz,bytea,text,uuid,uuid)')
                     IS NOT NULL AS legacy_dispatch,
                 to_regclass('pma_platform.workspace_allocations') IS NOT NULL AS sandboxes,
+                to_regclass('pma_platform.sandbox_service_periods') IS NOT NULL AS sandbox_periods,
                 EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('pma_platform.sessions')
                     AND attname='sandbox_type' AND NOT attisdropped) AS legacy_sandbox_type,
                 EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('pma_platform.tool_operations')
@@ -222,6 +223,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         await install("worker-queries");
         if (!schema.mcp) await install("mcp");
         if (!schema.sandboxes) await install("sandbox");
+        if (!schema.sandbox_periods) await install("sandbox-periods");
         await install("bind-workspace");
         if (!schema.commandState || !schema.dispatch || !schema.sandboxes) await install("tool-admission");
         if (!schema.commandState || upgradeDispatch) await install("sandbox-dispatch");

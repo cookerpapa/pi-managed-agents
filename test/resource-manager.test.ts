@@ -10,6 +10,7 @@ import { TenantControl } from "../src/tenant-control.ts";
 import { commandHash, type ToolRequest } from "../src/tool-executor.ts";
 import { fileLock } from "../src/file-lock.ts";
 import { ResourceManager } from "../src/resource-manager.ts";
+import { sandboxPrice, sandboxReport } from "../src/sandbox-metering.ts";
 import { WorkspaceStorage } from "../src/workspace-storage.ts";
 import type { SandboxProvider } from "../src/sandbox-provider.ts";
 import { SessionLeases, migratePostgres, type TurnClaim } from "../src/index.ts";
@@ -30,6 +31,10 @@ describe.skipIf(!db)("workspace ownership", () => {
         disk: string,
         state: "running" | "unknown" | "stopped";
     let provider: SandboxProvider;
+    let tc: TenantControl, actor: { userId: string; tenantId: string };
+    const status = () => tc.request(actor, "GET", ["workspaces", w, "sandbox"], {});
+    const stop = (allocationId: string) => tc.request(actor, "POST", ["workspaces", w, "stop-sandbox"], { allocationId });
+    const periods = () => sql("SELECT * FROM pma_platform.sandbox_service_periods ORDER BY started_at");
     const sql = async (text: string, ...args: unknown[]) => (await pool.query(text, args)).rows;
     const current = async () =>
         (await sql("SELECT * FROM pma_platform.workspace_allocations WHERE workspace_id=$1", w))[0];
@@ -89,7 +94,8 @@ describe.skipIf(!db)("workspace ownership", () => {
             userId,
         );
         w = workspace.workspace_id;
-        const tc = new TenantControl(pool, { agent: { model: { provider: "fake", modelId: "faux-1" } } });
+        tc = new TenantControl(pool, { agent: { model: { provider: "fake", modelId: "faux-1" } } });
+        actor = { tenantId: workspace.tenant_id, userId };
         const leases = new SessionLeases(pool, 30000);
         start = async () => {
             const sessionId = id();
@@ -214,6 +220,121 @@ describe.skipIf(!db)("workspace ownership", () => {
         expect((await current()).allocation_id).toBe(newOwner.target);
         await service.sweep();
         expect(await current()).toBeUndefined();
+    });
+
+    it("stops only the observed idle machine and keeps its files and cost through slow destruction", async () => {
+        expect(await status()).toMatchObject({ phase: "stopped" });
+        expect(() => sandboxPrice('{"revision":"a","vcpuHour":-1,"gibHour":0}')).toThrow();
+        service.options.price = sandboxPrice('{"revision":"r1","vcpuHour":0.04,"gibHour":0.01}');
+        provider.inspect = async () => ({ cpuMilli: 1500, memoryMib: 2048 });
+        const [a, b] = [await start(), await start()];
+        const { target } = await binding(a.turn.id);
+        expect(await periods()).toEqual([]);
+        await binding(b.turn.id);
+        await service.reconcile(target);
+        expect(await status()).toMatchObject({ allocationId: target, busy: true, phase: "ready", cpuMilli: 1500, memoryMib: 2048 });
+        await finish(a);
+        await expect(stop(target)).rejects.toMatchObject({ status: 409 });
+        await finish(b);
+        expect(await status()).toMatchObject({ busy: false, releaseAt: expect.any(Date) });
+        service.options.price = { revision: "r2", vcpuHour: 1, gibHour: 1 };
+        await sql("UPDATE pma_platform.sandbox_service_periods SET started_at=clock_timestamp()-interval '2 hours'");
+        const now = Date.now();
+        const args = ["--tenant", actor.tenantId, "--workspace", w, "--user", actor.userId,
+            "--from", new Date(now - 5400000).toISOString(), "--to", new Date(now - 1800000).toISOString()];
+        const [report] = await sandboxReport(pool, args);
+        expect(report).toMatchObject({ revision: "r1", allocations: "1", estimated_usd: "0.080000000000" });
+        expect(Number(report.vcpu_hours)).toBe(1.5);
+        expect(Number(report.gib_hours)).toBe(2);
+        expect(await sandboxReport(pool, [...args.slice(0, 1), id(), ...args.slice(2)])).toEqual([]);
+        expect(await stop(target)).toEqual({ ok: true });
+        expect(await stop(target)).toEqual({ ok: true });
+        expect(await status()).toMatchObject({ phase: "retiring" });
+        const closed = await periods();
+        expect(closed).toMatchObject([{ allocation_id: target, user_id: actor.userId, end_reason: "manual", ended_at: expect.any(Date) }]);
+        const destroy = provider.destroy;
+        provider.destroy = async () => { throw Error("lost"); };
+        await service.sweep();
+        expect((await current()).phase).toBe("retiring");
+        provider.destroy = destroy;
+        await service.sweep();
+        expect(await periods()).toEqual(closed);
+        expect(await stop(target)).toEqual({ ok: true });
+        const previous = disk;
+        const next = await start(), fresh = await binding(next.turn.id);
+        await service.reconcile(fresh.target);
+        expect(disk).toBe(previous);
+        expect(fresh.target).not.toBe(target);
+        await finish(next);
+        await expect(stop(target)).rejects.toMatchObject({ status: 409 });
+        expect((await current()).phase).toBe("ready");
+        expect(await periods()).toMatchObject([{ price: { revision: "r1" } }, { price: { revision: "r2" }, ended_at: null }]);
+    });
+
+    it("uses the last effective release deadline across bounded batches and excludes cleanup time", async () => {
+        const [a, b] = [await start(), await start()];
+        const { target } = await binding(a.turn.id);
+        await binding(b.turn.id);
+        await service.reconcile(target);
+        await finish(a);
+        await finish(b);
+        await sql("UPDATE pma_platform.sandbox_service_periods SET started_at=now()-interval '2 hours'");
+        const [{ cutoff }] = await sql("SELECT date_trunc('second',now())-interval '10 minutes' AS cutoff");
+        await sql(`UPDATE pma_platform.sandbox_turn_uses SET release_at=$1::timestamptz-
+            CASE WHEN turn_id=$2 THEN interval '1 minute' ELSE interval '0' END`, cutoff, a.turn.id);
+        expect(await status()).toMatchObject({ releaseAt: cutoff, usd: null });
+        expect(await sql("SELECT * FROM pma_platform.expire_sandbox_uses(1)")).toMatchObject([{ action: "kept" }]);
+        expect((await periods())[0].ended_at).toBeNull();
+        await service.sweep();
+        expect(await periods()).toMatchObject([{ ended_at: cutoff, end_reason: "idle", price: null }]);
+        expect(deleted).toBe(1);
+    });
+
+    it("excludes unavailable time until verified recovery and ends service on workspace deletion", async () => {
+        const a = await start(), { target } = await binding(a.turn.id);
+        const live = (await service.reconcile(target))!;
+        await service.unavailable(live);
+        await service.unavailable(live);
+        state = "unknown";
+        await service.sweep();
+        expect(await status()).toMatchObject({ phase: "unavailable" });
+        expect(await periods()).toMatchObject([{ end_reason: "unavailable", ended_at: expect.any(Date) }]);
+        state = "running";
+        await service.sweep();
+        await service.reconcile(target);
+        await finish(a);
+        const [{ deleted_at }] = await sql("UPDATE pma_platform.workspaces SET deleted_at=clock_timestamp() WHERE workspace_id=$1 RETURNING deleted_at", w);
+        await service.sweep();
+        expect(await periods()).toMatchObject([{ end_reason: "unavailable" }, { end_reason: "deleted", ended_at: deleted_at }]);
+        await expect(stop(target)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it("rechecks occupancy after a concurrent first use and denies a different member", async () => {
+        const [a,b] = [await start(), await start()];
+        const { target } = await binding(a.turn.id);
+        await service.reconcile(target);
+        await finish(a);
+        const { userId } = await provisionUser({ pool, secret: id(), origin: "https://test.invalid" },
+            { username: "other", password: id() });
+        const [other] = await sql("SELECT tenant_id FROM pma_platform.workspaces WHERE assigned_user_id=$1", userId);
+        const stranger = { userId, tenantId: other.tenant_id };
+        await expect(tc.request(stranger, "GET", ["workspaces",w,"sandbox"], {})).rejects.toMatchObject({ status: 404 });
+        await expect(tc.request(stranger, "POST", ["workspaces",w,"stop-sandbox"], { allocationId: target }))
+            .rejects.toMatchObject({ status: 404 });
+        const binder = await pool.connect();
+        try {
+            await binder.query("BEGIN");
+            const [{ pid }] = (await binder.query("SELECT pg_backend_pid() AS pid")).rows;
+            await binder.query("SELECT * FROM pma_platform.bind_workspace($1,$2,'local',$3)", [w,b.turn.id,storage.poolId]);
+            const stopping = stop(target).catch(e => e);
+            await expect.poll(async () => (await sql("SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",pid)).length).toBe(1);
+            await binder.query("COMMIT");
+            expect(await stopping).toMatchObject({ status: 409 });
+            expect(await status()).toMatchObject({ busy: true, phase: "ready" });
+        } finally {
+            await binder.query("ROLLBACK");
+            binder.release();
+        }
     });
 
     it("shares concurrent first use, keeps the other Turn, and retires only once", async () => {

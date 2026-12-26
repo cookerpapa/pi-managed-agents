@@ -32,4 +32,6 @@ For a history edit spanning multiple Sessions, PostgreSQL waits for all their fe
 
 The private model gateway publishes observations on a separate Kafka topic. An optional [Metering role](model-gateway.md#metering-and-reports) stores upstream attempts and interruption markers in its own PostgreSQL schema. It commits the batch before acknowledging Kafka offsets. Workers and Projectors never wait for it. Forks and history edits leave these estimates unchanged.
 
+The resource manager already commits allocation transitions to the platform database. A trigger records [sandbox service periods](adr/0020-sandbox-service.md) in those transactions. Reports multiply the requested time overlap by the capacity and rates captured at activation. Releasing an idle sandbox stops shared compute while keeping the workspace.
+
 [Runtime settings](runtime.md) · [Design decisions](adr/README.md) · [Repository transition](adr/0012-managed-runtime.md)

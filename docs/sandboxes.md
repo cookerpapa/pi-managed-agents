@@ -65,6 +65,29 @@ Run the authorization query on the writable primary using a fresh READ COMMITTED
 
 Stop blocks new workspace sends once the Worker observes it. Commands sent during notification delay or before Stop remain eligible until their execution authority or deadline expires. The workspace dispatch response no longer uses `closed` for a completed Task. Late replies still cannot reopen a Task. Skill and MCP calls use the original authenticated request envelope with synchronous admission and saved replies.
 
+## Sandbox service periods
+
+Open the workspace selector to see the current machine. **停止开发机** releases idle compute for every Session sharing that workspace. Background processes, previews and temporary files disappear. Files in `/workspace` survive. A later sandbox tool can create another VM after the provider confirms cleanup. A Turn holding a use, even while sleeping, blocks manual release. Ending a Turn leaves its use on a 30-minute timer. The last effective deadline wins. The separate chat Stop action still targets a Turn.
+
+The platform PG trigger opens a service period on verified readiness. It counts the provisioned capacity once, including idle retention. A first use that wins the allocation lock before retirement can keep the same machine. If expiry wins, accounting ends at the last deadline, even when the sweeper runs late. Accepting a manual release or workspace deletion ends service at that point or an earlier expiry. Cleanup time is excluded. A reported outage closes the interval until verification succeeds again. A silent outage can remain undetected. See [decision 20](adr/0020-sandbox-service.md).
+
+BoxLite reports vCPUs and MiB. Cube reports [cpuMilli and memoryMB](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/sdk/go/models.go#L38-L44). When cpuMilli is absent we accept a positive whole cpuCount. Missing capacity stays unknown. To price new intervals set the following **on the sandbox service** with the intended USD rates per vCPU-hour and GiB-hour. These illustrative rates do not configure customer charges.
+
+```sh
+export PMA_SANDBOX_PRICE='{"revision":"example-v1","vcpuHour":0.04,"gibHour":0.01}'
+```
+
+Omit the variable to record time and capacity without a price. Each new period retains the revision and both rates. Use a new revision when rates change. Query the platform database with a trusted operator account. The UTC interval includes its start and excludes its end. Optional filters are `--user` and `--workspace`.
+
+```sh
+node src/main.ts sandbox-report --tenant "$TENANT_ID" \
+  --from 2026-12-01T00:00:00Z --to 2027-01-01T00:00:00Z
+```
+
+Results group by workspace, backend and rate revision. `service_seconds`, `vcpu_hours`, `gib_hours` and `estimated_usd` sum known values only. Check `unpriced_periods` for missing estimates. Active periods end provisionally at query time or the idle deadline, whichever comes first. Rechecking a machine can create another period for the same allocation. Periods survive deletion and history collection.
+
+Upgrade the sandbox and accounts services together. Drain writers, let existing allocations retire and run `migratePostgres` before admitting new work. The migration adds one table, a trigger and functions, with no retroactive usage. No Kafka changes are needed. For rollback, drain again and keep the periods for reporting.
+
 ## Changing the working directory
 
 In an idle Session, select a workspace and browse its directories or enter a path manually. The file browser only lists directories under the mounted workspace and skips symlinks when choosing a directory. The browser does not start compute. The next Turn uses the selected workspace and starting directory. A directory may change between selection and execution. If the Guest cannot enter it, the failed tool result identifies the affected workspace and directory. Choose an existing directory before sending another message. A missing target file, failed command or tool timeout is a separate error.

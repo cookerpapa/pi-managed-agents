@@ -7,10 +7,12 @@ import { realpath, readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { publicEgress } from "./public-egress.ts";
 import { relayArgs, relayStream } from "./preview-stream.ts";
-import { label, type Instance, type SandboxProvider } from "./sandbox-provider.ts";
+import { capacity, label, type Instance, type SandboxProvider } from "./sandbox-provider.ts";
 
 type Info = {
     id: string;
+    cpus: number;
+    memoryMib: number;
     name?: string;
     image: string;
     state: { running: boolean; status: string; pid?: number };
@@ -117,7 +119,7 @@ export async function boxliteProvider(options: {
         },
         async inspect(target) {
             const info = await exact(target);
-            if (info.state.running) return "running";
+            if (info.state.running) return capacity(info.cpus * 1000, info.memoryMib);
             return info.state.status === "stopped" ? "stopped" : "unknown";
         },
         async application(target, port, signal) {

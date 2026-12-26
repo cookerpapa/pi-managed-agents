@@ -40,6 +40,8 @@ The remaining paths are relative to `/v1/tenants/{tenantId}`. Only the signed-in
 | POST `/workspaces/{id}/files?path=…` | Create one file in an existing directory. Send raw `application/octet-stream` bytes with Content-Length up to 256 MiB. Returns 201 with `path`, `size` and `sha256`. An existing name returns 409 |
 | GET `/workspaces/{id}/download?path=…` | Stream a regular file as an attachment |
 | POST `/workspaces/{id}/delete` | Retire an owned non-default workspace. Send an empty JSON object. Physical cleanup follows asynchronously |
+| GET `/workspaces/{id}/sandbox` | Read the owner's current allocation ID, phase, active use, last idle deadline, capacity and estimated usage. This read never starts or renews compute. |
+| POST `/workspaces/{id}/stop-sandbox` | Send `{allocationId}` from the displayed status. Retire the exact idle sandbox asynchronously, including on Default. A replacement, active use or pending creation returns 409. A missing or already retiring target is a successful retry. Workspace files and the Session survive. |
 | GET `/sessions` | List assigned Sessions with their active work, title, parent, rootSessionId and agent name. Ordered by newest retained user mail, then Session ID |
 | POST `/sessions/{id}/display` | Set `{title}` (up to 96 characters, empty restores the default) or `{sidebar}` (normal, pinned or archived, root Sessions only) |
 | POST `/search` | Search visible messages with `{query, cursor?}`. The case-insensitive literal is limited to 128 characters. Return up to 30 excerpts with Session and Entry positions. Pass `next` back as `cursor` to continue |

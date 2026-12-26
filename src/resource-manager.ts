@@ -5,6 +5,7 @@ import { ControlError } from "./tenant-control.ts";
 import type { Pool, PoolClient } from "pg";
 import { verifyMount, type Instance, type SandboxProvider } from "./sandbox-provider.ts";
 import { WorkspaceStorage, type Volume } from "./workspace-storage.ts";
+import type { SandboxPrice } from "./sandbox-metering.ts";
 import { inTransaction } from "./postgres.ts";
 
 type Allocation = {
@@ -24,6 +25,7 @@ export type ManagerOptions = {
     pool: Pool;
     storage: WorkspaceStorage;
     provider: SandboxProvider;
+    price?: SandboxPrice;
     backend: string;
     onError?: (message: string) => void;
 };
@@ -405,12 +407,12 @@ export class ResourceManager {
                 if (!volume.skills) return;
                 await verifyMount(provider, target, volume);
             }
+            const spec = { ...(state === "running" ? {} : state), price: this.options.price };
             const ready = await db.query(
-                "UPDATE pma_platform.workspace_allocations SET phase='ready',recheck_id=NULL WHERE allocation_id=$1 " +
-                    "AND backend_id=$2 AND instance_id=$3 AND phase IN ('starting','ready') AND recheck_id IS NOT DISTINCT FROM $4",
-                [id, backend, instance, row.recheck_id],
+                "SELECT pma_platform.activate_sandbox($1,$2,$3,$4,$5) AS ok",
+                [id, instance, backend, row.recheck_id, spec],
             );
-            return ready.rowCount ? target : undefined;
+            return ready.rows[0].ok ? target : undefined;
         });
     }
 }

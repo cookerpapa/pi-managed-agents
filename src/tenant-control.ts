@@ -8,6 +8,7 @@ import type { Pool, PoolClient } from "pg";
 import { inTransaction } from "./postgres.ts";
 import { membersCommitted, type SessionWakeNotifier } from "./session-wake-notifier.ts";
 import type { AgentSettings } from "./turn-record.ts";
+import { sandboxStatus } from "./sandbox-metering.ts";
 import { manageSchedule } from "./schedules.ts";
 import { changeSettings, type SessionDefaults } from "./agent-settings.ts";
 import { userInstructions } from "./agent-harness.ts";
@@ -398,6 +399,32 @@ export class TenantControl {
                     "SELECT pg_notify('pma_session_changed',session_id::text) FROM pma_platform.sessions WHERE workspace_id=$1",
                     [uuid(target)],
                 );
+                return { ok: true };
+            }
+            if (resource === "workspaces" && parts.length === 3 && operation === "sandbox" && method === "GET") {
+                const status = await sandboxStatus(db, tenantId, userId, uuid(target));
+                if (!status) throw new ControlError(404);
+                return status;
+            }
+            if (resource === "workspaces" && parts.length === 3 && operation === "stop-sandbox" && method === "POST") {
+                const workspace = uuid(target), allocation = uuid(body.allocationId);
+                const owner = await db.query(`
+                    SELECT FROM pma_platform.workspaces WHERE tenant_id=$1 AND assigned_user_id=$2
+                    AND workspace_id=$3 AND deleted_at IS NULL FOR SHARE`, [tenantId, userId, workspace]);
+                if (!owner.rowCount) throw new ControlError(404);
+                const { rows: [current] } = await db.query(`
+                    SELECT phase,allocation_id FROM pma_platform.workspace_allocations
+                    WHERE workspace_id=$1 FOR UPDATE`, [workspace]);
+                if (!current || current.phase === "upload") return { ok: true };
+                if (current.allocation_id !== allocation) throw new ControlError(409);
+                if (current.phase === "retiring") return { ok: true };
+                // A concurrent admission may have committed a use while we waited for the allocation.
+                const released = await db.query(`
+                    UPDATE pma_platform.workspace_allocations SET phase='retiring'
+                    WHERE allocation_id=$1 AND phase='ready' AND NOT EXISTS (
+                        SELECT FROM pma_platform.sandbox_turn_uses WHERE allocation_id=$1 AND release_at IS NULL
+                    )`, [allocation]);
+                if (!released.rowCount) throw new ControlError(409);
                 return { ok: true };
             }
             if (method === "GET" && resource === "workspaces" && parts.length === 3 && operation === "usage") {
