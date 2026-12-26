@@ -1,10 +1,14 @@
 # Open work
 
+The [December runtime study](performance/runtime-study.md) measured five open questions without changing the runtime. Follow up on them independently.
+
 For the next schema change, compare the [fresh installation](adr/0016-postgres-bootstrap.md) with a populated upgrade from the preceding release. Check the claim, history and projection paths on both.
 
-[Collection jobs](maintenance.md) cover the local systemd deployment. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. Include sources shared by forks with different release times.
+[Collection jobs](maintenance.md) cover the local systemd deployment. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. Track how often the batch budget is exhausted. Test fair continuation across large and small sources, and measure bytes retained by repeated releases of the same source inside the grace period.
 
-Repeat the [search comparison](performance/history-search.md) on long-lived workspaces with many forks and large tool replies. Track rows scanned, temporary disk use and export times before adding history indexes.
+Extend the [search comparison](performance/history-search.md) to a bounded fallback that checks shared Entries once. Preserve per-Session results, snippets, permissions and cursors. Compare sparse matches and unshared histories before adding indexes.
+
+[Gateway usage](model-gateway.md) can support internal cost estimates. Decide how to handle conflicting events, missing usage and price revisions. Require evidence of accepted work before any customer billing.
 
 Validate [application preview](sandboxes.md#private-application-previews) against a live Cube cluster. The local checks cover Cube's process protocol and a real BoxLite Guest.
 
@@ -15,6 +19,6 @@ The [three-replica single-host retest](performance/tool-trace-and-soak.md#single
 - The [one- and three-broker replay](performance/tool-trace-and-soak.md#single-replica-replay-with-one-and-three-brokers) found higher ACK latency with one broker even before the final stall. Hold broker count and storage fixed while varying network threads.
 - Compare a multi-host replay with the [single-host run](performance/tool-trace-and-soak.md#fifteen-minutes-of-scheduled-writes-for-10000-sessions). Track sender delay as well as Kafka lag.
 - Measure sustained active Pi loops with the [mixed workload](../test/mixed-load/README.md), including real scheduling and lease renewal. Include a burst of steers during handoff and compare the delivered IDs with the original mailbox order. Distinguish simulated and real endpoints.
-- Measure [cold projection](performance/cold-projection.md) during a real reassignment with mixed documents and fences. Verify takeover, catch-up and every tool outcome. Include a misrouted recovery fence on a second topic with the same partition number. Keep unexplained dispatches visible in the report.
+- Repeat the local [cold projection](performance/cold-projection.md) handoff with separate hosts, network jitter, a paused member and mixed tool traffic. Test heartbeat cadence separately from failure detection. Reconcile external tool outcomes as well as mail.
 
-[Swarm design · #56](https://github.com/cookerpapa/pi-managed-agents/issues/56) explores collaboration between independent roots. Keep family mail and pruning scoped to the tree. Compare the cost of disjoint deliveries within one large family against deliveries across many small families before changing the current root lock. Include directory paging with retired siblings and simultaneous history edits.
+[Swarm design · #56](https://github.com/cookerpapa/pi-managed-agents/issues/56) explores collaboration between independent roots. Keep family mail and pruning scoped to the tree. Before narrowing the root lock for ordinary mail, add regression tests for simultaneous edits of ancestors, member revocation, named delivery and newly created descendants. Preserve the family boundary and verify directory paging with retired siblings.
