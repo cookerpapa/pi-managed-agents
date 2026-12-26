@@ -13,7 +13,7 @@
 | Configure Workers, Kafka, recovery and upgrades | [Runtime operations](runtime.md) |
 | Preview, schedule or pause log and history cleanup | [Maintenance](maintenance.md) |
 | Embed the SDK with PostgreSQL | [Storage](storage.md) |
-| Collect optional model usage | [Model gateway](model-gateway.md) |
+| Collect model usage and estimate internal costs | [Model gateway](model-gateway.md) · [Metering and reports](model-gateway.md#metering-and-reports) |
 | Run integration checks or reproduce benchmarks | [Testing](testing.md) · [Mixed workload](../test/mixed-load/README.md) |
 
 [Architecture decisions](adr/README.md) · [Roadmap](ROADMAP.md) · [Backlog](BACKLOG.md)

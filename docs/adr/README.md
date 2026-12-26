@@ -18,3 +18,4 @@
 - [Install the managed Session schema directly](0016-postgres-bootstrap.md)
 - [Read one level of the agent directory at a time](0017-agent-directory.md)
 - [Separate history collection from edit receipt expiry](0018-history-collection-and-receipts.md)
+- [Estimate observed model costs asynchronously](0019-model-metering.md)

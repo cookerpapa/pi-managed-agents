@@ -8,7 +8,7 @@ For the next schema change, compare the [fresh installation](adr/0016-postgres-b
 
 Extend the [search comparison](performance/history-search.md) to a bounded fallback that checks shared Entries once. Preserve per-Session results, snippets, permissions and cursors. Compare sparse matches and unshared histories before adding indexes.
 
-[Gateway usage](model-gateway.md) can support internal cost estimates. Decide how to handle conflicting events, missing usage and price revisions. Require evidence of accepted work before any customer billing.
+[Model metering](model-gateway.md#metering-and-reports) covers internal cost estimates. Track unpriced attempts, disputes, delivery failures and consumer lag. Define retention beyond the replay horizon and validate evidence of accepted work before any customer billing. Compute and storage usage remain separate future work.
 
 Validate [application preview](sandboxes.md#private-application-previews) against a live Cube cluster. The local checks cover Cube's process protocol and a real BoxLite Guest.
 

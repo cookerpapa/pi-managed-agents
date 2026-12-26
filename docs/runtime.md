@@ -10,7 +10,7 @@ Build the Worker image with `docker build -t pma-session-worker .`. The image st
 
 The scheduler listens at `PMA_SCHEDULER_HOST` and `PMA_SCHEDULER_PORT`, defaulting to `127.0.0.1:8318`. For separate containers, bind it on the private network. Set the Worker’s `PMA_SCHEDULER_URL` to its `/worker` WebSocket address, and configure `PMA_PROXY_BASE_URL`, `PMA_PROXY_API_KEY_FILE` and `PMA_MODEL_ID` for the model provider. The Worker defaults to four Harness slots and thirty seconds each for `PMA_LEASE_SECONDS` and `PMA_DRAIN_SECONDS`.
 
-For optional model usage events, the [private CLIProxyAPI gateway](model-gateway.md) publishes directly to a separate Kafka topic. Worker tagging is off by default. [Decision 7](adr/0007-model-gateway.md) explains the failure boundary.
+For optional model usage events, the [private CLIProxyAPI gateway](model-gateway.md) publishes directly to a separate Kafka topic. Worker tagging is off by default. [Decision 7](adr/0007-model-gateway.md) explains the failure boundary. Run [metering](model-gateway.md#metering-and-reports) from the same image as an independent consumer group.
 
 Each wake can claim up to `PMA_WORKER_CLAIM_BATCH` Sessions, eight by default, bounded by the Worker's free Harness slots. A physical Session can hold one Turn lease. The Session's Kafka writer epoch lives in `pma_platform.session_fencing`. The Worker uses one synchronous call to `pma_platform.claim_turns` per batch. It reports claimed Sessions and available capacity over its management socket.
 

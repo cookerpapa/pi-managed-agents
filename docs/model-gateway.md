@@ -44,3 +44,50 @@ Each Kafka key is the platform request UUID. Values are JSON. The common fields 
 An attempt can report `input`, `output`, `cached`, `cache_read`, `cache_write`, `reasoning` and `total` in `usage`. These are CPA's counters. In particular cached and reasoning tokens can already be included in other counters. Never sum every field. All-zero reports and missing counts are indistinguishable here, so they yield `usage: null`. A truncated answer may still have usage. A successful upstream attempt does not prove that Pi adopted its result.
 
 The plugin keeps at most 131,072 trace associations for up to 15 minutes, expiring them on subsequent callbacks. Completion and successful usage release an association together. Its producer queue is limited to 8 MiB and 12,000 messages with a 15-second delivery timeout and a bounded shutdown flush. A crash, missing callback, full buffer or late event can lose statistics. Do not infer zero consumption from a gap or issue customer charges from this feed alone. See [decision 7](adr/0007-model-gateway.md).
+
+## Metering and reports
+
+Use this optional service for internal estimates. The [consumer](adr/0019-model-metering.md) observes upstream attempts, including retries, failures and compaction. A response might never reach Pi. A gateway failure can leave no observation at all. Session history, user balances and inference authorization are independent.
+
+Use the same image as the Worker. Give the service a PostgreSQL database, access to the dedicated usage topic and a supervisor that restarts it on failure. It initializes only `pma_metering.model_usage` and its indexes. It requires no model key or access to user files. A separate PG database is supported. The installing role needs schema creation rights. Limit reports to trusted operators with read access.
+
+```sh
+# Set PMA_DATABASE_URL and PMA_KAFKA_BROKERS as for the other services.
+export PMA_USAGE_TOPIC=pma-model-usage-v1
+export PMA_METER_PRICES_FILE=/etc/pma/prices.json
+node src/main.ts metering
+```
+
+Use the gateway's actual topic name. Replicas share group `pma-metering-<topic>`. A new group starts at the earliest retained observation. Each replica writes up to 256 records in one synchronous transaction and then commits the next offset for each affected partition. Scale up to the topic partition count. A failed commit stops the replica. Restarting can replay the batch without duplicating amounts. A malformed record stops consumption before acknowledgement and reports only its partition and offset. Check the producer contract and fix the reader or configuration before resuming. Monitor consumer lag against topic retention and check the gateway's drop counters.
+
+### Price file
+
+The optional JSON file contains USD rates per million tokens. This example uses synthetic rates.
+
+```json
+[
+  {
+    "provider": "codex", "model": "example", "from": "2026-01-01T00:00:00Z",
+    "input": 2, "cached": 1, "output": 5,
+    "tiers": [{"above": 100000, "input": 3, "cached": 1, "output": 7}]
+  }
+]
+```
+
+Match the exact provider and response model, falling back to the request model only if the response model is absent. Select the latest `from` at or before gateway observation time. Use UTC timestamps with seconds and optional three-digit milliseconds. Tiers apply to the whole attempt when input exceeds the threshold. List thresholds in ascending order. Prices allow six decimal places. Store the selected rate snapshot and integer picodollars together. When changing rates, append a new effective date and restart all replicas with the same file before it takes effect. Preserve earlier revisions for delayed records. Without a file, usage is collected without pricing. Replaying a stored event never changes its original price or fills in a missing price.
+
+This formula requires input and output counts and a known cache read count. Subtract reads from input before applying the ordinary input rate. Count cached input once and include reasoning within output. For the example, 100 input tokens including 30 cached and 10 output tokens cost (70 × 2 + 30 × 1 + 10 × 5) / 1,000,000 = 0.000220 USD. Unknown models, incompatible counters and cache writes stay unpriced. Provider subscriptions may have very different actual costs.
+
+### Query observed usage
+
+```sh
+node src/main.ts usage-report --tenant "$TENANT_ID" \
+  --from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z
+```
+
+Use the same database. This read-only operator command requires one tenant and a half-open UTC interval. Add `--user`, `--session` or `--model` to narrow the results. It returns JSON grouped by provider, effective model, purpose and price revision. Counts and amounts are decimal strings. An empty list means no matching observations.
+
+- `attempts` counts distinct executions. `failed` is a subset. Each attempt is priced only when the counters and rates support it. `missing_usage`, `unpriced` and `priced` distinguish those cases.
+- `known_tokens` and `estimated_usd` sum only available evidence. Missing sums are null. `cached_tokens` is a subset of input.
+- `interruptions` counts request markers separately. `disputed` counts identities with conflicting observations. Both are excluded from attempt and cost totals. The first observation stays available for audit.
+- Keep deduplication keys for the full replay horizon. There is no automatic table expiry. To pause or roll back, stop the replicas and keep the table and group offsets. Restart before unconsumed events expire. Disable Worker tagging before removing the gateway plugin.

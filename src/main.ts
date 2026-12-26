@@ -175,6 +175,28 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         console.log("Sandbox execution service listening on port "+service.port);
         onShutdown(async()=>{await service.close();await pool.end();});
     }
+} else if (mode === "metering" || mode === "usage-report") {
+    const { runMetering, usageReport } = await import("./metering.ts");
+    const { priceBook, UsageError } = await import("./model-usage.ts");
+    const controller = new AbortController();
+    onShutdown(async () => controller.abort());
+    try {
+        if (mode === "usage-report") {
+            console.log(JSON.stringify(await usageReport(pool, process.argv.slice(3))));
+        } else {
+            const topic = required("PMA_USAGE_TOPIC");
+            if (topic === process.env.PMA_KAFKA_TOPIC) throw new UsageError("Usage needs a dedicated topic");
+            const file = process.env.PMA_METER_PRICES_FILE;
+            const book = priceBook(file ? JSON.parse(await readFile(file, "utf8")) : []);
+            await runMetering({ pool, brokers: required("PMA_KAFKA_BROKERS"), topic, book, signal: controller.signal });
+        }
+    } catch (error) {
+        const reason = error instanceof UsageError ? error.message : "Check the database, usage topic and settings";
+        console.error(mode, "failed.", reason);
+        process.exitCode = 1;
+    } finally {
+        await pool.end();
+    }
 } else if (mode === "history-gc") {
     const { historyGcPlan, collectHistory } = await import("./history-gc.ts");
     try {

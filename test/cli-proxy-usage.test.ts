@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import kafka, { KafkaJS, type Message } from "@confluentinc/kafka-javascript";
 import { expect, it } from "vitest";
 import { gatewayArguments } from "../src/model-gateway.ts";
+import { priceBook, usageRows } from "../src/model-usage.ts";
 
 const brokers = process.env.PMA_TEST_KAFKA_BROKERS;
 const binary = process.env.PMA_TEST_CPA_BINARY;
@@ -104,6 +105,10 @@ it.skipIf(!brokers || !binary)("runs the official gateway with synthetic credent
         expect(attempts[0].execution_id).not.toBe(attempts[1].execution_id);
         expect(attempts.find(x => x.outcome === "failed")?.usage).toBeNull();
         expect(attempts.find(x => x.outcome === "succeeded")?.usage).toMatchObject({ total: 110, cached: 30, reasoning: 4 });
+        const book = priceBook([{ provider: "codex", model, from: "2020-01-01T00:00:00Z", input: 2, cached: 1, output: 5 }]);
+        const rows = usageRows(messages, book);
+        expect(rows).toHaveLength(2);
+        expect(rows.filter(r => r.pico_usd !== undefined).map(r => r.pico_usd)).toEqual(["220000000"]);
     } finally {
         if (child?.pid && child.exitCode === null && child.signalCode === null) {
             const closed = once(child, "exit");
