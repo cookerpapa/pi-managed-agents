@@ -1,3 +1,4 @@
+import { editInTransaction } from "../src/history-edits.ts";
 import { deliverReplies } from "../src/tool-replies.ts";
 import { drivePlatform } from "./fixtures/platform.ts";
 import { KafkaJS } from "@confluentinc/kafka-javascript";
@@ -18,7 +19,7 @@ import {
     type HookRegistration,
     type Seq,
 } from "@earendil-works/pi-durable";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
     agentControl, executeNextCommand,
@@ -981,6 +982,125 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
     const version = async (id: string) => (await historyVersion(pool, id))!;
     const change = async (id: string, kind: "delete" | "clear") =>
         changeHistory(pool, id, { kind, version: await version(id), requestId: randomUUID() });
+
+    async function mailTree() {
+        const ids = Array.from({ length: 5 }, () => randomUUID());
+        const [root, a, b, child, added] = ids;
+        await pool.query(`INSERT INTO pma_auth."user"(name,email,"emailVerified") VALUES('test','test@example.invalid',true)`);
+        await pool.query("INSERT INTO pma_platform.session_fencing SELECT unnest($1::uuid[])", [ids]);
+        await pool.query(`
+            INSERT INTO pma_platform.sessions(session_id,desired_agent,tenant_id,assigned_user_id,workspace_id,cwd)
+            SELECT unnest($1::uuid[]),$2,tenant_id,assigned_user_id,workspace_id,'/workspace'
+            FROM pma_platform.workspaces`, [ids, config]);
+        await pool.query(`INSERT INTO pma_platform.agent_links VALUES
+            ($2,$1,$1,2,'a'), ($3,$1,$1,3,'b'), ($4,$1,$3,4,'child')`, [root, a, b, child]);
+        const { rows: [{ workspace }] } = await pool.query(
+            "SELECT pma_platform.workspace_choice(s) AS workspace FROM pma_platform.sessions s WHERE session_id=$1", [a]);
+        let task = 10;
+        const stage = async (target: string, tool = "send_message") => {
+            const messageId = randomUUID();
+            const content = {
+                tool, messageId, commandHash: "a".repeat(64), childId: randomUUID(), agent: config,
+                workspace,
+                arguments: tool === "send_message" ? { target, mode: "steer", message: "hello" }
+                    : { name: target, context: "fresh", task: "new child" },
+            };
+            await pool.query(`INSERT INTO pma_platform.tool_operations VALUES
+                ($1,$2,gen_random_uuid(),'pending',$3)`, [a, task++, content]);
+            return messageId;
+        };
+        return { root, a, b, child, added, stage };
+    }
+
+    async function whileBlocked(hold: (db: PoolClient) => Promise<void>) {
+        const db = await pool.connect();
+        let pending: Promise<boolean> | undefined;
+        try {
+            await db.query("BEGIN");
+            await hold(db);
+            const { rows: [{ pid }] } = await db.query("SELECT pg_backend_pid() AS pid");
+            pending = executeNextCommand(pool);
+            await expect.poll(async () => (await pool.query(
+                "SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))", [pid],
+            )).rowCount).toBe(1);
+            await db.query("COMMIT");
+        } finally {
+            await db.query("ROLLBACK");
+            db.release();
+            if (pending) expect(await pending).toBe(true);
+        }
+    }
+
+    const fenceLock = "SELECT FROM pma_platform.session_fencing WHERE session_id=$1 FOR UPDATE";
+
+    it("delivers by path past an unrelated family root lock, but still waits for both endpoints", async () => {
+        const { root, a, child, stage } = await mailTree();
+        const lock = await pool.connect();
+        try {
+            await lock.query("BEGIN");
+            await lock.query(fenceLock, [root]);
+            const message = await stage("/b/child");
+            await executeNextCommand(pool);
+            expect(await letters(child)).toMatchObject([{ id: message }]);
+        } finally {
+            await lock.query("ROLLBACK");
+            lock.release();
+        }
+        for (const endpoint of [a, child]) {
+            await stage(child);
+            await whileBlocked(async db => { await db.query(fenceLock, [endpoint]); });
+        }
+        expect(await letters(child)).toHaveLength(3);
+        await stage("main");
+        await whileBlocked(async db => { await db.query(fenceLock, [root]); });
+        expect(await letters(root)).toHaveLength(1);
+        await stage("helper", "subagent");
+        await whileBlocked(async db => { await db.query(fenceLock, [root]); });
+        expect((await listAgents(pool, root)).some(member => member.name === "helper")).toBe(true);
+    });
+
+    it("rejects a named delivery when the recipient's ancestor is cleared first", async () => {
+        const { b, child, stage } = await mailTree();
+        await stage("/b/child");
+        await whileBlocked(async db => {
+            await editInTransaction(db, b, { kind: "clear", requestId: randomUUID(), version: await version(b) });
+        });
+        expect(await letters(child)).toEqual([]);
+        expect((await pool.query("SELECT content->>'result' AS reply FROM pma_platform.tool_operations"))
+            .rows[0].reply).toContain("recipient is unavailable");
+    });
+
+    it.each(["membership", "workspace"])("rechecks a concurrent revocation of %s before delivering", async kind => {
+        const { child, stage } = await mailTree();
+        await stage("/b/child");
+        await whileBlocked(async db => {
+            await db.query(kind === "membership" ? "UPDATE pma_platform.tenant_members SET disabled_at=now()"
+                : "UPDATE pma_platform.workspaces SET deleted_at=now()");
+        });
+        expect(await letters(child)).toEqual([]);
+        expect(await turns.active(child)).toBeUndefined();
+    });
+
+    it("never redirects an earlier failed delivery to a newly created child", async () => {
+        const { root, b, added, stage } = await mailTree();
+        const creator = await pool.connect();
+        try {
+            await creator.query("BEGIN");
+            await creator.query(fenceLock, [root]);
+            await creator.query("INSERT INTO pma_platform.agent_links VALUES ($1,$2,$3,5,'new')", [added, root, b]);
+            await stage("/b/new");
+            expect(await executeNextCommand(pool)).toBe(true);
+            await creator.query("COMMIT");
+        } finally {
+            await creator.query("ROLLBACK");
+            creator.release();
+        }
+        expect(await executeNextCommand(pool)).toBe(false);
+        expect(await letters(added)).toEqual([]);
+        const fresh = await stage("/b/new");
+        await executeNextCommand(pool);
+        expect(await letters(added)).toMatchObject([{ id: fresh }]);
+    });
 
     it("drains a shared source immediately and expires each edit receipt on its own clock", async () => {
         const id = randomUUID();

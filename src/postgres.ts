@@ -252,7 +252,15 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             await client.query(`SELECT pma_platform.open_next_turn(session_id)
                 FROM (SELECT DISTINCT session_id FROM pma_platform.user_or_agent_messages WHERE state IN ('pending','sending')) waiting`);
         }
-        if (upgradeCommands) await install("agent-routing");
+        if (upgradeCommands && !schema.fresh) await client.query(`
+            ALTER TABLE pma_platform.user_or_agent_messages DROP CONSTRAINT IF EXISTS user_or_agent_messages_source_check;
+            ALTER TABLE pma_platform.user_or_agent_messages ADD CONSTRAINT user_or_agent_messages_source_check
+                CHECK (source IN ('user','agent','schedule','system'));
+            DROP TRIGGER IF EXISTS route_agent_result ON pi_durable.entries;
+            DROP FUNCTION IF EXISTS pma_platform.route_agent_result();
+            DROP FUNCTION IF EXISTS pma_platform.run_agent_tool(uuid,bigint,jsonb,bigint,uuid,json);
+        `);
+        await install("agent-routing");
         if (schema.fresh) await install("native-projection");
     });
 }

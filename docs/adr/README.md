@@ -22,3 +22,4 @@
 - [Measure shared sandbox service and release idle compute](0020-sandbox-service.md)
 - [Resident Guest tool process](0021-resident-guest.md)
 - [Verify mounts through the resident Guest](0022-guest-mount-check.md)
+- [Lock the endpoints of an Agent message](0023-agent-mail-locks.md)

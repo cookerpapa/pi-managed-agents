@@ -1,7 +1,3 @@
-ALTER TABLE pma_platform.user_or_agent_messages DROP CONSTRAINT IF EXISTS user_or_agent_messages_source_check;
-ALTER TABLE pma_platform.user_or_agent_messages ADD CONSTRAINT user_or_agent_messages_source_check
-    CHECK (source IN ('user','agent','schedule','system'));
-
 CREATE OR REPLACE FUNCTION pma_platform.agent_target(sender uuid, address text)
 RETURNS uuid LANGUAGE plpgsql STABLE AS $$
 DECLARE
@@ -34,11 +30,6 @@ BEGIN
     END LOOP;
     RETURN candidate;
 END $$;
-
-DROP TRIGGER IF EXISTS route_agent_result ON pi_durable.entries;
-DROP FUNCTION IF EXISTS pma_platform.route_agent_result();
-
-DROP FUNCTION IF EXISTS pma_platform.run_agent_tool(uuid,bigint,jsonb,bigint,uuid,json);
 
 CREATE OR REPLACE FUNCTION pma_platform.apply_agent_command(sender uuid, task bigint, operation uuid)
 RETURNS jsonb LANGUAGE plpgsql AS $$
@@ -78,9 +69,13 @@ BEGIN
     -- Revocation takes membership before Session locks. Opposite mail directions lock in UUID order.
     PERFORM FROM pma_platform.tenant_members m JOIN pma_platform.sessions s
       ON (s.tenant_id,s.assigned_user_id)=(m.tenant_id,m.user_id) WHERE s.session_id=sender FOR SHARE OF m;
-    family := pma_platform.agent_target(sender,'main');
-    IF tool='send_message' THEN target := pma_platform.agent_target(sender,label); END IF;
-    PERFORM FROM pma_platform.session_fencing f WHERE f.session_id IN (sender,target,family)
+    -- History edits lock every affected descendant. Only delegation needs the extra root lock.
+    IF tool='send_message' THEN
+        target := pma_platform.agent_target(sender,label);
+    ELSE
+        family := pma_platform.agent_target(sender,'main');
+    END IF;
+    PERFORM FROM pma_platform.session_fencing f WHERE f.session_id IN (sender,coalesce(target,family))
         ORDER BY f.session_id FOR UPDATE;
     SELECT * INTO actor FROM pma_platform.sessions WHERE session_id=sender;
     IF NOT FOUND OR NOT pma_platform.available(actor) OR pma_platform.edit_pending(sender) OR EXISTS (

@@ -16,7 +16,7 @@ The [directory](adr/0017-agent-directory.md) uses the existing sibling index to 
 
 When a Kafka Worker loses its lease, the fence publisher orders a newer epoch in the same partition. Projecting the fence retires the old writer and requeues unfinished work. A replacement Worker can recover the accepted history. A preview alone can disappear after failure.
 
-[Platform commands](adr/0010-platform-commands.md) such as creating a child are staged during projection. The scheduler applies the database change and records its reply in one synchronous transaction.
+[Platform commands](adr/0010-platform-commands.md) such as creating a child are staged during projection. The scheduler applies the database change and records its reply in one synchronous transaction. [Agent mail](adr/0023-agent-mail-locks.md) locks the sender and recipient in UUID order. Delegation still locks the family root.
 
 [Sandbox commands](adr/0009-sandbox-delivery.md) have a separate delivery path. The execution service consumes a one-use number and checks admission for each command. The resource manager [checks the mounts](adr/0022-guest-mount-check.md) through the [resident Guest process](adr/0021-resident-guest.md) before activating or restoring service in PostgreSQL. The same connection handles all four workspace tools. It serializes managed mutations of the same file across Sessions. A lost reply can leave the result unknown. Recovery cannot infer that a shell command never ran. Persistent workspace files live outside disposable compute.
 

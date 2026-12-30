@@ -22,6 +22,12 @@ Checked each delivered pair and result ID. In separate two-connection tests an u
 
 **Recommendation.** Narrow the lock for ordinary mail first. Keep the sender and recipient in UUID order, the membership and workspace checks, and the atomic result. Keep root locking for child creation. Before shipping, make the races permanent regression tests and exercise concurrent ancestor pruning, new descendants and named paths. This experiment says little about many senders targeting the same inbox.
 
+### Endpoint locking follow-up, 2026-12-30
+
+[Decision 23](../adr/0023-agent-mail-locks.md) implements the narrower mail locks. On the local Debian host, four executor lanes delivered 768 messages between 768 disjoint sibling pairs under one root. Each run started a disposable PostgreSQL 17 database, seeded the same Session IDs, one member and one workspace, then timed executor startup through draining the pending queue (5 ms polling). Every result ID matched the delivered message and every recipient had a queued Turn.
+
+The preceding release (524cb8dc) handled 240, 238 and 229 letters/s. The new function handled 406 and 436 letters/s after upgrading databases that already had the commands, and 424 letters/s on a fresh install. These figures measure independent mail, not fan-in to one recipient or full Agent throughput.
+
 ## Forks and search
 
 Use 4,096 physical Entries in one Session. Every eighth Entry is a synthetic Bash result with 8 KiB of hex text. The others are assistant answers. Fork at the last answer to create 16 or 64 visible Sessions including the source. Each view has the same history. Run ANALYZE and time [searchHistory](../../src/session-library.ts) on warm connections. The raw records total 6.55 MB. A returned page holds up to 30 visible hits.
