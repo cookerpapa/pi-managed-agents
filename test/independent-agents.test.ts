@@ -1,3 +1,5 @@
+import { sweepHistory } from "../src/history-gc.ts";
+import { forkInTransaction } from "../src/branch-history.ts";
 import { editInTransaction } from "../src/history-edits.ts";
 import { deliverReplies } from "../src/tool-replies.ts";
 import { drivePlatform } from "./fixtures/platform.ts";
@@ -15,6 +17,7 @@ import {
     ProviderDoc,
     ROOT_CONVERSATION_ID,
     ToolTask,
+    type EntryId,
     type Harness,
     type HookRegistration,
     type Seq,
@@ -1352,6 +1355,94 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         }
         throw new Error("History GC did not converge");
     };
+
+    it("rotates history batches across large and small sources, skipping busy rows and wrapping", async () => {
+        const ids = [randomUUID(), randomUUID(), randomUUID()].sort();
+        const [large, locked, small] = ids;
+        await pool.query(`INSERT INTO pma_platform.session_fencing(session_id, retired_at)
+            SELECT unnest($1::uuid[]), now()`, [ids]);
+        await pool.query(`INSERT INTO pma_platform.history_edits
+            (request_id, root_session_id, session_id, epoch, next_seq, finished_at, gc_sources)
+            SELECT gen_random_uuid(), s, s, 1, 1, now(), ARRAY[s] FROM unnest($1::uuid[]) s`, [ids]);
+        await pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            SELECT s,i,1,i,'{}' FROM unnest($1::uuid[]) s,
+                generate_series(1,CASE WHEN s=$2 THEN 2000 ELSE 1 END) i`, [ids, large]);
+        const cursor = { after: small };
+        const step = () => collectHistory(pool, 512, cursor);
+        const blocker = await pool.connect();
+        try {
+            await blocker.query("BEGIN");
+            await blocker.query(fenceLock, [locked]);
+            expect((await step()).removed).toBe(512);
+            expect(cursor.after).toBe(large);
+            expect((await step()).removed).toBe(1);
+            expect(cursor.after).toBe(small);
+            expect((await step()).removed).toBe(512);
+            expect(cursor.after).toBe(large);
+        } finally {
+            await blocker.query("ROLLBACK");
+            blocker.release();
+        }
+        expect((await step()).removed).toBe(1);
+        expect(cursor.after).toBe(locked);
+        expect(await historyGcPlan(pool)).toEqual({ sources: 1, requests: 0 });
+        // Restarting the job discards the cursor, not the remaining work.
+        expect(await sweepHistory(pool, 0)).toEqual({ removed: 0, receipts: 0, batches: 0, budgetUsed: false });
+        expect(await sweepHistory(pool, 1)).toEqual({ removed: 512, receipts: 0, batches: 1, budgetUsed: true });
+        expect(await sweepHistory(pool, 3)).toEqual({ removed: 464, receipts: 0, batches: 1, budgetUsed: false });
+        expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 0 });
+    });
+
+    it("protects both ends of fragmented gaps during concurrent forks and only merges after final release", async () => {
+        const source = randomUUID(), first = randomUUID(), second = randomUUID();
+        await turns.configure(address(source), config);
+        const append = async (lo: number, hi: number) => {
+            await pool.query(`INSERT INTO pi_durable.sessions(session_id,next_id) VALUES($1,$2)
+                ON CONFLICT(session_id) DO UPDATE SET next_id=excluded.next_id`, [source, hi + 1]);
+            await pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+                SELECT $1,i,1,i,'{"model":[{"role":"assistant","content":[],"stopReason":"stop"}]}'
+                FROM generate_series($2::int,$3::int) i`, [source, lo, hi]);
+        };
+        const cut = async (through: EntryId) => changeHistory(pool, source, {
+            kind: "prune", through, requestId: randomUUID(), version: await version(source),
+        });
+        const ranges = async () => (await pool.query(`SELECT spans::text FROM pma_platform.history_links
+            WHERE session_id=$1 AND source_session_id=$1`, [source])).rows[0].spans;
+        const merge = () => pool.query(`UPDATE pma_platform.history_links SET spans=int8multirange(range_merge(spans))
+            WHERE session_id=$1 AND source_session_id=$1`, [source]);
+        await append(2, 16);
+        await forkSession(pool, source, 8 as EntryId, first, config);
+        await cut(4 as EntryId);
+        await append(17, 24);
+        const db = await pool.connect();
+        try {
+            await db.query("BEGIN");
+            await forkInTransaction(db, source, 24 as EntryId, second, config);
+            expect((await collectHistory(pool)).processed).toBe(false);
+            await db.query("COMMIT");
+        } catch (error) {
+            await db.query("ROLLBACK");
+            throw error;
+        } finally {
+            db.release();
+        }
+        await cut(19 as EntryId);
+        await append(25, 26);
+        await collect();
+        const partial = "{[1,5),[17,20),[25,)}";
+        expect(await ranges()).toBe(partial);
+        await expect(merge()).rejects.toMatchObject({ code: "23503" });
+        await change(first, "delete");
+        await collect();
+        expect(await ranges()).toBe(partial);
+        await expect(merge()).rejects.toMatchObject({ code: "23503" });
+        expect((await pool.query("SELECT FROM pi_durable.entries WHERE session_id=$1 AND id IN (20,24)", [source])).rowCount).toBe(2);
+        await change(second, "delete");
+        await collect();
+        expect(await ranges()).toBe("{[1,)}");
+        expect((await pool.query("SELECT id::int FROM pi_durable.entries WHERE session_id=$1 ORDER BY id", [source]))
+            .rows.map(r => r.id)).toEqual([2,3,4,17,18,19,25,26]);
+    });
 
     it("collects each new suffix without expiring prior prune retries", async () => {
         const { create, open } = setup(false);

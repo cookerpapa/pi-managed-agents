@@ -61,7 +61,7 @@ Reproduce in a separate database with one pruned source and a million unrelated 
 | Order Entry selection by ID descending before LIMIT | 0.9 | 167.6 | 170.8 | 3.4 |
 | Also probe each missing interval by ID in both checks | 0.7 | 0.7 | 3.7 | 3.3 |
 
-The last variant subtracts the retained multirange from its enclosing range. Both [the merge and its guard](../../src/history-ranges.sql#L80-L105) check each resulting internal gap with a lateral primary-key probe bounded by the gap endpoints, ordered by ID with LIMIT 1. It kept the other reference checks and passed 44 independent-agent tests. No new index or global planner setting was used. Still test fragmented histories, retained late suffixes, concurrent forks and the cost of large Task sets before adopting it.
+The last variant subtracts the retained multirange from its enclosing range. Both [the merge and its guard](../../src/history-gaps.sql) check each resulting internal gap with a lateral primary-key probe bounded by the gap endpoints, ordered by ID with LIMIT 1. It kept the other reference checks and passed 44 independent-agent tests. No new index or global planner setting was used. Still test fragmented histories, retained late suffixes, concurrent forks and the cost of large Task sets before adopting it.
 
 We replayed the same timeline IDs and first mail IDs with both variants. All three write streams reconciled 10,584,980 positions each, including warmup and drain. Each had exactly 1,638,454 new Entries and 853,112 tool results, all 10,000 final sequences, epochs and first-mail states correct. The order-only trial hit a control traffic backlog guard after 18 of 20 slots. Exclude that trial from complete control comparisons. In the two complete runs, 24,900 mail admissions each succeeded and no probe lease expired.
 
@@ -89,3 +89,18 @@ The [regression test](../../test/independent-agents.test.ts) sends two parent fe
 In a separate two-partition Kafka run, synchronizing opposite-order commits reproduced a deadlock in all three trials on 9da4aa8f. The updated triggers completed 20 synchronized and 20 unsynchronized trials, plus four single-request and four same-order controls, without lock retries or consumer restarts. We checked the cursors, receipts and member retirements, then redelivered the same fences. The selected orderings cannot estimate the frequency of deadlocks in ordinary traffic.
 
 A six-partition check recreated the retirement counts with synthetic data. Each of 256 parents and 26 children had two answers. Fifteen independent forks retained the first answer of their respective sources. We published the 282 fences twice, checked that all 256 requests had completed and ran collection. All 282 retired epochs and the 15 referenced answers survived. The run needed no lock retries or consumer restarts.
+
+## Rotating collection and final checks, 2026-12-30
+
+[Decision 24](../adr/0024-history-sweep.md) keeps 512 rows per transaction and uses the bounded gap checks. With a six-batch budget, one 5,000-row source and five 30-row sources, the scheduled command removed 662 rows on the first invocation and the remaining 4,488 on the second. The result matched on a fresh database and one populated with the preceding installer. All six receipts and retired fences remained. The tests also exercise locked sources, an in-progress Fork and two gaps retained by different readers.
+
+On four disposable PostgreSQL 17 clusters, put 51,200 root Entries in one Session and one million unrelated Entries in another. Run ANALYZE, release and remove the last 49,152 root Entries, and leave the first 2,048 in place. Disable autovacuum on the fixture's Entries to control the statistics refresh. Recreate the empty gap for each sample. Compare the old collector at 524cb8dc and the new implementation in the same database. Run three final checks per variant before and three after refreshing statistics. Each time GC has acquired the fencing row, start a second connection's user mail admission. Verify that it opens a Turn and roll that input back after timing the SQL result. Collection commits normally. Timings include local round trips.
+
+| Metric, 24 samples per implementation | Previous median / p95 ms | Updated median / p95 ms |
+|---|---:|---:|
+| Final GC transaction | 13.08 / 132.20 | 5.91 / 8.84 |
+| Same Session mail admission | 13.35 / 132.37 | 5.77 / 8.58 |
+
+The old query also had fast runs. Execution plans and host load vary. These deliberately overlapping samples measure a specific empty-gap case, without a Kafka replay. They do not estimate the frequency or maximum delay of actual user mail.
+
+A separate set of 20 calls with 4,096 terminal tool Tasks per fixture kept the 2,048 Tasks referenced by retained Entries. The new collector removed the rest in four full batches followed by a final check. Median GC transaction time was 11.19 ms and p95 was 13.02 ms.

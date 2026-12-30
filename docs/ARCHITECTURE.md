@@ -26,7 +26,7 @@ When a Kafka Worker loses its lease, the fence publisher orders a newer epoch in
 
 For a history edit spanning multiple Sessions, PostgreSQL waits for all their fences before changing visibility. At commit it [checks each affected request once in UUID order](adr/0018-history-collection-and-receipts.md#concurrent-settlement), even when partitions receive the fences in different orders.
 
-[Scheduled collection](maintenance.md) runs outside the request path. Kafka protects the recent week and the unprojected tail. PostgreSQL can collect unreferenced history on the next idle pass after settlement. It [keeps edit receipts](adr/0018-history-collection-and-receipts.md) for at least seven days for retries. The resource manager independently expires each Turn's sandbox use.
+[Scheduled collection](maintenance.md) runs outside the request path. Kafka protects the recent week and the unprojected tail. PostgreSQL can collect unreferenced history on the next idle pass after settlement. The job [rotates among released sources](adr/0024-history-sweep.md) between short transactions and checks internal gaps by Entry ID. It [keeps edit receipts](adr/0018-history-collection-and-receipts.md) for at least seven days for retries. The resource manager independently expires each Turn's sandbox use.
 
 ## Internal usage estimates
 

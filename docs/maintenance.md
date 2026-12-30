@@ -32,6 +32,10 @@ For each tracked partition the candidate range starts at `earliest` and stops ju
 
 The history preview counts distinct released sources before idle checks in `plan.sources` and requests at least seven days old in `plan.requests`. A run can remove history with zero expired requests or remove receipts with zero sources. The `receipts` count includes member rows. Outstanding sources delay expiry of the whole request. The first run after [upgrading the collector](adr/0018-history-collection-and-receipts.md) can reclaim unreferenced history released less than seven days ago.
 
+The job starts each run at a randomly selected eligible source. It takes at most one batch from each before wrapping around in UUID order. Each transaction rechecks eligibility, skips locked sources and deletes up to 512 history rows from one source. A waiting writer on the same Session can proceed at commit. When a source is drained, the collector checks the gaps between visible ranges before merging. Fork references still prevent deletion.
+
+`PMA_GC_BATCHES` defaults to 100. The report gives the number of productive transactions in `batches`. A true `budgetUsed` means the full allowance was used. It does not prove a backlog remains. The cursor lives only for this invocation. After an interruption a new job reads the outstanding releases from PostgreSQL. A dry run reports zero batches.
+
 The [batch size comparison](performance/history-gc-batches.md) measures how the 512-row limit affects same-Session input latency, whole-Session removal and final range checks.
 
 ## Pause or roll back

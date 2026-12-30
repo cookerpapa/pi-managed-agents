@@ -205,7 +205,11 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         if (!schema.tree) await install("agent-tree");
         await install("turn-locks");
         if (upgradeCommands || !schema.session_events) await install("turn-stop");
-        await install("history-edits");
+        await install("history-gaps", "history-edits");
+        if (schema.fresh) await client.query(`
+            CREATE TRIGGER guard_history_link BEFORE UPDATE OR DELETE ON pma_platform.history_links
+                FOR EACH ROW EXECUTE FUNCTION pma_platform.guard_history_link()
+        `);
         await client.query(`CREATE INDEX IF NOT EXISTS user_mail_activity
             ON pma_platform.user_or_agent_messages(session_id, created_at, id)
             WHERE source='user' AND content IS NOT NULL AND state<>'withdrawn'`);

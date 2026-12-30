@@ -203,21 +203,13 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         await pool.end();
     }
 } else if (mode === "history-gc") {
-    const { historyGcPlan, collectHistory } = await import("./history-gc.ts");
+    const { historyGcPlan, sweepHistory } = await import("./history-gc.ts");
     try {
         const plan = await historyGcPlan(pool);
         const apply = process.argv[3] === "--apply";
-        let removed = 0, receipts = 0;
-        if (apply) {
-            const batches = positiveInteger("PMA_GC_BATCHES", 100);
-            for (let i = 0; i < batches; ++i) {
-                const batch = await collectHistory(pool);
-                removed += batch.removed;
-                receipts += batch.receipts;
-                if (!batch.processed && !batch.receipts) break;
-            }
-        }
-        console.log(JSON.stringify({ plan, apply, removed, receipts }));
+        const budget = apply ? positiveInteger("PMA_GC_BATCHES", 100) : 0;
+        const result = await sweepHistory(pool, budget);
+        console.log(JSON.stringify({ plan, apply, ...result }));
     } finally {
         await pool.end();
     }

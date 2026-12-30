@@ -76,30 +76,3 @@ BEGIN
 END $$;
 CREATE TRIGGER guard_settings BEFORE INSERT ON pma_platform.sessions
     FOR EACH ROW EXECUTE FUNCTION pma_platform.guard_settings();
-
-CREATE FUNCTION pma_platform.merge_empty_gaps(s uuid) RETURNS void LANGUAGE plpgsql AS $$
-BEGIN
-    UPDATE pma_platform.history_links h SET spans=int8multirange(range_merge(spans))
-    WHERE h.session_id=s AND h.source_session_id=s AND spans<>int8multirange(range_merge(spans))
-      AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=s AND e.conversation_id=1
-          AND e.id <@ range_merge(h.spans) AND NOT e.id <@ h.spans)
-      AND NOT EXISTS (SELECT FROM pma_platform.history_links other WHERE other.session_id=s
-          AND other.source_session_id<>s AND other.spans && int8multirange(range_merge(h.spans)));
-END $$;
-
-CREATE FUNCTION pma_platform.guard_history_link() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-    IF TG_OP='UPDATE' AND OLD.session_id=OLD.source_session_id AND NEW.session_id=OLD.session_id
-       AND NEW.source_session_id=OLD.source_session_id AND NEW.spans=int8multirange(range_merge(OLD.spans))
-       AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=OLD.session_id
-           AND e.conversation_id=1 AND e.id <@ NEW.spans AND NOT e.id <@ OLD.spans)
-    THEN RETURN NEW; END IF;
-    IF EXISTS (SELECT FROM pma_platform.sessions WHERE session_id=OLD.session_id)
-       AND NOT pma_platform.edit_pending(OLD.session_id) THEN
-        RAISE EXCEPTION 'Existing Session still uses this history' USING ERRCODE='23503';
-    END IF;
-    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
-    RETURN NEW;
-END $$;
-CREATE TRIGGER guard_history_link BEFORE UPDATE OR DELETE ON pma_platform.history_links
-    FOR EACH ROW EXECUTE FUNCTION pma_platform.guard_history_link();

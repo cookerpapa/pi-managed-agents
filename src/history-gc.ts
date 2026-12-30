@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { inTransaction } from "./postgres.ts";
 
+const batchSize = 512;
 const receiptExpired = `finished_at <= transaction_timestamp() - interval '7 days'`;
 const releasedSources = `
     SELECT DISTINCT unnest(gc_sources) AS source FROM pma_platform.history_edits
@@ -37,7 +38,8 @@ async function reclaim(db: PoolClient, sessionId: string, retired: boolean, limi
         if (!remaining) return;
         const result = await db.query(`
             DELETE FROM ${table} WHERE ctid IN (
-                SELECT t.ctid FROM ${table} t WHERE t.${owner}=$1 AND ${condition} LIMIT $2
+                SELECT t.ctid FROM ${table} t WHERE t.${owner}=$1 AND ${condition}
+                ${table === "pi_durable.entries" ? "ORDER BY t.id DESC" : ""} LIMIT $2
             )`, [sessionId, remaining]);
         remaining -= result.rowCount!;
     }
@@ -73,16 +75,21 @@ async function reclaim(db: PoolClient, sessionId: string, retired: boolean, limi
     return limit - remaining;
 }
 
-export async function collectHistory(pool: Pool, limit = 512) {
+/** One short transaction. Share a cursor across a sweep to rotate eligible sources. */
+export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { after?: string }) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4096) throw new Error("Invalid history collection limit");
-    return inTransaction(pool, "write", async (client) => {
+    const after = cursor?.after;
+    const batch = await inTransaction(pool, "write", async (client) => {
         // A branch released after the snapshot must still pin its pages for this pass.
         await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-        // Probe fencing only for released sources, even when most receipts have no work left.
+        // Sort before taking any locks. On wrap, false (higher UUIDs) sorts before true.
         const {
             rows: [source],
         } = await client.query<{ session_id: string; retired: boolean }>(`
-            SELECT idle.* FROM (${releasedSources} ORDER BY source) d
+            SELECT idle.* FROM (
+                SELECT source FROM (${releasedSources}) released
+                ORDER BY CASE WHEN $1::uuid IS NULL THEN random() END, source <= $1, source
+            ) d
             CROSS JOIN LATERAL (
                 SELECT f.session_id,f.retired_at IS NOT NULL AS retired FROM pma_platform.session_fencing f
                 WHERE f.session_id=d.source AND NOT f.epoch_reserved AND NOT pma_platform.edit_pending(f.session_id)
@@ -92,7 +99,7 @@ export async function collectHistory(pool: Pool, limit = 512) {
                     WHERE session_id=f.session_id AND lease_id IS NOT NULL)
                 FOR UPDATE OF f SKIP LOCKED
             ) idle LIMIT 1
-        `);
+        `, [after ?? null]);
         let removed = 0;
         if (source) {
             const id = source.session_id;
@@ -112,6 +119,22 @@ export async function collectHistory(pool: Pool, limit = 512) {
         `,
             [limit],
         );
-        return { removed, processed: !!source, receipts: purged.rowCount ?? 0 };
+        return { removed, source: source?.session_id, receipts: purged.rowCount ?? 0 };
     });
+    // The caller owns one cursor per sweep. Advance it only after COMMIT.
+    if (cursor && batch.source) cursor.after = batch.source;
+    return { removed: batch.removed, processed: !!batch.source, receipts: batch.receipts };
+}
+
+export async function sweepHistory(pool: Pool, budget: number) {
+    const cursor = {};
+    let removed = 0, receipts = 0, batches = 0;
+    while (batches < budget) {
+        const batch = await collectHistory(pool, batchSize, cursor);
+        removed += batch.removed;
+        receipts += batch.receipts;
+        if (!batch.processed && !batch.receipts) break;
+        batches++;
+    }
+    return { removed, receipts, batches, budgetUsed: budget > 0 && batches === budget };
 }
