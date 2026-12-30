@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import kafka, { type Assignment, type Message, type WatermarkOffsets } from "@confluentinc/kafka-javascript";
 import type { Pool } from "pg";
-import { PartitionProjection, projectionOffset } from "./postgres-projector.ts";
+import { PartitionProjection, projectionOffset, projectionOffsets } from "./postgres-projector.ts";
 import { ProjectionLockTimeout } from "./postgres.ts";
 import { decodeSessionRecord } from "./session-log.ts";
 
@@ -76,7 +76,8 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
         "group.id": "pma-native-projector-" + options.topic,
         "partition.assignment.strategy": "range",
         "session.timeout.ms": 10_000,
-        "heartbeat.interval.ms": 3000,
+        // Discover planned group changes promptly without shortening the failure timeout.
+        "heartbeat.interval.ms": 1000,
         "enable.auto.commit": false,
         "enable.auto.offset.store": false,
         "allow.auto.create.topics": false,
@@ -101,8 +102,13 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
     });
 
     async function assign(offered: Assignment[], current: number): Promise<void> {
-        const loaded = await Promise.all(offered.map(async ({ partition, topic }) => {
-            const next = await projectionOffset(options.pool, topic, partition);
+        // One snapshot for the complete offer. Each write still compares and locks its own PG cursor.
+        const { pool, topic } = options;
+        if (offered.some(item => item.topic !== topic)) throw new Error("Unexpected projection topic");
+        const positions = await projectionOffsets(pool, topic, offered.map(item => item.partition));
+        if (assignment !== current || options.signal.aborted || failure) return;
+        const loaded = await Promise.all(offered.map(async ({ partition }) => {
+            const next = positions.get(partition) ?? 0n;
             const bounds = await new Promise<WatermarkOffsets>((resolve, reject) => {
                 consumer.queryWatermarkOffsets(topic, partition, 3000, (error, result) => error ? reject(error) : resolve(result));
             });

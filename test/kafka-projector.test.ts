@@ -81,6 +81,9 @@ it.skipIf(!databaseUrl || !brokers)("flushes partial batches independently and r
         await second();
         close.pop();
         await expect.poll(() => assign.mock.calls.at(-1)?.[0].length, { timeout: 16000 }).toBe(2);
+        expect(assign.mock.calls.at(-1)?.[0]).toEqual(expect.arrayContaining([
+            { topic, partition: 0, offset: 513 }, { topic, partition: 1, offset: 261 },
+        ]));
         await send(0, 1);
         await send(1, 1);
         await expect.poll(() => Promise.all([position(0), position(1)]), { timeout: 5000 }).toEqual([514n, 262n]);

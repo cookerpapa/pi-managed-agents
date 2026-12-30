@@ -6,12 +6,15 @@ import { ProjectionLockTimeout } from "../src/postgres.ts";
 import { PartitionProjection } from "../src/postgres-projector.ts";
 import { encodeSessionRecord } from "../src/session-log.ts";
 
-type Rebalance = (event: { code: number }, list: { partition: number }[]) => void;
+type Rebalance = (event: { code: number }, list: { topic: string; partition: number }[]) => void;
 
 const reader = vi.hoisted(() => ({
     revoke: () => {},
     release: () => {},
     blocked: false,
+    offered: [0],
+    bounds: undefined as { lowOffset: number; highOffset: number } | undefined,
+    assigned: vi.fn(),
     records: [] as { partition: number; key: string; value: Buffer; offset: number }[],
 }));
 
@@ -26,11 +29,13 @@ vi.mock("@confluentinc/kafka-javascript", () => ({
             }
             on() {}
             connect(_options: unknown, callback: () => void) { callback(); }
-            subscribe() { this.rebalance({ code: 1 }, [{ partition: 0 }]); }
-            queryWatermarkOffsets(_topic: string, _part: number, _timeout: number, callback: (error: null, bounds: { lowOffset: number; highOffset: number }) => void) {
-                callback(null, { lowOffset: 0, highOffset: reader.records.length });
+            subscribe([topic]: string[]) {
+                this.rebalance({ code: 1 }, reader.offered.map(partition => ({ topic, partition })));
             }
-            assign() {}
+            queryWatermarkOffsets(_topic: string, _part: number, _timeout: number, callback: (error: null, bounds: { lowOffset: number; highOffset: number }) => void) {
+                callback(null, reader.bounds ?? { lowOffset: 0, highOffset: reader.records.length });
+            }
+            assign = reader.assigned;
             unassign() {}
             setDefaultConsumeTimeout() {}
             consume(limit: number, callback: (error: null, records: typeof reader.records) => void) {
@@ -45,7 +50,50 @@ vi.mock("@confluentinc/kafka-javascript", () => ({
     },
 }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+    reader.offered = [0];
+    reader.bounds = undefined;
+    reader.assigned.mockClear();
+    vi.restoreAllMocks();
+});
+
+it.each(["resume", "empty", "revoke", "expired", "ahead"])("loads one fenced assignment snapshot on %s", async mode => {
+    const stop = new AbortController();
+    reader.offered = mode === "empty" ? [] : [3, 1, 2];
+    reader.blocked = false;
+    reader.records = [];
+    reader.bounds = { lowOffset: mode === "expired" ? 1 : 0, highOffset: 40 };
+    const query = vi.fn(async () => {
+        if (mode === "revoke") reader.revoke();
+        return { rows: [{ partition: 2, next_offset: mode === "ahead" ? "41" : "40" },
+            { partition: 3, next_offset: "13" }] };
+    });
+    const pool = { on: vi.fn(), off: vi.fn(), query } as unknown as Pool;
+    const errors: unknown[] = [];
+    const running = runKafkaProjector({ pool, topic: "history", brokers: "stub", signal: stop.signal,
+        onError(error) { errors.push(error); stop.abort(); } });
+    try {
+        await vi.waitFor(() => expect(reader.blocked || stop.signal.aborted).toBe(true));
+        expect(query).toHaveBeenCalledTimes(mode === "empty" ? 0 : 1);
+        if (mode !== "empty") expect(query).toHaveBeenCalledWith(expect.any(String), ["history", [3, 1, 2]]);
+        if (mode === "expired" || mode === "ahead") {
+            expect(errors).toEqual([new Error("PG recovery position is outside the readable Kafka partition")]);
+            expect(reader.assigned).not.toHaveBeenCalled();
+        } else {
+            expect(errors).toEqual([]);
+            if (mode === "revoke") expect(reader.assigned).not.toHaveBeenCalled();
+            else expect(reader.assigned).toHaveBeenCalledWith(mode === "empty" ? [] : [
+                { topic: "history", partition: 3, offset: 13 },
+                { topic: "history", partition: 1, offset: 0 },
+                { topic: "history", partition: 2, offset: 40 },
+            ]);
+        }
+    } finally {
+        stop.abort();
+        reader.release();
+        await running;
+    }
+});
 
 it.each(["drain", "partial", "elapsed", "revoke", "stop", "rollback"])("serializes queued batches across %s", async mode => {
     const key = randomUUID();

@@ -14,6 +14,18 @@ type ProjectionSession = {
 };
 export type ProjectionRecord = Readonly<{ offset: bigint; record: SessionRecord }>;
 
+export async function projectionOffsets(pool: Pool, topic: string, partitions: number[]) {
+    const positions = new Map<number, bigint>();
+    if (partitions.length) {
+        const { rows } = await pool.query<{ partition: number; next_offset: string }>(
+            "SELECT partition,next_offset FROM pi_durable.projection_offsets WHERE topic=$1 AND partition=ANY($2::int[])",
+            [topic, partitions],
+        );
+        for (const row of rows) positions.set(row.partition, BigInt(row.next_offset));
+    }
+    return positions;
+}
+
 export async function projectionOffset(pool: Pool, topic: string, partition: number): Promise<bigint> {
     const { rows } = await pool.query<{ next_offset: string }>(
         "SELECT next_offset FROM pi_durable.projection_offsets WHERE topic=$1 AND partition=$2",
