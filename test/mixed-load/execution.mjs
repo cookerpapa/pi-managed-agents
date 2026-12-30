@@ -56,12 +56,12 @@ const provider = {
         disks.delete(id);
     },
     async close() {},
-    async execute(target, processSpec) {
-        const input = JSON.parse(Buffer.from(processSpec.args.at(-1), "base64"));
-        if (typeof input === "string") {
-            if (!/^\.pma-check-[\da-f-]+$/.test(input)) throw Error("Unexpected probe");
-            return readFile(join(disks.get(target.allocation), input), "utf8");
-        }
+    async probe(target, args) {
+        const name = args.at(-1);
+        if (!/^\.pma-check-[\da-f-]+$/.test(name)) throw Error("Unexpected probe");
+        return readFile(join(disks.get(target.allocation), name), "utf8");
+    },
+    async execute(_, input) {
         const cmd = input.command;
         const match = /load_(\d+)_(\d+)_(\d+)/.exec(cmd.arguments.command ?? cmd.arguments.path);
         if (!match) throw Error("Unexpected simulated command");
@@ -96,7 +96,7 @@ const provider = {
             image: !size,
             draining,
         });
-        return body;
+        return JSON.parse(body);
     },
 };
 const service = await startSandboxService({

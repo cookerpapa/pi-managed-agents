@@ -102,6 +102,7 @@ describe.skipIf(!base)("workspace file service", () => {
                 find: unexpected,
                 inspect: unexpected,
                 destroy: unexpected,
+                probe: unexpected,
                 execute: unexpected,
                 close: async () => {},
             },

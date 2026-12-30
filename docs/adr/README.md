@@ -20,3 +20,4 @@
 - [Separate history collection from edit receipt expiry](0018-history-collection-and-receipts.md)
 - [Estimate observed model costs asynchronously](0019-model-metering.md)
 - [Measure shared sandbox service and release idle compute](0020-sandbox-service.md)
+- [Resident Guest tool process](0021-resident-guest.md)

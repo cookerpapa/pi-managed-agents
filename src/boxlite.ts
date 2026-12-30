@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { realpath, readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { publicEgress } from "./public-egress.ts";
+import { GuestChannels, guestPath, type GuestIO } from "./guest-channel.ts";
 import { relayArgs, relayStream } from "./preview-stream.ts";
 import { capacity, label, type Instance, type SandboxProvider } from "./sandbox-provider.ts";
 
@@ -21,8 +22,9 @@ type Box = {
     id: string;
     start(): Promise<void>;
     stop(): Promise<void>;
-    exec(command: string, args: string[], env: null, tty: false, user: null, timeout: number, cwd: string): Promise<{
-        stdin(): Promise<{ write(data: Buffer): Promise<void> }>;
+    exec(command: string, args: string[], env: null, tty: false, user: null, timeout: number | null, cwd: string): Promise<{
+        stdin(): Promise<{ write(data: Buffer): Promise<void>; close(): Promise<void> }>;
+        stderr(): Promise<{ next(): Promise<string | null> }>;
         stdout(): Promise<{ next(): Promise<string | null> }>;
         wait(): Promise<unknown>;
         kill(): Promise<void>;
@@ -81,6 +83,46 @@ export async function boxliteProvider(options: {
             throw Error("Unconfirmed BoxLite instance");
         return info;
     }
+    async function running(target: Instance) {
+        if (!(await exact(target)).state.running) throw Error("BoxLite unavailable");
+        const box = await rt.get(target.instance);
+        if (box?.id !== target.instance) throw Error("BoxLite unavailable");
+        return box;
+    }
+    async function open(target: Instance, command: string, args: string[], signal: AbortSignal, timeout: number | null): Promise<GuestIO> {
+        const box = await running(target);
+        signal.throwIfAborted();
+        const relay = await box.exec(command, args, null, false, null, timeout, "/");
+        try {
+            signal.throwIfAborted();
+            const [input, output, diagnostic] = await Promise.all([relay.stdin(), relay.stdout(), relay.stderr()]);
+            // Drain without logging arbitrary Guest text.
+            void (async () => { while (await diagnostic.next() !== null) {} })().catch(() => {});
+            return {
+                output: (async function* () {
+                    for (;;) {
+                        const chunk = await output.next();
+                        if (chunk === null) return;
+                        yield chunk;
+                    }
+                })(),
+                write: data => input.write(data),
+                async close() {
+                    const exit = relay.wait().catch(() => {});
+                    if (command === guestPath) {
+                        void input.close().catch(() => {});
+                        if (await Promise.race([exit.then(() => true), delay(2000, false, { ref: false })])) return;
+                    }
+                    await relay.kill().catch(() => {});
+                    await exit;
+                },
+            };
+        } catch (error) {
+            await relay.kill().catch(() => {});
+            throw error;
+        }
+    }
+    const guests = new GuestChannels((target, args, signal) => open(target, guestPath, args, signal, null));
     return {
         async create(allocation, volume) {
             const box = await rt.create(
@@ -123,50 +165,18 @@ export async function boxliteProvider(options: {
             return info.state.status === "stopped" ? "stopped" : "unknown";
         },
         async application(target, port, signal) {
-            if (!(await exact(target)).state.running) throw Error("BoxLite unavailable");
-            const box = await rt.get(target.instance);
-            if (box?.id !== target.instance) throw Error("BoxLite unavailable");
-            signal.throwIfAborted();
-            const relay = await box.exec("/usr/bin/node", relayArgs(port), null, false, null, 3600, "/");
-            try {
-                const [input, output] = await Promise.all([relay.stdin(), relay.stdout()]);
-                return relayStream({
-                    output: (async function* () {
-                        for (;;) {
-                            const chunk = await output.next();
-                            if (chunk === null) return;
-                            yield chunk;
-                        }
-                    })(),
-                    write: data => input.write(data),
-                    async close() {
-                        await relay.kill().catch(() => {});
-                        await relay.wait();
-                    },
-                }, signal);
-            } catch (error) {
-                await relay.kill().catch(() => {});
-                throw error;
-            }
+            return relayStream(await open(target, "/usr/bin/node", relayArgs(port), signal, 3600), signal);
         },
-        async execute(target, process) {
-            if (!(await exact(target)).state.running) throw Error("BoxLite unavailable");
-            const box = await rt.get(target.instance);
-            if (box?.id !== target.instance) throw Error("BoxLite unavailable");
-            const result = await box.execSync(
-                "/usr/bin/node",
-                process.args,
-                null,
-                null,
-                Math.ceil(process.timeout / 1000),
-                "/",
-                process.imageRead ? 6 * 1024 * 1024 : 262144,
-            );
-            if (result.exitCode !== 0 || result.stdoutTruncated) throw Error("No complete Guest reply");
+        async probe(target, args) {
+            const box = await running(target);
+            const result = await box.execSync("/usr/bin/node", args, null, null, 10, "/", 262144);
+            if (result.exitCode !== 0 || result.stdoutTruncated) throw Error("No complete mount reply");
             return result.stdout;
         },
+        execute: (target, request) => guests.execute(target, request),
         async destroy(target) {
             const info = await exact(target);
+            await guests.detach(target);
             let processes: number[] = [];
             if (info.state.running) {
                 const box = await rt.get(target.instance);
@@ -195,6 +205,7 @@ export async function boxliteProvider(options: {
             await rt.remove(target.instance, true);
         },
         async close() {
+            await guests.close();
             rt.close();
         },
     };

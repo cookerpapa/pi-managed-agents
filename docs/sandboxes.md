@@ -1,6 +1,6 @@
 # Running managed tools
 
-The existing Worker talks to a private `sandbox` process. That process owns a backend, prepares volumes, admits requests through PostgreSQL, and sends a fixed Node program to the guest. It never evaluates a model command using a host shell. A Worker without `PMA_SANDBOX_URL` does not register these tools. All Workers sharing a scheduler must agree on the tool catalog.
+The existing Worker talks to a private `sandbox` process. That process owns a backend, prepares volumes, admits requests through PostgreSQL, and runs a [resident Rust tool process](adr/0021-resident-guest.md) inside each VM on first use. It never evaluates a model command using a host shell. A Worker without `PMA_SANDBOX_URL` does not register these tools. All Workers sharing a scheduler must agree on the tool catalog.
 
 ## Single-host BoxLite quick start
 
@@ -27,11 +27,17 @@ node src/main.ts sandbox
 
 Keep the pool ID, paths and backend name stable across restarts. Run init-storage once on an empty dedicated pool. It refuses to overwrite an existing identity. The directory backend is for a single host. Do not put the runtime home or credentials inside a workspace.
 
-The builder needs npm bundled with Node, Git with HTTPS support and standard templates, curl, Debian Mozilla roots, and the Debian 13 pip 25.1.1 wheel (python3-pip-whl 25.1.1+dfsg-1). It checks the wheel SHA256 before unpacking. The sandbox host requires system Python 3 with PyYAML (tested with Debian python3-yaml 6.0.2). Skill metadata parsing uses the non-constructing BaseLoader in a bounded helper.
+The builder needs Cargo and rustc 1.85 or later, a native Linux toolchain, npm bundled with Node, Git with HTTPS support and standard templates, curl, Debian Mozilla roots, and the Debian 13 pip 25.1.1 wheel (python3-pip-whl 25.1.1+dfsg-1). It checks the wheel SHA256 before unpacking. The sandbox host requires system Python 3 with PyYAML (tested with Debian python3-yaml 6.0.2). Skill metadata parsing uses the non-constructing BaseLoader in a bounded helper.
 
-The development image includes `/usr/bin/node`, `/bin/bash`, `/bin/sleep`, Git, basic Unix utilities and the build interpreter as `/usr/bin/python3`. Use the system interpreter. The script includes its standard library and native dependencies, excluding host site packages and user configuration. Supply additional packages in a custom image if needed.
+Running `scripts/build-guest.py` builds the release binary with the checked-in Cargo lockfile and copies its dynamic libraries. The development image includes `/usr/bin/pma-guest`, `/usr/bin/node`, `/bin/bash`, `/bin/sleep`, Git, basic Unix utilities and the build interpreter as `/usr/bin/python3`. Use the system interpreter. The script includes its standard library and native dependencies, excluding host site packages and user configuration. Supply additional packages in a custom image if needed.
 
-Build each image at a new immutable path. Set `PMA_BOXLITE_IMAGE` for future allocations and restart the sandbox service after draining tool calls. Existing guests retain their image until the resource manager releases them. Default VM size is 2 CPUs and 1024 MiB. Set `PMA_BOXLITE_CPUS` and `PMA_BOXLITE_MEMORY_MIB` to change future allocations.
+Build each image at a new immutable path. When moving from one-shot Node tools, stop new admission, drain outstanding work, and let the resource manager confirm cleanup of old allocations before switching `PMA_BOXLITE_IMAGE` and the sandbox service together. Keep the storage root, pool ID, credentials and backend ID stable. Apply the same drain before rollback. Default VM size is 2 CPUs and 1024 MiB. Set `PMA_BOXLITE_CPUS` and `PMA_BOXLITE_MEMORY_MIB` to change future allocations.
+
+## Guest process
+
+The backend starts `/usr/bin/pma-guest` as an ordinary user over provider stdin and stdout. Pi Env 1.10.0 handles framing and request correlation. The connection serves one allocation and instance. It carries no lease or platform credentials. Up to 24 tools may run at once. The deadline applies to each operation independently. Never replay a shell or file mutation after a lost acknowledgement. A subsequent request can start a new process in the same VM.
+
+Each request uses its own working directory. Managed `edit` and `write` calls targeting the same canonical name exclude one another inside the process. An edit checks its original text against the latest contents under the lock. A write still replaces the file. Bash commands, other processes and different hard-link names can race with a managed edit. The mount probe, application preview and Pi image preparation still use Node.
 
 ## Public IPv4 and private ingress
 
@@ -125,7 +131,7 @@ Each workspace gets a distinct CephFS subvolume on demand. Management uses the p
 
 ## CubeSandbox 0.9.0
 
-Use the same CephFS mount on the manager and every eligible Cubelet. Explicitly allow the storage prefix for Cube's host-mount facility. Restrict the CubeAPI endpoint to the trusted service. Provide a pinned template with a non-root guest user and Node 24 at /usr/bin/node. Enable private ingress and the native envd Process API. The adapter requests public egress with private exclusions, no automatic restart and no native idle expiry. Cube detail must expose the effective deny list and have no overriding allow entries or proxy rules. It requires the corresponding runtime detail and private traffic credential before use.
+Use the same CephFS mount on the manager and every eligible Cubelet. Explicitly allow the storage prefix for Cube's host-mount facility. Restrict the CubeAPI endpoint to the trusted service. Provide a pinned template with a non-root guest user, Node 24 at `/usr/bin/node` and `/usr/bin/pma-guest` built with `cargo build --manifest-path guest/Cargo.toml --locked --release`. Install `guest/target/release/pma-guest` with its shared libraries and `guest/PI-LICENSE`. Verify the non-root user can execute the binary before publishing. Require long-lived Start streams, SendInput and CloseStdin on the private envd endpoint. Enable private ingress and the native envd Process API. The adapter requests public egress with private exclusions, no automatic restart and no native idle expiry. Cube detail must expose the effective deny list and have no overriding allow entries or proxy rules. It requires the corresponding runtime detail and private traffic credential before use.
 
 | Setting | Meaning |
 |---|---|
@@ -138,7 +144,7 @@ Use the same CephFS mount on the manager and every eligible Cubelet. Explicitly 
 | PMA_CUBE_ENVD_URL | Trusted URL template such as `https://49983-{id}.sandbox.example.org/` |
 | PMA_CUBE_RECEIPTS | Persistent service-owned 0700 directory outside all workspaces for 0600 private ingress receipts |
 
-The API key goes only to the management endpoint. The [Cube envd Process API](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/cube-envd/doc/cube-envd-api.md) carries the fixed tool and its bounded result. Incomplete Connect framing or a dropped reply produces an unknown outcome. An ambiguous create without its private receipt stays blocked. Reconcile it with the cluster operator. A list or HTTP 404 alone cannot prove that the old sandbox stopped writing.
+The API key goes only to the management endpoint. The [Cube envd Process API](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/cube-envd/doc/cube-envd-api.md) carries the resident process and the bounded tool requests and replies. Incomplete Connect framing or a dropped reply produces an unknown outcome. An ambiguous create without its private receipt stays blocked. Reconcile it with the cluster operator. A list or HTTP 404 alone cannot prove that the old sandbox stopped writing.
 
 ## Private application previews
 

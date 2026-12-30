@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { cubeProvider } from "../src/cube.ts";
 
 function frame(event: unknown, flags = 0) {
@@ -30,6 +30,13 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
     let stdout = "guest reply";
     let input: Buffer | undefined;
     const calls: string[] = [];
+    let channel: ServerResponse | undefined;
+    let tools = 0, starts = 0, eof = 0;
+    function sendText(text: string) {
+        const output = frame({ event: { data: { stdout: Buffer.from(text).toString("base64") } } });
+        channel!.write(output.subarray(0, 3));
+        channel!.write(output.subarray(3));
+    }
     const server = createServer(async (req, res) => {
         const chunks = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -64,12 +71,32 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
                 }),
             );
         }
-        if (req.url === "/" + instance + "/process.Process/SendInput" ||
+        if (req.url === "/" + instance + "/process.Process/CloseStdin" ||
+            req.url === "/" + instance + "/process.Process/SendInput" ||
             req.url === "/" + instance + "/process.Process/SendSignal") {
             const command = JSON.parse(raw.toString());
             if (command.process.pid !== 7 || req.headers["cube-traffic-access-token"] !== traffic ||
                 req.headers["x-api-key"]) return res.writeHead(403).end();
-            if (command.input) input = Buffer.from(command.input.stdin, "base64");
+            if (channel && req.url.endsWith("CloseStdin")) {
+                eof++;
+                channel.write(frame({ event: { end: { exited: true } } }));
+                channel.end(frame({}, 2));
+                channel = undefined;
+            } else if (channel && command.input) {
+                const bytes = Buffer.from(command.input.stdin, "base64");
+                if (bytes[4] !== 1) return res.end("{}");
+                const request = JSON.parse(bytes.subarray(13).toString());
+                const hello = request.op === "hello";
+                if (!hello) tools++;
+                const body = Buffer.from(JSON.stringify(hello ? { protocol: 1, features: ["pma.tool.v1"] } :
+                    { text: request.cwd, isError: false }));
+                const header = Buffer.alloc(13);
+                header.writeUInt32BE(9 + body.length);
+                header[4] = 2;
+                header.writeUInt32BE(bytes.readUInt32BE(5), 5);
+                header.writeUInt32BE(body.length, 9);
+                sendText(Buffer.concat([header, body]).toString("base64") + "\n");
+            } else if (command.input) input = Buffer.from(command.input.stdin, "base64");
             return res.end("{}");
         }
         if (
@@ -83,6 +110,13 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         execution = JSON.parse(raw.subarray(5).toString());
         res.writeHead(200, { "Content-Type": "application/connect+json" });
         res.write(frame({ event: { start: { pid: 7 } } }));
+        if (execution.stdin && execution.process.cmd === "/usr/bin/pma-guest") {
+            starts++;
+            channel = res;
+            const token = execution.process.args[2];
+            sendText(Buffer.from("PI-ENV " + token + "\n").toString("base64") + "\n");
+            return;
+        }
         if (execution.stdin) {
             const prefix = frame({ event: { data: { stdout: Buffer.from("rea").toString("base64") } } });
             res.write(prefix.subarray(0, 3));
@@ -138,15 +172,14 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         delete creation.network.allowOut;
         creation.network.denyOut = creation.network.denyOut.filter((x: string) => x !== "169.254.0.0/16");
         expect(await other.inspect(target)).toBe("unknown");
-        const cmd = { args: ["-v"], timeout: 5000 };
-        expect(await other.execute(target, cmd)).toBe("guest reply");
+        const cmd = { args: ["-v"] };
+        expect(await other.probe(target, cmd.args)).toBe("guest reply");
         expect(execution).toMatchObject({ process: { cmd: "/usr/bin/node", args: cmd.args }, stdin: false });
         stdout = "x".repeat(1024*1024);
-        expect((await other.execute(target, { ...cmd, imageRead: true })).length).toBe(stdout.length);
-        await expect(other.execute(target,cmd)).rejects.toThrow("too large");
+        await expect(other.probe(target,cmd.args)).rejects.toThrow("too large");
         stdout = "guest reply";
         complete = false;
-        await expect(other.execute(target, cmd)).rejects.toThrow("Incomplete");
+        await expect(other.probe(target, cmd.args)).rejects.toThrow("Incomplete");
         const stream = await other.application!(target, 5173, AbortSignal.timeout(5000));
         expect(execution.process.args.at(-1)).toBe("5173");
         await new Promise<void>((resolve, reject) => stream.write(Buffer.from("hello"), err => err ? reject(err) : resolve()));
@@ -155,8 +188,15 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         for await (const part of stream) binary.push(part);
         expect(Buffer.concat(binary)).toEqual(Buffer.from([0, 255]));
         await expect(other.application!(target, 49983, AbortSignal.timeout(5000))).rejects.toThrow("Invalid application port");
+        const command = { name: "bash", arguments: { command: "pwd" } };
+        const execute = (cwd: string) => other.execute(target, { cwd, command, deadline: Date.now() + 5000, timeoutMs: 3000 });
+        expect(await Promise.all([execute("/workspace"), execute("/tmp")])).toEqual([
+            { text: "/workspace", isError: false }, { text: "/tmp", isError: false },
+        ]);
+        expect([starts, tools]).toEqual([1, 2]);
         await expect(other.destroy({ ...target, instance: "unknown" })).rejects.toThrow();
         await expect(other.destroy(target)).rejects.toThrow("not confirmed");
+        expect(eof).toBe(1);
         expect(await other.find(allocation)).toBe(instance);
         deleteCode = 204;
         await other.destroy(target);
@@ -167,6 +207,7 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
             "DELETE /sandboxes/" + instance,
         ]);
     } finally {
+        server.closeAllConnections();
         server.close();
         await rm(receipts, { recursive: true, force: true });
     }

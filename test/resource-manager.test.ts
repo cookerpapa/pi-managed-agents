@@ -131,11 +131,12 @@ describe.skipIf(!db)("workspace ownership", () => {
             async destroy() {
                 deleted++;
             },
-            async execute(_, p) {
-                const payload = JSON.parse(Buffer.from(p.args.at(-1)!, "base64").toString());
-                if (typeof payload === "string") return readFile(join(disk, payload), "utf8");
+            async probe(_, args) {
+                return readFile(join(disk, args.at(-1)!), "utf8");
+            },
+            async execute() {
                 sent++;
-                return JSON.stringify({ text: "ok", isError: false });
+                return { text: "ok", isError: false };
             },
             async close() {},
         };

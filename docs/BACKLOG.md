@@ -10,6 +10,8 @@ Extend the [search comparison](performance/history-search.md) to a bounded fallb
 
 [Model metering](model-gateway.md#metering-and-reports) and [sandbox usage](sandboxes.md#sandbox-service-periods) cover internal cost estimates. Track unpriced attempts, disputes, delivery failures and consumer lag. Define retention beyond the replay horizon and validate evidence of accepted work before any customer billing. Storage usage and detection of silent host outages remain open.
 
+Exercise the [resident Guest](adr/0021-resident-guest.md) on a live Cube template under concurrent image and Bash requests. Measure connection recovery through the ingress, per-VM steady memory and the slowest command at sustained load. BoxLite integration covers live process loss, overlapping edits and replacement. The Cube test exercises the streamed protocol against a simulated envd.
+
 Validate [application preview](sandboxes.md#private-application-previews) against a live Cube cluster. The local checks cover Cube's process protocol and a real BoxLite Guest.
 
 [Distributed load testing · #55](https://github.com/cookerpapa/pi-managed-agents/issues/55)

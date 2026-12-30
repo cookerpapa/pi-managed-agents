@@ -9,10 +9,11 @@ The [continuous loop benchmark](performance/loop-capacity.md) compares direct PG
 ```sh
 npm ci
 npm run typecheck
+cargo test --locked --manifest-path guest/Cargo.toml
 PMA_TEST_DATABASE_URL=postgresql://user:password@localhost:5432/test_db npm test
 ```
 
-Run `npm run test:web` with `PMA_TEST_DATABASE_URL` and Chromium (`PMA_CHROMIUM` defaults to `/usr/bin/chromium`). This builds the client and exercises a real browser with a disposable database, the scheduler, a Worker and a deterministic model. Set `PMA_TEST_KAFKA_BROKERS` for the three-replica projection path and `PMA_TEST_BOXLITE_IMAGE` for the optional [Guest](sandboxes.md) round trip. Use a matching Guest image built with `scripts/build-guest.py`. Even text-only reads load the image detector, so older images without Pi’s image modules fail the attachment check.
+Run `npm run test:web` with `PMA_TEST_DATABASE_URL` and Chromium (`PMA_CHROMIUM` defaults to `/usr/bin/chromium`). This builds the client and exercises a real browser with a disposable database, the scheduler, a Worker and a deterministic model. Set `PMA_TEST_KAFKA_BROKERS` for the three-replica projection path and `PMA_TEST_BOXLITE_IMAGE` for the optional [Guest](sandboxes.md) round trip. Use a matching Guest image built with `scripts/build-guest.py`. Use a newly built image containing the Rust Guest and the pinned Pi image modules.
 
 Use a disposable database for testing. The suite creates the `pi_durable`, `pma_platform` and `pma_auth` schemas and leaves randomly named test Sessions in it. The scheduler tests also create and remove temporary databases so their Workers claim only that test's mail. The PostgreSQL test role needs permission to create those databases. With no `PMA_TEST_DATABASE_URL`, the suite runs the SQLite reference checks. The PostgreSQL suite covers the SDK contract, directed wakes, mailbox admission, per-run agent settings, shared Turn workspaces, lease races and takeover with separate Worker processes.
 

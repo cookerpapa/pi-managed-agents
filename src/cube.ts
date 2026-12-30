@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { publicEgress } from "./public-egress.ts";
 import { uuid } from "./tenant-control.ts";
 import { capacity, type Instance, type SandboxProvider } from "./sandbox-provider.ts";
+import { GuestChannels, guestPath, type GuestIO } from "./guest-channel.ts";
 import { relayArgs, relayStream } from "./preview-stream.ts";
 
 export type CubeOptions = {
@@ -139,7 +140,7 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
         const token = access.trafficAccessToken;
         if (!token) throw Error("Missing private ingress credential");
         const base = url(config.envd.replace("{id}", target.instance)).href.replace(/\/?$/, "/");
-        return (method: "Start" | "SendInput" | "SendSignal", value: object, signal: AbortSignal, timeout?: number) => {
+        return (method: "Start" | "SendInput" | "SendSignal" | "CloseStdin", value: object, signal: AbortSignal, timeout?: number) => {
             const input = Buffer.from(JSON.stringify(value));
             const head = Buffer.alloc(5);
             head.writeUInt32BE(input.length, 1);
@@ -158,6 +159,36 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
             });
         };
     }
+    async function startGuest(target: Instance, cmd: string, args: string[], signal: AbortSignal, timeout?: number): Promise<GuestIO> {
+        const send = await processApi(target);
+        const controller = new AbortController();
+        const active = AbortSignal.any([signal, controller.signal]);
+        const response = await send("Start", { process: { cmd, args, cwd: "/" }, stdin: true }, active, timeout);
+        let pid: number | undefined;
+        return {
+            output: relayOutput(response, value => { pid = value; }),
+            async write(data) {
+                if (!pid) throw Error("Cube process unavailable");
+                const reply = await send("SendInput", { process: { pid }, input: { stdin: data.toString("base64") } },
+                    AbortSignal.any([active, AbortSignal.timeout(15000)]));
+                await reply.body?.cancel();
+                if (!reply.ok) throw Error("Cube input failed");
+            },
+            async close() {
+                try {
+                    if (pid) {
+                        const reply = cmd === guestPath
+                            ? await send("CloseStdin", { process: { pid } }, AbortSignal.timeout(3000))
+                            : await send("SendSignal", { process: { pid }, signal: "SIGNAL_SIGTERM" }, AbortSignal.timeout(3000));
+                        await reply.body?.cancel();
+                    }
+                } finally {
+                    controller.abort();
+                }
+            },
+        };
+    }
+    const guests = new GuestChannels((target, args, signal) => startGuest(target, guestPath, args, signal));
     return {
         async create(allocation, volume) {
             const response = await control("/sandboxes", "POST", {
@@ -227,44 +258,23 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
             return capacity(milli, detail.memoryMB);
         },
         async application(target, port, signal) {
-            const send = await processApi(target);
-            const controller = new AbortController();
-            const active = AbortSignal.any([signal, controller.signal]);
-            const response = await send("Start", {
-                process: { cmd: "/usr/bin/node", args: relayArgs(port), cwd: "/" }, stdin: true,
-            }, active, 3600000);
-            let pid: number | undefined;
-            return relayStream({
-                output: relayOutput(response, value => { pid = value; }),
-                async write(data) {
-                    const reply = await send("SendInput", { process: { pid }, input: { stdin: data.toString("base64") } },
-                        AbortSignal.any([active, AbortSignal.timeout(15000)]));
-                    await reply.body?.cancel();
-                    if (!reply.ok) throw Error("Cube input failed");
-                },
-                async close() {
-                    controller.abort();
-                    if (pid) {
-                        const reply = await send("SendSignal", { process: { pid }, signal: "SIGNAL_SIGTERM" },
-                            AbortSignal.timeout(3000));
-                        await reply.body?.cancel();
-                    }
-                },
-            }, signal);
+            return relayStream(await startGuest(target, "/usr/bin/node", relayArgs(port), signal, 3600000), signal);
         },
-        async execute(target, process) {
+        async probe(target, args) {
             const send = await processApi(target);
-            const response = await send("Start", { process: { cmd: "/usr/bin/node", args: process.args, cwd: "/" },
-                stdin: false }, AbortSignal.timeout(process.timeout), process.timeout);
-            return output(await body(response, process.imageRead ? 8 * 1024 * 1024 : 512 * 1024));
+            const response = await send("Start", { process: { cmd: "/usr/bin/node", args, cwd: "/" },
+                stdin: false }, AbortSignal.timeout(10000), 10000);
+            return output(await body(response, 512 * 1024));
         },
+        execute: (target, request) => guests.execute(target, request),
         async destroy(target) {
             await exact(target);
+            await guests.detach(target);
             const result = await control("/sandboxes/" + target.instance, "DELETE");
             await result.body?.cancel();
             if (result.status !== 204) throw Error("Cube deletion not confirmed");
             await unlink(path(target.allocation));
         },
-        async close() {},
+        close: () => guests.close(),
     };
 }

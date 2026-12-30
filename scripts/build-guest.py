@@ -13,6 +13,10 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+project = Path(__file__).resolve().parents[1]
+output = project/"guest/target"
+subprocess.run(["cargo", "build", "--locked", "--release", "--target-dir", output],
+               cwd=project/"guest", check=True)
 out = Path(sys.argv[1]).resolve()
 out.mkdir(mode=0o755, parents=True, exist_ok=False)
 blobs = out / "blobs/sha256"
@@ -129,6 +133,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (root/"etc/group").write_text("root:x:0:\nuser:x:1000:\n")
     for cmd in "node bash sleep cat id pwd ls env cp mv rm mkdir touch head tail wc grep sed tr find date uname printf git curl tar gzip ln chmod".split():
         binary(root, shutil.which(cmd), root / ("usr/bin" if cmd == "node" else "bin") / cmd)
+    binary(root, output/"release/pma-guest", root/"usr/bin/pma-guest")
+    (root/"opt").mkdir(exist_ok=True)
+    shutil.copy(project/"guest/PI-LICENSE", root/"opt/pi-env-LICENSE")
     python_runtime(root)
     development_tools(root)
     image_runtime(root)

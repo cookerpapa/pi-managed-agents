@@ -18,7 +18,7 @@ When a Kafka Worker loses its lease, the fence publisher orders a newer epoch in
 
 [Platform commands](adr/0010-platform-commands.md) such as creating a child are staged during projection. The scheduler applies the database change and records its reply in one synchronous transaction.
 
-[Sandbox commands](adr/0009-sandbox-delivery.md) have a separate delivery path. The execution service checks admission and consumes a one-use number. A lost reply can leave the result unknown. Recovery cannot infer that a shell command never ran. Persistent workspace files live outside disposable compute.
+[Sandbox commands](adr/0009-sandbox-delivery.md) have a separate delivery path. The execution service consumes a one-use number and checks admission for each command. One [resident Guest process](adr/0021-resident-guest.md) handles the four workspace tools inside the VM. It serializes managed mutations of the same file across Sessions. A lost reply can leave the result unknown. Recovery cannot infer that a shell command never ran. Persistent workspace files live outside disposable compute.
 
 [Application previews](adr/0013-application-preview.md) open from a confirmed tool result on an isolated origin. Browser requests use the authenticated sandbox channel to reach the original allocation. They never renew compute or enter Pi history.
 

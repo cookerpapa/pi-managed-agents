@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Volume } from "./workspace-storage.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -14,13 +14,14 @@ export function capacity(cpuMilli: number, memoryMib: number): Capacity | "runni
     return { cpuMilli, memoryMib };
 }
 export type Result = { text: string; isError: boolean; image?: ImageContent; cwdUnavailable?: true };
-export type GuestProcess = { args: string[]; timeout: number; imageRead?: boolean };
+export type GuestRequest = { cwd: string; command: ToolCommand; deadline: number; timeoutMs: number };
 export type SandboxProvider = {
     application?(target: Instance, port: number, signal: AbortSignal): Promise<import("node:stream").Duplex>;
     create(allocation: string, volume: Volume): Promise<string>;
     find(allocation: string): Promise<string | undefined>;
     inspect(target: Instance): Promise<Capacity | "running" | "stopped" | "unknown">;
-    execute(target: Instance, process: GuestProcess): Promise<string>;
+    probe(target: Instance, args: string[]): Promise<string>;
+    execute(target: Instance, request: GuestRequest): Promise<unknown>;
     destroy(target: Instance): Promise<void>;
     close(): Promise<void>;
 };
@@ -31,12 +32,6 @@ export function label(allocation: string) {
 export function sessionLabel(id: string) {
     return createHash("sha256").update(id).digest("hex").slice(0, 12);
 }
-export function guestProcess(source: string, data: unknown, timeout: number): GuestProcess {
-    const encoded = Buffer.from(JSON.stringify(data)).toString("base64");
-    if (encoded.length > 120_000) throw Error("Guest input too large");
-    return { args: ["--input-type=module", "-e", source, encoded], timeout };
-}
-
 // Probe an unpredictable file created exclusively by the storage owner. Never adopt by name alone.
 export async function verifyMount(provider: SandboxProvider, target: Instance, volume: Volume) {
     const name = ".pma-check-" + randomUUID();
@@ -49,12 +44,12 @@ export async function verifyMount(provider: SandboxProvider, target: Instance, v
             await writeFile(join(volume.skills, name), value, { flag: "wx", mode: 0o644 });
             checkedSkills = true;
         }
-        const output = await provider.execute(
+        const output = await provider.probe(
             target,
-            guestProcess(
-                `import {readFileSync,openSync} from "node:fs";
+            ["--input-type=module", "-e", `import {accessSync,constants,readFileSync,openSync} from "node:fs";
                  import {networkInterfaces} from "node:os";
-                 const name=JSON.parse(Buffer.from(process.argv[1],"base64"));
+                 accessSync("/usr/bin/pma-guest",constants.X_OK);
+                 const name=process.argv[1];
                  const data=readFileSync("/workspace/"+name);
                  if (Object.values(networkInterfaces()).flat().some(a=>a.family==="IPv6"&&!a.internal&&!a.address.startsWith("fe80:"))) throw Error("Unexpected IPv6 network");
                  if (${!!volume.skills}){
@@ -64,8 +59,7 @@ export async function verifyMount(provider: SandboxProvider, target: Instance, v
                  }
                  process.stdout.write(data)`,
                 name,
-                10000,
-            ),
+            ],
         );
         if (output !== value) throw Error("Workspace identity not confirmed");
     } finally {
@@ -74,7 +68,6 @@ export async function verifyMount(provider: SandboxProvider, target: Instance, v
     }
 }
 
-let program: Promise<string> | undefined;
 export async function runGuest(
     provider: SandboxProvider,
     target: Instance,
@@ -82,15 +75,12 @@ export async function runGuest(
     command: ToolCommand,
     deadline: number,
 ): Promise<Result> {
-    const source = await (program ??= readFile(new URL("./guest.mjs", import.meta.url), "utf8"));
     const remaining = deadline - Date.now() - 500;
     if (remaining <= 500) return { text: "Deadline expired before dispatch.", isError: true };
     const timeoutMs = Math.min(remaining - 300, Number(command.arguments.timeout ?? 120) * 1000);
     const imageRead = command.name === "read";
     if (imageRead && !command.imageLimits) command = { ...command, imageLimits: DEFAULT_IMAGE_LIMITS };
-    const process = guestProcess(source, { cwd, command, timeoutMs }, remaining);
-    const raw = await provider.execute(target, { ...process, imageRead });
-    const result = JSON.parse(raw);
+    const result = await provider.execute(target, { cwd, command, timeoutMs, deadline: deadline - 500 }) as Partial<Result> | null;
     if (
         typeof result?.text !== "string" ||
         typeof result.isError !== "boolean" ||

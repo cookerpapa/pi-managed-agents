@@ -4,3 +4,5 @@ web/dist/
 .env
 .env.*
 gateway/*.so
+
+guest/target/
