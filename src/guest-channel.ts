@@ -1,5 +1,5 @@
 import { Connection, RemoteError, type Transport, type TransportEvents } from "@earendil-works/pi-env";
-import type { GuestRequest, Instance } from "./sandbox-provider.ts";
+import type { GuestRequest, Instance, MountCheck } from "./sandbox-provider.ts";
 
 export const guestPath = "/usr/bin/pma-guest";
 export type GuestIO = {
@@ -9,6 +9,7 @@ export type GuestIO = {
 };
 type Start = (target: Instance, args: string[], signal: AbortSignal) => Promise<GuestIO>;
 const maxCalls = 24;
+const mountTimeoutMs = 2000;
 const maxQueuedBytes = 4 * 1024 * 1024;
 
 async function timed<T>(work: Promise<T>, ms: number): Promise<T> {
@@ -86,6 +87,26 @@ type Channel = {
     deadlines: Map<number, number>;
 };
 
+async function request(channel: Channel, session: number, op: "pma.mount" | "pma.tool",
+    data: Record<string, unknown>, deadline: number) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw Error("Guest deadline expired");
+    let id: number | undefined;
+    try {
+        const reply = await channel.connection.request(op, data, {
+            session, signal: AbortSignal.timeout(remaining),
+            onStart(requestId) {
+                id = requestId;
+                channel.deadlines.set(id, deadline);
+            },
+        });
+        if (reply.payload.length) throw Error("Unexpected Guest payload");
+        return reply.json;
+    } finally {
+        if (id !== undefined) channel.deadlines.delete(id);
+    }
+}
+
 /** Only the owning backend opens the process. A new call may reopen it, never an in-flight call. */
 export class GuestChannels {
     private readonly open: Start;
@@ -115,7 +136,8 @@ export class GuestChannels {
         });
         const session = timed(Promise.all([connection.info(), connection.session()]), 12000)
             .then(([info, generation]) => {
-                if (!Array.isArray(info.features) || !info.features.includes("pma.tool.v1"))
+                if (!Array.isArray(info.features) || !info.features.includes("pma.tool.v1") ||
+                    !info.features.includes("pma.mount.v1"))
                     throw Error("Incompatible Guest version");
                 return generation;
             });
@@ -128,37 +150,46 @@ export class GuestChannels {
         return channel;
     }
 
-    async execute(target: Instance, { cwd, command, deadline, timeoutMs }: GuestRequest) {
+    private channel(target: Instance) {
         if (this.closed) throw Error("Sandbox backend closed");
+        const channel = this.active.get(target.allocation) ?? this.launch(target);
+        if (channel.instance !== target.instance) throw Error("Guest instance changed");
+        return channel;
+    }
+
+    async checkMount(target: Instance, check: MountCheck) {
+        const channel = this.channel(target);
+        const session = await channel.session;
+        const deadline = Date.now() + mountTimeoutMs;
+        // Pi can still return a result during its cancellation grace period.
+        const proof = await timed(request(channel, session, "pma.mount", {
+            ...check, timeoutMs: mountTimeoutMs,
+        }, deadline), mountTimeoutMs);
+        if (Date.now() >= deadline || this.active.get(target.allocation) !== channel ||
+            typeof proof.workspace !== "string" || !(proof.skills === null || typeof proof.skills === "string"))
+            throw Error("Invalid Guest mount reply");
+        return { workspace: proof.workspace, skills: proof.skills };
+    }
+
+    async execute(target: Instance, { cwd, command, deadline, timeoutMs }: GuestRequest) {
         const expired = { text: "Deadline expired before dispatch.", isError: true };
         const busy = { text: "Sandbox is busy. Command not started.", isError: true };
         const budget = deadline - Date.now();
         if (budget <= 0) return expired;
-        const channel = this.active.get(target.allocation) ?? this.launch(target);
-        if (channel.instance !== target.instance) throw Error("Guest instance changed");
+        const channel = this.channel(target);
         if (channel.calls >= maxCalls) return busy;
         channel.calls++;
-        let id: number | undefined;
         try {
             const session = await timed(channel.session, budget);
             const remaining = deadline - Date.now();
             if (remaining <= 300) return expired;
-            const reply = await channel.connection.request("pma.tool", {
+            return await request(channel, session, "pma.tool", {
                 command, cwd, timeoutMs: Math.min(timeoutMs, remaining - 300),
-            }, {
-                session, signal: AbortSignal.timeout(remaining),
-                onStart(requestId) {
-                    id = requestId;
-                    channel.deadlines.set(id, deadline);
-                },
-            });
-            if (reply.payload.length) throw Error("Unexpected Guest payload");
-            return reply.json;
+            }, deadline);
         } catch (e) {
             if (e instanceof RemoteError && e.code === "EBUSY") return busy;
             throw Error("Guest response unavailable");
         } finally {
-            if (id !== undefined) channel.deadlines.delete(id);
             channel.calls--;
         }
     }

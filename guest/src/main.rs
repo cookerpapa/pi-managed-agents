@@ -3,6 +3,7 @@
 mod files;
 #[allow(dead_code)]
 mod frame;
+mod mount;
 mod process;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -21,6 +22,7 @@ use std::{
 const LIMIT: usize = 32 * 1024;
 const MAX_CALLS: usize = 24;
 struct Control {
+    mount: bool,
     cancel: AtomicBool,
     deadline: Instant,
 }
@@ -97,7 +99,10 @@ impl State {
     }
     fn accept(self: &Arc<Self>, f: Frame) -> io::Result<()> {
         let id = f.id;
-        if !f.payload.is_empty() || f.json["op"] != "pma.tool" || f.json.to_string().len() > 120_000
+        let mount = f.json["op"] == "pma.mount";
+        if !f.payload.is_empty()
+            || (!mount && f.json["op"] != "pma.tool")
+            || f.json.to_string().len() > 120_000
         {
             return self.refuse(id, "EINVAL", "Unsupported request");
         }
@@ -108,6 +113,7 @@ impl State {
             return self.refuse(id, "EINVAL", "Invalid request timeout");
         };
         let control = Arc::new(Control {
+            mount,
             cancel: AtomicBool::new(false),
             deadline: Instant::now() + Duration::from_millis(timeout),
         });
@@ -116,7 +122,10 @@ impl State {
             if id == 0 || jobs.contains_key(&id) {
                 return Err(bad("Repeated active request id"));
             }
-            if jobs.len() >= MAX_CALLS {
+            // Keep one check independent of the tool limit, even on a stalled filesystem.
+            let checking = jobs.values().any(|c| c.mount);
+            let tools = jobs.len() - usize::from(checking);
+            if (mount && checking) || (!mount && tools >= MAX_CALLS) {
                 drop(jobs);
                 return self.refuse(id, "EBUSY", "Too many active calls");
             }
@@ -126,13 +135,20 @@ impl State {
         if thread::Builder::new()
             .stack_size(512 * 1024)
             .spawn(move || {
-                let r = files::run(&f.json, &control, &state.paths).unwrap_or_else(
-                    |e| json!({ "isError": true, "text": bounded(&e.to_string()) }),
-                );
-                let sent = if control.cancel.load(Ordering::Acquire) {
-                    state.refuse(id, "aborted", "Cancelled. Partial effects may remain.")
+                let sent = if mount {
+                    match mount::probe(&f.json) {
+                        Ok(data) if check(&control).is_ok() => state.send(frame::RESULT, id, data),
+                        _ => state.refuse(id, "EIO", "Mount check failed"),
+                    }
                 } else {
-                    state.send(frame::RESULT, id, r)
+                    let r = files::run(&f.json, &control, &state.paths).unwrap_or_else(
+                        |e| json!({ "isError": true, "text": bounded(&e.to_string()) }),
+                    );
+                    if control.cancel.load(Ordering::Acquire) {
+                        state.refuse(id, "aborted", "Cancelled. Partial effects may remain.")
+                    } else {
+                        state.send(frame::RESULT, id, r)
+                    }
                 };
                 state.jobs.lock().unwrap().remove(&id);
                 if sent.is_err() {
@@ -169,7 +185,7 @@ fn serve(state: &Arc<State>) -> io::Result<()> {
                     "os": "linux", "arch": std::env::consts::ARCH,
                     "separator": "/", "pid": std::process::id(),
                     "home": std::env::var("HOME").unwrap_or_default(), "cwd": "/",
-                    "tmpdir": "/tmp", "driveCwds": {}, "features": ["pma.tool.v1"]
+                    "tmpdir": "/tmp", "driveCwds": {}, "features": ["pma.tool.v1", "pma.mount.v1"]
                 });
                 state.send(frame::RESULT, f.id, info)?;
                 hello = true;

@@ -1,6 +1,6 @@
 # 21. Run one Guest tool process per sandbox connection
 
-Accepted 2026-12-30. Extends [workspace ownership](0004-workspace-sandboxes.md) and [delivery](0009-sandbox-delivery.md). The Worker, its one-use command numbers, admission on the primary, reply deadlines and Turn settlement stay unchanged.
+Accepted 2026-12-30. [Decision 22](0022-guest-mount-check.md) supersedes the lazy opening and separate mount check below. Extends [workspace ownership](0004-workspace-sandboxes.md) and [delivery](0009-sandbox-delivery.md). The Worker, its one-use command numbers, admission on the primary, reply deadlines and Turn settlement stay unchanged.
 
 Two Sessions can both read the old file before either edit publishes it. Replacing a name atomically protects readers but cannot preserve both edits. In a local collision experiment on BoxLite, 52 of 60 pairs lost an edit. The resident prototype retained both in all 60 pairs. The model replies were deliberately synchronized. This does not estimate production incidence.
 

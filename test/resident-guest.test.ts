@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boxliteProvider } from "../src/boxlite.ts";
@@ -13,12 +13,18 @@ it.skipIf(!image)("reuses one Guest across callers, serializes edits and never r
     const storage = new WorkspaceStorage({ root, poolId: randomUUID() });
     await storage.initialize();
     const volume = await storage.volume(randomUUID(), null);
+    volume.skills = await storage.userSkills(randomUUID(), randomUUID());
     const provider = await boxliteProvider({ home: join(root, "runtime"), image: image! });
     const allocation = randomUUID();
     try {
         const target = { allocation, instance: await provider.create(allocation, volume) };
         try {
+            const wrong = await storage.volume(randomUUID(), null);
+            await expect(verifyMount(provider, target, { ...volume, path: wrong.path })).rejects.toThrow();
+            await expect(verifyMount(provider, target, { ...volume, skills: wrong.path })).rejects.toThrow();
             await verifyMount(provider, target, volume);
+            expect(await readdir(volume.path)).toEqual([]);
+            expect(await readdir(volume.skills!)).toEqual([]);
             const tool = (name: string, args: Record<string, unknown>, cwd = "/workspace") =>
                 runGuest(provider, target, cwd, { name, arguments: args }, Date.now() + 10000);
             const bash = (command: string, cwd?: string) => tool("bash", { command }, cwd);
@@ -43,11 +49,22 @@ it.skipIf(!image)("reuses one Guest across callers, serializes edits and never r
             }
             const conflict = await Promise.all([edit("code", "LEFT", "A"), edit("alias", "LEFT", "B")]);
             expect(conflict.filter(r => r.isError)).toHaveLength(1);
+            await verifyMount(provider, target, volume);
+            expect((await bash(identity)).text).toBe(a.text);
+
+            // Stop the reader, then resume it from the child. A separate VM process
+            // would still be able to read the mounts during this outage.
+            const stopped = bash('kill -STOP "$PPID"; touch paused; sleep 3; kill -CONT "$PPID"');
+            await expect.poll(() => readdir(volume.path)).toContain("paused");
+            await expect(verifyMount(provider, target, volume)).rejects.toThrow();
+            expect((await stopped).isError).toBe(false);
+            await verifyMount(provider, target, volume);
             expect((await bash(identity)).text).toBe(a.text);
 
             // Kill only this disposable VM's tool process, after the append and before the reply.
             const crash = 'read -r parent < "/proc/$PPID/comm"; test "$parent" = pma-guest || exit 9; printf x >> counter; kill -KILL "$PPID"';
             await expect(bash(crash)).rejects.toThrow("Guest response unavailable");
+            await verifyMount(provider, target, volume);
             expect((await tool("read", { path: "counter" })).text).toBe("x");
             expect((await bash(identity)).text).not.toBe(a.text);
         } finally {

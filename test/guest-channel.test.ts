@@ -20,6 +20,7 @@ function reply(id: number, data: object) {
 }
 
 function mock(hello = true, stall?: Promise<void>) {
+    const checks: { id: number; name: string }[] = [];
     const calls: Array<{ id: number; path: string }> = [];
     const streams: PassThrough[] = [];
     const closed: number[] = [];
@@ -35,7 +36,9 @@ function mock(hello = true, stall?: Promise<void>) {
                 const id = data.readUInt32BE(5);
                 const json = JSON.parse(data.subarray(13).toString());
                 if (json.op === "hello") {
-                    output.write(reply(id, { protocol: 1, features: hello ? ["pma.tool.v1"] : [] }));
+                    output.write(reply(id, { protocol: 1, features: hello ? ["pma.tool.v1", "pma.mount.v1"] : ["pma.tool.v1"] }));
+                } else if (json.op === "pma.mount") {
+                    checks.push({ id, name: json.name });
                 } else {
                     calls.push({ id, path: json.command.arguments.path });
                     if (stall && calls.length === 1) await stall;
@@ -47,8 +50,36 @@ function mock(hello = true, stall?: Promise<void>) {
             },
         };
     });
-    return { calls, streams, guests, closed };
+    return { calls, streams, guests, closed, checks };
 }
+
+it("uses the tool channel for fresh mount checks and ignores a late answer", async () => {
+    const { guests, checks, streams, calls } = mock();
+    const probe = (name: string) => guests.checkMount(vm, { name, skills: true });
+    try {
+        const late = probe("first");
+        await expect(late).rejects.toThrow();
+        const valid = probe("second");
+        await expect.poll(() => checks.length).toBe(2);
+        expect(streams).toHaveLength(1);
+        expect(checks.map(x => x.name)).toEqual(["first", "second"]);
+        const proof = { workspace: "current", skills: "user" };
+        streams[0].write(reply(checks[0].id, { ...proof, workspace: "late" }) + reply(checks[1].id, proof));
+        await expect(valid).resolves.toEqual(proof);
+        const bad = probe("third");
+        await expect.poll(() => checks.length).toBe(3);
+        streams[0].write(reply(checks[2].id, { workspace: true }));
+        await expect(bad).rejects.toThrow("Invalid Guest mount");
+        expect(calls).toEqual([]);
+        const tool = guests.execute(vm, command("code"));
+        await expect.poll(() => calls.length).toBe(1);
+        expect(streams).toHaveLength(1);
+        streams[0].write(reply(calls[0].id, { text: "ok" }));
+        await expect(tool).resolves.toEqual({ text: "ok" });
+    } finally {
+        await guests.close();
+    }
+});
 
 it("pins concurrent tools to a single allocation, handles fragmented, out-of-order responses and retires it", async () => {
     const { calls, streams, guests, closed } = mock();
@@ -97,6 +128,7 @@ it("refuses expired commands and incompatible guests before sending user data", 
         await expect(guests.execute(vm, command("late", -1))).resolves.toMatchObject({ isError: true });
         expect(streams).toHaveLength(0);
         await expect(guests.execute(vm, command("no protocol"))).rejects.toThrow("unavailable");
+        await expect(guests.checkMount(vm, { name: "check", skills: true })).rejects.toThrow("Incompatible");
         expect(calls).toEqual([]);
     } finally {
         await guests.close();

@@ -43,31 +43,6 @@ async function body(response: Response, limit: number) {
     return Buffer.concat(chunks);
 }
 
-// Cube envd's Connect server stream has both a process exit and a transport terminator.
-function output(data: Buffer) {
-    const chunks: Buffer[] = [];
-    let offset = 0,
-        started = false,
-        exited = false;
-    while (offset + 5 <= data.length) {
-        const flags = data[offset],
-            len = data.readUInt32BE(offset + 1);
-        offset += 5;
-        if (offset + len > data.length) break;
-        const envelope = JSON.parse(data.toString("utf8", offset, offset + len));
-        offset += len;
-        if (flags === 2 && !envelope.error && exited && offset === data.length)
-            return Buffer.concat(chunks).toString();
-        if (flags !== 0 || !envelope.event || exited) break;
-        const { start, data: payload, end } = envelope.event;
-        if (start && !started) started = true;
-        else if (payload?.stdout && started) chunks.push(Buffer.from(payload.stdout, "base64"));
-        else if (end && started && end.exited && !end.error && !end.exitCode) exited = true;
-        else if (!envelope.event.keepalive && !payload?.stderr) break;
-    }
-    throw Error("Incomplete guest result");
-}
-
 async function* relayOutput(response: Response, processId: (pid: number | undefined) => void) {
     if (!response.ok || !response.body) {
         await response.body?.cancel();
@@ -260,12 +235,7 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
         async application(target, port, signal) {
             return relayStream(await startGuest(target, "/usr/bin/node", relayArgs(port), signal, 3600000), signal);
         },
-        async probe(target, args) {
-            const send = await processApi(target);
-            const response = await send("Start", { process: { cmd: "/usr/bin/node", args, cwd: "/" },
-                stdin: false }, AbortSignal.timeout(10000), 10000);
-            return output(await body(response, 512 * 1024));
-        },
+        checkMount: (target, check) => guests.checkMount(target, check),
         execute: (target, request) => guests.execute(target, request),
         async destroy(target) {
             await exact(target);

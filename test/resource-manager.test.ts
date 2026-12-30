@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID as id } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
@@ -29,6 +29,7 @@ describe.skipIf(!db)("workspace ownership", () => {
         sent: number,
         deleted: number,
         disk: string,
+        skillsDir: string,
         state: "running" | "unknown" | "stopped";
     let provider: SandboxProvider;
     let tc: TenantControl, actor: { userId: string; tenantId: string };
@@ -120,6 +121,7 @@ describe.skipIf(!db)("workspace ownership", () => {
             async create(_, v) {
                 createCount++;
                 disk = v.path;
+                skillsDir = v.skills!;
                 return "box";
             },
             async inspect() {
@@ -131,8 +133,9 @@ describe.skipIf(!db)("workspace ownership", () => {
             async destroy() {
                 deleted++;
             },
-            async probe(_, args) {
-                return readFile(join(disk, args.at(-1)!), "utf8");
+            async checkMount(_, { name, skills }) {
+                return { workspace: await readFile(join(disk, name), "utf8"),
+                    skills: skills ? await readFile(join(skillsDir, name), "utf8") : null };
             },
             async execute() {
                 sent++;
@@ -289,6 +292,35 @@ describe.skipIf(!db)("workspace ownership", () => {
         await service.sweep();
         expect(await periods()).toMatchObject([{ ended_at: cutoff, end_reason: "idle", price: null }]);
         expect(deleted).toBe(1);
+    });
+
+    it("requires fresh evidence from both mounts before initial service and after a lost reply", async () => {
+        const a = await start(), { target } = await binding(a.turn.id);
+        const read = provider.checkMount;
+        let first!: Awaited<ReturnType<typeof read>>;
+        provider.checkMount = async (...args) => {
+            first = await read(...args);
+            return { workspace: first.skills!, skills: first.skills };
+        };
+        expect(await service.reconcile(target)).toBeUndefined();
+        expect((await current()).phase).toBe("starting");
+        expect(await periods()).toEqual([]);
+        provider.checkMount = read;
+        const live = (await service.reconcile(target))!;
+        expect(live.instance).toBe("box");
+        await service.unavailable(live);
+        provider.checkMount = async () => { throw Error("unresponsive Guest"); };
+        expect(await service.reconcile(target)).toBeUndefined();
+        provider.checkMount = async () => first;
+        expect(await service.reconcile(target)).toBeUndefined();
+        expect(await status()).toMatchObject({ phase: "unavailable" });
+        expect(await periods()).toMatchObject([{ end_reason: "unavailable" }]);
+        expect(await readdir(disk)).toEqual([]);
+        expect(await readdir(skillsDir)).toEqual([]);
+        provider.checkMount = read;
+        expect(await service.reconcile(target)).toEqual(live);
+        expect(await periods()).toMatchObject([{ end_reason: "unavailable" }, { ended_at: null }]);
+        expect([createCount, sent]).toEqual([1, 0]);
     });
 
     it("excludes unavailable time until verified recovery and ends service on workspace deletion", async () => {

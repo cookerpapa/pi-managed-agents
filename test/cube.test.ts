@@ -15,7 +15,7 @@ function frame(event: unknown, flags = 0) {
     return Buffer.concat([head, data]);
 }
 
-it("uses Cube private ingress, validates the pinned instance and consumes the Connect terminator", async () => {
+it("uses Cube private ingress, validates the pinned instance and reuses the verified Guest stream", async () => {
     const receipts = await mkdtemp(join(tmpdir(), "cube-"));
     const allocation = randomUUID();
     const key = randomUUID(),
@@ -25,9 +25,9 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         execution: any,
         deleteCode = 404;
     let valid = true,
-        networking = true,
-        complete = true;
-    let stdout = "guest reply";
+        networking = true;
+    const checks: object[] = [];
+    const proof = { workspace: randomUUID(), skills: randomUUID() };
     let input: Buffer | undefined;
     const calls: string[] = [];
     let channel: ServerResponse | undefined;
@@ -75,21 +75,24 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
             req.url === "/" + instance + "/process.Process/SendInput" ||
             req.url === "/" + instance + "/process.Process/SendSignal") {
             const command = JSON.parse(raw.toString());
-            if (command.process.pid !== 7 || req.headers["cube-traffic-access-token"] !== traffic ||
+            const guest = command.process.pid === 7;
+            if ((!guest && command.process.pid !== 8) || req.headers["cube-traffic-access-token"] !== traffic ||
                 req.headers["x-api-key"]) return res.writeHead(403).end();
-            if (channel && req.url.endsWith("CloseStdin")) {
+            if (guest && channel && req.url.endsWith("CloseStdin")) {
                 eof++;
                 channel.write(frame({ event: { end: { exited: true } } }));
                 channel.end(frame({}, 2));
                 channel = undefined;
-            } else if (channel && command.input) {
+            } else if (guest && channel && command.input) {
                 const bytes = Buffer.from(command.input.stdin, "base64");
                 if (bytes[4] !== 1) return res.end("{}");
                 const request = JSON.parse(bytes.subarray(13).toString());
-                const hello = request.op === "hello";
-                if (!hello) tools++;
-                const body = Buffer.from(JSON.stringify(hello ? { protocol: 1, features: ["pma.tool.v1"] } :
-                    { text: request.cwd, isError: false }));
+                if (request.op === "pma.mount") checks.push(request);
+                if (request.op === "pma.tool") tools++;
+                const body = Buffer.from(JSON.stringify(
+                    request.op === "hello" ? { protocol: 1, features: ["pma.tool.v1", "pma.mount.v1"] } :
+                    request.op === "pma.mount" ? proof : { text: request.cwd, isError: false },
+                ));
                 const header = Buffer.alloc(13);
                 header.writeUInt32BE(9 + body.length);
                 header[4] = 2;
@@ -109,7 +112,7 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
             return res.writeHead(400).end();
         execution = JSON.parse(raw.subarray(5).toString());
         res.writeHead(200, { "Content-Type": "application/connect+json" });
-        res.write(frame({ event: { start: { pid: 7 } } }));
+        res.write(frame({ event: { start: { pid: execution.process.cmd === "/usr/bin/pma-guest" ? 7 : 8 } } }));
         if (execution.stdin && execution.process.cmd === "/usr/bin/pma-guest") {
             starts++;
             channel = res;
@@ -125,9 +128,7 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
             res.write(frame({ event: { end: { exited: true } } }));
             return res.end(frame({}, 2));
         }
-        res.write(frame({ event: { data: { stdout: Buffer.from(stdout).toString("base64") } } }));
-        res.write(frame({ event: { end: { exited: true } } }));
-        res.end(complete ? frame({}, 2) : undefined);
+        res.end(frame({ error: { message: "Unexpected process" } }, 2));
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -172,14 +173,11 @@ it("uses Cube private ingress, validates the pinned instance and consumes the Co
         delete creation.network.allowOut;
         creation.network.denyOut = creation.network.denyOut.filter((x: string) => x !== "169.254.0.0/16");
         expect(await other.inspect(target)).toBe("unknown");
-        const cmd = { args: ["-v"] };
-        expect(await other.probe(target, cmd.args)).toBe("guest reply");
-        expect(execution).toMatchObject({ process: { cmd: "/usr/bin/node", args: cmd.args }, stdin: false });
-        stdout = "x".repeat(1024*1024);
-        await expect(other.probe(target,cmd.args)).rejects.toThrow("too large");
-        stdout = "guest reply";
-        complete = false;
-        await expect(other.probe(target, cmd.args)).rejects.toThrow("Incomplete");
+        const check = { name: ".pma-check-" + randomUUID(), skills: true };
+        await expect(other.checkMount(target, check)).resolves.toEqual(proof);
+        expect(execution).toMatchObject({ process: { cmd: "/usr/bin/pma-guest" }, stdin: true });
+        expect(checks).toEqual([{ ...check, timeoutMs: expect.any(Number), op: "pma.mount" }]);
+        expect([starts, tools]).toEqual([1, 0]);
         const stream = await other.application!(target, 5173, AbortSignal.timeout(5000));
         expect(execution.process.args.at(-1)).toBe("5173");
         await new Promise<void>((resolve, reject) => stream.write(Buffer.from("hello"), err => err ? reject(err) : resolve()));

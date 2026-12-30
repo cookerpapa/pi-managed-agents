@@ -15,12 +15,14 @@ export function capacity(cpuMilli: number, memoryMib: number): Capacity | "runni
 }
 export type Result = { text: string; isError: boolean; image?: ImageContent; cwdUnavailable?: true };
 export type GuestRequest = { cwd: string; command: ToolCommand; deadline: number; timeoutMs: number };
+export type MountCheck = { name: string; skills: boolean };
+export type MountProof = { workspace: string; skills: string | null };
 export type SandboxProvider = {
     application?(target: Instance, port: number, signal: AbortSignal): Promise<import("node:stream").Duplex>;
     create(allocation: string, volume: Volume): Promise<string>;
     find(allocation: string): Promise<string | undefined>;
     inspect(target: Instance): Promise<Capacity | "running" | "stopped" | "unknown">;
-    probe(target: Instance, args: string[]): Promise<string>;
+    checkMount(target: Instance, check: MountCheck): Promise<MountProof>;
     execute(target: Instance, request: GuestRequest): Promise<unknown>;
     destroy(target: Instance): Promise<void>;
     close(): Promise<void>;
@@ -35,36 +37,21 @@ export function sessionLabel(id: string) {
 // Probe an unpredictable file created exclusively by the storage owner. Never adopt by name alone.
 export async function verifyMount(provider: SandboxProvider, target: Instance, volume: Volume) {
     const name = ".pma-check-" + randomUUID();
-    const value = randomUUID();
-    const file = join(volume.path, name);
-    await writeFile(file, value, { flag: "wx", mode: 0o644 });
-    let checkedSkills = false;
+    const workspace = randomUUID();
+    const skills = volume.skills ? randomUUID() : null;
+    const files: string[] = [];
+    async function mark(dir: string, value: string) {
+        const path = join(dir, name);
+        await writeFile(path, value, { flag: "wx", mode: 0o644 });
+        files.push(path);
+    }
     try {
-        if (volume.skills) {
-            await writeFile(join(volume.skills, name), value, { flag: "wx", mode: 0o644 });
-            checkedSkills = true;
-        }
-        const output = await provider.probe(
-            target,
-            ["--input-type=module", "-e", `import {accessSync,constants,readFileSync,openSync} from "node:fs";
-                 import {networkInterfaces} from "node:os";
-                 accessSync("/usr/bin/pma-guest",constants.X_OK);
-                 const name=process.argv[1];
-                 const data=readFileSync("/workspace/"+name);
-                 if (Object.values(networkInterfaces()).flat().some(a=>a.family==="IPv6"&&!a.internal&&!a.address.startsWith("fe80:"))) throw Error("Unexpected IPv6 network");
-                 if (${!!volume.skills}){
-                     if(!data.equals(readFileSync("/skills/"+name))) throw Error("Incorrect skills mount");
-                     try{openSync("/skills/"+name,"r+");throw Error("Writable skills mount")}
-                     catch(e){if(e.code!=="EROFS")throw e}
-                 }
-                 process.stdout.write(data)`,
-                name,
-            ],
-        );
-        if (output !== value) throw Error("Workspace identity not confirmed");
+        await mark(volume.path, workspace);
+        if (volume.skills && skills) await mark(volume.skills, skills);
+        const proof = await provider.checkMount(target, { name, skills: skills !== null });
+        if (proof.workspace !== workspace || proof.skills !== skills) throw Error("Mount identity not confirmed");
     } finally {
-        await unlink(file);
-        if (checkedSkills && volume.skills) await unlink(join(volume.skills, name));
+        await Promise.all(files.map(path => unlink(path)));
     }
 }
 

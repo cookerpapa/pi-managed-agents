@@ -10,7 +10,7 @@ Extend the [search comparison](performance/history-search.md) to a bounded fallb
 
 [Model metering](model-gateway.md#metering-and-reports) and [sandbox usage](sandboxes.md#sandbox-service-periods) cover internal cost estimates. Track unpriced attempts, disputes, delivery failures and consumer lag. Define retention beyond the replay horizon and validate evidence of accepted work before any customer billing. Storage usage and detection of silent host outages remain open.
 
-Exercise the [resident Guest](adr/0021-resident-guest.md) on a live Cube template under concurrent image and Bash requests. Measure connection recovery through the ingress, per-VM steady memory and the slowest command at sustained load. BoxLite integration covers live process loss, overlapping edits and replacement. The Cube test exercises the streamed protocol against a simulated envd.
+Exercise the [resident Guest](adr/0021-resident-guest.md) on a live Cube template under concurrent image and Bash requests. Measure connection recovery through the ingress, per-VM steady memory and the slowest command at sustained load. BoxLite integration covers live process loss, overlapping edits and replacement. The Cube test exercises the streamed protocol against a simulated envd. Validate the [mount check](adr/0022-guest-mount-check.md) through live Cube ingress with CephFS under load, including the two-second reply budget and recovery of service periods after a stalled Guest.
 
 Validate [application preview](sandboxes.md#private-application-previews) against a live Cube cluster. The local checks cover Cube's process protocol and a real BoxLite Guest.
 

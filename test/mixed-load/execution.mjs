@@ -45,7 +45,7 @@ const { write, close } = meter(dir, "execution", () => ({ pending: waiters.size,
 let draining = false;
 const provider = {
     async create(id, volume) {
-        disks.set(id, volume.path);
+        disks.set(id, volume);
         return "bench-" + id;
     },
     async inspect() {
@@ -56,10 +56,11 @@ const provider = {
         disks.delete(id);
     },
     async close() {},
-    async probe(target, args) {
-        const name = args.at(-1);
+    async checkMount(target, { name, skills }) {
         if (!/^\.pma-check-[\da-f-]+$/.test(name)) throw Error("Unexpected probe");
-        return readFile(join(disks.get(target.allocation), name), "utf8");
+        const disk = disks.get(target.allocation);
+        return { workspace: await readFile(join(disk.path, name), "utf8"),
+            skills: skills ? await readFile(join(disk.skills, name), "utf8") : null };
     },
     async execute(_, input) {
         const cmd = input.command;

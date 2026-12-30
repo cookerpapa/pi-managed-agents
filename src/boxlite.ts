@@ -29,15 +29,6 @@ type Box = {
         wait(): Promise<unknown>;
         kill(): Promise<void>;
     }>;
-    execSync(
-        command: string,
-        args: string[],
-        env: null,
-        user: string | null,
-        timeout: number,
-        cwd: string,
-        max: number,
-    ): Promise<{ stdout: string; exitCode: number; stdoutTruncated: boolean }>;
 };
 type Runtime = {
     create(options: object, name: string): Promise<Box>;
@@ -167,12 +158,7 @@ export async function boxliteProvider(options: {
         async application(target, port, signal) {
             return relayStream(await open(target, "/usr/bin/node", relayArgs(port), signal, 3600), signal);
         },
-        async probe(target, args) {
-            const box = await running(target);
-            const result = await box.execSync("/usr/bin/node", args, null, null, 10, "/", 262144);
-            if (result.exitCode !== 0 || result.stdoutTruncated) throw Error("No complete mount reply");
-            return result.stdout;
-        },
+        checkMount: (target, check) => guests.checkMount(target, check),
         execute: (target, request) => guests.execute(target, request),
         async destroy(target) {
             const info = await exact(target);

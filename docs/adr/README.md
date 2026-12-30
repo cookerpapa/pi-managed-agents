@@ -21,3 +21,4 @@
 - [Estimate observed model costs asynchronously](0019-model-metering.md)
 - [Measure shared sandbox service and release idle compute](0020-sandbox-service.md)
 - [Resident Guest tool process](0021-resident-guest.md)
+- [Verify mounts through the resident Guest](0022-guest-mount-check.md)

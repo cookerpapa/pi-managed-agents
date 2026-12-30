@@ -1,6 +1,6 @@
 # Running managed tools
 
-The existing Worker talks to a private `sandbox` process. That process owns a backend, prepares volumes, admits requests through PostgreSQL, and runs a [resident Rust tool process](adr/0021-resident-guest.md) inside each VM on first use. It never evaluates a model command using a host shell. A Worker without `PMA_SANDBOX_URL` does not register these tools. All Workers sharing a scheduler must agree on the tool catalog.
+The existing Worker talks to a private `sandbox` process. That process owns a backend, prepares volumes, admits requests through PostgreSQL, and runs a [resident Rust tool process](adr/0021-resident-guest.md) inside each VM during [mount verification](adr/0022-guest-mount-check.md). It never evaluates a model command using a host shell. A Worker without `PMA_SANDBOX_URL` does not register these tools. All Workers sharing a scheduler must agree on the tool catalog.
 
 ## Single-host BoxLite quick start
 
@@ -31,13 +31,15 @@ The builder needs Cargo and rustc 1.85 or later, a native Linux toolchain, npm b
 
 Running `scripts/build-guest.py` builds the release binary with the checked-in Cargo lockfile and copies its dynamic libraries. The development image includes `/usr/bin/pma-guest`, `/usr/bin/node`, `/bin/bash`, `/bin/sleep`, Git, basic Unix utilities and the build interpreter as `/usr/bin/python3`. Use the system interpreter. The script includes its standard library and native dependencies, excluding host site packages and user configuration. Supply additional packages in a custom image if needed.
 
-Build each image at a new immutable path. When moving from one-shot Node tools, stop new admission, drain outstanding work, and let the resource manager confirm cleanup of old allocations before switching `PMA_BOXLITE_IMAGE` and the sandbox service together. Keep the storage root, pool ID, credentials and backend ID stable. Apply the same drain before rollback. Default VM size is 2 CPUs and 1024 MiB. Set `PMA_BOXLITE_CPUS` and `PMA_BOXLITE_MEMORY_MIB` to change future allocations.
+Build each image at a new immutable path. For the `pma.mount.v1` upgrade, stop new admission, drain outstanding work and let the resource manager confirm cleanup of old allocations before switching `PMA_BOXLITE_IMAGE` and the sandbox service together. Update Cube templates at the same boundary. Older images cannot complete verification. Keep the storage root, pool ID, credentials and backend ID stable. Apply the same drain before rollback. Default VM size is 2 CPUs and 1024 MiB. Set `PMA_BOXLITE_CPUS` and `PMA_BOXLITE_MEMORY_MIB` to change future allocations.
 
 ## Guest process
 
 The backend starts `/usr/bin/pma-guest` as an ordinary user over provider stdin and stdout. Pi Env 1.10.0 handles framing and request correlation. The connection serves one allocation and instance. It carries no lease or platform credentials. Up to 24 tools may run at once. The deadline applies to each operation independently. Never replay a shell or file mutation after a lost acknowledgement. A subsequent request can start a new process in the same VM.
 
-Each request uses its own working directory. Managed `edit` and `write` calls targeting the same canonical name exclude one another inside the process. An edit checks its original text against the latest contents under the lock. A write still replaces the file. Bash commands, other processes and different hard-link names can race with a managed edit. The mount probe, application preview and Pi image preparation still use Node.
+After hello, the backend requires `pma.tool.v1` and `pma.mount.v1`. The manager creates fresh random markers in the workspace and the user's Skill directory. Only the file name and whether to check Skills travel in the `pma.mount` request, with a two-second timeout after connection setup. The Guest reads the markers, checks for unexpected IPv6 addresses and requires the Skill file to reject a writable open with `EROFS`. The manager compares the independent values, removes the markers and activates the allocation in PostgreSQL. The same check runs after an outage. A missing or late proof cannot start a service period. The Guest never contacts PostgreSQL.
+
+Each tool request uses its own working directory. Managed `edit` and `write` calls targeting the same canonical name exclude one another inside the process. An edit checks its original text against the latest contents under the lock. A write still replaces the file. Bash commands, other processes and different hard-link names can race with a managed edit. Application preview and Pi image preparation still use Node.
 
 ## Public IPv4 and private ingress
 
