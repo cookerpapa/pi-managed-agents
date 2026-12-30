@@ -6,7 +6,7 @@ For the next schema change, compare the [fresh installation](adr/0016-postgres-b
 
 [Collection jobs](maintenance.md) cover the local systemd deployment. [Decision 18](adr/0018-history-collection-and-receipts.md) separates immediate eligibility of released history from receipt expiry. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. The [history job](adr/0024-history-sweep.md) now rotates sources within a run and checks gaps by ID. Track how often the job uses its full budget and how long small releases wait when the eligible population consistently exceeds the hourly batch count. Measure before adding cross-run cursor storage.
 
-Extend the [search comparison](performance/history-search.md) to a bounded fallback that checks shared Entries once. Preserve per-Session results, snippets, permissions and cursors. Compare sparse matches and unshared histories before adding indexes.
+The [search reader](performance/history-search.md#shared-history-2026-12-31) now checks shared Entries once per page. Measure temporary disk use and latency with many different cut points and larger unshared account histories before adding indexes.
 
 [Model metering](model-gateway.md#metering-and-reports) and [sandbox usage](sandboxes.md#sandbox-service-periods) cover internal cost estimates. Track unpriced attempts, disputes, delivery failures and consumer lag. Define retention beyond the replay horizon and validate evidence of accepted work before any customer billing. Storage usage and detection of silent host outages remain open.
 

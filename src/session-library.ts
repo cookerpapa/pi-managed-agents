@@ -47,6 +47,56 @@ export function sessionProgress(pool: Pool, actor: Reader, id: string) {
 }
 
 type Cursor = { sessionId: string; position: number };
+type HistoryRow = { id: string; record: string };
+type SearchRow = HistoryRow & { source: string };
+type Excerpt = { label: string; snippet: string };
+const pageSize = 30;
+const batch = 96;
+
+function excerpt(record: string, term: string, length: number): Excerpt | undefined {
+    const item = displayEntry(JSON.parse(record));
+    if (!item) return;
+    const [label, value] = parts(item);
+    const index = value.toLowerCase().indexOf(term);
+    if (index < 0) return;
+    const from = Math.max(index - 36, 0), end = index + length + 56;
+    return { label, snippet: (from ? "…" : "") + value.slice(from, end).replace(/\s+/g, " ") +
+        (end < value.length ? "…" : "") };
+}
+
+// Keep the permission check and cursor cut identical for candidate selection and hit expansion.
+const readers = `SELECT s.session_id,h.source_session_id,
+        CASE WHEN s.session_id=$3 THEN h.spans * int8multirange(int8range(NULL,$4))
+            ELSE h.spans END AS spans
+    ${assigned} JOIN pma_platform.history_links h USING(session_id)
+    WHERE ${allowed} AND ($3::uuid IS NULL OR s.session_id >= $3)`;
+
+// Filter the stored text once per source. Collapse equal visibility ranges before
+// matching IDs, then overlapping ranges before fetching any transcript bodies.
+const sharedCandidates = `WITH readable AS MATERIALIZED (${readers}),
+    candidates AS MATERIALIZED (
+        SELECT e.session_id AS source,e.id
+        FROM (SELECT DISTINCT source_session_id FROM readable) src
+        JOIN pi_durable.entries e ON e.session_id=src.source_session_id
+        WHERE e.conversation_id=1 AND strpos(lower(e.record),lower($5))>0
+    ), ranges AS (
+        -- Canonical UUID text in byte order has the same order as PostgreSQL UUIDs.
+        SELECT source_session_id,spans,min(session_id::text COLLATE "C") AS first_reader
+        FROM readable GROUP BY source_session_id,spans
+    )
+    SELECT min(r.first_reader)::uuid AS session_id,c.source,c.id
+    FROM candidates c JOIN ranges r ON r.source_session_id=c.source AND c.id <@ r.spans
+    GROUP BY c.source,c.id`;
+
+const localCandidates = `SELECT s.session_id,e.session_id AS source,e.id
+    FROM (${readers}) s JOIN pi_durable.entries e ON e.session_id=s.source_session_id AND e.id <@ s.spans
+    WHERE e.conversation_id=1 AND strpos(lower(e.record),lower($5))>0`;
+
+function page(hits: (Cursor & Excerpt)[]) {
+    const last = hits.at(-1);
+    return { hits, next: hits.length === pageSize && last ? { sessionId: last.sessionId, position: last.position } : null };
+}
+
 export async function searchHistory(pool: Pool, actor: Reader, query: unknown, cursor?: unknown) {
     if (typeof query !== "string" || !query.trim() || query.length > 128 || query.includes("\0")) throw new ControlError(400);
     const text = query.trim();
@@ -57,51 +107,57 @@ export async function searchHistory(pool: Pool, actor: Reader, query: unknown, c
         after = { sessionId: uuid(c.sessionId), position: c.position };
     }
     return inTransaction(pool, "snapshot", async db => {
-        const hits: (Cursor & { label: string; snippet: string })[] = [];
-        const term = text.toLowerCase();
-        const { rows: [member] } = await db.query("SELECT FROM pma_platform.tenant_members WHERE tenant_id=$1 AND user_id=$2 AND disabled_at IS NULL", [actor.tenantId, actor.userId]);
+        const user = [actor.tenantId, actor.userId];
+        const params = [...user, after?.sessionId ?? null, after?.position ?? null];
+        const { rows: [member] } = await db.query<{ inherited: boolean }>(`
+            SELECT EXISTS(SELECT FROM (${readers}) r WHERE r.source_session_id<>r.session_id) AS inherited
+            FROM pma_platform.tenant_members WHERE tenant_id=$1 AND user_id=$2 AND disabled_at IS NULL`, params);
         if (!member) throw new ControlError(404);
-        for await (const row of historyRows(db, actor, { text, after })) {
-            const item = displayEntry(JSON.parse(row.record));
-            if (!item) continue;
-            const [label, value] = parts(item);
-            const index = value.toLowerCase().indexOf(term);
-            if (index < 0) continue;
-            const from = Math.max(index - 36, 0), end = index + text.length + 56;
-            const position = { sessionId: row.session_id, position: Number(row.id) };
-            hits.push({ ...position, label, snippet: (from ? "…" : "") + value.slice(from, end).replace(/\s+/g, " ") +
-                (end < value.length ? "…" : "") });
-            if (hits.length === 30) return { hits, next: position };
+        const term = text.toLowerCase(), needle = JSON.stringify(text).slice(1, -1);
+        // Sort narrow addresses before loading the bodies of the current cursor batch.
+        await db.query(`DECLARE session_history NO SCROLL CURSOR FOR
+            SELECT k.source,k.id,t.record FROM (
+                ${member.inherited ? sharedCandidates : localCandidates}
+                ORDER BY session_id,id DESC
+            ) k CROSS JOIN LATERAL (
+                SELECT ${transcriptRecord} AS record FROM pi_durable.entries e
+                WHERE e.session_id=k.source AND e.id=k.id LIMIT 1
+            ) t ORDER BY k.session_id,k.id DESC`, [...params, needle]);
+        // The first address of every later match has at least pageSize hits ahead
+        // of it. Expanding just these Entries is enough even for partial forks.
+        const matches: (Excerpt & Pick<SearchRow, "source" | "id">)[] = [];
+        for await (const row of readCursor<SearchRow>(db)) {
+            const match = excerpt(row.record, term, text.length);
+            if (match) matches.push({ source: row.source, id: row.id, ...match });
+            if (matches.length === pageSize) break;
         }
-        return { hits, next: null };
+        if (!matches.length || !member.inherited)
+            return page(matches.map(({ source, id, ...item }) => ({ sessionId: source, position: Number(id), ...item })));
+        const addresses = await db.query<{ session_id: string; idx: number }>(`
+            SELECT r.session_id,m.idx::int FROM (${readers}) r
+            JOIN unnest($5::uuid[],$6::bigint[]) WITH ORDINALITY m(source,id,idx)
+              ON m.source=r.source_session_id AND m.id <@ r.spans
+            ORDER BY r.session_id,m.id DESC LIMIT ${pageSize}`,
+            [...params, matches.map(m => m.source), matches.map(m => m.id)]);
+        const hits = addresses.rows.map(({ session_id, idx }) => {
+            const { id, label, snippet } = matches[idx - 1];
+            return { sessionId: session_id, position: Number(id), label, snippet };
+        });
+        return page(hits);
     });
 }
 
-type HistoryRow = { session_id: string; id: string; record: string };
-type HistoryQuery = { id: string; order: "ASC" | "DESC" } | { text: string; after?: Cursor };
+async function* historyRows(db: PoolClient, actor: Reader, query: { id: string; order: "ASC" | "DESC" }) {
+    await db.query(`DECLARE session_history NO SCROLL CURSOR FOR
+        SELECT e.id,${transcriptRecord} AS record ${assigned} ${visible}
+        WHERE ${allowed} AND s.session_id=$3 ORDER BY e.id ${query.order}`, [actor.tenantId, actor.userId, query.id]);
+    yield* readCursor<HistoryRow>(db);
+}
 
-async function* historyRows(db: PoolClient, actor: Reader, query: HistoryQuery) {
-    const batch = 96;
-    const select = `SELECT s.session_id, e.id, ${transcriptRecord} AS record ${assigned} ${visible} WHERE ${allowed}`;
-    const user = [actor.tenantId, actor.userId];
-    if ("text" in query) {
-        const sql = `${select} AND ($4::uuid IS NULL OR s.session_id > $4 OR (s.session_id=$4 AND e.id<$5))
-            AND strpos(lower(e.record),lower($3))>0 ORDER BY s.session_id, e.id DESC`;
-        const needle = JSON.stringify(query.text).slice(1, -1);
-        // Keep the small top-N sort for ordinary hits. Metadata-only matches can exhaust many batches.
-        const { rows } = await db.query<HistoryRow>(sql + " LIMIT " + batch,
-            [...user, needle, query.after?.sessionId ?? null, query.after?.position ?? null]);
-        yield* rows;
-        if (rows.length < batch) return;
-        const last = rows.at(-1)!;
-        await db.query("DECLARE session_history NO SCROLL CURSOR FOR " + sql, [...user, needle, last.session_id, last.id]);
-    } else {
-        await db.query(`DECLARE session_history NO SCROLL CURSOR FOR
-            ${select} AND s.session_id=$3 ORDER BY e.id ${query.order}`, [...user, query.id]);
-    }
+async function* readCursor<T extends HistoryRow>(db: PoolClient) {
     // The transaction closes the cursor, even if the caller stops after one page.
     for (;;) {
-        const { rows } = await db.query<HistoryRow>(`FETCH FORWARD ${batch} FROM session_history`);
+        const { rows } = await db.query<T>(`FETCH FORWARD ${batch} FROM session_history`);
         yield* rows;
         if (rows.length < batch) return;
     }

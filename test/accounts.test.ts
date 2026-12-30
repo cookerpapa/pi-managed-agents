@@ -1,3 +1,5 @@
+import { searchHistory } from "../src/session-library.ts";
+import { changeHistory, historyVersion } from "../src/history-edits.ts";
 import type { TranscriptEntry } from "../src/transcript.ts";
 import { LiveSessions } from "../src/live-session.ts";
 import { SessionWakeNotifier } from "../src/session-wake-notifier.ts";
@@ -985,6 +987,68 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
             { sessionId: first.sessionId, position: 2, label: "用户", snippet: "needle 2" },
         ], next: null });
     });
+
+    it("expands shared matches in visible Session order across partial forks and a deleted origin", async () => {
+        await listen();
+        const a = await account("sharedsearch"), other = await account("outsider");
+        const origin = randomUUID();
+        const readers = Array.from({ length: 65 }, () => randomUUID()).sort();
+        await pool.query("INSERT INTO pma_platform.session_fencing(session_id) VALUES ($1)", [origin]);
+        await pool.query("INSERT INTO pi_durable.sessions(session_id,next_id) VALUES ($1,200)", [origin]);
+        await pool.query(`INSERT INTO pma_platform.sessions
+            (session_id,desired_agent,tenant_id,assigned_user_id,workspace_id,cwd)
+            SELECT $1,$2,tenant_id,assigned_user_id,workspace_id,'/workspace'
+            FROM pma_platform.workspaces WHERE tenant_id=$3`, [origin, defaults.agent, a.tenant]);
+        const put = async (s: string, id: number, kind: string, message: unknown, data?: unknown) =>
+            pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+                VALUES ($1,$2,1,$2,$3)`, [s, id, JSON.stringify({ id, kind, model: [message], data })]);
+        const text = (text: string) => ({ type: "text", text });
+        const answer = (value: string) => ({ role: "assistant", stopReason: "stop", content: [text(value)] });
+        await put(origin, 2, "pma.mail", { role: "user", content: [text("private-header"), text("needle from mail")] },
+            { source: "agent", messageId: randomUUID(), senderId: randomUUID(), senderName: "helper" });
+        await put(origin, 3, "pi.tool-result", { role: "toolResult", toolName: "read", isError: false,
+            content: [{ type: "image", data: "private-image" + "A".repeat(70000) }, text("needle from tool")] });
+        await put(origin, 4, "pi.assistant", answer("anchor"));
+        await put(origin, 5, "pi.assistant", answer("needle after cut"));
+        await put(origin, 6, "pi.assistant", answer("anchor"));
+        await put(origin, 7, "pi.assistant", answer("private-suffix"));
+        for (const [i, id] of readers.entries()) {
+            await forkSession(pool, origin, (i % 2 ? 6 : 4) as EntryId, id, defaults.agent);
+        }
+        await put(readers[0], 5, "pi.user", { role: "user", content: "needle local" });
+        await put(readers[1], 7, "pi.assistant", { ...answer("needle deferred"), stopReason: "deferred" });
+        await changeHistory(pool, origin, { kind: "delete", version: (await historyVersion(pool, origin))!, requestId: randomUUID() });
+        const actor = { tenantId: a.tenant, userId: a.userId };
+        const find = (q: string, cursor?: unknown) => searchHistory(pool, actor, q, cursor);
+        const expected = readers.flatMap((sessionId, i) => [
+            ...(i === 0 ? [{ sessionId, position: 5, label: "用户", snippet: "needle local" }] : []),
+            ...(i % 2 ? [{ sessionId, position: 5, label: "Pi", snippet: "needle after cut" }] : []),
+            { sessionId, position: 3, label: "read", snippet: "needle from tool [图片]" },
+            { sessionId, position: 2, label: "helper", snippet: "needle from mail" },
+        ]);
+        let cursor;
+        for (let start = 0; start < expected.length; start += 30) {
+            const page = await find("Needle", cursor);
+            expect(page.hits).toEqual(expected.slice(start, start + 30));
+            const last = expected[start + 29];
+            cursor = last ? { sessionId: last.sessionId, position: last.position } : null;
+            expect(page.next).toEqual(cursor);
+        }
+        // A full page of local bodies sorts before the next reader's inherited hits.
+        await pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            SELECT $1,i,1,i,json_build_object('id',i,'kind','pi.user',
+                'model',json_build_array(json_build_object('role','user','content','needle '||i)))::text
+            FROM generate_series(6,35) i`, [readers[0]]);
+        const full = await find("needle");
+        expect(full.hits.map(h => h.position)).toEqual(Array.from({ length: 30 }, (_, i) => 35 - i));
+        expect(full.next).toEqual({ sessionId: readers[0], position: 6 });
+        expect((await find("needle", full.next)).hits).toEqual(expected.slice(0, 30));
+        expect((await find("private-")).hits).toEqual([]);
+        expect((await find("stopReason")).hits).toEqual([]);
+        await expect(searchHistory(pool, { ...actor, userId: other.userId }, "needle")).rejects.toMatchObject({ status: 404 });
+        await pool.query("UPDATE pma_platform.tenant_members SET disabled_at=now() WHERE tenant_id=$1", [a.tenant]);
+        await expect(find("needle")).rejects.toMatchObject({ status: 404 });
+    }, 15000);
 
     it("organizes visible sessions and runs native compaction without manufacturing a chat message", async () => {
         await listen();
