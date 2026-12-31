@@ -123,6 +123,38 @@ describe.skipIf(!url)("sandbox connection budget", () => {
         await rm(root, { recursive: true, force: true });
     });
 
+    it.each(["released", "busy", "fenced", "timeout"])("rechecks a waiting allocation at most once after a hint: %s", async (outcome) => {
+        const workspaceId = await workspace();
+        const lease = await start(workspaceId);
+        const { rows: [owner] } = await control.query(
+            'SELECT tenant_id AS "tenantId",assigned_user_id AS "userId" FROM pma_platform.workspaces WHERE workspace_id=$1',
+            [workspaceId],
+        );
+        const wait = vi.spyOn(server.manager, "waitForChange");
+        const queries = vi.spyOn(pool, "query");
+        let pending!: ReturnType<typeof client.prepare>;
+        await server.manager.withUpload({ workspaceId, ...owner }, async () => {
+            pending = client.prepare(lease, true);
+            await expect.poll(() => wait.mock.calls.length).toBe(1);
+            if (outcome === "released") return;
+            if (outcome === "fenced") {
+                await control.query("UPDATE pma_platform.turns SET state='completed',lease_id=NULL,lease_until=NULL," +
+                    "finished_at=now() WHERE id=$1", [lease.turn.id]);
+            }
+            if (outcome !== "timeout") await control.query("SELECT pg_notify('pma_allocation',$1)", [wait.mock.calls[0][0]]);
+            expect(await pending).toEqual({ decision: outcome === "fenced" ? "fenced" : "preparing" });
+        });
+        if (outcome === "released") {
+            const result = await pending;
+            if (result.decision !== "ready") throw Error(result.decision);
+            expect(result.numbers).toHaveLength(32);
+        }
+        expect(queries.mock.calls.filter(([text]) => String(text).includes("prepare_sandbox"))).toHaveLength(outcome === "timeout" ? 1 : 2);
+        expect(wait).toHaveBeenCalledOnce();
+        if (outcome === "timeout") expect((await client.prepare(lease)).decision).toBe("ready");
+        expect(provider.execute).not.toHaveBeenCalled();
+    });
+
     it("expires queued preparation before checkout and drains running queries on close", async () => {
         const release = gate();
         const query = vi.fn(async () => { await release.wait; return "ok"; });

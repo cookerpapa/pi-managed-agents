@@ -79,8 +79,10 @@ export class ResourceManager {
         const signal = AbortSignal.timeout(ms);
         try {
             await once(this.changes, id, { signal });
+            return true;
         } catch (e) {
             if (!signal.aborted) throw e;
+            return false;
         }
     }
 

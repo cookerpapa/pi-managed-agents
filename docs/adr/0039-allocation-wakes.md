@@ -8,4 +8,6 @@ Only startup, the one-second reconciliation clock (including listener recovery) 
 
 A failed deletion used to update an already retiring allocation to the same values, publishing a hint on every attempt. For an unchanged retirement, lock and check the same identity without updating it. A background pass revisits an attempted ID on a matching hint or the next clock tick. Unrelated traffic cannot continually retry that operation. Direct requests and explicit sweeps bypass this local limit.
 
-Each listening manager still checks its own backend and storage pool. This adds up to one window of intentional delay to background discovery. Direct preparation and command admission retain their existing paths. No change to the notification payload or database is required.
+Each listening manager still checks its own backend and storage pool. This adds up to one window of intentional delay to background discovery. No change to the notification payload or database is required.
+
+For a `wait` route, release the preparation slot and wait for the exact allocation. A matching change permits one more lookup under the same admission and connection limits. The original request can then proceed without an extra client round trip. Return `preparing` on timeout, unavailable capacity or another `wait`. Never retry a command on a hint.

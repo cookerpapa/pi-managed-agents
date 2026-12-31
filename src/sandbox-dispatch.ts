@@ -98,10 +98,16 @@ export function sandboxDispatch(
         const { sessionId, epoch, leaseId } = owner;
         let row;
         try {
-            const result = await manager.prepare(() => pool.query<{ route: string; target: string }>(
+            const lookup = () => pool.query<{ route: string; target: string }>(
                 "SELECT * FROM pma_platform.prepare_sandbox($1,$2,$3,$4,$5)",
                 [sessionId, epoch, leaseId, backend, storage.poolId],
-            ));
+            );
+            let result = await manager.prepare(lookup);
+            const first = result?.rows[0];
+            // Wait outside the preparation budget. A matching hint warrants one fresh admission check.
+            if (first?.route === "wait" && await manager.waitForChange(first.target, 1000)) {
+                result = await manager.prepare(lookup);
+            }
             if (!result) return { decision: "preparing" };
             row = result.rows[0];
         } catch (error) {
@@ -115,9 +121,7 @@ export function sandboxDispatch(
         }
         switch (row.route) {
             case "fenced": case "stopped": return { decision: row.route };
-            case "wait":
-                await manager.waitForChange(row.target, 1000);
-                return { decision: "preparing" };
+            case "wait": return { decision: "preparing" };
             case "preparing": {
                 const target = await within(manager.reconcile(row.target), 8000);
                 if (target) return issue(owner, target.allocation, true, size);

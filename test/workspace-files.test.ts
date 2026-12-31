@@ -286,15 +286,22 @@ describe.skipIf(!base)("workspace file service", () => {
         const w = await dir();
         const req = slow(w, 8);
         const response = once(req, "response");
-        req.write("1234");
-        await expect.poll(() => readdir(join(root, w)).catch(() => [])).toContain("incoming");
-        expect((await pool.query("SELECT FROM pma_platform.workspace_allocations")).rowCount).toBe(0);
-        expect((await list(w)).items).toEqual([]);
-        expect((await action(endpoint(w) + "/delete", {})).status).toBe(200);
-        req.end("5678");
-        const [reply] = await response;
-        expect(reply.statusCode).toBe(404);
-        reply.resume();
+        try {
+            req.write("1234");
+            await expect.poll(() => readdir(join(root, w)).catch(() => [])).toContain("incoming");
+            // mkdir happens inside the reservation. It must be released while the body is still incomplete.
+            await expect.poll(async () => (await pool.query(
+                "SELECT FROM pma_platform.workspace_allocations WHERE workspace_id=$1", [w],
+            )).rowCount).toBe(0);
+            expect((await list(w)).items).toEqual([]);
+            expect((await action(endpoint(w) + "/delete", {})).status).toBe(200);
+            req.end("5678");
+            const [reply] = await response;
+            reply.resume();
+            expect(reply.statusCode).toBe(404);
+        } finally {
+            req.destroy();
+        }
         await sandbox.manager.sweep();
         await expect.poll(async () => (await readdir(root)).includes(w)).toBe(false);
         await expect
