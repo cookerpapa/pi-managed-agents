@@ -52,14 +52,6 @@ export function storageBinding(topic?: string) {
     return topic === undefined ? "postgres" : "kafka:" + topic;
 }
 
-const claimableKafkaLease = `
-    l.epoch>0 AND NOT l.epoch_reserved
-    AND NOT EXISTS (SELECT 1 FROM pma_platform.turns held WHERE held.session_id=l.session_id AND held.lease_id IS NOT NULL)
-`;
-const claimableDirectLease = `
-    NOT l.epoch_reserved AND l.kafka_partition IS NULL AND NOT EXISTS (SELECT 1 FROM pma_platform.turns held
-        WHERE held.session_id=l.session_id AND held.lease_id IS NOT NULL AND held.lease_until>clock_timestamp())
-`;
 const queuedTurns = "SELECT session_id,created_at FROM pma_platform.turns WHERE state='queued'";
 // Direct PG recovery also claims abandoned runs. Merge two ordered streams before applying the batch limit.
 const expiredTurn = "state='running' AND (lease_id IS NULL OR lease_until<=statement_timestamp())";
@@ -75,7 +67,8 @@ export function claimableTurns(kafka: boolean): string {
     return `
         SELECT t.session_id FROM (${kafka ? queuedTurns : directTurns}) t
         JOIN pma_platform.session_fencing l USING (session_id)
-        WHERE l.retired_at IS NULL AND ${kafka ? claimableKafkaLease : claimableDirectLease}
+        WHERE l.retired_at IS NULL AND NOT l.epoch_reserved
+          AND ${kafka ? "l.epoch>0" : "l.kafka_partition IS NULL"}
           AND (l.storage_binding IS NULL OR l.storage_binding=$2)
     `;
 }

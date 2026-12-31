@@ -948,35 +948,41 @@ it.skipIf(!databaseUrl)("requeues the original Turn when a reserved Kafka epoch 
         await projector.apply([{ offset: 2n, record: recovery }]);
         expect(await turnState()).toBe("running");
 
-        await pool.query("UPDATE pma_platform.turns SET state='completed' WHERE id=$1", [turnId]);
+        await expect(pool.query("UPDATE pma_platform.turns SET state='completed' WHERE id=$1", [turnId]))
+            .rejects.toMatchObject({ code: "23514", constraint: "turns_lease_requires_running" });
         await new PlatformMailbox(pool).accept(target, {
             source: "user", senderId: "test", requestKey: "next", mode: "followUp", content: "next",
         });
         expect(await leases.claimNext()).toBeUndefined();
         await expired();
         await checkExpiry();
-        const afterCompletion = await reserve("3");
-        await projector.apply([{ offset: 3n, record: afterCompletion }]);
-        expect(await turnState()).toBe("completed");
-        expect(await pool.query("SELECT 1 FROM pma_platform.turns WHERE id=$1 AND lease_id IS NOT NULL", [turnId]))
-            .toMatchObject({ rowCount: 0 });
-        const successor = (await leases.claimNext())!;
-        expect(successor.turn.id).not.toBe(turnId);
-        expect(successor.epoch).toBe("3");
-
-
-        await new PlatformMailbox(pool).accept(target, {
-            source: "user", senderId: "test", requestKey: "after-handoff", mode: "followUp", content: "one more",
-        });
-        expect(await leases.claimNext()).toBeUndefined();
-        await projector.apply([{ offset: 4n, record: {
-            kind: "commit", sessionId, epoch: "3", seq: 1 as Seq, nextId: 3,
+        const fence = await reserve("3");
+        const finish = (offset: bigint, epoch: string, seq: number) => projector.apply([{ offset, record: {
+            kind: "commit", sessionId, epoch, seq: seq as Seq, nextId: seq + 2,
             writes: [{ type: "task", value: {
-                id: 2 as TaskId<null>, conversationId: ROOT_CONVERSATION_ID, kind: "pi.compaction",
+                id: (seq + 1) as TaskId<null>, conversationId: ROOT_CONVERSATION_ID, kind: "pi.compaction",
                 version: 1, input: {}, background: true, abortRequested: false,
                 state: { status: "terminal", outcome: { status: "completed", result: {} } },
             } }],
         } }]);
+        // A final commit already in the log can settle the old Turn before the reserved fence arrives.
+        await finish(3n, "2", 1);
+        expect(await pool.query("SELECT state,lease_id,lease_until FROM pma_platform.turns WHERE id=$1", [turnId]))
+            .toMatchObject({ rows: [{ state: "completed", lease_id: null, lease_until: null }] });
+        expect(await pool.query("SELECT 1 FROM pma_platform.turns WHERE session_id=$1 AND state='queued'", [sessionId]))
+            .toMatchObject({ rowCount: 1 });
+        expect(await reservation()).toBe(true);
+        expect(await leases.claimNext()).toBeUndefined();
+        await projector.apply([{ offset: 4n, record: fence }]);
+        expect(await turnState()).toBe("completed");
+        const successor = (await leases.claimNext())!;
+        expect(successor.turn.id).not.toBe(turnId);
+        expect(successor.epoch).toBe("3");
+        await new PlatformMailbox(pool).accept(target, {
+            source: "user", senderId: "test", requestKey: "after-handoff", mode: "followUp", content: "one more",
+        });
+        expect(await leases.claimNext()).toBeUndefined();
+        await finish(5n, "3", 2);
         expect(await pool.query("SELECT state,lease_id FROM pma_platform.turns WHERE id=$1", [successor.turn.id]))
             .toMatchObject({ rows: [{ state: "completed", lease_id: null }] });
         expect(await leases.claimNext()).toMatchObject({ epoch: "3", turn: { state: "running" } });

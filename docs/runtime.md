@@ -158,6 +158,18 @@ For each projected partition, `keepFrom` is the smaller of the PG `next_offset` 
 
 ### Matched upgrade
 
+For the [Turn lease check](adr/0026-turn-lease-invariant.md), pause admissions and drain writers before switching the scheduler and Workers. The following query should return no rows.
+
+```sql
+SELECT id, session_id, state
+FROM pma_platform.turns
+WHERE state <> 'running' AND lease_id IS NOT NULL;
+```
+
+Resolve any unexpected owner through the existing recovery procedure. Preserve its lease until ownership is settled. Run `migratePostgres(pool)` with the new code before resuming claims. Allow time for PostgreSQL to lock and scan the Turn table. The installer verifies the active Turn index, validates `turns_lease_requires_running`, removes the previous sleeping-only check and replaces `claim_turns` in one transaction. An invalid lease rolls the transaction back. Existing Pi counters, Session epochs and Kafka positions need no conversion.
+
+To roll back, drain again, restore the preceding claim function from that release's `src/claim-turns.sql` and restore its scheduler and Workers. The stronger check is compatible with the previous release's normal writes. Keep it in place.
+
 A fresh installation [creates the managed tables directly](adr/0016-postgres-bootstrap.md). An existing Pi Durable installation with tenant-owned Sessions can upgrade in place. This includes every release since the repository transition. This bootstrap change requires no data conversion.
 
 For experimental Pi Durable databases predating tenant ownership, back up and drain the deployment before running the [previous installer](https://github.com/cookerpapa/pi-managed-agents/tree/47a17f8198e625b261299aa1102d2ece3c7afd23) first. Follow that revision’s upgrade instructions, including its Kafka and history checks. An incomplete installation needs inspection before retrying. Keep the separate `legacy` project on its own database.

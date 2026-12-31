@@ -99,7 +99,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         };
         const { rows: [schema] } = await client.query<{
             fresh: boolean; managed: boolean; manual_compaction: boolean; schedules: boolean;
-            mcp: boolean; tree: boolean; agentCommands: boolean; claim_turns: boolean;
+            mcp: boolean; tree: boolean; agentCommands: boolean; active_turn_index: boolean;
             dispatch: boolean; legacy_dispatch: boolean; sandboxes: boolean; sandbox_periods: boolean; legacy_sandbox_type: boolean;
             commandState: boolean; turn_model: boolean; queue_index: boolean; history_indexes: boolean;
             task_index: boolean; session_events: boolean; sleeping: boolean; single_reservation: boolean;
@@ -121,7 +121,12 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                 to_regclass('pma_platform.mcp_grants') IS NOT NULL AS mcp,
                 EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('pma_platform.turns')
                     AND attname='manual_compaction' AND NOT attisdropped) AS manual_compaction,
-                to_regprocedure('pma_platform.claim_turns(integer,uuid[],uuid,text,bigint)') IS NOT NULL AS claim_turns,
+                EXISTS(SELECT FROM pg_index WHERE indrelid=to_regclass('pma_platform.turns')
+                    AND indexrelid=to_regclass('pma_platform.platform_turns_one_active')
+                    AND indisvalid AND indisunique AND indnkeyatts=1
+                    AND pg_get_indexdef(indexrelid,1,true)='session_id'
+                    AND pg_get_expr(indpred,indrelid,true)=
+                        $pred$state = ANY (ARRAY['queued'::text, 'running'::text, 'sleeping'::text])$pred$) AS active_turn_index,
                 to_regprocedure('pma_platform.prepare_sandbox(uuid,bigint,uuid,text,uuid)') IS NOT NULL AS dispatch,
                 to_regprocedure('pma_platform.check_sandbox_dispatch(uuid,bigint,uuid,bigint,uuid,timestamptz,bytea,text,uuid,uuid)')
                     IS NOT NULL AS legacy_dispatch,
@@ -158,11 +163,13 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                       AND conname='user_or_agent_messages_mode_check'
                       AND strpos(pg_get_constraintdef(oid), '''input''')>0) AS legacy_input
         `);
-        if (!schema.fresh && !schema.managed) {
+        if (!schema.fresh && (!schema.managed || !schema.active_turn_index)) {
             throw new Error("Unsupported or partial Pi database. See docs/runtime.md before upgrading a pre-tenant installation.");
         }
         if (schema.fresh) {
             await install("schema", "auth-schema", "tenants", "history-ranges", "turn-leases", "turn-parking", "fence-projection");
+        } else {
+            await install("turn-lease-check");
         }
         if (!schema.fresh && !schema.sleeping) await client.query(`
             ALTER TABLE pi_durable.tasks DROP CONSTRAINT tasks_status_check,
@@ -223,8 +230,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                 DROP FUNCTION IF EXISTS pma_platform.claim_turns(integer,uuid[],uuid,text,bigint);
             `);
         }
-        if (!schema.claim_turns || !schema.manual_compaction) await install("claim-turns");
-        await install("worker-queries");
+        await install("claim-turns", "worker-queries");
         if (!schema.mcp) await install("mcp");
         if (!schema.sandboxes) await install("sandbox");
         if (!schema.sandbox_periods) await install("sandbox-periods");

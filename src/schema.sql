@@ -141,7 +141,7 @@ CREATE TABLE pma_platform.turns (
     manual_compaction boolean NOT NULL DEFAULT false,
     continued_from uuid,
     CHECK ((lease_id IS NULL) = (lease_until IS NULL)),
-    CHECK (state <> 'sleeping' OR lease_id IS NULL),
+    CONSTRAINT turns_lease_requires_running CHECK (state = 'running' OR lease_id IS NULL),
     CHECK (state = 'sleeping' OR wake_at IS NULL),
     CHECK (interrupted_submission_id IS NULL OR stop_requested)
 );

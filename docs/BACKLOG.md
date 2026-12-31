@@ -2,7 +2,7 @@
 
 The [December runtime study](performance/runtime-study.md) measured five open questions without changing the runtime. Follow up on them independently.
 
-For the next schema change, compare the [fresh installation](adr/0016-postgres-bootstrap.md) with a populated upgrade from the preceding release. Check the claim, history and projection paths on both.
+The [Turn lease upgrade](adr/0026-turn-lease-invariant.md) was checked against a fresh installation and a populated database from 8c51b145. Repeat the claim, history, projection and failed-upgrade checks on future schema changes.
 
 [Collection jobs](maintenance.md) cover the local systemd deployment. [Decision 18](adr/0018-history-collection-and-receipts.md) separates immediate eligibility of released history from receipt expiry. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. The [history job](adr/0024-history-sweep.md) now rotates sources within a run and checks gaps by ID. Track how often the job uses its full budget and how long small releases wait when the eligible population consistently exceeds the hourly batch count. Measure before adding cross-run cursor storage.
 
@@ -15,6 +15,8 @@ Exercise the [resident Guest](adr/0021-resident-guest.md) on a live Cube templat
 Validate [application preview](sandboxes.md#private-application-previews) against a live Cube cluster. The local checks cover Cube's process protocol and a real BoxLite Guest.
 
 [Distributed load testing · #55](https://github.com/cookerpapa/pi-managed-agents/issues/55)
+
+Compare a sudden queue on an empty database with sustained claims on existing Sessions. Track the cost of selecting locked Turns and updating each batch as the queue grows. Record changes in PostgreSQL plans, statistics refreshes and the time spent waiting for a database connection.
 
 Exercise [reversible Worker drains](runtime.md#drain-a-worker) during bursts. Measure time to free a replica, latency for new and warm Turns, and occupied Worker hours. Test removing the exact sealed instance and cancelling drains before removal. Keep automatic replica decisions outside the wake scheduler. Revisit active migration only if long-running Sessions prevent useful reclamation.
 

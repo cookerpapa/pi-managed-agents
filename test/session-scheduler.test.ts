@@ -342,6 +342,70 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         expect(await activeTurnId(address.sessionId)).toBe(claim.turn.id);
     });
 
+    it("upgrades the old lease check and claim function atomically without clearing a stale lease", async () => {
+        const address = target();
+        await admit(address);
+        const readClaim = async () => (await pool.query<{ body: string }>(`
+            SELECT pg_get_functiondef('pma_platform.claim_turns(integer,uuid[],uuid,text,bigint)'::regprocedure) AS body
+        `)).rows[0].body;
+        const current = await readClaim();
+        await pool.query(current.replace("BEGIN", "BEGIN RAISE EXCEPTION 'obsolete claim';"));
+        await pool.query(`
+            ALTER TABLE pma_platform.turns DROP CONSTRAINT turns_lease_requires_running,
+                ADD CONSTRAINT earlier_parking_check CHECK (state <> 'sleeping' OR lease_id IS NULL)
+        `);
+        const stale = randomUUID();
+        await pool.query(`
+            INSERT INTO pma_platform.turns(id,session_id,state,lease_id,lease_until)
+            VALUES(gen_random_uuid(),$1,'completed',$2,now()+interval '1 hour')
+        `, [address.sessionId, stale]);
+        await expect(migratePostgres(pool)).rejects.toMatchObject({ code: "23514", constraint: "turns_lease_requires_running" });
+        expect(await readClaim()).toContain("obsolete claim");
+        const old = await pool.query("SELECT lease_id FROM pma_platform.turns WHERE state='completed'");
+        expect(old.rows).toEqual([{ lease_id: stale }]);
+
+        await pool.query("DELETE FROM pma_platform.turns WHERE lease_id=$1", [stale]);
+        await pool.query("INSERT INTO pi_durable.sessions(session_id,next_id,next_seq) VALUES ($1,77,35)", [address.sessionId]);
+        await migratePostgres(pool);
+        expect(await readClaim()).toBe(current);
+        const checks = await pool.query(`
+            SELECT conname, convalidated FROM pg_constraint WHERE conrelid='pma_platform.turns'::regclass
+            AND conname IN ('earlier_parking_check','turns_lease_requires_running')
+        `);
+        expect(checks.rows).toEqual([{ conname: "turns_lease_requires_running", convalidated: true }]);
+        const leases = new SessionLeases(pool, 30_000, undefined, "topic");
+        expect(await leases.claimNext()).toMatchObject({ sessionId: address.sessionId, projectedNextSeq: "35" });
+        expect((await pool.query("SELECT next_id,next_seq FROM pi_durable.sessions WHERE session_id=$1",
+            [address.sessionId])).rows).toEqual([{ next_id: "77", next_seq: "35" }]);
+    });
+
+    it("rejects leases outside running and still recovers an abandoned direct Turn", async () => {
+        const address = target();
+        await admit(address);
+        for (const state of ["queued", "sleeping", "completed"]) {
+            await expect(pool.query(`
+                UPDATE pma_platform.turns SET state=$2, lease_id=gen_random_uuid(), lease_until=now()
+                WHERE session_id=$1
+            `, [address.sessionId, state])).rejects.toMatchObject({ code: "23514", constraint: "turns_lease_requires_running" });
+        }
+        const leases = new SessionLeases(pool, 30_000);
+        const first = (await leases.claimNext())!;
+        await pool.query("UPDATE pma_platform.turns SET lease_id=NULL,lease_until=NULL WHERE id=$1", [first.turn.id]);
+        expect((await turns.pollSessions(1, true)).claimable).toEqual([address.sessionId]);
+        const next = (await leases.claimNext())!;
+        expect(next.turn.id).toBe(first.turn.id);
+        expect(next.epoch).toBe("2");
+        expect(next.leaseId).not.toBe(first.leaseId);
+        expect(await leases.renew(first)).toBe(false);
+    });
+
+    it("refuses a schema without unique active Turns before enabling the reduced claim checks", async () => {
+        await pool.query("DROP INDEX pma_platform.platform_turns_one_active");
+        await expect(migratePostgres(pool)).rejects.toThrow("Unsupported or partial Pi database");
+        await pool.query("CREATE UNIQUE INDEX platform_turns_one_active ON pma_platform.turns(session_id) WHERE state='queued'");
+        await expect(migratePostgres(pool)).rejects.toThrow("Unsupported or partial Pi database");
+    });
+
     it("refuses an incomplete platform schema before applying any changes", async () => {
         const address = target();
         const mail = await admit(address);

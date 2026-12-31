@@ -1126,7 +1126,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 0 });
     });
 
-    it("protects active history and checks outstanding leases independently during edits and GC", async () => {
+    it("protects active history and refuses leases on completed Turns during edits and GC", async () => {
         const { create, open } = setup(false);
         const id = randomUUID();
         await create(id, "input");
@@ -1150,9 +1150,9 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
             await protectedHistory();
             await pool.query("DELETE FROM pma_platform.turns WHERE id=$1", [turn]);
         }
-        await pool.query("UPDATE pma_platform.turns SET lease_id=gen_random_uuid(),lease_until=now() WHERE session_id=$1", [id]);
-        await protectedHistory();
-        await pool.query("UPDATE pma_platform.turns SET lease_id=NULL,lease_until=NULL WHERE session_id=$1", [id]);
+        await expect(pool.query(
+            "UPDATE pma_platform.turns SET lease_id=gen_random_uuid(),lease_until=now() WHERE session_id=$1", [id],
+        )).rejects.toMatchObject({ code: "23514", constraint: "turns_lease_requires_running" });
         expect((await collectHistory(pool)).processed).toBe(true);
         expect((await change(id, "clear")).state).toBe("completed");
     });

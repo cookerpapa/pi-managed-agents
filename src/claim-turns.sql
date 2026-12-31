@@ -19,6 +19,7 @@ BEGIN
     PERFORM set_config('lock_timeout','10s',true);
     PERFORM set_config('pma.lease_ms',lease_ms::text,true);
 
+    -- A queued Turn is the only active Turn in its Session. Only running Turns can hold leases.
     -- Lock both rows before counting the claim. A competing claimant may commit during the scan.
     FOR pass IN (CASE WHEN preferred IS NULL THEN 2 ELSE 1 END)..2 LOOP
         wanted := CASE WHEN pass=1 THEN preferred END;
@@ -32,9 +33,6 @@ BEGIN
               AND f.retired_at IS NULL AND NOT f.epoch_reserved
               AND (f.storage_binding IS NULL OR f.storage_binding=binding)
               AND (CASE WHEN kafka THEN f.epoch>0 ELSE f.kafka_partition IS NULL END)
-              AND NOT EXISTS (
-                  SELECT FROM pma_platform.turns held WHERE held.session_id=f.session_id
-                  AND held.lease_id IS NOT NULL AND (kafka OR held.lease_until>clock_timestamp()))
             ORDER BY t.created_at,t.session_id
             FOR UPDATE OF f,t SKIP LOCKED LIMIT capacity-cardinality(chosen)
         LOOP
@@ -47,7 +45,6 @@ BEGIN
     IF kafka THEN
         INSERT INTO pi_durable.sessions(session_id)
         SELECT s FROM unnest(chosen) s
-        WHERE NOT EXISTS (SELECT FROM pi_durable.sessions h WHERE h.session_id=s)
         ON CONFLICT DO NOTHING;
     ELSE
         -- Recheck after acquiring the Session locks, including a renewal that beat this claim.
@@ -78,7 +75,6 @@ BEGIN
             LEFT JOIN pma_platform.sessions a ON a.session_id=q.s
             WHERE f.storage_binding=binding AND f.retired_at IS NULL AND NOT f.epoch_reserved
               AND (CASE WHEN kafka THEN f.epoch>0 ELSE f.kafka_partition IS NULL END)
-              AND NOT EXISTS (SELECT FROM pma_platform.turns held WHERE held.session_id=q.s AND held.lease_id IS NOT NULL)
         ), started AS (
             UPDATE pma_platform.turns t SET state='running' FROM eligible e WHERE t.id=e.id
             RETURNING t.*,e.pos,e.epoch,e.next_seq,e.tenant_id,e.assigned_user_id,e.allowed
