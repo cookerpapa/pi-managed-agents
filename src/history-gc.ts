@@ -32,6 +32,42 @@ const retiredTables = [
     "pi_durable.sessions",
 ];
 
+async function removeCompactions(db: PoolClient, sessionId: string, remaining: number) {
+    // Look one pair ahead so an odd row budget cannot drop the source from the next sweep.
+    const { rows: [result] } = await db.query<{ tasks: number; receipts: number; more: boolean }>(`
+        WITH candidates AS MATERIALIZED (
+            SELECT t.id AS task_id, s.id AS receipt_id
+            FROM pi_durable.tasks t JOIN pi_durable.submissions s
+              ON s.session_id=t.session_id AND s.id=(t.record::json#>>'{state,outcome,result,submissionId}')::bigint
+            WHERE t.session_id=$1 AND t.conversation_id=1 AND t.kind='"pi.compaction"' AND t.status='terminal'
+              AND t.record::json#>>'{input,reason}'='threshold'
+              AND t.record::json#>>'{state,outcome,status}'='completed'
+              AND s.conversation_id=1 AND s.status='done' AND s.record::json->>'type'='write'
+              AND s.request_id=to_json('compaction:'||t.id::text)::text
+              AND s.record::json->>'entry' IS NOT NULL
+              AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1
+                  AND e.id=(s.record::json->>'entry')::bigint)
+              AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1
+                  AND (e.record::json->>'byTaskId')::bigint=t.id)
+              AND NOT EXISTS (SELECT FROM pma_platform.turns WHERE session_id=$1
+                  AND state='completed' AND stop_requested AND interrupted_submission_id=s.id)
+            LIMIT $2::int + 1
+        ), pairs AS (
+            SELECT * FROM candidates LIMIT $2
+        ), tasks AS (
+            DELETE FROM pi_durable.tasks t USING pairs p
+            WHERE t.session_id=$1 AND t.id=p.task_id RETURNING 1
+        ), receipts AS (
+            DELETE FROM pi_durable.submissions s USING pairs p
+            WHERE s.session_id=$1 AND s.id=p.receipt_id RETURNING 1
+        )
+        SELECT (SELECT count(*)::int FROM tasks) AS tasks, (SELECT count(*)::int FROM receipts) AS receipts,
+               (SELECT count(*) > $2 FROM candidates) AS more
+    `, [sessionId, Math.floor(remaining / 2)]);
+    if (result.tasks !== result.receipts) throw new Error("Incomplete compaction collection");
+    return result;
+}
+
 async function reclaim(db: PoolClient, sessionId: string, retired: boolean, limit: number) {
     let remaining = limit;
     async function remove(table: string, condition = "true", owner = "session_id") {
@@ -71,8 +107,13 @@ async function reclaim(db: PoolClient, sessionId: string, retired: boolean, limi
                 WHERE a.parent_session_id=$1 AND a.creation_task_id=t.id)
             AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1 AND (e.record::json->>'byTaskId')::bigint=t.id)`,
         );
+        if (remaining) {
+            const { tasks, receipts, more } = await removeCompactions(db, sessionId, remaining);
+            remaining -= tasks + receipts;
+            return { removed: limit - remaining, drained: !more };
+        }
     }
-    return limit - remaining;
+    return { removed: limit - remaining, drained: remaining > 0 };
 }
 
 /** One short transaction. Share a cursor across a sweep to rotate eligible sources. */
@@ -93,6 +134,10 @@ export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { a
             CROSS JOIN LATERAL (
                 SELECT f.session_id,f.retired_at IS NOT NULL AS retired FROM pma_platform.session_fencing f
                 WHERE f.session_id=d.source AND NOT f.epoch_reserved AND NOT pma_platform.edit_pending(f.session_id)
+                  AND (f.retired_at IS NOT NULL OR (
+                    NOT EXISTS (SELECT FROM pi_durable.tasks WHERE session_id=f.session_id AND status<>'terminal')
+                    AND NOT EXISTS (SELECT FROM pi_durable.submissions WHERE session_id=f.session_id AND status IN ('queued','placed'))
+                  ))
                   AND NOT EXISTS (SELECT FROM pma_platform.turns
                     WHERE session_id=f.session_id AND state IN ('queued','running','sleeping'))
                   AND NOT EXISTS (SELECT FROM pma_platform.turns
@@ -103,8 +148,9 @@ export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { a
         let removed = 0;
         if (source) {
             const id = source.session_id;
-            removed = await reclaim(client, id, source.retired, limit);
-            if (removed < limit) {
+            const batch = await reclaim(client, id, source.retired, limit);
+            removed = batch.removed;
+            if (batch.drained) {
                 if (!source.retired) await client.query("SELECT pma_platform.merge_empty_gaps($1)", [id]);
                 await client.query(`UPDATE pma_platform.history_edits SET gc_sources=array_remove(gc_sources,$1)
                     WHERE finished_at IS NOT NULL AND $1=ANY(gc_sources)`, [id]);

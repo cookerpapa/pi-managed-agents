@@ -26,3 +26,4 @@
 - [Rotate released history sources](0024-history-sweep.md)
 - [Pack new claims and drain a Worker](0025-worker-drain.md)
 - [Only a running Turn may hold a lease](0026-turn-lease-invariant.md)
+- [Collect automatic summaries with their receipts](0027-compaction-collection.md)

@@ -82,6 +82,8 @@ Run `node src/main.ts history-gc` to inspect candidates. [Schedule](maintenance.
 
 Only Entries outside every retained range can be collected. Retired runtime state can be released independently of pinned Entries. A retired Session keeps its last fencing row to reject late writes and reuse of the address. On surviving Sessions, removed user inputs retain their request keys without content. Reusing a removed key fails with `PMA06`. An unavailable address or conflicting edit fails admission with `PMA05`. Collection conservatively retains active Session documents, allocated-ID guards and task records without a provably removed result. History editing provides conversation visibility and eventual reclamation, with no guarantee of immediate physical erasure.
 
+On surviving Sessions, the collector also checks [automatic compaction pairs](adr/0027-compaction-collection.md). A successful threshold Task and its matching completed write receipt can be collected together after the summary Entry is gone and no other Entry or stopped Turn needs the pair. A Fork that retains the summary also protects the pair. Manual results remain available to the usage view. Each pair counts as two rows. When calling `collectHistory` directly, allow at least two rows to make progress on pairs.
+
 ## Scheduled mail
 
 Open **定时任务** in an existing Session. Choose a one-time reminder, daily, Monday through Friday or a custom cron rule. The browser uses local time for the one-time picker. The API returns UTC instants. In a live stream `schedules.changed` signals the open schedule list to refresh. A reconnect reloads it too.

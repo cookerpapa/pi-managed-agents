@@ -30,6 +30,8 @@ For a history edit spanning multiple Sessions, PostgreSQL waits for all their fe
 
 [Scheduled collection](maintenance.md) runs outside the request path. Kafka protects the recent week and the unprojected tail. PostgreSQL can collect unreferenced history on the next idle pass after settlement. The job [rotates among released sources](adr/0024-history-sweep.md) between short transactions and checks internal gaps by Entry ID. It [keeps edit receipts](adr/0018-history-collection-and-receipts.md) for at least seven days for retries. The resource manager independently expires each Turn's sandbox use.
 
+The same sweep removes [automatic compaction Tasks and their write receipts](adr/0027-compaction-collection.md) together after the last reader releases the summary. The Session keeps its allocated ID guards.
+
 ## Internal usage estimates
 
 The private model gateway publishes observations on a separate Kafka topic. An optional [Metering role](model-gateway.md#metering-and-reports) stores upstream attempts and interruption markers in its own PostgreSQL schema. It commits the batch before acknowledging Kafka offsets. Workers and Projectors never wait for it. Forks and history edits leave these estimates unchanged.

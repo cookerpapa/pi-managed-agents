@@ -1370,6 +1370,97 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         throw new Error("History GC did not converge");
     };
 
+    async function seedSummary(session: string, task: number, reason = "threshold") {
+        const requestId = "compaction:" + task;
+        const result = { submissionId: task + 1 };
+        await pool.query(`INSERT INTO pi_durable.tasks(session_id,id,conversation_id,kind,status,abort_requested,background,record)
+            VALUES ($1,$2,1,'"pi.compaction"','terminal',false,$3,$4)`,
+            [session, task, reason !== "manual", JSON.stringify({
+                input: { reason }, state: { status: "terminal", outcome: { status: "completed", result } },
+            })]);
+        await pool.query(`INSERT INTO pi_durable.submissions(session_id,id,conversation_id,status,request_id,record)
+            VALUES ($1,$2,1,'done',$3,$4)`, [session, task + 1, JSON.stringify(requestId),
+            JSON.stringify({ requestId, type: "write", entry: task + 2 })]);
+        await pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            VALUES ($1,$2,1,1,'{"kind":"pi.compaction"}')`, [session, task + 2]);
+    }
+
+    const compactions = async (s: string) => (await pool.query(`
+        SELECT ARRAY(SELECT id::int FROM pi_durable.tasks WHERE session_id=$1 ORDER BY id) AS tasks,
+               ARRAY(SELECT id::int FROM pi_durable.submissions WHERE session_id=$1 ORDER BY id) AS receipts
+    `, [s])).rows[0];
+
+    it("collects automatic summary pairs only after their last Fork releases them", async () => {
+        const source = randomUUID(), fork = randomUUID();
+        await turns.configure(address(source), config);
+        await pool.query("INSERT INTO pi_durable.sessions(session_id,next_id) VALUES($1,12)", [source]);
+        await seedSummary(source, 2);
+        await pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            VALUES ($1,5,1,1,'{"model":[{"role":"assistant","content":[],"stopReason":"stop"}]}')`, [source]);
+        await seedSummary(source, 6, "manual");
+        await seedSummary(source, 9);
+        await forkSession(pool, source, 5 as EntryId, fork, config);
+        await change(source, "clear");
+        expect(await collectHistory(pool, 3)).toMatchObject({ removed: 2 });
+        expect((await historyGcPlan(pool)).sources).toBe(1);
+        expect(await compactions(source)).toEqual({ tasks: [2, 6, 9], receipts: [3, 7, 10] });
+        await collect();
+        expect(await compactions(source)).toEqual({ tasks: [2, 6], receipts: [3, 7] });
+        await change(fork, "delete");
+        await collect();
+        expect(await compactions(source)).toEqual({ tasks: [6], receipts: [7] });
+        expect((await historyGcPlan(pool)).sources).toBe(0);
+    });
+
+    it("rolls back both halves on error and keeps allocated IDs and unrelated receipts", async () => {
+        const s = randomUUID();
+        await turns.configure(address(s), config);
+        await pool.query("INSERT INTO pi_durable.sessions(session_id,next_id) VALUES($1,11)", [s]);
+        await seedSummary(s, 2);
+        await seedSummary(s, 5);
+        await seedSummary(s, 8);
+        await pool.query(`UPDATE pi_durable.submissions SET request_id='"other"' WHERE session_id=$1 AND id=9`, [s]);
+        await pool.query(`INSERT INTO pi_durable.record_ids(session_id,id,record_type)
+            VALUES ($1,2,'task'),($1,3,'submission'),($1,4,'entry')`, [s]);
+        await change(s, "clear");
+        await pool.query(`CREATE FUNCTION fail_collection() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'simulated failure'; END $$;
+            CREATE TRIGGER fail_collection AFTER DELETE ON pi_durable.submissions
+            FOR EACH ROW EXECUTE FUNCTION fail_collection()`);
+        await expect(collectHistory(pool)).rejects.toThrow("simulated failure");
+        expect(await compactions(s)).toEqual({ tasks: [2, 5, 8], receipts: [3, 6, 9] });
+        expect((await pool.query("SELECT FROM pi_durable.entries WHERE session_id=$1", [s])).rowCount).toBe(3);
+        await pool.query("DROP TRIGGER fail_collection ON pi_durable.submissions");
+        expect(await collectHistory(pool, 6)).toMatchObject({ removed: 5 });
+        expect((await historyGcPlan(pool)).sources).toBe(1);
+        expect(await collectHistory(pool, 1)).toMatchObject({ removed: 0 });
+        expect(await collectHistory(pool, 2)).toMatchObject({ removed: 2 });
+        expect(await compactions(s)).toEqual({ tasks: [8], receipts: [9] });
+        expect((await pool.query("SELECT FROM pi_durable.record_ids WHERE session_id=$1", [s])).rowCount).toBe(3);
+        expect((await collectHistory(pool)).processed).toBe(false);
+    });
+
+    it("keeps the source pending while a receipt is live and protects surviving references", async () => {
+        const s = randomUUID();
+        await turns.configure(address(s), config);
+        await pool.query("INSERT INTO pi_durable.sessions(session_id,next_id) VALUES($1,11)", [s]);
+        await seedSummary(s, 2);
+        await seedSummary(s, 5);
+        await seedSummary(s, 8);
+        await change(s, "clear");
+        await pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            VALUES ($1,11,1,2,'{"byTaskId":2}')`, [s]);
+        await pool.query(`INSERT INTO pma_platform.turns(id,session_id,state,stop_requested,interrupted_submission_id)
+            VALUES (gen_random_uuid(),$1,'completed',true,6)`, [s]);
+        await pool.query(`INSERT INTO pi_durable.submissions(session_id,id,conversation_id,status,record)
+            VALUES ($1,12,1,'placed','{}')`, [s]);
+        expect((await collectHistory(pool)).processed).toBe(false);
+        expect((await historyGcPlan(pool)).sources).toBe(1);
+        await pool.query("DELETE FROM pi_durable.submissions WHERE session_id=$1 AND id=12", [s]);
+        await collect();
+        expect(await compactions(s)).toEqual({ tasks: [2, 5], receipts: [3, 6] });
+    });
+
     it("rotates history batches across large and small sources, skipping busy rows and wrapping", async () => {
         const ids = [randomUUID(), randomUUID(), randomUUID()].sort();
         const [large, locked, small] = ids;
