@@ -44,7 +44,7 @@ async function loadSessions(client: PoolClient, topic: string, ids: Set<string>,
                 WHERE (r.session_id,r.document_id)=(d.session_id,d.id) ORDER BY seq DESC LIMIT 1
             ) latest ON true
             WHERE d.session_id=f.session_id AND d.kind='"pi.live"' AND d.scope_kind='conversation'
-              AND d.retired_at IS NULL AND d.record::json->>'history'='latest'
+              AND d.retired_at IS NULL AND pma_platform.native_metadata(d.record)->>'history'='latest'
         ), '{}'::jsonb) AS live_versions
         FROM pma_platform.session_fencing f LEFT JOIN pi_durable.sessions s USING (session_id)
         WHERE f.session_id=ANY($1::uuid[]) AND f.storage_binding='kafka:'||$2`, [[...ids], topic]);

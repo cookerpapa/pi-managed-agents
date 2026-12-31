@@ -103,7 +103,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             dispatch: boolean; legacy_dispatch: boolean; sandboxes: boolean; sandbox_periods: boolean; legacy_sandbox_type: boolean;
             commandState: boolean; turn_model: boolean; queue_index: boolean; history_indexes: boolean;
             task_index: boolean; session_events: boolean; sleeping: boolean; single_reservation: boolean;
-            legacy_input: boolean; legacy_draft_start: boolean;
+            legacy_input: boolean; legacy_draft_start: boolean; native_fields: boolean;
         }>(`
             SELECT NOT EXISTS (
                     SELECT FROM pg_class WHERE relnamespace IN (to_regnamespace('pi_durable'),
@@ -155,6 +155,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                 EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('pi_durable.tasks')
                     AND conname='tasks_status_check' AND strpos(pg_get_constraintdef(oid), '''sleeping''')>0) AS sleeping,
                 to_regprocedure('pma_platform.mail_entry_id(text)') IS NOT NULL AS session_events,
+                to_regprocedure('pma_platform.native_metadata(text)') IS NOT NULL AS native_fields,
                 EXISTS(SELECT 1 FROM pg_attribute
                     WHERE attrelid=to_regclass('pi_durable.documents') AND attname='kafka_draft_start'
                       AND NOT attisdropped) AS legacy_draft_start,
@@ -210,7 +211,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         `);
         if (!schema.schedules) await install("schedules");
         if (!schema.tree) await install("agent-tree");
-        await install("turn-locks");
+        await install("native-fields", "turn-locks");
         if (upgradeCommands || !schema.session_events) await install("turn-stop");
         await install("history-gaps", "history-edits");
         if (schema.fresh) await client.query(`
@@ -235,8 +236,8 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         if (!schema.sandboxes) await install("sandbox");
         if (!schema.sandbox_periods) await install("sandbox-periods");
         await install("bind-workspace");
-        if (!schema.commandState || !schema.dispatch || !schema.sandboxes) await install("tool-admission");
-        if (!schema.commandState || upgradeDispatch) await install("sandbox-dispatch");
+        if (!schema.native_fields || !schema.commandState || !schema.dispatch || !schema.sandboxes) await install("tool-admission");
+        if (!schema.native_fields || !schema.commandState || upgradeDispatch) await install("sandbox-dispatch");
         if (schema.fresh) await install("turn-continue");
         if (schema.fresh || schema.turn_model) await install("turn-admission");
         if (!schema.queue_index) await client.query(`

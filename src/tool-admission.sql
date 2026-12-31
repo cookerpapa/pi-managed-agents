@@ -22,7 +22,7 @@ BEGIN
     ) THEN RETURN QUERY SELECT 'stopped', NULL::jsonb; RETURN; END IF;
 
     -- An acknowledged memo can still be in Kafka. Earlier generations have already projected.
-    SELECT kind, status, record::json #> '{memos,pma.operation}' AS memo INTO task
+    SELECT kind, status, pma_platform.native_metadata(record) #> '{memos,pma.operation}' AS memo INTO task
         FROM pi_durable.tasks WHERE session_id=s AND id=t;
     IF task.status='terminal' THEN RETURN QUERY SELECT 'closed', NULL::jsonb; RETURN; END IF;
     IF task.kind<>'"pi.tool"' OR issued>generation OR (issued<>generation AND task.memo IS NULL)

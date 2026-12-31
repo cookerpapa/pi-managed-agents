@@ -76,7 +76,7 @@ BEGIN
             SELECT FROM pma_platform.tool_operations p
             JOIN pi_durable.tasks t ON t.session_id=p.session_id AND t.id=p.task_id
             WHERE p.session_id=s AND p.state='completed' AND t.status='sleeping' AND t.kind='"pi.tool"'
-              AND t.record::json #>> '{memos,pma.operation,id}'=p.operation_id::text
+              AND pma_platform.native_metadata(t.record) #>> '{memos,pma.operation,id}'=p.operation_id::text
         )
         OR EXISTS (
             SELECT FROM pma_platform.user_or_agent_messages m

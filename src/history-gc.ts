@@ -38,17 +38,17 @@ async function removeCompactions(db: PoolClient, sessionId: string, remaining: n
         WITH candidates AS MATERIALIZED (
             SELECT t.id AS task_id, s.id AS receipt_id
             FROM pi_durable.tasks t JOIN pi_durable.submissions s
-              ON s.session_id=t.session_id AND s.id=(t.record::json#>>'{state,outcome,result,submissionId}')::bigint
+              ON s.session_id=t.session_id AND s.id=(pma_platform.native_metadata(t.record)#>>'{state,outcome,result,submissionId}')::bigint
             WHERE t.session_id=$1 AND t.conversation_id=1 AND t.kind='"pi.compaction"' AND t.status='terminal'
-              AND t.record::json#>>'{input,reason}'='threshold'
-              AND t.record::json#>>'{state,outcome,status}'='completed'
-              AND s.conversation_id=1 AND s.status='done' AND s.record::json->>'type'='write'
+              AND pma_platform.native_metadata(t.record)#>>'{input,reason}'='threshold'
+              AND pma_platform.native_metadata(t.record)#>>'{state,outcome,status}'='completed'
+              AND s.conversation_id=1 AND s.status='done' AND pma_platform.native_metadata(s.record)->>'type'='write'
               AND s.request_id=to_json('compaction:'||t.id::text)::text
-              AND s.record::json->>'entry' IS NOT NULL
+              AND pma_platform.mail_entry_id(s.record) IS NOT NULL
               AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1
-                  AND e.id=(s.record::json->>'entry')::bigint)
+                  AND e.id=pma_platform.mail_entry_id(s.record))
               AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1
-                  AND (e.record::json->>'byTaskId')::bigint=t.id)
+                  AND (pma_platform.native_metadata(e.record)->>'byTaskId')::bigint=t.id)
               AND NOT EXISTS (SELECT FROM pma_platform.turns WHERE session_id=$1
                   AND state='completed' AND stop_requested AND interrupted_submission_id=s.id)
             LIMIT $2::int + 1
@@ -92,20 +92,20 @@ async function reclaim(db: PoolClient, sessionId: string, retired: boolean, limi
         await remove(
             "pi_durable.submissions",
             `conversation_id=1 AND status IN ('unanswered','done')
-            AND (record::json->>'entry') IS NOT NULL
-            AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1 AND e.id=(t.record::json->>'entry')::bigint)
+            AND pma_platform.mail_entry_id(t.record) IS NOT NULL
+            AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1 AND e.id=pma_platform.mail_entry_id(t.record))
             AND EXISTS (SELECT FROM pma_platform.user_or_agent_messages m WHERE m.session_id=$1
                 AND m.content IS NULL AND t.request_id=to_json('platform-mail:'||m.id::text)::text)`,
         );
         await remove(
             "pi_durable.tasks",
             `conversation_id=1 AND status='terminal' AND kind IN ('"pi.tool"','"pi.generation"')
-            AND (record::json#>>'{state,outcome,result,entryId}') IS NOT NULL
+            AND (pma_platform.native_metadata(record)#>>'{state,outcome,result,entryId}') IS NOT NULL
             AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1
-                AND e.id=(t.record::json#>>'{state,outcome,result,entryId}')::bigint)
+                AND e.id=(pma_platform.native_metadata(t.record)#>>'{state,outcome,result,entryId}')::bigint)
             AND NOT EXISTS (SELECT FROM pma_platform.agent_links a
                 WHERE a.parent_session_id=$1 AND a.creation_task_id=t.id)
-            AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1 AND (e.record::json->>'byTaskId')::bigint=t.id)`,
+            AND NOT EXISTS (SELECT FROM pi_durable.entries e WHERE e.session_id=$1 AND (pma_platform.native_metadata(e.record)->>'byTaskId')::bigint=t.id)`,
         );
         if (remaining) {
             const { tasks, receipts, more } = await removeCompactions(db, sessionId, remaining);

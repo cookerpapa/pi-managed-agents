@@ -35,7 +35,7 @@ BEGIN
     PERFORM set_config('synchronous_commit','on',true);
     SELECT * INTO f FROM pma_platform.session_fencing WHERE session_id=s AND retired_at IS NULL FOR UPDATE;
     IF NOT FOUND OR issued>f.epoch THEN RETURN 'unrecognized'; END IF;
-    SELECT kind,status,(record::json #> '{memos,pma.operation}')::jsonb AS memo INTO native
+    SELECT kind,status,(pma_platform.native_metadata(record) #> '{memos,pma.operation}')::jsonb AS memo INTO native
         FROM pi_durable.tasks WHERE session_id=s AND id=t;
     IF native.status='terminal' THEN RETURN 'closed'; END IF;
     IF native.kind<>'"pi.tool"' THEN RETURN 'unrecognized'; END IF;

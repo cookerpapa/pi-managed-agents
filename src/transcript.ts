@@ -13,9 +13,11 @@ import { appPreview } from "./app-preview.ts";
 export type Reader = { tenantId: string; userId: string };
 export const historyWindow = 50;
 
-export const transcriptRecord = `CASE WHEN octet_length(e.record)>65536 AND
-        e.record::json #>> '{model,0,content,0,type}'='image'
-    THEN (e.record::jsonb #- '{model,0,content,0,data}')::text ELSE e.record END`;
+// Let JS read the original text when an escape could make PostgreSQL reject the payload.
+export const transcriptRecord = String.raw`CASE WHEN octet_length(e.record)>65536 AND strpos(e.record,'\u')=0
+    THEN CASE WHEN e.record::json #>> '{model,0,content,0,type}'='image'
+        THEN (e.record::jsonb #- '{model,0,content,0,data}')::text ELSE e.record END
+    ELSE e.record END`;
 
 type Part = { type: "text"; text: string } | { type: "toolCall"; callId: string; name: string; arguments: unknown };
 export type TranscriptEntry = { position: number } & (

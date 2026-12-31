@@ -60,12 +60,6 @@ FOR EACH ROW WHEN (NEW.conversation_id=1 AND NEW.status='unanswered'
      (strpos(NEW.record,'"type":"input"')>0 AND strpos(NEW.record,'"entry":')>0)))
 EXECUTE FUNCTION pma_platform.record_interruption();
 
--- Neutralize Unicode escapes in opaque error details before PG decodes the numeric field.
-CREATE OR REPLACE FUNCTION pma_platform.mail_entry_id(receipt text) RETURNS bigint
-LANGUAGE sql IMMUTABLE STRICT AS $$
-    SELECT (replace(receipt, '\u', '\u005Cu')::json->>'entry')::bigint
-$$;
-
 CREATE OR REPLACE FUNCTION pma_platform.observe_mail_submission()
 RETURNS trigger
 LANGUAGE plpgsql

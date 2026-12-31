@@ -41,7 +41,7 @@ const authorizeCommand = `
     LEFT JOIN pma_platform.workspace_allocations x ON x.allocation_id=u.allocation_id AND x.backend_id=q.backend
         AND x.workspace_id=w.workspace_id AND x.phase='ready' AND x.recheck_id IS NULL
     LEFT JOIN pi_durable.tasks r ON r.session_id=q.session_id AND r.id=q.task_id
-    CROSS JOIN LATERAL (SELECT (r.record::json #> '{memos,pma.operation}')::jsonb AS memo) op
+    CROSS JOIN LATERAL (SELECT (pma_platform.native_metadata(r.record) #> '{memos,pma.operation}')::jsonb AS memo) op
 `;
 
 async function within<T>(work: Promise<T>, ms: number) {

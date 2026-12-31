@@ -7,7 +7,7 @@ CREATE OR REPLACE FUNCTION pma_platform.history_members(root uuid,anchor bigint)
         JOIN pma_platform.sessions c ON c.session_id=a.child_session_id
         LEFT JOIN pi_durable.tasks t ON t.session_id=m.id AND t.id=a.creation_task_id
         WHERE m.id<>root OR coalesce(anchor,0)=0
-           OR (t.record::json#>>'{state,outcome,result,entryId}')::bigint>anchor
+           OR (pma_platform.native_metadata(t.record)#>>'{state,outcome,result,entryId}')::bigint>anchor
     ) SELECT id FROM members
 $$;
 
@@ -29,7 +29,7 @@ BEGIN
         FROM pi_durable.submissions r
         WHERE m.session_id=s AND r.session_id=s AND r.conversation_id=1 AND m.state='handed_off'
           AND m.content IS NOT NULL AND r.request_id=to_json('platform-mail:'||m.id::text)::text
-          AND (r.record::json->>'entry')::bigint>anchor;
+          AND pma_platform.mail_entry_id(r.record)>anchor;
 END $$;
 
 CREATE OR REPLACE FUNCTION pma_platform.finish_history_edit(op uuid) RETURNS void LANGUAGE plpgsql AS $$

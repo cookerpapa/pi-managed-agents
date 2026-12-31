@@ -202,7 +202,7 @@ export async function sessionUsage(pool: Pool, actor: Reader, id: string) {
         }
         const { rows: [task] } = await db.query(`SELECT id, record FROM pi_durable.tasks
             WHERE session_id=$1 AND conversation_id=1 AND kind='"pi.compaction"'
-              AND record::json #>> '{input,reason}'='manual' ORDER BY id DESC LIMIT 1`, [id]);
+              AND pma_platform.native_metadata(record) #>> '{input,reason}'='manual' ORDER BY id DESC LIMIT 1`, [id]);
         const outcome = task && JSON.parse(task.record).state?.outcome;
         return { usage, context, limit, modelId, revision: await historyVersion(db, id),
             compacting: !!selected.manual_compaction, busy: !!selected.state || selected.auto_wake_paused,

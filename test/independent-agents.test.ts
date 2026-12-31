@@ -1,3 +1,4 @@
+import { transcriptRecord } from "../src/transcript.ts";
 import { sweepHistory } from "../src/history-gc.ts";
 import { forkInTransaction } from "../src/branch-history.ts";
 import { editInTransaction } from "../src/history-edits.ts";
@@ -1390,6 +1391,45 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
                ARRAY(SELECT id::int FROM pi_durable.submissions WHERE session_id=$1 ORDER BY id) AS receipts
     `, [s])).rows[0];
 
+    it("trims a failed input and collects its receipt without decoding opaque native text", async () => {
+        const { create, open, writer, flush, log } = setup(true);
+        const s = randomUUID(), fork = randomUUID();
+        await create(s, "keep");
+        const first = await open(s);
+        const opaque = "control\0character\ud800";
+        first.faux.setResponses([msg(call("echo", { text: opaque }), { stopReason: "toolUse" }), msg("kept")]);
+        await first.start();
+        const answer = (await first.root.entries({}, 1, undefined, ctx)).items[0].id;
+        await first.harness.close(ctx);
+        await flush();
+        await forkSession(pool, s, answer, fork, config);
+        const input = await mail.accept(address(s), user("discard"));
+        const second = await open(s);
+        second.faux.setResponses([msg("failure", { stopReason: "error", errorMessage: "bad\0data" })]);
+        await second.start();
+        await second.harness.close(ctx);
+        await flush();
+        expect(await mail.status(address(s), input.id)).toMatchObject({ submissionStatus: "unanswered" });
+        const edit = await changeHistory(pool, s, {
+            kind: "prune", through: answer, version: await version(s), requestId: randomUUID(),
+        });
+        const before = BigInt(log.length);
+        await writer.publish({ kind: "fence", sessionId: s, epoch: "2" });
+        const replacement = new PartitionProjection(pool, writer.topic, 0, before);
+        await replacement.apply(log.slice(Number(before)));
+        expect(replacement.nextOffset).toBe(before + 1n);
+        expect(await historyChangeStatus(pool, s, edit.requestId)).toMatchObject({ state: "completed" });
+        await collect();
+        expect(await mail.status(address(s), input.id)).toBeUndefined();
+        const { rows } = await pool.query(`SELECT ${transcriptRecord} AS record FROM pi_durable.entries e
+            WHERE e.session_id=$1`, [s]);
+        expect(rows.some(r => r.record.includes(JSON.stringify(opaque)))).toBe(true);
+        const large = JSON.stringify({ content: opaque.repeat(6000) });
+        const page = await pool.query(`SELECT ${transcriptRecord} AS body FROM (VALUES ($1::text)) e(record)`, [large]);
+        expect(page.rows[0].body).toBe(large);
+        expect((await historyGcPlan(pool)).sources).toBe(0);
+    });
+
     it("collects automatic summary pairs only after their last Fork releases them", async () => {
         const source = randomUUID(), fork = randomUUID();
         await turns.configure(address(source), config);
@@ -1983,7 +2023,9 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
                 await expect
                     .poll(() => historyChangeStatus(pool, id, cut.requestId), { timeout: 20000 })
                     .toMatchObject({ state: "completed" });
-                expect(errors.length).toBeGreaterThan(0);
+                expect(errors).toContainEqual(expect.objectContaining({
+                    message: expect.stringMatching(/partition \d+, offsets \d+\.\.\d+, SQLSTATE P0001/),
+                }));
                 await collect();
                 const discardedRow = () =>
                     pool.query("SELECT FROM pi_durable.entries WHERE session_id=$1 AND id=$2", [id, discarded.id]);

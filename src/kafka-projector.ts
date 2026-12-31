@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import kafka, { type Assignment, type Message, type WatermarkOffsets } from "@confluentinc/kafka-javascript";
-import type { Pool } from "pg";
+import { DatabaseError, type Pool } from "pg";
 import { PartitionProjection, projectionOffset, projectionOffsets } from "./postgres-projector.ts";
 import { ProjectionLockTimeout } from "./postgres.ts";
 import { decodeSessionRecord } from "./session-log.ts";
@@ -139,7 +139,14 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
                     await partition.projection.apply(batch);
                     break;
                 } catch (error) {
-                    if (!(error instanceof ProjectionLockTimeout)) throw error;
+                    if (!(error instanceof ProjectionLockTimeout)) {
+                        const db = error instanceof DatabaseError ? error : error instanceof Error ? error.cause : undefined;
+                        if (!(db instanceof DatabaseError)) throw error;
+                        // Report the affected range without logging the rejected payload or query.
+                        const site = db.where?.match(/\bfunction (pma_platform\.\w+|pi_durable\.\w+)\(/)?.[1];
+                        throw new Error(`Projection failed on partition ${partition.id}, offsets ${batch[0].offset}..${batch.at(-1)!.offset}, SQLSTATE ${db.code}${site ? " in " + site : ""}`,
+                            { cause: error });
+                    }
                     if (!current()) return;
                     attempt++;
                     options.onLockRetry?.(partition.id, attempt);
