@@ -28,3 +28,5 @@
 - [Only a running Turn may hold a lease](0026-turn-lease-invariant.md)
 - [Collect automatic summaries with their receipts](0027-compaction-collection.md)
 - [Bound platform inputs before publishing](0028-bounded-mail.md)
+- [Let the lease owner settle an accepted Stop](0029-stop-settlement.md)
+- [Bound slow sandbox operations and recover confirmed deletions](0030-sandbox-recovery.md)

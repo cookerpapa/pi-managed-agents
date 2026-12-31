@@ -1,12 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Pool } from "pg";
-import client from "@confluentinc/kafka-javascript";
 import { encodeSessionRecord, maxSessionRecordBytes, type LogPosition, type PublishSessionRecord } from "./session-log.ts";
 import { projectionOffset } from "./postgres-projector.ts";
 
 export class SessionRecordTooLarge extends Error {}
 
 export async function connectKafkaWriter(brokers: string, topic: string, onFailure?: (error: Error) => void) {
+    const { default: client } = await import("@confluentinc/kafka-javascript");
     const kafka = new client.KafkaJS.Kafka({ kafkaJS: { brokers: brokers.split(",").map((broker) => broker.trim()) } });
     const producer = kafka.producer({
         kafkaJS: { acks: -1, idempotent: true, allowAutoTopicCreation: false },

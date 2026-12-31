@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID as id } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
@@ -10,8 +10,10 @@ import { TenantControl } from "../src/tenant-control.ts";
 import { commandHash, type ToolRequest } from "../src/tool-executor.ts";
 import { fileLock } from "../src/file-lock.ts";
 import { ResourceManager } from "../src/resource-manager.ts";
+import { boxliteProvider } from "../src/boxlite.ts";
+import { cubeProvider } from "../src/cube.ts";
 import { sandboxPrice, sandboxReport } from "../src/sandbox-metering.ts";
-import { WorkspaceStorage } from "../src/workspace-storage.ts";
+import { WorkspaceStorage, type Volume } from "../src/workspace-storage.ts";
 import type { SandboxProvider } from "../src/sandbox-provider.ts";
 import { SessionLeases, migratePostgres, type TurnClaim } from "../src/index.ts";
 import { sandboxClient, startSandboxService } from "../src/sandbox-service.ts";
@@ -154,6 +156,100 @@ describe.skipIf(!db)("workspace ownership", () => {
         await admin.end();
         await rm(dir, { recursive: true, force: true });
     });
+    it.each([[10, 4], [3, 1], [2, 1]])("keeps a ready command admissible with %i pool connections", async (max, slots) => {
+        const hot = await start(), cold: TurnClaim[] = [];
+        for (let i = 0; i < 9; i++) {
+            const workspace = await tc.request(actor, "POST", ["workspaces"], { name: "slow-" + i });
+            w = (workspace as { workspaceId: string }).workspaceId;
+            cold.push(await start());
+        }
+        const volumes = new Map<string, Volume>();
+        let release!: () => void, active = 0, peak = 0;
+        const gate = new Promise<void>(done => { release = done; });
+        provider.create = async (allocation, volume) => {
+            volumes.set(allocation, volume);
+            if (volumes.size > 1) {
+                peak = Math.max(peak, ++active);
+                await gate;
+                active--;
+            }
+            return allocation;
+        };
+        provider.checkMount = async ({ allocation }, { name }) => {
+            const volume = volumes.get(allocation)!;
+            return {
+                workspace: await readFile(join(volume.path, name), "utf8"),
+                skills: await readFile(join(volume.skills!, name), "utf8"),
+            };
+        };
+        const url = new URL(db!), secret = id();
+        url.pathname = "/" + name;
+        const shared = new Pool({ connectionString: url.href, max, connectionTimeoutMillis: 1500 });
+        const server = await startSandboxService({ ...service.options, pool: shared, secret });
+        const client = sandboxClient("http://127.0.0.1:" + server.port, secret);
+        let preparing: Promise<unknown>[] = [];
+        try {
+            const issued = await client.prepare(hot);
+            if (issued.decision !== "ready") throw Error(issued.decision);
+            preparing = cold.map(l => client.prepare(l).then(result => result.decision));
+            await expect.poll(() => active).toBe(slots);
+            const req = request(hot);
+            req.address.id = issued.numbers[0];
+            expect((await client.execute(issued.route, req)).decision).toBe("inline");
+            expect(sent).toBe(1);
+            release();
+            expect(await Promise.all(preparing)).toEqual(cold.map(() => "ready"));
+            expect(peak).toBe(slots);
+            expect(volumes.size).toBe(10);
+        } finally {
+            release();
+            await Promise.allSettled(preparing);
+            await server.close();
+            await shared.end();
+        }
+    });
+
+    it("bounds and expires the wait before the first checkout and drains active jobs on close", async () => {
+        const url = new URL(db!);
+        url.pathname = "/" + name;
+        const shared = new Pool({ connectionString: url.href, max: 3 });
+        const manager = new ResourceManager({ ...service.options, pool: shared });
+        const { target } = await binding((await start()).turn.id);
+        let release!: () => void, entered!: () => void;
+        const gate = new Promise<void>(done => { release = done; });
+        const started = new Promise<void>(done => { entered = done; });
+        const check = provider.checkMount;
+        provider.checkMount = async (...args) => {
+            entered();
+            await gate;
+            return check(...args);
+        };
+        const active = manager.reconcile(target);
+        await started;
+        const load = vi.spyOn(manager, "load");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+            const waiting = Array.from({ length: 32 }, () => manager.reconcile(id()));
+            expect(await manager.reconcile(id())).toBeUndefined();
+            await vi.advanceTimersByTimeAsync(8000);
+            await Promise.all(waiting);
+            expect(manager.reconcile(target)).toBe(active);
+            const queued = manager.reconcile(id());
+            const stopped = manager.close();
+            await queued;
+            expect(load).not.toHaveBeenCalled();
+            vi.useRealTimers();
+            release();
+            await stopped;
+            expect(await active).toMatchObject({ allocation: target });
+        } finally {
+            vi.useRealTimers();
+            release();
+            await manager.close();
+            await shared.end();
+        }
+    });
+
     it("removes the old workspace admission function only after drain", async () => {
         const a = await start();
         const signature = "pma_platform.check_sandbox_dispatch(uuid,bigint,uuid,bigint,uuid,timestamptz,bytea,text,uuid,uuid)";
@@ -224,6 +320,132 @@ describe.skipIf(!db)("workspace ownership", () => {
         expect((await current()).allocation_id).toBe(newOwner.target);
         await service.sweep();
         expect(await current()).toBeUndefined();
+    });
+
+    const failSettlement = (event: string) => sql(`
+        CREATE FUNCTION pma_platform.fail_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'injected settlement failure'; END $$;
+        CREATE TRIGGER fail_settlement BEFORE ${event} FOR EACH ROW EXECUTE FUNCTION pma_platform.fail_settlement()`);
+    const markers = async () => (await readdir(dir)).filter(file => file.startsWith(".pma-deleted-"));
+
+    it("requires a confirmed Cube deletion, then retries only PG for the exact instance after restart", async () => {
+        const { target } = await binding((await start()).turn.id);
+        const volume = await storage.volume(w, null);
+        const config = {
+            api: "https://cube.invalid", apiKey: id(), envd: "https://{id}.invalid",
+            template: "test", user: "user", receipts: join(dir, "cube"),
+        };
+        let network: unknown, code = 404;
+        const traffic = id();
+        const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+            if (init?.method === "POST") {
+                network = JSON.parse(String(init.body)).network;
+                return Response.json({ sandboxID: "test-box", trafficAccessToken: traffic });
+            }
+            if (init?.method === "DELETE") return new Response(null, { status: code });
+            return Response.json({
+                sandboxID: "test-box", metadata: { pmaAllocation: target }, state: "running",
+                endAtStatus: "never", network, allowInternetAccess: true,
+            });
+        });
+        try {
+            const cube = await cubeProvider(config);
+            service.options.provider = cube;
+            const instance = await cube.create(target, volume);
+            await sql("UPDATE pma_platform.workspaces SET storage_receipt=$1 WHERE workspace_id=$2", volume.receipt, w);
+            await sql("UPDATE pma_platform.workspace_allocations SET instance_id=$1,phase='retiring'", instance);
+            await service.sweep();
+            expect(await markers()).toEqual([]);
+            expect((await current()).phase).toBe("retiring");
+            code = 204;
+            await failSettlement("DELETE ON pma_platform.workspace_allocations");
+            await service.sweep();
+            expect((await current()).phase).toBe("retiring");
+            const [marker] = await markers();
+            expect((await stat(join(dir, marker))).mode & 0o777).toBe(0o600);
+            expect(await readFile(join(dir, marker), "utf8")).not.toContain(traffic);
+            expect(await readdir(volume.path)).toEqual([]);
+            expect(await cube.find(target)).toBe(instance);
+            await sql("DROP TRIGGER fail_settlement ON pma_platform.workspace_allocations");
+            const restarted = new ResourceManager({ ...service.options, provider: await cubeProvider(config) });
+            fetch.mockClear();
+            await sql("UPDATE pma_platform.workspace_allocations SET instance_id='replacement'");
+            await restarted.sweep();
+            expect((await current()).phase).toBe("retiring");
+            await sql("UPDATE pma_platform.workspace_allocations SET instance_id=$1", instance);
+            await restarted.sweep();
+            expect(await current()).toBeUndefined();
+            expect(await markers()).toEqual([]);
+            expect(await cube.find(target)).toBeUndefined();
+            expect(fetch).not.toHaveBeenCalled();
+            await restarted.close();
+        } finally {
+            fetch.mockRestore();
+        }
+    });
+
+    it.skipIf(!process.env.PMA_TEST_BOXLITE_IMAGE)("settles a removed BoxLite VM without inspecting it again", async () => {
+        const box = await boxliteProvider({
+            home: join(dir, "box"), image: process.env.PMA_TEST_BOXLITE_IMAGE!, cpus: 1, memoryMib: 512,
+        });
+        service.options.provider = box;
+        const a = await start(), { target } = await binding(a.turn.id);
+        const live = await service.reconcile(target);
+        expect(live?.allocation).toBe(target);
+        await finish(a);
+        await stop(target);
+        const remove = vi.spyOn(box, "destroy");
+        await failSettlement("DELETE ON pma_platform.workspace_allocations");
+        await service.sweep();
+        expect((await current()).phase).toBe("retiring");
+        expect(await markers()).toHaveLength(1);
+        expect(await box.find(target)).toBeUndefined();
+        const inspect = vi.spyOn(box, "inspect");
+        await sql("DROP TRIGGER fail_settlement ON pma_platform.workspace_allocations");
+        await service.sweep();
+        expect(await current()).toBeUndefined();
+        expect(await markers()).toEqual([]);
+        expect(remove).toHaveBeenCalledTimes(1);
+        expect(inspect).not.toHaveBeenCalled();
+    }, 30000);
+
+    it.each([true, false])("settles a confirmed directory deletion once, initial PG receipt %s", async saved => {
+        await binding((await start()).turn.id);
+        const volume = await storage.volume(w, null);
+        await sql("UPDATE pma_platform.workspaces SET deleted_at=now(),storage_receipt=$1 WHERE workspace_id=$2",
+            saved ? volume.receipt : null, w);
+        const removed = vi.spyOn(storage, "destroy");
+        await failSettlement("UPDATE OF storage_pool_id ON pma_platform.workspaces");
+        await service.sweep();
+        const stored = async () => (await sql("SELECT storage_receipt FROM pma_platform.workspaces WHERE workspace_id=$1", w))[0].storage_receipt;
+        expect(await stored()).toBe(volume.receipt);
+        expect(await markers()).toHaveLength(1);
+        await expect(stat(volume.path)).rejects.toMatchObject({ code: "ENOENT" });
+        await sql("DROP TRIGGER fail_settlement ON pma_platform.workspaces");
+        const restarted = new ResourceManager(service.options);
+        const wrong = id();
+        await sql("UPDATE pma_platform.workspaces SET storage_receipt=$1 WHERE workspace_id=$2", wrong, w);
+        await restarted.sweep();
+        expect(await stored()).toBe(wrong);
+        await sql("UPDATE pma_platform.workspaces SET storage_receipt=$1 WHERE workspace_id=$2", volume.receipt, w);
+        await restarted.sweep();
+        expect(await stored()).toBeNull();
+        expect(await markers()).toEqual([]);
+        expect(removed).toHaveBeenCalledTimes(1);
+        await restarted.close();
+    });
+
+    it("keeps ownership when initialized bytes disappear or deletion evidence is corrupt", async () => {
+        await binding((await start()).turn.id);
+        const { receipt } = await storage.volume(w, null);
+        await sql("UPDATE pma_platform.workspaces SET deleted_at=now(),storage_receipt=$1 WHERE workspace_id=$2", receipt, w);
+        await rm(join(dir, w), { recursive: true });
+        await service.sweep();
+        expect(await markers()).toEqual([]);
+        await writeFile(join(dir, ".pma-deleted-volume-" + w), "partial", { mode: 0o600 });
+        await service.sweep();
+        expect(await sql("SELECT storage_receipt FROM pma_platform.workspaces WHERE workspace_id=$1", w))
+            .toEqual([{ storage_receipt: receipt }]);
     });
 
     it("stops only the observed idle machine and keeps its files and cost through slow destruction", async () => {

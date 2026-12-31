@@ -58,7 +58,7 @@ describe.skipIf(!connectionString)("scheduling progress", () => {
         if (!info || typeof info === "string") throw Error("Expected TCP port");
         const joined = once(server, "connection");
         const scan = vi.spyOn(PlatformMailbox.prototype, "pendingWork");
-        const state = vi.spyOn(PlatformTurns.prototype, "leaseState");
+        const state = vi.spyOn(PlatformTurns.prototype, scenario === "stop" ? "finishStopped" : "leaseState");
         const claims = vi.spyOn(pool, "query");
         const models = createModels(), faux = fauxProvider({ tokensPerSecond: 100000 });
         models.setProvider(faux.provider);
@@ -328,8 +328,13 @@ describe.skipIf(!connectionString)("scheduling progress", () => {
             const stopped = await other.query("SELECT pma_platform.request_turn_stop($1,$2) AS result", [sessionId,turn.id]);
             expect(stopped.rows[0].result).toBe("requested");
             await other.query("COMMIT");
-            expect(await settling).toEqual({ settled: true });
+            expect(await settling).toEqual({ settled: false });
             await writer.query("COMMIT");
+            const turns = new PlatformTurns(pool);
+            expect(await turns.finishEmpty(claim, turn.id)).toBe(false);
+            expect(await turns.finishStopped({ ...claim, epoch: "0" }, turn.id, [])).toBe(false);
+            expect(await turns.finishStopped(claim, randomUUID(), [])).toBe(false);
+            expect(await turns.finishStopped(claim, turn.id, [])).toBe(true);
             expect((await pool.query("SELECT state,stop_requested,lease_id FROM pma_platform.turns WHERE id=$1", [turn.id])).rows)
                 .toEqual([{ state: "completed", stop_requested: true, lease_id: null }]);
         } finally { await close(); }

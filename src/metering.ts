@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import kafka, { type Message } from "@confluentinc/kafka-javascript";
+import type { Message } from "@confluentinc/kafka-javascript";
 import type { Pool } from "pg";
 import { Value } from "typebox/value";
 import { modelName, priceBook, UsageError, usageRows, utc, uuid, type UsageMessage } from "./model-usage.ts";
@@ -34,6 +34,7 @@ export async function runMetering(options: {
 }) {
     const { pool, brokers, topic, book, signal } = options;
     await installMetering(pool);
+    const { default: kafka } = await import("@confluentinc/kafka-javascript");
     const consumer = new kafka.KafkaConsumer({
         "metadata.broker.list": brokers, "group.id": "pma-metering-" + topic,
         "enable.auto.commit": false, "enable.auto.offset.store": false, "auto.offset.reset": "earliest",

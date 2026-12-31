@@ -4,6 +4,13 @@ import type { SessionRecord } from "./session-log.ts";
 import { membersCommitted, type SessionWakeNotifier } from "./session-wake-notifier.ts";
 import { turnFromRow, type PlatformTurn, type TurnRow } from "./turn-record.ts";
 
+export const activeAgentReader = `
+    FROM pma_platform.sessions s
+    JOIN pma_platform.turns t USING(session_id)
+    JOIN pma_platform.session_fencing f USING(session_id)
+    WHERE s.session_id=$1 AND t.state='running' AND t.lease_id=$2 AND t.lease_until>clock_timestamp()
+        AND NOT t.stop_requested AND f.epoch=$3 AND NOT f.epoch_reserved AND pma_platform.available(s)`;
+
 export type SessionLease = Readonly<{ sessionId: string; epoch: string; leaseId: string }>;
 export type RenewedProjection = Readonly<{ lease: SessionLease; nextSeq: string; deadline: number }>;
 export type TurnClaim = SessionLease & {

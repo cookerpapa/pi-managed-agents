@@ -1,3 +1,12 @@
+CREATE OR REPLACE FUNCTION pma_platform.clear_settled_operations(target_session uuid)
+RETURNS void LANGUAGE sql AS $$
+    DELETE FROM pma_platform.tool_operations o
+    WHERE o.session_id=target_session AND o.state<>'pending' AND EXISTS (
+        SELECT FROM pi_durable.tasks t WHERE t.session_id=target_session AND t.id=o.task_id
+          AND t.kind='"pi.tool"' AND t.status='terminal'
+    );
+$$;
+
 CREATE OR REPLACE FUNCTION pma_platform.settle_session_turn(target_session uuid, empty_only boolean)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -7,15 +16,6 @@ DECLARE
 BEGIN
     PERFORM 1 FROM pma_platform.session_fencing WHERE session_id = target_session FOR UPDATE;
 
-    -- Only the owner, after draining its native writes, can return unadopted reservations.
-    IF empty_only AND EXISTS (SELECT FROM pma_platform.turns
-          WHERE session_id=target_session AND state='running' AND stop_requested)
-       AND NOT EXISTS (SELECT FROM pi_durable.tasks WHERE session_id=target_session AND status<>'terminal') THEN
-        UPDATE pma_platform.user_or_agent_messages
-        SET state=CASE WHEN source='user' THEN 'withdrawn' ELSE 'pending' END
-        WHERE session_id=target_session AND state='sending';
-        empty_only := false;
-    END IF;
     IF EXISTS (SELECT 1 FROM pi_durable.tasks
                WHERE session_id = target_session AND status IN ('pending','running','waiting','sleeping','completing'))
         OR EXISTS (SELECT 1 FROM pma_platform.user_or_agent_messages
@@ -25,20 +25,57 @@ BEGIN
 
     UPDATE pma_platform.turns
     SET state = 'completed', finished_at = clock_timestamp(), lease_id = NULL, lease_until = NULL
-    WHERE session_id = target_session AND (state = 'running' OR (empty_only AND state = 'queued'
+    WHERE session_id = target_session AND NOT stop_requested AND (state = 'running' OR (empty_only AND state = 'queued'
         AND continued_from IS NULL AND NOT manual_compaction));
     settled := FOUND;
     IF settled THEN
-        DELETE FROM pma_platform.tool_operations o
-        WHERE o.session_id=target_session AND o.state<>'pending' AND EXISTS (
-            SELECT FROM pi_durable.tasks t WHERE t.session_id=target_session AND t.id=o.task_id
-              AND t.kind='"pi.tool"' AND t.status='terminal'
-        );
+        PERFORM pma_platform.clear_settled_operations(target_session);
     END IF;
     IF pma_platform.open_next_turn(target_session) IS NOT NULL OR settled THEN
         PERFORM pg_notify('pma_turn_ready', 'session:' || target_session::text);
     END IF;
     RETURN settled;
+END
+$$;
+
+-- Keep every outstanding receipt in the result. An unmatched row vetoes settlement.
+CREATE OR REPLACE FUNCTION pma_platform.stop_receipts(uuid, boolean)
+RETURNS TABLE(id bigint, record text, message uuid, source text, sender_id text)
+LANGUAGE sql STABLE AS $$
+    SELECT s.id,s.record,m.id AS message,m.source,m.sender_id FROM pi_durable.submissions s
+    LEFT JOIN pma_platform.user_or_agent_messages m ON m.session_id=s.session_id
+        AND s.conversation_id=1 AND s.status='queued' AND s.request_id=to_json('platform-mail:'||m.id::text)::text
+        AND m.source IN ('schedule','agent','system') AND m.mode='steer'
+        AND pma_platform.native_metadata(s.record)->>'type'='input'
+        AND EXISTS (SELECT FROM pma_platform.sessions WHERE session_id=s.session_id AND auto_wake_paused)
+        AND (m.state='pending' OR ($2 AND m.state='sending'))
+    WHERE s.session_id=$1 AND s.status IN ('queued','placed')
+$$;
+
+-- The owner has drained Pi and checked these exact queued IDs against the projected Inbox
+-- and the mailbox in this transaction. Recheck the set under the Session lock.
+CREATE OR REPLACE FUNCTION pma_platform.settle_stopped_turn(
+    s uuid, target uuid, generation bigint, owner uuid, kept bigint[]
+) RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM 1 FROM pma_platform.session_fencing
+        WHERE session_id=s AND epoch=generation AND NOT epoch_reserved AND retired_at IS NULL FOR UPDATE;
+    IF NOT FOUND OR EXISTS (SELECT FROM pi_durable.tasks WHERE session_id=s AND status<>'terminal')
+        OR array_position(kept,NULL) IS NOT NULL
+        OR kept IS DISTINCT FROM ARRAY(SELECT CASE WHEN message IS NOT NULL THEN id END
+            FROM pma_platform.stop_receipts(s,true) ORDER BY id) THEN
+        RETURN false;
+    END IF;
+    UPDATE pma_platform.turns SET state='completed',finished_at=clock_timestamp(),lease_id=NULL,lease_until=NULL
+        WHERE session_id=s AND id=target AND state='running' AND stop_requested
+          AND lease_id=owner AND lease_until>clock_timestamp();
+    IF NOT FOUND THEN RETURN false; END IF;
+    UPDATE pma_platform.user_or_agent_messages
+        SET state=CASE WHEN source='user' THEN 'withdrawn' ELSE 'pending' END
+        WHERE session_id=s AND state='sending';
+    PERFORM pma_platform.clear_settled_operations(s);
+    PERFORM pg_notify('pma_turn_ready','session:' || s::text);
+    RETURN true;
 END
 $$;
 
@@ -85,7 +122,7 @@ BEGIN
         END IF;
     END IF;
     IF NEW.status IN ('done','unanswered')
-       AND EXISTS (SELECT FROM pma_platform.turns WHERE session_id=NEW.session_id AND state='running') THEN
+       AND EXISTS (SELECT FROM pma_platform.turns WHERE session_id=NEW.session_id AND state='running' AND NOT stop_requested) THEN
         PERFORM pma_platform.settle_session_turn(NEW.session_id, false);
     END IF;
     RETURN NULL;
@@ -106,7 +143,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    IF EXISTS (SELECT FROM pma_platform.turns WHERE session_id=NEW.session_id AND state='running') THEN
+    IF EXISTS (SELECT FROM pma_platform.turns WHERE session_id=NEW.session_id AND state='running' AND NOT stop_requested) THEN
         PERFORM pma_platform.settle_session_turn(NEW.session_id, false);
     END IF;
     RETURN NULL;

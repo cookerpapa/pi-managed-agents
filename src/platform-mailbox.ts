@@ -122,7 +122,7 @@ export class PlatformMailbox {
             LEFT JOIN pi_durable.submissions s ON ${matchNativeSubmission}
             WHERE m.session_id=$1 AND m.source='user' AND m.sender_id=$2 AND m.content IS NOT NULL
               AND NOT EXISTS (SELECT FROM pma_platform.session_fencing WHERE session_id=$1 AND retired_at IS NOT NULL)
-              AND m.state IN ('pending', 'sending', 'handed_off')
+              AND m.state IN ('pending', 'sending')
               AND (s.status IS NULL OR s.status='queued')
             ORDER BY m.position
         `, [target.sessionId, userId]);

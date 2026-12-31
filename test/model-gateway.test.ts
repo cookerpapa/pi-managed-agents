@@ -71,7 +71,7 @@ it("uses the current grant for generation and compaction through the pinned Pi m
         },
     });
     let i = 0;
-    const models = withCompleteToolCalls(methods, true, () => i < grants.length ? { active: () => true, owner: grants[i++] } : undefined);
+    const models = withCompleteToolCalls(methods, () => i < grants.length ? { active: () => true, owner: grants[i++] } : undefined);
     faux.setResponses(["First answer", "Second answer", "Summary"].map(text => fauxAssistantMessage(text)));
     const harness = await Harness.open(await openNodeSqliteStorage(":memory:"), {
         models, registry: createRegistry(), settings: { compaction: { enabled: false, keepRecentTokens: 50 } },

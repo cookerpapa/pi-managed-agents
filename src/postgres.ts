@@ -103,7 +103,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             dispatch: boolean; legacy_dispatch: boolean; sandboxes: boolean; sandbox_periods: boolean; legacy_sandbox_type: boolean;
             commandState: boolean; turn_model: boolean; queue_index: boolean; history_indexes: boolean;
             task_index: boolean; session_events: boolean; sleeping: boolean; single_reservation: boolean;
-            legacy_input: boolean; legacy_draft_start: boolean; native_fields: boolean;
+            legacy_input: boolean; legacy_draft_start: boolean; stop_settlement: boolean; native_fields: boolean;
         }>(`
             SELECT NOT EXISTS (
                     SELECT FROM pg_class WHERE relnamespace IN (to_regnamespace('pi_durable'),
@@ -115,6 +115,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                     AND to_regclass('pma_platform.tool_operations') IS NOT NULL
                     AND to_regclass('pma_platform.history_edits') IS NOT NULL
                     AND to_regclass('pi_durable.projection_offsets') IS NOT NULL AS managed,
+                to_regprocedure('pma_platform.settle_stopped_turn(uuid,uuid,bigint,uuid,bigint[])') IS NOT NULL AS stop_settlement,
                 to_regclass('pma_platform.schedules') IS NOT NULL AS schedules,
                 to_regprocedure('pma_platform.agent_path(uuid)') IS NOT NULL AS tree,
                 to_regprocedure('pma_platform.apply_agent_command(uuid,bigint,uuid)') IS NOT NULL AS "agentCommands",
@@ -168,10 +169,11 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             throw new Error("Unsupported or partial Pi database. See docs/runtime.md before upgrading a pre-tenant installation.");
         }
         if (schema.fresh) {
-            await install("schema", "auth-schema", "tenants", "history-ranges", "turn-leases", "turn-parking", "fence-projection");
+            await install("schema", "auth-schema", "tenants", "history-ranges", "turn-leases", "turn-parking");
         } else {
             await install("turn-lease-check");
         }
+        if (!schema.stop_settlement) await install("fence-projection");
         if (!schema.fresh && !schema.sleeping) await client.query(`
             ALTER TABLE pi_durable.tasks DROP CONSTRAINT tasks_status_check,
             ADD CONSTRAINT tasks_status_check CHECK (status IN ('pending','running','waiting','sleeping','completing','terminal'));
@@ -256,13 +258,14 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                   AND s.request_id=to_json('platform-mail:' || m.id::text)::text
             `);
         }
-        if (!schema.manual_compaction || !schema.commandState || !schema.session_events || !schema.sleeping || schema.single_reservation) {
+        if (!schema.stop_settlement || !schema.manual_compaction || !schema.commandState || !schema.session_events || !schema.sleeping || schema.single_reservation) {
             await install("turn-settlement");
         }
         if (schema.single_reservation) {
             await client.query(`SELECT pma_platform.open_next_turn(session_id)
                 FROM (SELECT DISTINCT session_id FROM pma_platform.user_or_agent_messages WHERE state IN ('pending','sending')) waiting`);
         }
+        if (!schema.fresh && !schema.stop_settlement) await install("stop-recovery");
         if (upgradeCommands && !schema.fresh) await client.query(`
             ALTER TABLE pma_platform.user_or_agent_messages DROP CONSTRAINT IF EXISTS user_or_agent_messages_source_check;
             ALTER TABLE pma_platform.user_or_agent_messages ADD CONSTRAINT user_or_agent_messages_source_check

@@ -25,7 +25,7 @@ node src/main.ts init-storage
 node src/main.ts sandbox
 ```
 
-Keep the pool ID, paths and backend name stable across restarts. Run init-storage once on an empty dedicated pool. It refuses to overwrite an existing identity. The directory backend is for a single host. Do not put the runtime home or credentials inside a workspace.
+Keep the pool ID, paths and backend name stable across restarts. Run init-storage once on an empty dedicated pool. This command only needs storage settings. It refuses to overwrite an existing identity. The directory backend is for a single host. Do not put the runtime home or credentials inside a workspace.
 
 The builder needs Cargo and rustc 1.85 or later, a native Linux toolchain, npm bundled with Node, Git with HTTPS support and standard templates, curl, Debian Mozilla roots, and the Debian 13 pip 25.1.1 wheel (python3-pip-whl 25.1.1+dfsg-1). It checks the wheel SHA256 before unpacking. The sandbox host requires system Python 3 with PyYAML (tested with Debian python3-yaml 6.0.2). Skill metadata parsing uses the non-constructing BaseLoader in a bounded helper.
 
@@ -54,6 +54,12 @@ The pool root holds `.pma-skills/<tenant UUID>/<member UUID>/data` outside all w
 Worker discovery uses the existing internal sandbox credential and a live claim. Mutations use ordinary operation admission, bounded waits and stored replies. The browser uses a separate file credential and the signed-in member. A public GitHub installation requires outbound HTTPS to api.github.com and raw.githubusercontent.com from the sandbox service. A package must fit 128 regular files, 2 MiB per file, 8 MiB total and a 128 KiB SKILL.md. Symlinks, special files, truncated trees and directory overwrites are refused. The helper stages beside the mounted data directory, then publishes by Linux renameat2 with RENAME_NOREPLACE. Only complete folders become visible. After a hard kill, private staging remnants can be removed with the service drained. A lost reply may mean an installation succeeded. Inspect the catalog before retrying. Rollback requires draining the same roles and restoring matching configuration, image and code, keeping existing workspace and member data.
 
 On the Worker, supply `PMA_SANDBOX_URL=http://127.0.0.1:8321` and the same `PMA_SANDBOX_SECRET_FILE` via a dedicated secret mount in addition to the regular Worker settings. Use an authenticated private network and TLS proxy between hosts. The service binds `PMA_SANDBOX_HOST` and `PMA_SANDBOX_PORT`, defaulting to loopback and 8321. Both private POST endpoints, `/prepare` and `/tools`, require a separate bearer secret of at least 32 characters. Never expose it to the browser, the model, a workspace, or Guest. The service validates command size, arguments, operation hash, deadline and the current Turn authorization. An entry point can forward preparation or a command once using the trusted JSON map `PMA_SANDBOX_PEERS`. All peers must use the same storage pool, DB and service secret. Run one BoxLite service per dedicated runtime home.
+
+## Reconciliation and recovery
+
+Each manager admits up to four slow operations before borrowing connections, reserving room for the listener and short requests. The queue holds up to 32 waiters for eight seconds. An HTTP timeout does not free a running slot. PostgreSQL retains pending allocations for reconciliation.
+
+Keep private [deletion evidence](adr/0030-sandbox-recovery.md) in the storage pool root across restarts. After a confirmed deletion, a retry can use the exact allocation or volume identity to finish the database change. If confirmation was lost before the evidence reached disk, preserve ownership and reconcile with the provider. A missing instance or directory alone cannot release it.
 
 ## Workspace command delivery
 

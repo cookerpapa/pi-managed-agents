@@ -37,6 +37,9 @@ const allocationSql =
 export class ResourceManager {
     readonly options: ManagerOptions;
     private readonly running = new Map<string, Promise<Instance | undefined>>();
+    private readonly waiting = new Set<(admit: boolean) => void>();
+    private readonly notifications: boolean;
+    private slots: number;
     private listener?: PoolClient;
     private timer?: NodeJS.Timeout;
     private sweeping?: Promise<void>;
@@ -47,13 +50,17 @@ export class ResourceManager {
 
     constructor(options: ManagerOptions) {
         if (!/^[a-zA-Z0-9_.-]{1,100}$/.test(options.backend)) throw Error("Invalid backend identity");
+        const max = options.pool.options.max ?? 10;
+        if (!Number.isSafeInteger(max) || max < 2) throw Error("Sandbox requires at least two pool connections");
+        this.notifications = max >= 3;
+        this.slots = Math.min(4, max - (this.notifications ? 2 : 1));
         this.options = options;
     }
 
     async start() {
         await this.options.storage.check();
         if (this.options.fileLocks) await checkLockDirectory(this.options.fileLocks);
-        await this.listen();
+        if (this.notifications) await this.listen();
         this.timer = setInterval(() => this.wake(), 1000);
         this.wake();
     }
@@ -104,6 +111,7 @@ export class ResourceManager {
     async close() {
         this.stopping = true;
         clearInterval(this.timer);
+        for (const resume of this.waiting) resume(false);
         await this.sweeping;
         const listener = this.listener;
         this.listener = undefined;
@@ -114,7 +122,7 @@ export class ResourceManager {
 
     async sweep() {
         const { pool, backend, storage } = this.options;
-        if (this.timer && !this.listener && !this.stopping) await this.listen();
+        if (this.notifications && this.timer && !this.listener && !this.stopping) await this.listen();
         for (let i = 0; i < 8; i++) {
             const batch = await pool.query("SELECT * FROM pma_platform.expire_sandbox_uses()");
             if (!batch.rowCount) break;
@@ -137,9 +145,39 @@ export class ResourceManager {
         );
         this.cleanupCursor = deleted.rowCount === 16 ? deleted.rows.at(-1)!.workspace_id : null;
         for (const row of deleted.rows)
-            await this.cleanup(row.workspace_id).catch(() =>
+            await this.limited(() => this.cleanup(row.workspace_id)).catch(() =>
                 this.options.onError?.("Workspace cleanup still pending"),
             );
+    }
+
+    private get full() {
+        return this.stopping || this.waiting.size >= 32;
+    }
+
+    // Acquire before even the initial load. Hand the slot directly to the oldest waiter.
+    // Dropping an HTTP wait never cancels a running operation or releases its connection.
+    private async limited<T>(run: () => Promise<T>): Promise<T | undefined> {
+        if (this.full) return;
+        if (this.slots) this.slots--;
+        else {
+            const admitted = await new Promise<boolean>((resolve) => {
+                const resume = (admit: boolean) => {
+                    clearTimeout(timer);
+                    this.waiting.delete(resume);
+                    resolve(admit);
+                };
+                const timer = setTimeout(resume, 8000, false);
+                this.waiting.add(resume);
+            });
+            if (!admitted) return;
+        }
+        try {
+            if (!this.stopping) return await run();
+        } finally {
+            const next = this.waiting.values().next().value;
+            if (next) next(true);
+            else this.slots++;
+        }
     }
 
     // Serialize storage preparation and physical cleanup across service restarts.
@@ -176,20 +214,35 @@ export class ResourceManager {
     private async cleanup(w: string) {
         const { storage } = this.options;
         await this.exclusive(w, async (db) => {
+            const eligible = " WHERE workspace_id=$1 AND deleted_at IS NOT NULL AND storage_pool_id=$2 " +
+                "AND NOT EXISTS (SELECT FROM pma_platform.workspace_allocations WHERE workspace_id=$1)";
             const {
                 rows: [row],
-            } = await db.query(
-                "SELECT storage_receipt FROM pma_platform.workspaces WHERE workspace_id=$1 AND deleted_at IS NOT NULL " +
-                    "AND storage_pool_id=$2 AND NOT EXISTS (SELECT FROM pma_platform.workspace_allocations WHERE workspace_id=$1)",
+            } = await db.query<{ storage_receipt: string | null }>(
+                "SELECT storage_receipt FROM pma_platform.workspaces" + eligible,
                 [w, storage.poolId],
             );
             if (!row) return;
-            await storage.destroy(w, row.storage_receipt);
-            await db.query(
-                "UPDATE pma_platform.workspaces SET storage_pool_id=NULL,storage_receipt=NULL WHERE workspace_id=$1 " +
-                    "AND storage_pool_id=$2 AND deleted_at IS NOT NULL AND storage_receipt IS NOT DISTINCT FROM $3",
-                [w, storage.poolId, row.storage_receipt],
+            const receipt = row.storage_receipt ?? await storage.preparedReceipt(w);
+            if (receipt && !row.storage_receipt) {
+                // First preparation may have lost its PG acknowledgement. Pin the recovered identity before rm.
+                const saved = await db.query(
+                    "UPDATE pma_platform.workspaces SET storage_receipt=$3" + eligible + " AND storage_receipt IS NULL",
+                    [w, storage.poolId, receipt],
+                );
+                if (!saved.rowCount) return;
+            }
+            const evidence = receipt ? await storage.deletion({ workspaceId: w, receipt }) : undefined;
+            if (evidence && !evidence.confirmed) {
+                await storage.destroy(w, receipt);
+                await evidence.record();
+            }
+            const settled = await db.query(
+                "UPDATE pma_platform.workspaces SET storage_pool_id=NULL,storage_receipt=NULL" +
+                    eligible + " AND storage_receipt IS NOT DISTINCT FROM $3",
+                [w, storage.poolId, receipt],
             );
+            if (settled.rowCount === 1) await evidence?.forget();
         });
     }
 
@@ -312,7 +365,8 @@ export class ResourceManager {
     reconcile(id: string): Promise<Instance | undefined> {
         const existing = this.running.get(id);
         if (existing) return existing;
-        const job = this.manage(id)
+        if (this.full) return Promise.resolve(undefined);
+        const job = this.limited(() => this.manage(id))
             .catch(() => {
                 this.options.onError?.("Sandbox verification pending for allocation " + id);
                 return undefined;
@@ -320,6 +374,33 @@ export class ResourceManager {
             .finally(() => this.running.delete(id));
         this.running.set(id, job);
         return job;
+    }
+
+    private async retire(db: PoolClient, row: Allocation, target: Instance, inspected: boolean): Promise<undefined> {
+        const { provider, backend, storage } = this.options;
+        const evidence = await storage.deletion({ ...target, backend, workspaceId: row.workspace_id });
+        if (!evidence.confirmed) {
+            if (!inspected && await provider.inspect(target) === "unknown") return;
+            const closing = await db.query(
+                "UPDATE pma_platform.workspace_allocations SET phase='retiring',recheck_id=NULL " +
+                    "WHERE allocation_id=$1 AND instance_id=$2 AND backend_id=$3 AND recheck_id IS NOT DISTINCT FROM $4 " +
+                    "AND workspace_id=$5",
+                [target.allocation, target.instance, backend, row.recheck_id, row.workspace_id],
+            );
+            if (!closing.rowCount) return;
+            await provider.destroy(target, "retain");
+            await evidence.record();
+        }
+        const settled = await db.query(
+            "DELETE FROM pma_platform.workspace_allocations a USING pma_platform.workspaces w " +
+                "WHERE a.allocation_id=$1 AND a.instance_id=$2 AND a.backend_id=$3 AND a.phase='retiring' " +
+                "AND a.workspace_id=$4 AND w.workspace_id=a.workspace_id AND w.storage_pool_id=$5",
+            [target.allocation, target.instance, backend, row.workspace_id, storage.poolId],
+        );
+        if (settled.rowCount === 1) {
+            await provider.forgetReceipt?.(target);
+            await evidence.forget();
+        }
     }
 
     private async manage(id: string) {
@@ -340,9 +421,11 @@ export class ResourceManager {
         }
         return this.exclusive(initial.workspace_id, async (db) => {
             const row = await this.load(id, db);
-            if (!row || row.phase === "upload") return;
+            if (!row || row.workspace_id !== initial.workspace_id || row.phase === "upload") return;
             const w = row.workspace_id;
             if (row.phase === "ready" && !row.recheck_id) return { allocation: id, instance: row.instance_id! };
+            if (row.phase === "retiring" && row.instance_id)
+                return this.retire(db, row, { allocation: id, instance: row.instance_id }, false);
 
             let instance = row.instance_id;
             let verified = false;
@@ -385,21 +468,8 @@ export class ResourceManager {
             }
             const current = await this.load(id, db);
             if (!current || current.instance_id !== instance) return;
-            if (state === "stopped" || current.phase === "retiring") {
-                const closing = await db.query(
-                    "UPDATE pma_platform.workspace_allocations SET phase='retiring',recheck_id=NULL " +
-                        "WHERE allocation_id=$1 AND instance_id=$2 AND backend_id=$3 AND recheck_id IS NOT DISTINCT FROM $4",
-                    [id, instance, backend, row.recheck_id],
-                );
-                if (!closing.rowCount) return;
-                await provider.destroy(target);
-                await db.query(
-                    "DELETE FROM pma_platform.workspace_allocations WHERE allocation_id=$1 AND instance_id=$2 " +
-                        "AND backend_id=$3 AND phase='retiring'",
-                    [id, instance, backend],
-                );
-                return;
-            }
+            if (state === "stopped" || current.phase === "retiring")
+                return this.retire(db, row, target, true);
             if (!current.storage_receipt) return;
             const volume = await storage.volume(w, current.storage_receipt);
             if (!verified) {

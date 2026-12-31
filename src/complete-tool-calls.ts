@@ -14,7 +14,7 @@ function completeResponse(message: AssistantMessage): AssistantMessage {
     return message.stopReason === "stop" || message.stopReason === "toolUse" ? message : withoutToolCalls(message);
 }
 
-function completeToolStream(source: ReturnType<Models["streamSimple"]>, streamText: boolean): typeof source {
+function completeToolStream(source: ReturnType<Models["streamSimple"]>): typeof source {
     return new Proxy(source, {
         get(target, key) {
             if (key === "result") return async () => completeResponse(await target.result());
@@ -25,15 +25,6 @@ function completeToolStream(source: ReturnType<Models["streamSimple"]>, streamTe
                             case "toolcall_start":
                             case "toolcall_delta":
                             case "toolcall_end":
-                                break;
-                            case "text_start":
-                            case "text_delta":
-                            case "text_end":
-                            case "thinking_start":
-                            case "thinking_delta":
-                            case "thinking_end":
-                                if (streamText)
-                                    yield { ...event, partial: structuredClone(withoutToolCalls(event.partial)) };
                                 break;
                             case "done":
                                 yield { ...event, message: completeResponse(event.message) };
@@ -75,7 +66,7 @@ function denied(model: Model<Api>): AssistantMessage {
     };
 }
 
-export function withCompleteToolCalls(models: Models, streamText = true, grant?: () => ModelGrant | undefined): Models {
+export function withCompleteToolCalls(models: Models, grant?: () => ModelGrant | undefined): Models {
     return new Proxy(models, {
         get(target, key) {
             const value = Reflect.get(target, key, target);
@@ -89,7 +80,7 @@ export function withCompleteToolCalls(models: Models, streamText = true, grant?:
                         return stream;
                     }
                     return completeToolStream(Reflect.apply(value, target,
-                        current ? gatewayArguments(current, key, args) : args), streamText);
+                        current ? gatewayArguments(current, key, args) : args));
                 };
             }
             if (key === "complete" || key === "completeSimple" || key === "fetchDeferred") {

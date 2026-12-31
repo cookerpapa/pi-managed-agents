@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { pausedMail } from "./stop-settlement.ts";
 import { inTransaction } from "./postgres.ts";
 
 const batchSize = 512;
@@ -131,27 +132,34 @@ export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { a
         // A branch released after the snapshot must still pin its pages for this pass.
         await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
         // Sort before taking any locks. On wrap, false (higher UUIDs) sorts before true.
-        const {
-            rows: [source],
-        } = await client.query<{ session_id: string; retired: boolean }>(`
+        const skipped: string[] = [];
+        const candidate = async () => (await client.query<{ session_id: string; retired: boolean; receipts: boolean }>(`
             SELECT idle.* FROM (
-                SELECT source FROM (${releasedSources}) released
+                SELECT source FROM (${releasedSources}) released WHERE source<>ALL($2::uuid[])
                 ORDER BY CASE WHEN $1::uuid IS NULL THEN random() END, source <= $1, source
             ) d
             CROSS JOIN LATERAL (
-                SELECT f.session_id,f.retired_at IS NOT NULL AS retired FROM pma_platform.session_fencing f
+                SELECT f.session_id,f.retired_at IS NOT NULL AS retired, EXISTS (
+                    SELECT FROM pi_durable.submissions WHERE session_id=f.session_id AND status IN ('queued','placed')
+                ) AS receipts FROM pma_platform.session_fencing f
                 WHERE f.session_id=d.source AND NOT f.epoch_reserved AND NOT pma_platform.edit_pending(f.session_id)
                   AND (f.retired_at IS NOT NULL OR (
                     NOT EXISTS (SELECT FROM pi_durable.tasks WHERE session_id=f.session_id AND status<>'terminal')
-                    AND NOT EXISTS (SELECT FROM pi_durable.submissions WHERE session_id=f.session_id AND status IN ('queued','placed'))
+                    AND NOT EXISTS (SELECT FROM pi_durable.submissions r WHERE r.session_id=f.session_id
+                      AND r.status IN ('queued','placed') AND (r.status='placed' OR r.conversation_id<>1 OR NOT EXISTS (
+                        SELECT FROM pma_platform.sessions WHERE session_id=f.session_id AND auto_wake_paused)))
                   ))
                   AND NOT EXISTS (SELECT FROM pma_platform.turns
                     WHERE session_id=f.session_id AND state IN ('queued','running','sleeping'))
-                  AND NOT EXISTS (SELECT FROM pma_platform.turns
-                    WHERE session_id=f.session_id AND lease_id IS NOT NULL)
                 FOR UPDATE OF f SKIP LOCKED
             ) idle LIMIT 1
-        `, [after ?? null]);
+        `, [after ?? null, skipped])).rows[0];
+        // Bound locks and rescans even if several paused sources have inconsistent native mail.
+        let source: Awaited<ReturnType<typeof candidate>> | undefined = await candidate();
+        while (source && !source.retired && source.receipts && !await pausedMail(client, source.session_id)) {
+            skipped.push(source.session_id);
+            source = skipped.length < 4 ? await candidate() : undefined;
+        }
         let removed = 0;
         if (source) {
             const id = source.session_id;

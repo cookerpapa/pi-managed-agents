@@ -1,13 +1,16 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, realpath, rm, stat, statfs } from "node:fs/promises";
+import { constants, lstat, mkdir, open, readFile, realpath, rm, stat, statfs, unlink } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { uuid } from "./tenant-control.ts";
+import { uuid } from "./control-error.ts";
 
 const execute = promisify(execFile);
 export type Volume = { workspaceId: string; receipt: string; path: string; skills?: string };
 export type StorageOptions = { root: string; poolId: string; ceph?: { filesystem: string; group: string } };
+type Deletion = { workspaceId: string } & (
+    { backend: string; allocation: string; instance: string } | { receipt: string }
+);
 
 async function createMarker(path: string, identity: string) {
     const file = await open(path, "wx", 0o600);
@@ -147,33 +150,83 @@ export class WorkspaceStorage {
         return { workspaceId: id, receipt, path };
     }
 
-    async destroy(workspaceId: string, receipt: string | null) {
+    // A private sibling of every volume survives both directory and subvolume deletion.
+    // One name per resource makes a conflicting identity a hard failure, never a cache miss.
+    async deletion(target: Deletion) {
         await this.check();
-        // A reservation may have been deleted before storage preparation ever ran.
-        if (!receipt) {
+        const workspace = uuid(target.workspaceId);
+        const key = "allocation" in target ? "allocation-" + uuid(target.allocation) : "volume-" + workspace;
+        const path = join(this.root, ".pma-deleted-" + key);
+        const value = JSON.stringify([
+            this.poolId, this.ceph?.filesystem, this.ceph?.group, workspace,
+            ...("allocation" in target
+                ? ["allocation", target.backend, target.allocation, target.instance]
+                : ["volume", uuid(target.receipt)]),
+        ]);
+        const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+            .catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT") throw error;
+            });
+        if (file) {
             try {
-                const base = await this.location(uuid(workspaceId));
-                const actual = await realpath(base);
-                if (actual !== base) throw Error("Unexpected volume");
-                const contents = await readFile(join(base, ".pma-volume"), "utf8");
-                receipt = uuid(contents.split("/")[1]);
-            } catch (e) {
-                const error = e as NodeJS.ErrnoException & { stderr?: string };
-                if (
-                    error.code === "ENOENT" &&
-                    !this.ceph &&
-                    !(await stat(join(this.root, workspaceId)).catch((err: NodeJS.ErrnoException) => {
-                        if (err.code !== "ENOENT") throw err;
-                        return undefined;
-                    }))
-                )
-                    return;
-                if (this.ceph && error.stderr?.includes("Error ENOENT: subvolume '")) return;
-                throw e;
+                const meta = await file.stat();
+                if (!meta.isFile() || meta.nlink !== 1 || meta.uid !== process.getuid!() || meta.mode & 0o077 ||
+                    meta.size !== Buffer.byteLength(value) || await file.readFile("utf8") !== value)
+                    throw Error("Invalid deletion evidence");
+                // A previous writer might have failed during sync.
+                await file.sync();
+                await syncDirectory(this.root);
+            } finally {
+                await file.close();
             }
         }
+        return {
+            confirmed: Boolean(file),
+            record: async () => {
+                await this.check();
+                await createMarker(path, value);
+                await syncDirectory(this.root);
+            },
+            forget: async () => {
+                await this.check();
+                await unlink(path);
+                await syncDirectory(this.root);
+            },
+        };
+    }
+
+    // Only a reservation without a PG receipt may never have reached initialization.
+    async preparedReceipt(workspaceId: string) {
+        await this.check();
+        const id = uuid(workspaceId);
+        const evidence = await lstat(join(this.root, ".pma-deleted-volume-" + id)).catch((e: NodeJS.ErrnoException) => {
+            if (e.code !== "ENOENT") throw e;
+        });
+        if (evidence) throw Error("Missing original volume receipt");
+        let base: string;
+        try {
+            base = await this.location(id);
+            if (!this.ceph) await lstat(base);
+        } catch (e) {
+            const error = e as NodeJS.ErrnoException & { stderr?: string };
+            if (!this.ceph && error.code === "ENOENT") return null;
+            if (this.ceph && error.stderr?.includes("Error ENOENT: subvolume '" + id + "'")) return null;
+            throw e;
+        }
+        if ((await realpath(base)) !== base) throw Error("Unexpected volume");
+        const contents = await readFile(join(base, ".pma-volume"), "utf8");
+        const receipt = uuid(contents.split("/")[1]);
+        return (await this.volume(id, receipt)).receipt;
+    }
+
+    async destroy(workspaceId: string, receipt: string | null) {
+        receipt ??= await this.preparedReceipt(workspaceId);
+        if (!receipt) return;
         const volume = await this.volume(workspaceId, receipt);
         if (this.ceph) await this.subvolume("rm", volume.workspaceId);
-        else await rm(join(this.root, volume.workspaceId), { recursive: true });
+        else {
+            await rm(join(this.root, volume.workspaceId), { recursive: true });
+            await syncDirectory(this.root);
+        }
     }
 }

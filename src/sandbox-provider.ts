@@ -24,7 +24,8 @@ export type SandboxProvider = {
     inspect(target: Instance): Promise<Capacity | "running" | "stopped" | "unknown">;
     checkMount(target: Instance, check: MountCheck): Promise<MountProof>;
     execute(target: Instance, request: GuestRequest): Promise<unknown>;
-    destroy(target: Instance): Promise<void>;
+    destroy(target: Instance, receipt?: "retain"): Promise<void>;
+    forgetReceipt?(target: Instance): Promise<void>;
     close(): Promise<void>;
 };
 

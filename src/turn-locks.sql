@@ -16,6 +16,8 @@ BEGIN
     IF old.state='queued' AND NOT EXISTS (
         SELECT FROM pi_durable.tasks WHERE session_id=s AND status<>'terminal'
     ) AND NOT EXISTS (
+        SELECT FROM pi_durable.submissions WHERE session_id=s AND status IN ('queued','placed')
+    ) AND NOT EXISTS (
         SELECT FROM pma_platform.user_or_agent_messages WHERE session_id=s AND state='sending'
     ) THEN
         UPDATE pma_platform.turns SET state='completed',finished_at=clock_timestamp() WHERE id=target;

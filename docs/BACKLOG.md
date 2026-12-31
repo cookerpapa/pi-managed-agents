@@ -2,6 +2,8 @@
 
 The [December runtime study](performance/runtime-study.md) measured five open questions without changing the runtime. Follow up on them independently.
 
+Repeat the [Stop handoff](adr/0029-stop-settlement.md) tests when changing Pi Inbox semantics. Exercise [deletion recovery](adr/0030-sandbox-recovery.md) with real Cube and CephFS outages. Track pool wait, creation latency and confirmed deletions awaiting a database commit separately.
+
 The [Turn lease upgrade](adr/0026-turn-lease-invariant.md) was checked against a fresh installation and a populated database from 8c51b145. Repeat the claim, history, projection and failed-upgrade checks on future schema changes.
 
 Exercise bursts of [large mixed inputs](adr/0028-bounded-mail.md) with production model context limits. Track local size refusals separately from uncertain publications.

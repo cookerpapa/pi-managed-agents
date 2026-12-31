@@ -20,7 +20,7 @@ import { Pool } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openaiDefaults } from "../src/agent-settings.ts";
 import { createAccountServer } from "../src/account-api.ts";
-import { provisionUser, accountAuthentication } from "../src/authentication.ts";
+import { provisionUser, authenticationProvider } from "../src/authentication.ts";
 import { createOrganization } from "../src/tenant-control.ts";
 import { PartitionProjection, type ProjectionRecord } from "../src/postgres-projector.ts";
 import { KafkaSessionStorage } from "../src/kafka-storage.ts";
@@ -614,7 +614,7 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         const a3 = (await leases.claimNext())!;
         await state("running", true, true);
         await pool.query("DELETE FROM pi_durable.tasks WHERE session_id=$1", [sessionId]);
-        expect(await turns.finishEmpty(a3, a3.turn.id)).toBe(true);
+        expect(await turns.finishStopped(a3, a3.turn.id, [])).toBe(true);
         await state("idle", true);
         expect(await turns.resumeMail(sessionId)).toBe(false);
         await state("idle");
@@ -624,7 +624,9 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
     }, 12_000);
 
     it("keeps registration closed by default and provisions a personal space with the operator command", async () => {
-        await accountAuthentication(settings()).checkSchema();
+        const { getMigrations } = await import("better-auth/db/migration");
+        const plan = await getMigrations(authenticationProvider(settings(), false).options);
+        expect(plan).toMatchObject({ schemaProblems: [], toBeCreated: [], toBeAdded: [], toBeAddedIndexes: [] });
         await listen();
         expect((await call("auth/register", "", credentials("first"))).status).toBe(403);
         expect((await fetch(url + "/api/auth/sign-up/email", { method: "POST", headers: { origin } })).status).toBe(
@@ -1392,7 +1394,7 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
             const claimed = first ?? (await leases.claimNext())!;
             if (!first) expect(claimed.turn.stopRequested).toBe(true);
             expect((await leases.renewWorker(claimed, false))?.stop).toBe(true);
-            expect(await turns.finishEmpty(claimed, claimed.turn.id)).toBe(true);
+            expect(await turns.finishStopped(claimed, claimed.turn.id, [])).toBe(true);
             expect(await leases.renewWorker(claimed, false)).toBeUndefined();
         }
     });
@@ -1401,7 +1403,7 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         const models = createModels();
         const faux = fauxProvider();
         models.setProvider(faux.provider);
-        const gated = withCompleteToolCalls(models, true, () => undefined);
+        const gated = withCompleteToolCalls(models, () => undefined);
         const ctx = { messages: [] };
         const stream = gated.streamSimple(faux.getModel(), ctx);
         expect((await stream.result()).stopReason).toBe("aborted");

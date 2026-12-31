@@ -10,7 +10,7 @@ export type AccountOptions = {
     allowRegistration?: boolean;
 };
 
-function provider(options: AccountOptions, allowSignUp: boolean) {
+export function authenticationProvider(options: AccountOptions, allowSignUp: boolean) {
     const url = new URL(options.origin);
     if (
         url.origin !== options.origin ||
@@ -70,7 +70,7 @@ function account(fields: NonNullable<ReturnType<typeof credentials>>) {
 export async function provisionUser(options: AccountOptions, input: unknown) {
     const fields = credentials(input);
     if (!fields) throw new Error("Invalid credentials");
-    const auth = provider(options, true);
+    const auth = authenticationProvider(options, true);
     const result = await auth.api.signUpEmail({ body: account(fields) });
     const { rows } = await options.pool.query<{ id: string }>(
         'SELECT id FROM pma_auth."user" WHERE id::text=$1 AND username=$2',
@@ -82,19 +82,8 @@ export async function provisionUser(options: AccountOptions, input: unknown) {
 
 export function accountAuthentication(options: AccountOptions) {
     const open = options.allowRegistration === true;
-    const auth = provider(options, open);
+    const auth = authenticationProvider(options, open);
     return {
-        async checkSchema() {
-            const { getMigrations } = await import("better-auth/db/migration");
-            const plan = await getMigrations(auth.options);
-            if (
-                plan.schemaProblems.length ||
-                plan.toBeCreated.length ||
-                plan.toBeAdded.length ||
-                plan.toBeAddedIndexes.length
-            )
-                throw new Error("Account schema does not match the pinned authentication provider");
-        },
         async authenticate(cookie: string) {
             const session = await auth.api.getSession({
                 headers: new Headers({ cookie }),

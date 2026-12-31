@@ -237,12 +237,16 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
         },
         checkMount: (target, check) => guests.checkMount(target, check),
         execute: (target, request) => guests.execute(target, request),
-        async destroy(target) {
+        async destroy(target, receipt) {
             await exact(target);
             await guests.detach(target);
             const result = await control("/sandboxes/" + target.instance, "DELETE");
             await result.body?.cancel();
             if (result.status !== 204) throw Error("Cube deletion not confirmed");
+            if (!receipt) await unlink(path(target.allocation));
+        },
+        async forgetReceipt(target) {
+            await exact(target);
             await unlink(path(target.allocation));
         },
         close: () => guests.close(),

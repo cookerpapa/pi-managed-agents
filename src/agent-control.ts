@@ -13,7 +13,7 @@ import type { Schedule } from "./schedules.ts";
 import { afterTime } from "./schedule-time.ts";
 import { readPlans } from "./schedule-control.ts";
 import { platformResult, type PlatformOperation } from "./platform-command.ts";
-import type { TurnClaim } from "./session-leases.ts";
+import { activeAgentReader, type TurnClaim } from "./session-leases.ts";
 import { commandHash } from "./tool-executor.ts";
 
 type Command =
@@ -50,11 +50,7 @@ export function agentControl(
                 `WITH origin AS MATERIALIZED (
                     SELECT s.tenant_id,s.assigned_user_id,CASE WHEN $4::text IS NULL THEN s.session_id
                         ELSE pma_platform.agent_target(s.session_id,$4) END AS target
-                    FROM pma_platform.sessions s
-                    JOIN pma_platform.turns t USING(session_id)
-                    JOIN pma_platform.session_fencing f USING(session_id)
-                    WHERE s.session_id=$1 AND t.state='running' AND t.lease_id=$2 AND t.lease_until>clock_timestamp()
-                        AND NOT t.stop_requested AND f.epoch=$3 AND NOT f.epoch_reserved AND pma_platform.available(s)
+                    ${activeAgentReader}
                 ), directory AS MATERIALIZED (
                     SELECT s.session_id,s.tenant_id,s.assigned_user_id,pma_platform.agent_path(s.session_id) AS base,
                         $5::text AS after_name,$6::int AS page_size

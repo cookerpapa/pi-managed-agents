@@ -1,6 +1,7 @@
 import { agentInstructions } from "./agent-harness.ts";
 import type { Pool } from "pg";
 import { requireRoot, type MailTarget } from "./platform-mailbox.ts";
+import { pausedMail } from "./stop-settlement.ts";
 import { inTransaction } from "./postgres.ts";
 import { assertSessionWrite, claimableTurns, storageBinding, lockSessionFencing, type SessionLease } from "./session-leases.ts";
 import type { SessionWakeNotifier } from "./session-wake-notifier.ts";
@@ -112,8 +113,21 @@ export class PlatformTurns {
             await assertSessionWrite(client, lease.sessionId, lease);
             const { rows: [result] } = await client.query<{ settled: boolean }>(
                 `SELECT coalesce((SELECT pma_platform.settle_session_turn($1,true)
-                    FROM pma_platform.turns WHERE id=$2 AND session_id=$1 AND state='running'), true) AS settled`,
+                    FROM pma_platform.turns WHERE id=$2 AND session_id=$1 AND state='running' AND NOT stop_requested), false) AS settled`,
                 [lease.sessionId, turnId],
+            );
+            return result.settled;
+        });
+    }
+
+    finishStopped(lease: SessionLease, turnId: string, queued: readonly number[]) {
+        return inTransaction(this.pool, "write", async client => {
+            await assertSessionWrite(client, lease.sessionId, lease);
+            const kept = await pausedMail(client, lease.sessionId, true);
+            if (!kept || kept.length !== queued.length || kept.some((id, i) => id !== queued[i])) return false;
+            const { rows: [result] } = await client.query<{ settled: boolean }>(
+                "SELECT pma_platform.settle_stopped_turn($1,$2,$3,$4,$5) AS settled",
+                [lease.sessionId, turnId, lease.epoch, lease.leaseId, kept],
             );
             return result.settled;
         });

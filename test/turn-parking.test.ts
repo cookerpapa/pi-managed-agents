@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage as msg, fauxProvider, fauxToolCall as call } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage as msg, fauxProvider, fauxToolCall as call, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { defineExtension, defineTool, Harness, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { Pool } from "pg";
 import { KafkaJS } from "@confluentinc/kafka-javascript";
@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     executeNextCommand, startPlatformCommands, listAgents, migratePostgres,
-    historyVersion,
+    historyVersion, historyChangeStatus, collectHistory,
     changeHistory,
     PlatformMailbox,
     PlatformTurns,
@@ -565,10 +565,168 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
             hooks,
             scheduler,
             closeScheduler,
-            writer,
+            writer: liveWriter ?? writer,
             launch,
         };
     }
+
+    async function editHistory(sessionId: string, kind: "clear" | "delete") {
+        const requestId = randomUUID(), version = (await historyVersion(pool, sessionId))!;
+        await changeHistory(pool, sessionId, { kind, requestId, version });
+        await expect.poll(() => historyChangeStatus(pool, sessionId, requestId)).toMatchObject({ state: "completed" });
+    }
+
+    it.each(["schedule", "agent", "system", ...(process.env.PMA_TEST_KAFKA_BROKERS ? ["Kafka"] : [])])(
+        "recovers queued %s and user steers after a lost ACK, then edits paused history", async scenario => {
+            const a = target(), real = scenario === "Kafka";
+            const source = real ? "schedule" : scenario;
+            const { addWorker, addresses, writer, requests } = await lab(true, real);
+            const first = addWorker();
+            first.faux.setResponses([runJob()]);
+            await start(a);
+            await expect.poll(() => addresses.length).toBe(1);
+            const id = (await turns.active(a.sessionId))!.id;
+            let held;
+            if (source === "schedule") {
+                held = (await mail.accept(a, { ...user("scheduled"), source, senderId: randomUUID() })).id;
+            } else {
+                held = randomUUID();
+                await pool.query(`INSERT INTO pma_platform.user_or_agent_messages
+                    (id,session_id,source,sender_id,request_key,mode,content)
+                    VALUES ($1,$2,$3,$4,$5,'steer',$6)`,
+                    [held, a.sessionId, source, randomUUID(), randomUUID(), JSON.stringify(source)]);
+            }
+            const withdraw = await mail.accept(a, user("withdraw"));
+            const cut = latch(), publish = writer.publish.bind(writer);
+            writer.publish = async record => {
+                const result = await publish(record);
+                if (record.kind === "commit" && record.writes.some(w => w.type === "submission" && w.value.status === "queued")) {
+                    writer.publish = publish;
+                    first.worker.changeAdmission("drain", first.worker.admission.revision);
+                    expect(await turns.requestStop(a.sessionId, id)).toBe("requested");
+                    cut.resolve();
+                    throw Error("Simulated lost acknowledgement");
+                }
+                return result;
+            };
+            expect(await replies.accept(addresses[0], "result")).toBe("saved");
+            await cut.promise;
+            await expect.poll(() => first.worker.activeSessions).toBe(0);
+            await expect.poll(() => mail.status(a, held), { timeout: 10000 }).toMatchObject({ state: "sending", submissionStatus: "queued" });
+            const original = (await mail.status(a, held))!;
+            if (source === "schedule") {
+                const finish = vi.spyOn(PlatformTurns.prototype, "finishStopped").mockRejectedValueOnce(Error("Lost Stop owner"));
+                cleanup.push(async () => { finish.mockRestore(); });
+            }
+            const next = addWorker();
+            await expect.poll(() => turns.active(a.sessionId), { timeout: 5000 }).toBeUndefined();
+            await expect.poll(() => next.worker.activeSessions).toBe(0);
+            expect(next.worker.retiring).toBe(false);
+            expect(await mail.status(a, withdraw.id)).toMatchObject({ state: "withdrawn" });
+            expect(await mail.status(a, held)).toMatchObject({ state: "pending", submissionId: original.submissionId });
+            expect(await turns.requestStop(a.sessionId, id)).toBe("already_requested");
+            if (source === "system") {
+                await editHistory(a.sessionId, "delete");
+                expect((await collectHistory(pool)).removed).toBeGreaterThan(0);
+                expect(await mail.status(a, held)).toBeUndefined();
+                return;
+            }
+            await editHistory(a.sessionId, "clear");
+            await pool.query("UPDATE pma_platform.user_or_agent_messages SET sender_id='mismatch' WHERE id=$1", [held]);
+            await expect(editHistory(a.sessionId, "delete")).rejects.toThrow("History requires idle Session");
+            expect((await collectHistory(pool)).processed).toBe(false);
+            await pool.query("UPDATE pma_platform.user_or_agent_messages SET sender_id=$2 WHERE id=$1", [held, original.senderId]);
+            expect((await collectHistory(pool)).removed).toBeGreaterThan(0);
+            next.faux.setResponses([msg("recovered"), msg("new mail")]);
+            const later = source === "agent" ? await mail.accept(a, user("new mail")) : undefined;
+            if (!later) {
+                expect(await turns.continueAfterStop(a.sessionId, id)).toBe("queued");
+                expect(await turns.continueAfterStop(a.sessionId, id)).toBe("already_requested");
+            }
+            await expect.poll(() => mail.status(a, held)).toMatchObject({
+                state: "handed_off", submissionStatus: "done", submissionId: original.submissionId,
+            });
+            expect((await pool.query(`SELECT FROM pi_durable.entries WHERE session_id=$1
+                AND record::json#>>'{data,messageId}'=$2`, [a.sessionId, held])).rowCount).toBe(1);
+            if (later) {
+                await expect.poll(() => mail.status(a, later.id)).toMatchObject({ submissionStatus: "done" });
+                expect((await mail.status(a, later.id))!.entryId!).toBeGreaterThan((await mail.status(a, held))!.entryId!);
+            }
+            expect(requests).toHaveLength(1);
+            if (source === "schedule") expect(next.worker.stats.harnessOpens).toBeGreaterThanOrEqual(3);
+        }, 30_000,
+    );
+
+    it.each(["direct", "Kafka", "upgrade"])("withdraws the queued threshold summary before settling Stop (%s)", async path => {
+        const a = target(), { addWorker, errors } = await lab(path === "Kafka");
+        const { faux, worker } = addWorker();
+        const hold = latch();
+        const pending: FauxResponseFactory = async (_messages, opts) => {
+            if (opts?.cacheRetention === "none") return msg("old summary");
+            if (!opts?.signal?.aborted) await Promise.race([hold.promise,
+                new Promise<void>(resolve => opts?.signal?.addEventListener("abort", () => resolve(), { once: true }))]);
+            return msg("interrupted");
+        };
+        faux.setResponses([msg("first answer"), pending, pending]);
+        const summary = async () => (await pool.query(`SELECT status,record::json->>'reason' AS reason
+            FROM pi_durable.submissions WHERE session_id=$1 AND request_id LIKE '"compaction:%'`, [a.sessionId])).rows;
+        try {
+            await start(a);
+            await expect.poll(() => turns.active(a.sessionId)).toBeUndefined();
+            await mail.accept(a, user("x".repeat(320000)));
+            await expect.poll(summary).toMatchObject([{ status: "queued" }]);
+            if (path === "upgrade") {
+                // Reproduce the old deferred trigger releasing the lease before Pi withdraws its write.
+                worker.changeAdmission("drain", worker.admission.revision);
+                await pool.query(`
+                    DROP FUNCTION pma_platform.settle_stopped_turn(uuid,uuid,bigint,uuid,bigint[]);
+                    CREATE OR REPLACE FUNCTION pma_platform.settle_on_terminal_task() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        UPDATE pma_platform.turns SET state='completed',lease_id=NULL,lease_until=NULL,finished_at=now()
+                            WHERE session_id=NEW.session_id AND stop_requested;
+                        RETURN NULL;
+                    END $$;
+                `);
+            }
+            const id = (await turns.active(a.sessionId))!.id;
+            expect(await turns.requestStop(a.sessionId, id)).toBe("requested");
+            await expect.poll(() => turns.active(a.sessionId)).toBeUndefined();
+            await expect.poll(() => worker.activeSessions).toBe(0);
+            if (path === "upgrade") {
+                expect(await summary()).toMatchObject([{ status: "queued" }]);
+                await migratePostgres(pool);
+                await migratePostgres(pool);
+                expect(await turns.active(a.sessionId)).toMatchObject({ id, state: "queued", stopRequested: true });
+                expect(worker.changeAdmission("resume", worker.admission.revision)).toBe(true);
+                await expect.poll(() => turns.active(a.sessionId)).toBeUndefined();
+            }
+            expect(await summary()).toEqual([{ status: "unanswered", reason: "aborted" }]);
+            expect(worker.retiring).toBe(false);
+            expect(errors).toEqual([]);
+            await editHistory(a.sessionId, "clear");
+            await editHistory(a.sessionId, "delete");
+        } finally {
+            hold.resolve();
+        }
+    }, 12_000);
+
+    it.each(["placed", "queued"])("refuses fast Stop and settlement with an unknown %s receipt", async status => {
+        const a = target();
+        await start(a);
+        await pool.query(`INSERT INTO pi_durable.submissions(session_id,id,conversation_id,status,record)
+            VALUES ($1,2,1,$2,'{}')`, [a.sessionId, status]);
+        const turn = (await turns.active(a.sessionId))!;
+        expect(await turns.requestStop(a.sessionId, turn.id)).toBe("requested");
+        expect(await turns.active(a.sessionId)).toMatchObject({ state: "queued", stopRequested: true });
+        const leases = new SessionLeases(pool, 30_000);
+        const claim = (await leases.claimNext())!;
+        expect(await turns.finishEmpty(claim, turn.id)).toBe(false);
+        expect(await turns.finishStopped(claim, turn.id, [2])).toBe(false);
+        const direct = await pool.query("SELECT pma_platform.settle_stopped_turn($1,$2,$3,$4,'{2}') AS settled",
+            [a.sessionId, turn.id, claim.epoch, claim.leaseId]);
+        expect(direct.rows[0].settled).toBe(false);
+        expect(await turns.active(a.sessionId)).toMatchObject({ state: "running", stopRequested: true });
+    });
 
     function toolWrites(records: ProjectionRecord[]) {
         return records.flatMap(({ record }) => record.kind === "commit"
@@ -694,7 +852,7 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         const { a, claim, op, commit, projector, queue } = await commandBatch();
         await turns.requestStop(a.sessionId, claim.turn.id);
         await projector.apply([commit(0), commit(1,true)]);
-        await pool.query("SELECT pma_platform.settle_session_turn($1,true)",[a.sessionId]);
+        expect(await turns.finishStopped(claim, claim.turn.id, [])).toBe(true);
         expect(await turns.active(a.sessionId)).toBeUndefined();
         expect(await queue()).toMatchObject([{ state:"pending" }]);
         await turns.configure(a, { ...agent, workspace: { workspaceId:"other", cwd:"/changed" } });

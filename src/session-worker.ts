@@ -16,6 +16,7 @@ import { EntryHistoryCache } from "./entry-history-cache.ts";
 import { IdleHarnessCache } from "./idle-harness-cache.ts";
 import { PlatformMailbox } from "./platform-mailbox.ts";
 import { createPlatformMailDelivery } from "./platform-mail-delivery.ts";
+import { cancelIdleSummaries } from "./stop-settlement.ts";
 import { PlatformTurns } from "./platform-turns.ts";
 import { MAX_SESSION_CLAIM_BATCH, SessionLeaseLost, SessionLeases, type TurnClaim } from "./session-leases.ts";
 import { chooseWaits, durableWait, loadSampler, waitResidency, WorkerCapacity, type PressureSlot, type Load } from "./worker-capacity.ts";
@@ -442,7 +443,7 @@ export function startSessionWorker(options: WorkerOptions) {
             registry.install(delivery.extension);
             if (!harness) {
                 const sessionId = lease.sessionId;
-                const authorizedModels = withCompleteToolCalls(options.models, true, () => {
+                const authorizedModels = withCompleteToolCalls(options.models, () => {
                     // Take a fresh grant per invocation, but never give its HTTP retries a different owner.
                     const live = sessions.get(sessionId);
                     if (!live) return;
@@ -462,8 +463,9 @@ export function startSessionWorker(options: WorkerOptions) {
                 stats.harnessOpens++;
             }
             const current = harness;
-            const tasks = (await current.inspect(context)).tasks;
-            const busy = tasks.length > 0;
+            const initial = await current.inspect(context);
+            const busy = initial.tasks.length > 0;
+            if (!busy && !owner.stop) await cancelIdleSummaries(current, initial.submissions, context);
             if (lease.managed && options.mcp)
                 await installMcp(registry,current,context,busy,jobs,lease,options.mcp);
             const preview = previews?.attach(lease.sessionId, lease.leaseId, abort.signal,
@@ -537,15 +539,16 @@ export function startSessionWorker(options: WorkerOptions) {
                     }
                     for (const id of ids) await (await current.conversation(id,context))?.abort(context,{background:true});
                     const drained = await current.inspect(context);
-                    if (drained.tasks.length || drained.submissions.length || current.wake().active) {
+                    if (drained.tasks.length || drained.submissions.some(s => s.status === "placed") || current.wake().active) {
                         if (observed === progress) await pause(100);
                         continue;
                     }
+                    if (await cancelIdleSummaries(current, drained.submissions, context)) continue;
                     clearTimeout(cleanupDeadline);
                     cleanupDeadline = undefined;
                     await kafkaStorage?.waitUntilProjected(abort.signal, pause);
-                    const state = await turns.leaseState(lease, lease.turn.id);
-                    stopSettled = state === "completed" || (state === "running" && await turns.finishEmpty(lease, lease.turn.id));
+                    abort.signal.throwIfAborted();
+                    stopSettled = await turns.finishStopped(lease, lease.turn.id, drained.submissions.map(s => s.id));
                     break;
                 }
                 if (owner.reply) {

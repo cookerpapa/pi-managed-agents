@@ -1,6 +1,7 @@
 import type { EntryId } from "@earendil-works/pi-durable";
 import type { Pool, PoolClient } from "pg";
 import { HistoryConflict, visibleAnswer } from "./branch-history.ts";
+import { pausedMail } from "./stop-settlement.ts";
 import { inTransaction, SessionQueries } from "./postgres.ts";
 
 export type HistoryChange = { requestId: string; version: string } & (
@@ -115,22 +116,25 @@ export async function editInTransaction(
     );
     if (!current.rows[0].same) throw new HistoryConflict("Agent family changed");
     if (authorize) await authorize(members);
-    const busy = await db.query<{ session_id: string }>(
+    const checks = await db.query<{ session_id: string; busy: boolean; receipts: boolean }>(
         `
-        SELECT session_id FROM pma_platform.session_fencing f WHERE session_id=ANY($1) AND (
+        SELECT session_id, EXISTS(SELECT FROM pi_durable.submissions WHERE session_id=f.session_id
+            AND status IN ('queued','placed')) AS receipts, (
             epoch_reserved OR retired_at IS NOT NULL OR pma_platform.edit_pending(session_id)
             OR EXISTS(SELECT FROM pma_platform.turns WHERE session_id=f.session_id
-                AND (state IN ('queued','running','sleeping') OR lease_id IS NOT NULL))
+                AND state IN ('queued','running','sleeping'))
             OR EXISTS(SELECT FROM pi_durable.tasks WHERE session_id=f.session_id AND status<>'terminal')
-            OR EXISTS(SELECT FROM pi_durable.submissions WHERE session_id=f.session_id AND status IN ('queued','placed'))
             OR EXISTS(SELECT FROM pma_platform.tool_operations WHERE session_id=f.session_id)
             OR EXISTS(SELECT FROM pma_platform.user_or_agent_messages WHERE session_id=f.session_id
                 AND (state='sending' OR (state='pending' AND source='user')))
-        ) LIMIT 1
+        ) AS busy FROM pma_platform.session_fencing f WHERE session_id=ANY($1)
     `,
         [members],
     );
-    if (busy.rowCount) throw new HistoryConflict("History requires idle Session " + busy.rows[0].session_id);
+    for (const { session_id, busy, receipts } of checks.rows) {
+        if (busy || (receipts && !await pausedMail(db, session_id)))
+            throw new HistoryConflict("History requires idle Session " + session_id);
+    }
     if (keep) await visibleAnswer(new SessionQueries(db, sessionId), keep);
     await db.query(
         `

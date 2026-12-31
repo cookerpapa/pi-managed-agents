@@ -1,14 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createServer, type RequestListener } from "node:http";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { Pool } from "pg";
 import type { KafkaWriter } from "./kafka-writer.ts";
-import { migratePostgres } from "./postgres.ts";
-import { startSessionWorker } from "./session-worker.ts";
-import { workerControl } from "./worker-control.ts";
-import { startWakeScheduler } from "./wake-scheduler.ts";
 
 function required(name: string): string {
     const value = process.env[name];
@@ -16,7 +9,7 @@ function required(name: string): string {
     return value;
 }
 
-function positiveInteger(name: string, fallback: number): number {
+function positiveInteger(name: string, fallback?: number): number {
     const value = Number(process.env[name] ?? fallback);
     if (!Number.isSafeInteger(value) || value < 1) throw new Error("Invalid setting: " + name);
     return value;
@@ -36,8 +29,27 @@ function onShutdown(stop: () => Promise<void>): void {
     process.once("SIGTERM", shutdown);
 }
 
+async function workspaceStorage() {
+    const { WorkspaceStorage } = await import("./workspace-storage.ts");
+    const kind = required("PMA_STORAGE_TYPE");
+    if (kind !== "cephfs" && kind !== "directory") throw Error("Unknown storage type");
+    const storage = new WorkspaceStorage({
+        root: required("PMA_STORAGE_ROOT"), poolId: required("PMA_STORAGE_POOL_ID"),
+        ceph: kind === "cephfs" ? { filesystem: required("PMA_CEPH_FS"), group: required("PMA_CEPH_GROUP") } : undefined,
+    });
+    return { storage, kind };
+}
+
 const mode = process.argv[2] ?? "worker";
+if (mode === "init-storage") {
+    const { storage } = await workspaceStorage();
+    await storage.initialize();
+    process.exit(0);
+}
+
 const databaseUrl = required("PMA_DATABASE_URL");
+const { Pool } = await import("pg");
+const { migratePostgres } = await import("./postgres.ts");
 const sandboxSecret = async () => (await readFile(required("PMA_SANDBOX_SECRET_FILE"), "utf8")).trim();
 const fileSecret = async () => {
     if (!process.env.PMA_FILES_SECRET_FILE) return;
@@ -114,75 +126,64 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
             process.exitCode=1;
         }finally{await pool.end();}
     }
-} else if (mode === "sandbox" || mode === "init-storage") {
-    const { WorkspaceStorage } = await import("./workspace-storage.ts");
-    const kind=required("PMA_STORAGE_TYPE");
-    if (kind!=="cephfs" && kind!=="directory") throw Error("Unknown storage type");
-    const storage=new WorkspaceStorage({
-        root:required("PMA_STORAGE_ROOT"), poolId:required("PMA_STORAGE_POOL_ID"),
-        ceph:kind==="cephfs"?{filesystem:required("PMA_CEPH_FS"),group:required("PMA_CEPH_GROUP")}:undefined,
+} else if (mode === "sandbox") {
+    const { storage, kind } = await workspaceStorage();
+    await migratePostgres(pool);
+    const { startSandboxService }=await import("./sandbox-service.ts");
+    const { sandboxPrice } = await import("./sandbox-metering.ts");
+    const backend=required("PMA_SANDBOX_BACKEND");
+    const runtime=required("PMA_SANDBOX_RUNTIME");
+    if(runtime!=="boxlite" && runtime!=="cube")throw Error("Unknown sandbox runtime");
+    if(runtime==="cube" && kind!=="cephfs")throw Error("Cube requires a shared CephFS mount");
+    const denyCidrs = process.env.PMA_SANDBOX_DENY_CIDRS?.split(",").map((s) => s.trim());
+    const provider =
+        runtime === "boxlite"
+            ? await (
+                  await import("./boxlite.ts")
+              ).boxliteProvider({
+                  denyCidrs,
+                  home: required("PMA_BOXLITE_HOME"),
+                  image: required("PMA_BOXLITE_IMAGE"),
+                  cpus: positiveInteger("PMA_BOXLITE_CPUS", 2),
+                  memoryMib: positiveInteger("PMA_BOXLITE_MEMORY_MIB", 1024),
+              })
+            : await (
+                  await import("./cube.ts")
+              ).cubeProvider({
+                  denyCidrs,
+                  api: required("PMA_CUBE_API"),
+                  envd: required("PMA_CUBE_ENVD_URL"),
+                  template: required("PMA_CUBE_TEMPLATE"),
+                  user: required("PMA_CUBE_USER"),
+                  apiKey: (await readFile(required("PMA_CUBE_KEY_FILE"), "utf8")).trim(),
+                  receipts: required("PMA_CUBE_RECEIPTS"),
+              });
+    const files = await fileSecret();
+    const fileLocks =
+        process.env.PMA_FILES_LOCK_DIR ||
+        join(required(runtime === "cube" ? "PMA_CUBE_RECEIPTS" : "PMA_BOXLITE_HOME"), ".pma-file-locks");
+    await mkdir(fileLocks, { mode: 0o700, recursive: true });
+    const { mcpRemote, publicMcpFetch } = await import("./mcp-remote.ts");
+    const service = await startSandboxService({
+        price: sandboxPrice(process.env.PMA_SANDBOX_PRICE),
+        mcp: process.env.PMA_MCP_KEY_FILE ? {
+            key: await readFile(required("PMA_MCP_KEY_FILE")),
+            remote: mcpRemote(publicMcpFetch(denyCidrs)),
+        } : undefined,
+        fileSecret: files,
+        fileLocks,
+        pool,
+        storage,
+        provider,
+        backend,
+        secret: await sandboxSecret(),
+        host: process.env.PMA_SANDBOX_HOST ?? "127.0.0.1",
+        port: positiveInteger("PMA_SANDBOX_PORT", 8321),
+        peers: process.env.PMA_SANDBOX_PEERS ? JSON.parse(process.env.PMA_SANDBOX_PEERS) : undefined,
+        onError: (message) => console.error(message),
     });
-    if(mode==="init-storage") {
-        await storage.initialize();
-        await pool.end();
-    } else {
-        await migratePostgres(pool);
-        const { startSandboxService }=await import("./sandbox-service.ts");
-        const { sandboxPrice } = await import("./sandbox-metering.ts");
-        const backend=required("PMA_SANDBOX_BACKEND");
-        const runtime=required("PMA_SANDBOX_RUNTIME");
-        if(runtime!=="boxlite" && runtime!=="cube")throw Error("Unknown sandbox runtime");
-        if(runtime==="cube" && kind!=="cephfs")throw Error("Cube requires a shared CephFS mount");
-        const denyCidrs = process.env.PMA_SANDBOX_DENY_CIDRS?.split(",").map((s) => s.trim());
-        const provider =
-            runtime === "boxlite"
-                ? await (
-                      await import("./boxlite.ts")
-                  ).boxliteProvider({
-                      denyCidrs,
-                      home: required("PMA_BOXLITE_HOME"),
-                      image: required("PMA_BOXLITE_IMAGE"),
-                      cpus: positiveInteger("PMA_BOXLITE_CPUS", 2),
-                      memoryMib: positiveInteger("PMA_BOXLITE_MEMORY_MIB", 1024),
-                  })
-                : await (
-                      await import("./cube.ts")
-                  ).cubeProvider({
-                      denyCidrs,
-                      api: required("PMA_CUBE_API"),
-                      envd: required("PMA_CUBE_ENVD_URL"),
-                      template: required("PMA_CUBE_TEMPLATE"),
-                      user: required("PMA_CUBE_USER"),
-                      apiKey: (await readFile(required("PMA_CUBE_KEY_FILE"), "utf8")).trim(),
-                      receipts: required("PMA_CUBE_RECEIPTS"),
-                  });
-        const files = await fileSecret();
-        const fileLocks =
-            process.env.PMA_FILES_LOCK_DIR ||
-            join(required(runtime === "cube" ? "PMA_CUBE_RECEIPTS" : "PMA_BOXLITE_HOME"), ".pma-file-locks");
-        await mkdir(fileLocks, { mode: 0o700, recursive: true });
-        const { mcpRemote, publicMcpFetch } = await import("./mcp-remote.ts");
-        const service = await startSandboxService({
-            price: sandboxPrice(process.env.PMA_SANDBOX_PRICE),
-            mcp: process.env.PMA_MCP_KEY_FILE ? {
-                key: await readFile(required("PMA_MCP_KEY_FILE")),
-                remote: mcpRemote(publicMcpFetch(denyCidrs)),
-            } : undefined,
-            fileSecret: files,
-            fileLocks,
-            pool,
-            storage,
-            provider,
-            backend,
-            secret: await sandboxSecret(),
-            host: process.env.PMA_SANDBOX_HOST ?? "127.0.0.1",
-            port: positiveInteger("PMA_SANDBOX_PORT", 8321),
-            peers: process.env.PMA_SANDBOX_PEERS ? JSON.parse(process.env.PMA_SANDBOX_PEERS) : undefined,
-            onError: (message) => console.error(message),
-        });
-        console.log("Sandbox execution service listening on port "+service.port);
-        onShutdown(async()=>{await service.close();await pool.end();});
-    }
+    console.log("Sandbox execution service listening on port "+service.port);
+    onShutdown(async()=>{await service.close();await pool.end();});
 } else if (mode === "metering" || mode === "usage-report" || mode === "sandbox-report") {
     const { runMetering, usageReport } = await import("./metering.ts");
     const { priceBook, UsageError } = await import("./model-usage.ts");
@@ -214,7 +215,12 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         const started = performance.now();
         const plan = await historyBacklog(pool);
         const apply = process.argv[3] === "--apply";
-        const budget = process.env.PMA_GC_BATCHES === undefined ? undefined : positiveInteger("PMA_GC_BATCHES", 100);
+        if (apply && !(await pool.query(`
+            SELECT FROM pg_constraint WHERE conrelid='pma_platform.turns'::regclass AND convalidated
+                AND conname='turns_lease_requires_running'
+                AND pg_get_expr(conbin,conrelid,true) = $expr$state = 'running'::text OR lease_id IS NULL$expr$
+        `)).rowCount) throw Error("Migrate and validate Turn leases before history collection");
+        const budget = process.env.PMA_GC_BATCHES === undefined ? undefined : positiveInteger("PMA_GC_BATCHES");
         const result = await sweepHistory(pool, apply ? budget : 0, positiveInteger("PMA_GC_MAX_MS", 60_000));
         const remaining = apply ? await historyBacklog(pool) : plan;
         console.log(JSON.stringify({ plan, apply, ...result, remaining, elapsedMs: Math.round(performance.now() - started) }));
@@ -255,6 +261,7 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
 } else if (mode === "scheduler") {
     await migratePostgres(pool);
     await pool.end();
+    const { startWakeScheduler } = await import("./wake-scheduler.ts");
     const scheduler = await startWakeScheduler({
         databaseUrl,
         liveSecret: await liveSecret(),
@@ -289,6 +296,10 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
 } else if (mode === "worker") {
     const baseUrl = required("PMA_PROXY_BASE_URL");
     const apiKey = (await readFile(required("PMA_PROXY_API_KEY_FILE"), "utf8")).trim();
+    const { createModels } = await import("@earendil-works/pi-ai/models");
+    const { openaiProvider } = await import("@earendil-works/pi-ai/providers/openai");
+    const { startSessionWorker } = await import("./session-worker.ts");
+    const { workerControl } = await import("./worker-control.ts");
     const modelId = required("PMA_MODEL_ID");
     const upstream = openaiProvider();
     const selected = upstream.getModels().find((model) => model.id === modelId);
@@ -370,5 +381,5 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         clearTimeout(deadline);
     });
 } else {
-    throw new Error("Expected accounts, sandbox, init-storage, create-user, create-organization, worker, scheduler, fences, projector, retention or history-gc");
+    throw new Error("Expected accounts, sandbox, init-storage, create-user, create-organization, worker, scheduler, fences, projector, metering, usage-report, sandbox-report, retention or history-gc");
 }

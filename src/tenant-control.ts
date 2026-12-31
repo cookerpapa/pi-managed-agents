@@ -12,20 +12,9 @@ import { sandboxStatus } from "./sandbox-metering.ts";
 import { manageSchedule } from "./schedules.ts";
 import { changeSettings, type SessionDefaults } from "./agent-settings.ts";
 import { userInstructions } from "./agent-harness.ts";
+import { ControlError, uuid } from "./control-error.ts";
 
-export class ControlError extends Error {
-    readonly status: number;
-    constructor(status: number) {
-        super("Request refused");
-        this.status = status;
-    }
-}
-
-export function uuid(value: unknown): string {
-    if (typeof value !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value))
-        throw new ControlError(400);
-    return value.toLowerCase();
-}
+export { ControlError, uuid };
 
 function name(value: unknown) {
     if (typeof value !== "string" || !value.trim() || value.length > 128 || value.includes("\0"))
