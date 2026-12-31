@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -143,6 +144,11 @@ export function startSessionWorker(options: WorkerOptions) {
     let offered = 0;
     let reserved = 0;
     let retiring = false;
+    let admission: "accepting" | "draining" | "sealed" = "accepting";
+    let revision = randomUUID();
+    function accepting() {
+        return !stopped && !retiring && admission === "accepting";
+    }
     const sampler = loadSampler(capacity.min < capacity.max && !options.sampleLoad, options.memoryBudgetBytes);
     function readLoad() {
         const load = options.sampleLoad?.() ?? sampler.read();
@@ -157,7 +163,7 @@ export function startSessionWorker(options: WorkerOptions) {
         return waiting.size + (residency ? 0 : interruptible.size);
     }
     function reportWaits() {
-        const count = !stopped && !retiring && !claiming && !reclaiming && capacity.canReclaim(sessions.size)
+        const count = accepting() && !claiming && !reclaiming && capacity.canReclaim(sessions.size)
             ? Math.min(reclaimable(), batchSize) : 0;
         if (count !== reported && socket?.readyState === WebSocket.OPEN) {
             reported = count;
@@ -212,11 +218,16 @@ export function startSessionWorker(options: WorkerOptions) {
         finishRetirement();
     }
 
+    function withdraw(): void {
+        offered = 0;
+        reported = 0;
+        if (socket?.readyState === WebSocket.OPEN) socket.send("draining");
+    }
+
     function retire(): void {
         if (stopped || retiring) return;
         retiring = true;
-        offered = 0;
-        if (socket?.readyState === WebSocket.OPEN) socket.send("draining");
+        withdraw();
         drainDeadline = setTimeout(() => {
             for (const session of sessions.values()) session.abort.abort(new Error("Worker retirement deadline reached"));
             finishRetirement();
@@ -226,12 +237,9 @@ export function startSessionWorker(options: WorkerOptions) {
     }
 
     function offer(): void {
-        if (stopped || retiring || socket?.readyState !== WebSocket.OPEN) return;
+        if (!accepting() || socket?.readyState !== WebSocket.OPEN) return;
         const limit = capacity.available(sessions.size, batchSize);
-        if (offered > limit) {
-            offered = 0;
-            socket.send("draining");
-        }
+        if (offered > limit) withdraw();
         reportWaits();
         if (!limit || offered || claiming) return;
         offered = limit;
@@ -548,7 +556,7 @@ export function startSessionWorker(options: WorkerOptions) {
                     } else {
                         owner.wait=delivery.hasReservations ? undefined :
                             durableWait(view,wakeNow.at,owner.wait?.since ?? Date.now());
-                        if (owner.wait && (owner.reclaim || stopped || retiring)) {
+                        if (owner.wait && (owner.reclaim || !accepting())) {
                             owner.closing=true;
                             delivery.close();
                             const before=committed;
@@ -709,7 +717,7 @@ export function startSessionWorker(options: WorkerOptions) {
                 if (!Number.isSafeInteger(count)||count<1||count>MAX_SESSION_CLAIM_BATCH||reclaiming) return;
                 reported=0;
                 reclaiming=true;
-                const needed = capacity.canReclaim(sessions.size) && !claiming ? count : 0;
+                const needed = accepting() && capacity.canReclaim(sessions.size) && !claiming ? count : 0;
                 void requestReclaim(needed).finally(()=>{
                     reclaiming=false;
                     if (connection.readyState===WebSocket.OPEN) connection.send("reclaimed");
@@ -739,7 +747,7 @@ export function startSessionWorker(options: WorkerOptions) {
                 }
                 return;
             }
-            if (retiring || !offered || claiming || (kind !== "wake" && !kind.startsWith("wake:"))) return;
+            if (!accepting() || !offered || claiming || (kind !== "wake" && !kind.startsWith("wake:"))) return;
             const limit = capacity.available(sessions.size, offered);
             if (!limit) return offer();
             offered = 0;
@@ -765,8 +773,32 @@ export function startSessionWorker(options: WorkerOptions) {
     }
 
     let trimming = false;
+    function phase() {
+        if (stopped) return "stopping";
+        if (retiring) return "retiring";
+        if (admission === "draining" && !claiming && !reserved && !repairing && !reclaiming && !trimming && !sessions.size)
+            return "drained";
+        return admission;
+    }
+
+    function changeAdmission(action: "drain" | "resume" | "seal", expected: string): boolean {
+        if (expected !== revision || stopped || retiring) return false;
+        if (action === "drain" && admission === "accepting") {
+            admission = "draining";
+            withdraw();
+            for (const owner of sessions.values()) owner.events.emit("progress");
+        } else if (action === "resume" && admission === "draining") {
+            admission = "accepting";
+            offer();
+        } else if (action === "seal" && phase() === "drained") {
+            admission = "sealed";
+        } else return false;
+        revision = randomUUID();
+        return true;
+    }
+
     const checkCapacity = setInterval(() => {
-        if (stopped || retiring) return;
+        if (stopped || retiring || admission === "sealed") return;
         capacity.sample(sessions.size + reserved, batchSize, readLoad());
         offer();
         if (trimming || !capacity.trimIdle) return;
@@ -783,6 +815,11 @@ export function startSessionWorker(options: WorkerOptions) {
     return {
         stats,
         retired,
+        changeAdmission,
+        get admission() {
+            return { phase: phase(), revision, activeSessions: sessions.size, reservedSlots: reserved,
+                targetCapacity: capacity.target, memoryLimited: capacity.blocked };
+        },
         get retiring() { return retiring; },
         get reclaimableSlots() { return reclaimable(); },
         get targetCapacity() { return capacity.target; },

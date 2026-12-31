@@ -3,7 +3,7 @@
 A Session represents one managed agent. A Turn is the unit of scheduling. One Session has at most one active Turn, and a single Turn can handle several messages. A child agent has an independent Session.
 
 1. **Accept mail.** The API stores the message in PostgreSQL. An idle, eligible Session gets a queued Turn in the same transaction. A busy agent can pick up steer and follow-up mail at Pi's input boundaries. Each lease tracks one root mailbox. A native receipt releases only the reservation with the matching request ID.
-2. **Claim work.** The scheduler wakes Workers with capacity. A Worker claims the Turn in PostgreSQL. A trigger assigns the lease. Missed notifications are recoverable from durable state.
+2. **Claim work.** The scheduler prefers a warm Worker, then [packs claims](adr/0025-worker-drain.md) onto occupied Workers with available slots. A Worker claims the Turn in PostgreSQL. A trigger assigns the lease. Missed notifications are recoverable from durable state.
 3. **Run Pi.** The Worker drives Pi Durable. Direct mode writes to PostgreSQL. In Kafka mode, each Worker shares a producer across its Sessions. Acknowledged text can appear as a provisional preview.
 4. **Project commits.** In Kafka mode a Projector checks the Session’s topic binding and writer epoch and applies ordered batches to PostgreSQL. Native state and the partition cursor commit together. A replacement Projector [reads all newly assigned positions together](performance/cold-projection.md#assignment-and-recovery-2026-12-31) and resumes each partition from its own cursor. The database can recover a lost asynchronous tail while those records remain in Kafka.
 5. **Settle.** A receipt with an Entry marks mail as read. Once native tasks and reservations finish, a deferred trigger completes the Turn, clears its lease and can open the next Turn for pending mail.
@@ -13,6 +13,8 @@ A Session represents one managed agent. A Turn is the unit of scheduling. One Se
 The [directory](adr/0017-agent-directory.md) uses the existing sibling index to read direct children. A live Worker checks family membership when resolving the requested parent. The web client reads only its own roots, selected path, expanded pages and referenced agents. Tree expansion never grants delivery rights or changes which descendants retire with a history edit.
 
 ## Recovery and external effects
+
+A [planned drain](runtime.md#drain-a-worker) withdraws a Worker's capacity while its active Sessions keep running. A sleeping Session can hand back its lease through the existing parking path. Until the operator seals an empty Worker, it can resume taking claims.
 
 When a Kafka Worker loses its lease, the fence publisher orders a newer epoch in the same partition. Projecting the fence retires the old writer and requeues unfinished work. A replacement Worker can recover the accepted history. A preview alone can disappear after failure.
 

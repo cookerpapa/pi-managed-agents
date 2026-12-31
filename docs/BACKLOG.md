@@ -16,6 +16,8 @@ Validate [application preview](sandboxes.md#private-application-previews) agains
 
 [Distributed load testing · #55](https://github.com/cookerpapa/pi-managed-agents/issues/55)
 
+Exercise [reversible Worker drains](runtime.md#drain-a-worker) during bursts. Measure time to free a replica, latency for new and warm Turns, and occupied Worker hours. Test removing the exact sealed instance and cancelling drains before removal. Keep automatic replica decisions outside the wake scheduler. Revisit active migration only if long-running Sessions prevent useful reclamation.
+
 The [three-replica single-host retest](performance/tool-trace-and-soak.md#single-host-retest-on-2026-12-19) kept pace for nine minutes. The [isolated disk test](performance/tool-trace-and-soak.md#sustained-writes-on-the-kafka-drive) reproduced a sustained write slowdown. Give each broker its own drive, track overdue publications separately from broker lag, and measure device writes and replication latency through catch-up.
 
 - The [one- and three-broker replay](performance/tool-trace-and-soak.md#single-replica-replay-with-one-and-three-brokers) found higher ACK latency with one broker even before the final stall. Hold broker count and storage fixed while varying network threads.

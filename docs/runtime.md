@@ -30,6 +30,8 @@ Configure a supervisor to replace failed processes and restart containers on fai
 
 ### Worker capacity
 
+The scheduler tries the warm Session route first. For the remaining ready Turns it prefers Workers with more registered Sessions, using offer order for ties. One burst can wake several Workers at once. Only current free-slot offers count, and each Worker rechecks its local limit before claiming. These preferences need no extra database reads.
+
 `PMA_WORKER_HARNESSES` is the hard limit per process (default 4). Fixed capacity is the default. For the [adaptive admission experiment](performance/worker-capacity.md), set `PMA_WORKER_INITIAL_HARNESSES` to a positive integer below the hard limit. It sets both the starting target and the floor. For example, a Worker can start at 128 and grow to at most 512. Choose the limits from a measured workload and a budget for simultaneous responses.
 
 Once per second the Worker samples main-thread event loop utilization, p99 event loop delay and memory usage. Three consecutive samples near the current limit with utilization below 65%, delay below 20 ms and memory below 70% add 16 slots, up to the hard limit. Three consecutive samples with utilization at least 80%, delay at least 30 ms or memory at least 85% reduce the target by 10%, rounded down to a whole slot and bounded by the floor. A lower target gates future claims. A previously reserved claim may complete. Existing work continues to renew its leases. Each process runs its own controller. No scheduler or database migration is needed.
@@ -38,13 +40,34 @@ Once per second the Worker samples main-thread event loop utilization, p99 event
 
 A quiet Harness stays resident while capacity is available. Pi reports runnable work and the next deadline through `onWake` and `wake()`. The Worker runs the local timer. A full Worker advertises `reclaimable:N` separately from `ready:N`. While accumulating samples for a possible increase it prioritizes growth over ordinary reclamation. After accounting for real capacity and outstanding claims, the scheduler can request `reclaim:N`. Only a subsequent free-slot offer permits a claim.
 
-The Worker rechecks the entire Harness. It prefers fixed timers more than 30 seconds away, then the oldest waits for durable replies, then nearer timers. This is a ranking rule. No idle duration forces an unload. Active work, blocked tasks, undelivered local reservations and unsupported signal waits prevent handoff. On drain it hands back eligible waits. Set `PMA_WORKER_WAIT_RESIDENCY_MS` to delay ordinary reclamation of newly sleeping work. The default is zero. When positive, the Worker also lets the inline tool wait finish before it starts the residency timer. A fixed wake more than 30 seconds away is immediately eligible. Memory pressure and shutdown bypass the timer.
+The Worker rechecks the entire Harness. It prefers fixed timers more than 30 seconds away, then the oldest waits for durable replies, then nearer timers. This is a ranking rule. No idle duration forces an unload. Active work, blocked tasks, undelivered local reservations and unsupported signal waits prevent handoff. On drain it hands back eligible waits. Set `PMA_WORKER_WAIT_RESIDENCY_MS` to delay ordinary reclamation of newly sleeping work. The default is zero. When positive, the Worker also lets the inline tool wait finish before it starts the residency timer. A fixed wake more than 30 seconds away is immediately eligible. Memory pressure, planned drain and shutdown bypass the residency timer.
 
 The Worker clears idle caches at 80% of the V8 heap limit or the RSS budget. `PMA_WORKER_MEMORY_MIB` can lower the RSS budget below the process constraint. At 85% it withdraws capacity and releases one eligible wait per check after clearing caches. It resumes offering below 80%. These checks also apply in fixed mode.
 
 The Worker freezes local deliveries, drains and closes the Harness, and sends `work_parked` with the Session UUID, epoch, lease ID and optional earliest wake time. It can reuse its slot after Kafka ACK. Projection releases only the matching live lease. The same Turn sleeps without a lease until a reply, a due deadline, Stop, or mail for an idle Conversation requeues it. Mail for a generation waiting on a tool remains pending for its normal boundary. Repeated markers cannot clear a newer lease. A reserved fault fence takes precedence. Direct PostgreSQL mode performs the transition under the same lock after close.
 
 The Kafka fence publisher runs an independent deadline sweep every second. In direct PostgreSQL mode this timer runs alongside the scheduler. Scheduled deadlines use a partial index. Missed receipt and control hints are repaired with the Worker's normal mailbox reconciliation.
+
+### Drain a Worker
+
+Run the control client inside the selected Worker. The Docker image already enables the loopback liveness port. Keep that port private. Use an immutable container ID throughout a drain. A supervisor with automatic restart needs its own stop or scale-down action after sealing.
+
+```sh
+set -eu
+cid=$(docker inspect --format '{{.Id}}' my-worker)
+rev=$(docker exec "$cid" node src/worker-control.ts status | jq -er 'select(.phase == "accepting") | .revision')
+drain=$(docker exec "$cid" node src/worker-control.ts drain "$rev")
+drain_revision=$(printf '%s' "$drain" | jq -er .revision)
+docker exec "$cid" node src/worker-control.ts status
+```
+
+The example uses `jq` on the host. Keep the revision from the successful drain command as `drain_revision`. Withdrawing the offer leaves the management connection, renewals, Stop, mail and replies running. Outstanding claims finish and eligible durable waits park. Active work has no planned drain timeout. If demand rises, run `docker exec "$cid" node src/worker-control.ts resume "$drain_revision"`. A Session already handed back must acquire a new lease.
+
+Once the phase reads `drained`, run `docker exec "$cid" node src/worker-control.ts seal "$drain_revision"`. Check for `sealed` before removing that exact instance. Sealing rechecks pending claims, reservations, local cleanup and active Sessions. It permanently prevents this process from accepting work. The supervisor can now send SIGTERM to close caches, disconnect and exit. Normal liveness stays green while draining and sealed. Emergency retirement and SIGTERM retain their existing deadlines.
+
+The client reads `PMA_WORKER_SECRET_FILE` locally. On `127.0.0.1:$PMA_LIVENESS_PORT`, the Worker authenticates `GET /worker` and `POST /worker/{drain,resume,seal}` with that bearer secret. The JSON status includes phase, revision, local active and reserved counts, target capacity and memory pressure. Each POST requires the latest `X-PMA-Revision`. A new process or a successful command changes it. A stale revision or invalid transition returns HTTP 409 with the current status. Read status after an uncertain response. Only the local admission policy changes. PostgreSQL still owns Turn leases.
+
+The [drain protocol](adr/0025-worker-drain.md) requires no schema or Kafka changes. Roll out the scheduler preference and Worker independently. Check that the target supports status before attempting a drain. To roll back, cancel pending drains or finish replacing sealed processes and restore the previous image.
 
 ### Trusted job results and Stop
 

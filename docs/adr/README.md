@@ -24,3 +24,4 @@
 - [Verify mounts through the resident Guest](0022-guest-mount-check.md)
 - [Lock the endpoints of an Agent message](0023-agent-mail-locks.md)
 - [Rotate released history sources](0024-history-sweep.md)
+- [Pack new claims and drain a Worker](0025-worker-drain.md)

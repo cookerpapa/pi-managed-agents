@@ -1,12 +1,13 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createServer } from "node:http";
+import { createServer, type RequestListener } from "node:http";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { Pool } from "pg";
 import type { KafkaWriter } from "./kafka-writer.ts";
 import { migratePostgres } from "./postgres.ts";
 import { startSessionWorker } from "./session-worker.ts";
+import { workerControl } from "./worker-control.ts";
 import { startWakeScheduler } from "./wake-scheduler.ts";
 
 function required(name: string): string {
@@ -59,8 +60,13 @@ const pool = new Pool({
 });
 pool.on("error", (error) => console.error(error.message));
 
+let control: RequestListener | undefined;
 if (process.env.PMA_LIVENESS_PORT) {
-    createServer((_request, response) => response.writeHead(204).end())
+    createServer((request, response) => {
+        if (!request.url?.startsWith("/worker")) response.writeHead(204).end();
+        else if (control) control(request, response);
+        else response.writeHead(404).end();
+    })
         .listen(positiveInteger("PMA_LIVENESS_PORT", 8319), "127.0.0.1").unref();
 }
 
@@ -322,6 +328,7 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     const { sandboxTools }=await import("./sandbox-tools.ts");
     const { previewExtension }=await import("./app-preview.ts");
     const secret = await liveSecret();
+    const management = await workerSecret();
     const worker = startSessionWorker({
         live: secret ? {secret,host:process.env.PMA_LIVE_HOST,port:positiveInteger("PMA_LIVE_PORT",8322)} : undefined,
         skills,
@@ -337,7 +344,7 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         kafka,
         agent: { model: { provider: selected.provider, modelId } },
         schedulerUrl: required("PMA_SCHEDULER_URL"),
-        secret: await workerSecret(),
+        secret: management,
         memoryBudgetBytes: memoryLimit,
         initialCapacity: process.env.PMA_WORKER_INITIAL_HARNESSES ? positiveInteger("PMA_WORKER_INITIAL_HARNESSES", 1) : undefined,
         waitResidencyMs: Number(process.env.PMA_WORKER_WAIT_RESIDENCY_MS ?? 0),
@@ -349,6 +356,7 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         retireDrainMs: positiveInteger("PMA_RETIRE_DRAIN_SECONDS", 60) * 1_000,
         onError: (error) => console.error(error),
     });
+    control = workerControl(worker, management);
     void worker.retired.then(() => process.exit(1));
     onShutdown(async () => {
         const graceMs = positiveInteger("PMA_DRAIN_SECONDS", 30) * 1_000;

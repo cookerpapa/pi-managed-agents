@@ -1626,6 +1626,135 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         }
     }, 10000);
 
+    it("processes Stop while draining and can resume before all Sessions finish", async () => {
+        const { addWorker, scheduler, errors } = await lab(false);
+        const { worker, faux } = addWorker(2, 30);
+        faux.setResponses([msg("generating ".repeat(200))]);
+        const a = target();
+        await start(a);
+        await expect.poll(() => faux.state.callCount).toBe(1);
+        expect(worker.changeAdmission("drain", worker.admission.revision)).toBe(true);
+        const first = worker.admission.revision;
+        expect(worker.changeAdmission("resume", first)).toBe(true);
+        await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+        expect(worker.changeAdmission("drain", worker.admission.revision)).toBe(true);
+        expect(worker.changeAdmission("resume", first)).toBe(false);
+        expect(worker.admission.phase).toBe("draining");
+        const turn = (await turns.active(a.sessionId))!;
+        await turns.requestStop(a.sessionId, turn.id);
+        await expect.poll(() => worker.admission.phase).toBe("drained");
+        expect(await turns.active(a.sessionId)).toBeUndefined();
+        expect(errors).toEqual([]);
+    });
+
+    it("packs new Sessions onto occupied Workers without exceeding their offers", async () => {
+        const { addWorker, scheduler, errors } = await lab(false);
+        const hold = latch();
+        const peers = Array.from({ length: 3 }, () => addWorker(3));
+        for (const { faux } of peers) {
+            faux.setResponses(Array.from({ length: 4 }, () => async () => {
+                await hold.promise;
+                return msg("done");
+            }));
+        }
+        try {
+            await expect.poll(() => scheduler.waitingWorkers).toBe(3);
+            for (let n = 1; n <= 4; n++) {
+                await start(target());
+                await expect.poll(() => peers.reduce((sum, p) => sum + p.faux.state.callCount, 0)).toBe(n);
+            }
+            expect(peers.map(p => p.worker.activeSessions).sort()).toEqual([0, 1, 3]);
+            hold.resolve();
+            await expect.poll(() => peers.every(p => p.worker.activeSessions === 0)).toBe(true);
+            expect(errors).toEqual([]);
+        } finally {
+            hold.resolve();
+        }
+    });
+
+    it("keeps an in-flight claim through drain, renews it and accepts new work only after resume", async () => {
+        const { addWorker, scheduler, errors } = await lab(false);
+        const { worker, faux } = addWorker(2);
+        const a = target(), b = target();
+        const entered = latch(), deliver = latch(), finish = latch();
+        faux.setResponses([async () => { await finish.promise; return msg("done"); }, msg("resumed")]);
+        const original = SessionLeases.prototype.claimBatch;
+        const spy = vi.spyOn(SessionLeases.prototype, "claimBatch").mockImplementation(async function (this: SessionLeases, ...args) {
+            const claims = await original.apply(this, args);
+            if (claims.length) { entered.resolve(); await deliver.promise; }
+            return claims;
+        });
+        try {
+            const letter = await start(a);
+            await entered.promise;
+            const revision = worker.admission.revision;
+            expect(worker.changeAdmission("drain", revision)).toBe(true);
+            const drain = worker.admission;
+            expect(drain).toMatchObject({ phase: "draining", activeSessions: 0, reservedSlots: 2 });
+            expect(worker.changeAdmission("seal", drain.revision)).toBe(false);
+            const lease = async () => (await pool.query(
+                "SELECT lease_id,lease_until FROM pma_platform.turns WHERE session_id=$1", [a.sessionId],
+            )).rows[0];
+            const initial = await lease();
+            deliver.resolve();
+            await expect.poll(() => faux.state.callCount).toBe(1);
+            const next = await start(b);
+            await expect.poll(async () => (await lease()).lease_until, { timeout: 2500 }).not.toEqual(initial.lease_until);
+            expect((await lease()).lease_id).toBe(initial.lease_id);
+            expect((await turns.active(b.sessionId))?.state).toBe("queued");
+            expect(scheduler.waitingWorkers).toBe(0);
+            expect(worker.changeAdmission("seal", drain.revision)).toBe(false);
+            finish.resolve();
+            await expect.poll(() => worker.admission.phase).toBe("drained");
+            expect((await mail.status(a, letter.id))?.submissionStatus).toBe("done");
+            expect(worker.changeAdmission("resume", revision)).toBe(false);
+            expect(worker.changeAdmission("resume", drain.revision)).toBe(true);
+            expect(worker.changeAdmission("seal", drain.revision)).toBe(false);
+            await expect.poll(() => mail.status(b, next.id)).toMatchObject({ submissionStatus: "done" });
+            expect(errors).toEqual([]);
+        } finally {
+            spy.mockRestore();
+            deliver.resolve();
+            finish.resolve();
+        }
+    });
+
+    it("hands off a durable wait on drain and seals only after publishing the park", async () => {
+        const { addWorker, hooks, addresses, records, errors } = await lab();
+        const held = latch(), release = latch();
+        hooks.residency = 60_000;
+        hooks.beforePark = async () => { held.resolve(); await release.promise; };
+        const { worker, faux } = addWorker();
+        faux.setResponses([runJob()]);
+        const a = target();
+        const first = await start(a);
+        try {
+            await expect.poll(() => toolWrites(records).some(t => t.state.status === "sleeping")).toBe(true);
+            const oldTurn = (await turns.active(a.sessionId))!.id;
+            expect(worker.changeAdmission("drain", worker.admission.revision)).toBe(true);
+            const revision = worker.admission.revision;
+            await held.promise;
+            expect(worker.changeAdmission("seal", revision)).toBe(false);
+            release.resolve();
+            await expect.poll(() => worker.admission.phase).toBe("drained");
+            expect(worker.changeAdmission("seal", revision)).toBe(true);
+            expect(worker.admission.phase).toBe("sealed");
+            expect(worker.changeAdmission("resume", worker.admission.revision)).toBe(false);
+            expect(await turns.active(a.sessionId)).toMatchObject({ state: "sleeping", id: oldTurn });
+            expect(await replies.accept(addresses[0], "only once")).toBe("saved");
+            const second = addWorker();
+            let history = "";
+            second.faux.setResponses([({ messages }) => { history = JSON.stringify(messages); return msg("done"); }]);
+            await expect.poll(() => mail.status(a, first.id)).toMatchObject({ submissionStatus: "done" });
+            expect(history).toContain("only once");
+            expect(addresses).toHaveLength(1);
+            expect(worker.stats.parks).toBe(1);
+            expect(errors).toEqual([]);
+        } finally {
+            release.resolve();
+        }
+    });
+
     it("adds capacity while full and lets an in-flight claim finish through a decrease", async () => {
         const { addWorker, hooks, errors } = await lab();
         hooks.initialCapacity = 1;

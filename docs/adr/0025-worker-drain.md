@@ -1,0 +1,11 @@
+# ADR-0025. Pack new claims and drain one Worker at a time
+
+A pool can have enough free slots to remove a replica while every process still owns a Session. We want to let one process empty without interrupting a healthy agent or changing the [lease protocol](0001-session-leases-and-directed-wakes.md).
+
+Prefer a warm Session route first. Among the remaining offers, wake the Workers reporting the most owned Sessions first. Break ties in offer order. Use the existing batch sizes and allow concurrent claims for a burst. The scheduler learns ownership from registration and release on each socket. Reconnects and delayed reports can make this estimate stale. Only a Worker can offer its local capacity and only PostgreSQL can grant a lease.
+
+A planned drain withdraws the offer via the existing management socket. The Worker refuses new wakes locally, including after reconnect. A claim already in flight keeps its slots until it resolves. The Worker keeps renewing leases, handling mail, Stop and replies, and running active work. Eligible sleeping Harnesses use the existing ordered parking path without a residency delay. Do not pause an active model or insert a new Pi Task. Confirmed handoffs stand even if the drain is cancelled.
+
+The Worker exposes its admission state on the authenticated loopback management path. Each process starts with a fresh revision and rotates it on accepted commands. A controller can cancel until it seals a drained Worker. Sealing checks for outstanding local work synchronously and permanently closes admission for that process. Supervisor termination then performs ordinary cleanup. A successful park can still await projection. Only the database releases the lease. Emergency retirement and shutdown keep their own deadlines.
+
+The deployment owner must target the same instance for sealing and removal. [ReplicaSet deletion cost](https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/#pod-deletion-cost) is a preference. A [preStop hook](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/) already consumes the termination grace period. Neither provides a reversible drain. We add no replica controller or database state. The controller can withdraw a request when demand rises. A long-running task can keep its process alive indefinitely.

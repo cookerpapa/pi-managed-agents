@@ -854,7 +854,7 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         }
     }, 24_000);
 
-    it.each(["promoted mail", "lost notice"] as const)("adopts a steer on a full Worker after %s", async (scenario) => {
+    it.each(["promoted mail", "lost notice", "planned drain"] as const)("adopts a steer on a full Worker after %s", async (scenario) => {
         const address = target();
         const scheduler = await startWakeScheduler({ databaseUrl, secret: "test" });
         const faux = fauxProvider({ tokensPerSecond: 1_000_000 });
@@ -886,10 +886,11 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
             await mailbox.accept(address, { ...input, mode: "followUp" });
             await expect.poll(() => generating).toBe(true);
             expect(worker.activeSessions).toBe(1);
+            if (scenario === "planned drain") expect(worker.changeAdmission("drain", worker.admission.revision)).toBe(true);
             const sender = scenario === "lost notice" ? new PlatformMailbox(pool) : mailbox;
             const steer = await sender.accept(address, {
                 ...input, requestKey: "interrupt", content: "TAKE_STEER",
-                mode: scenario === "lost notice" ? "steer" : "followUp",
+                mode: scenario === "promoted mail" ? "followUp" : "steer",
             });
             if (scenario === "promoted mail") {
                 expect(await mailbox.changeUserMode(address, input.senderId, steer.id, "steer")).toBe("updated");
@@ -897,6 +898,7 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
             await expect.poll(() => marks.mock.calls.length, { timeout: 5_000 }).toBeGreaterThan(0);
             answer(fauxAssistantMessage(fauxToolCall("echo", {}), { stopReason: "toolUse" }));
             await expect.poll(async () => (await mailbox.status(address, steer.id))?.submissionStatus).toBe("done");
+            if (scenario === "planned drain") await expect.poll(() => worker.admission.phase).toBe("drained");
             expect((await pool.query("SELECT 1 FROM pma_platform.turns")).rowCount).toBe(1);
             expect(errors).toEqual([]);
         } finally {

@@ -31,7 +31,7 @@ export async function startWakeScheduler(options: {
     onError?: (error: unknown) => void;
 }) {
     if (!options.secret) throw new Error("The Worker socket requires a management secret");
-    const waiting = new Map<WebSocket, number>();
+    const waiting = new Map<WebSocket, { capacity: number; owned: Set<string> }>();
     const reclaimable = new Map<WebSocket, number>();
     const reclaiming = new Map<WebSocket, number>();
     const claiming = new Map<WebSocket, { capacity: number; timeout: NodeJS.Timeout }>();
@@ -81,7 +81,7 @@ export async function startWakeScheduler(options: {
         let available = readySessions.size;
         for (const claim of claiming.values()) available -= claim.capacity;
         function wake(socket: WebSocket, sessionId?: string): void {
-            const capacity = waiting.get(socket);
+            const capacity = waiting.get(socket)?.capacity;
             if (capacity === undefined) return;
             waiting.delete(socket);
             if (socket.readyState !== WebSocket.OPEN) return;
@@ -98,9 +98,13 @@ export async function startWakeScheduler(options: {
             const warm = warmWorkers.get(id);
             if (warm && warm.expires > Date.now()) wake(warm.socket, id);
         }
-        for (const socket of waiting.keys()) {
-            if (available <= 0) break;
-            wake(socket);
+        if (available > 0 && waiting.size) {
+            // Fill occupied Workers first. Keep offer order on ties and wake a burst in parallel.
+            const candidates = [...waiting].sort(([, a], [, b]) => b.owned.size - a.owned.size);
+            for (const [socket] of candidates) {
+                if (available <= 0) break;
+                wake(socket);
+            }
         }
         for (const count of reclaiming.values()) available -= count;
         for (const [socket, capacity] of reclaimable) {
@@ -216,7 +220,7 @@ export async function startWakeScheduler(options: {
                 const capacity = Number(frame.slice("ready:".length));
                 if (Number.isInteger(capacity) && capacity > 0 && capacity <= MAX_SESSION_CLAIM_BATCH && !claiming.has(socket)) {
                     reclaimable.delete(socket);
-                    waiting.set(socket, capacity);
+                    waiting.set(socket, { capacity, owned });
                     wakeWorkers();
                     if (readySessions.size === 0 && (!offered || moreClaimable)) requestCheck();
                     offered = true;
@@ -232,10 +236,11 @@ export async function startWakeScheduler(options: {
             } else if (frame === "reclaimed") {
                 if (reclaiming.delete(socket)) requestCheck();
             } else if (frame === "draining") {
+                offered = false;
                 reclaimable.delete(socket);
-                reclaiming.delete(socket);
+                const pending = reclaiming.delete(socket);
                 waiting.delete(socket);
-                if (clearClaim(socket)) requestCheck();
+                if (clearClaim(socket) || pending) requestCheck();
             } else if (frame.startsWith("claimed:") || frame.startsWith("owned:")) {
                 const [kind, batch, references, extra] = frame.split(":");
                 if (extra !== undefined || !/^[1-9]\d{0,15}$/.test(batch) || references === undefined)
