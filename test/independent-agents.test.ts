@@ -1,5 +1,5 @@
 import { transcriptRecord } from "../src/transcript.ts";
-import { sweepHistory } from "../src/history-gc.ts";
+import { historyBacklog, sweepHistory } from "../src/history-gc.ts";
 import { forkInTransaction } from "../src/branch-history.ts";
 import { editInTransaction } from "../src/history-edits.ts";
 import { deliverReplies } from "../src/tool-replies.ts";
@@ -1500,6 +1500,23 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await collect();
         expect(await compactions(s)).toEqual({ tasks: [2, 5], receipts: [3, 6] });
     });
+
+    it("uses spare capacity for small releases and reports the oldest pending release", async () => {
+        const ids = Array.from({ length: 102 }, () => randomUUID());
+        const released = new Date(Date.now() - 60_000);
+        await pool.query(`INSERT INTO pma_platform.session_fencing(session_id,retired_at)
+            SELECT unnest($1::uuid[]),now()`, [ids]);
+        await pool.query(`INSERT INTO pma_platform.history_edits
+            (request_id,root_session_id,session_id,epoch,next_seq,finished_at,gc_sources)
+            SELECT gen_random_uuid(),s,s,1,1,$2,ARRAY[s] FROM unnest($1::uuid[]) s`, [ids, released]);
+        await pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            SELECT unnest($1::uuid[]),2,1,1,'{}'`, [ids]);
+        expect(await sweepHistory(pool, undefined, 0)).toMatchObject({ batches: 0, budgetUsed: true });
+        expect(await historyBacklog(pool)).toEqual({ sources: 102, requests: 0, oldestReleaseAt: released });
+        expect(await sweepHistory(pool, 1)).toMatchObject({ removed: 1, budgetUsed: true });
+        expect(await sweepHistory(pool)).toEqual({ batches: 101, removed: 101, receipts: 0, budgetUsed: false });
+        expect(await historyBacklog(pool)).toEqual({ sources: 0, requests: 0, oldestReleaseAt: null });
+    }, 15_000);
 
     it("rotates history batches across large and small sources, skipping busy rows and wrapping", async () => {
         const ids = [randomUUID(), randomUUID(), randomUUID()].sort();

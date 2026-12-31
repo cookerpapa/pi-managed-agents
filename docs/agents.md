@@ -76,7 +76,7 @@ A version mismatch at admission is rejected. A synchronous PG transaction record
 
 ### PostgreSQL history collection
 
-Run `node src/main.ts history-gc` to inspect candidates. [Schedule](maintenance.md) `node src/main.ts history-gc --apply` against the migrated primary to collect them. Each invocation processes up to `PMA_GC_BATCHES` transactions (default 100), each targeting one idle source and up to 512 data rows. A completed edit makes its sources candidates for the next pass. Each batch checks references and drains work in one repeatable-read snapshot. Later releases schedule another check.
+Run `node src/main.ts history-gc` to inspect candidates. [Schedule](maintenance.md) `node src/main.ts history-gc --apply` against the migrated primary to collect them. Each transaction targets one idle source and up to 512 data rows. The [sweep budget](maintenance.md) allows more small transactions within time and volume bounds. A completed edit makes its sources candidates for the next pass. Each batch checks references and drains work in one repeatable-read snapshot. Later releases schedule another check.
 
 [Edit receipts](adr/0018-history-collection-and-receipts.md) stay available for retries for at least seven days after completion, even if the discarded Entries are already gone. GC removes a request and its member rows together once the receipt expires and every source has been processed. The separate Kafka job retains its own recovery window.
 

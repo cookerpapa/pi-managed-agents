@@ -34,7 +34,9 @@ The history preview counts distinct released sources before idle checks in `plan
 
 The job starts each run at a randomly selected eligible source. It takes at most one batch from each before wrapping around in UUID order. Each transaction rechecks eligibility, skips locked sources and deletes up to 512 history rows from one source. A waiting writer on the same Session can proceed at commit. When a source is drained, the collector checks the gaps between visible ranges before merging. Fork references still prevent deletion.
 
-`PMA_GC_BATCHES` defaults to 100. The report gives the number of productive transactions in `batches`. A true `budgetUsed` means the full allowance was used. It does not prove a backlog remains. The cursor lives only for this invocation. After an interruption a new job reads the outstanding releases from PostgreSQL. A dry run reports zero batches.
+The default sweep can use up to 1,000 transactions for small releases. It stops near the original 51,200-row allowance for either history or receipts. Complete receipt groups may cross that allowance. A final single row of capacity can go unused because automatic compaction pairs need two rows. Set `PMA_GC_BATCHES` to replace these defaults with an explicit transaction cap. Both modes check `PMA_GC_MAX_MS` (default 60,000) between transactions. A running transaction can finish after the time limit.
+
+Compare `plan` with `remaining` after a run. Each includes the source count, expired request count and `oldestReleaseAt` for unfinished collection, including locked or busy sources. The report includes `elapsedMs` and the productive transaction count in `batches`. A true `budgetUsed` means a limit ended the sweep. The backlog can still be empty. A dry run reports zero batches. The next job rediscovers outstanding work from PostgreSQL.
 
 The [batch size comparison](performance/history-gc-batches.md) measures how the 512-row limit affects same-Session input latency, whole-Session removal and final range checks.
 

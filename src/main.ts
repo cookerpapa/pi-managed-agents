@@ -209,13 +209,15 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         await pool.end();
     }
 } else if (mode === "history-gc") {
-    const { historyGcPlan, sweepHistory } = await import("./history-gc.ts");
+    const { historyBacklog, sweepHistory } = await import("./history-gc.ts");
     try {
-        const plan = await historyGcPlan(pool);
+        const started = performance.now();
+        const plan = await historyBacklog(pool);
         const apply = process.argv[3] === "--apply";
-        const budget = apply ? positiveInteger("PMA_GC_BATCHES", 100) : 0;
-        const result = await sweepHistory(pool, budget);
-        console.log(JSON.stringify({ plan, apply, ...result }));
+        const budget = process.env.PMA_GC_BATCHES === undefined ? undefined : positiveInteger("PMA_GC_BATCHES", 100);
+        const result = await sweepHistory(pool, apply ? budget : 0, positiveInteger("PMA_GC_MAX_MS", 60_000));
+        const remaining = apply ? await historyBacklog(pool) : plan;
+        console.log(JSON.stringify({ plan, apply, ...result, remaining, elapsedMs: Math.round(performance.now() - started) }));
     } finally {
         await pool.end();
     }

@@ -7,15 +7,22 @@ const releasedSources = `
     SELECT DISTINCT unnest(gc_sources) AS source FROM pma_platform.history_edits
     WHERE finished_at IS NOT NULL AND cardinality(gc_sources)>0`;
 
-export async function historyGcPlan(pool: Pool) {
+export async function historyBacklog(pool: Pool) {
     const {
         rows: [plan],
-    } = await pool.query<{ sources: number; requests: number }>(`
+    } = await pool.query<{ sources: number; requests: number; oldestReleaseAt: Date | null }>(`
         SELECT (SELECT count(*)::int FROM (${releasedSources}) candidates) AS sources,
+          (SELECT min(finished_at) FROM pma_platform.history_edits
+           WHERE finished_at IS NOT NULL AND cardinality(gc_sources)>0) AS "oldestReleaseAt",
           count(*)::int AS requests FROM pma_platform.history_edits
         WHERE root_session_id=session_id AND ${receiptExpired}
     `);
     return plan;
+}
+
+export async function historyGcPlan(pool: Pool) {
+    const { sources, requests } = await historyBacklog(pool);
+    return { sources, requests };
 }
 
 const unreferenced = `NOT EXISTS (SELECT FROM pma_platform.history_links h
@@ -172,15 +179,21 @@ export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { a
     return { removed: batch.removed, processed: !!batch.source, receipts: batch.receipts };
 }
 
-export async function sweepHistory(pool: Pool, budget: number) {
+export async function sweepHistory(pool: Pool, budget?: number, maxMs = 60_000) {
+    const deadline = performance.now() + maxMs;
+    const maxBatches = budget ?? 1000;
+    // Spend unused row capacity on more small sources, without enlarging a transaction.
+    const rowBudget = budget === undefined ? 100 * batchSize : Infinity;
     const cursor = {};
     let removed = 0, receipts = 0, batches = 0;
-    while (batches < budget) {
-        const batch = await collectHistory(pool, batchSize, cursor);
+    while (batches < maxBatches && performance.now() < deadline) {
+        const remaining = rowBudget - Math.max(removed, receipts);
+        if (remaining < 2) break;
+        const batch = await collectHistory(pool, Math.min(batchSize, remaining), cursor);
         removed += batch.removed;
         receipts += batch.receipts;
-        if (!batch.processed && !batch.receipts) break;
+        if (!batch.processed && !batch.receipts) return { removed, receipts, batches, budgetUsed: false };
         batches++;
     }
-    return { removed, receipts, batches, budgetUsed: budget > 0 && batches === budget };
+    return { removed, receipts, batches, budgetUsed: maxBatches > 0 };
 }
