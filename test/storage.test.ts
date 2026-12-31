@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Pool } from "pg";
+import type { Message } from "@confluentinc/kafka-javascript";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import {
     ROOT_CONVERSATION_ID, UserEntry, type ConversationId, type Cursor, type DocumentId, type EntryId,
-    type StorageWrite, type SubmissionId, type TaskId,
+    type Seq, type StorageWrite, type SubmissionId, type TaskId,
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { commitWrites, registerStorageConformance } from "@earendil-works/pi-durable/testing";
 import { KafkaSessionStorage } from "../src/kafka-storage.ts";
-import type { KafkaWriter } from "../src/kafka-writer.ts";
+import { takeProjectionBatch } from "../src/kafka-projector.ts";
+import { SessionRecordTooLarge, type KafkaWriter } from "../src/kafka-writer.ts";
+import { decodeSessionRecord, encodeSessionRecord, maxSessionRecordBytes, type SessionRecord } from "../src/session-log.ts";
+import { commandHash } from "../src/tool-executor.ts";
 import { migratePostgres, PostgresStorage, SessionLeaseLost, type SessionLease } from "../src/index.ts";
 import { SessionQueries } from "../src/postgres.ts";
 import { PartitionProjection, type ProjectionRecord } from "../src/postgres-projector.ts";
@@ -23,6 +27,57 @@ registerStorageConformance({ describe, it, expect }, "native SQLite", async (use
     } finally {
         await storage.close(context);
     }
+});
+
+function tool(id: number, marker: string, phase = "execute") {
+    return { type: "task", value: {
+        id: id as TaskId<null>, conversationId: ROOT_CONVERSATION_ID, kind: "pi.tool", version: 5,
+        input: { kind: "model", callId: String(id) }, background: false, abortRequested: false,
+        state: { status: "running", checkpoint: { phase, arguments: { marker }, replay: "safe" } },
+    } } as const satisfies StorageWrite;
+}
+
+function toolGroup(sessionId: string, count: number) {
+    const parts = Array.from({ length: count }, (_, i) => ({
+        seq: (2 + i) as Seq, nextId: count + 2, writes: [tool(i + 2, "updated")],
+    }));
+    return { kind: "tool_group", sessionId, epoch: "1", parts } as const satisfies SessionRecord;
+}
+
+it("accepts tool groups of two to eight independent execute updates and rejects malformed parts", () => {
+    const sessionId = randomUUID();
+    const decode = (parts: unknown) => decodeSessionRecord(sessionId,
+        Buffer.from(JSON.stringify({ version: 1, kind: "tool_group", sessionId, epoch: "1", parts })));
+    for (const n of [2, 8]) {
+        const group = toolGroup(sessionId, n);
+        expect(decode(group.parts)).toEqual({ version: 1, ...group });
+    }
+    const [a, b] = toolGroup(sessionId, 2).parts;
+    for (const parts of [
+        [], [a], toolGroup(sessionId, 9).parts, [b, a], [a, { ...b, seq: b.seq + 1 }],
+        [a, { ...b, nextId: 3 }], [{ ...a, nextId: 5 }, b], [a, { ...b, writes: a.writes }],
+        [a, { ...b, writes: [] }], [a, { ...b, writes: [...a.writes, ...b.writes] }],
+        [a, { ...b, sessionId: randomUUID() }], [a, { ...b, epoch: "2" }], [a, { ...b, kind: "fence" }],
+        [a, { ...b, writes: [tool(3, "early", "call")] }],
+        [a, { ...b, writes: [{ type: "task", value: { ...b.writes[0].value, kind: "pi.generation" } }] }],
+    ]) expect(() => decode(parts)).toThrow();
+});
+
+it.each([126, 127])("keeps a tool group whole after %i logical records in a projection batch", count => {
+    const sessionId = randomUUID();
+    const records: SessionRecord[] = Array.from({ length: count }, () => ({ kind: "fence", sessionId, epoch: "1" }));
+    records.push(toolGroup(sessionId, 2));
+    const queue = records.map((record, offset) => ({
+        key: Buffer.from(sessionId), value: encodeSessionRecord(record), offset,
+    }) as Message);
+    const total = queue.reduce((bytes, message) => bytes + message.value!.length, 0);
+    const first = takeProjectionBatch(queue);
+    expect(first.batch).toHaveLength(127);
+    const second = takeProjectionBatch(queue);
+    expect(second.batch).toHaveLength(count - 126);
+    expect(first.bytes + second.bytes).toBe(total);
+    expect([...first.batch, ...second.batch].at(-1)).toMatchObject({ offset: BigInt(count), record: records[count] });
+    expect(queue).toHaveLength(0);
 });
 
 const connectionString = process.env.PMA_TEST_DATABASE_URL;
@@ -60,6 +115,149 @@ describe.skipIf(!connectionString)("PostgreSQL", () => {
     }
 
     registerStorageConformance({ describe, it, expect }, "Kafka storage contract", withKafkaStorage);
+
+    const seedTools = (storage: KafkaSessionStorage) => commitWrites(storage, [
+        { type: "conversation", value: { id: ROOT_CONVERSATION_ID } }, tool(2, "prior"), tool(3, "prior"),
+    ], context);
+    const updates = [[tool(2, "left")], [tool(3, "right")]];
+    const readTools = (storage: KafkaSessionStorage) =>
+        Promise.all([2, 3].map(id => storage.task(id as TaskId, context)));
+
+    function capture(records: ProjectionRecord[], onSend?: (record: SessionRecord) => Promise<void>): KafkaWriter["publish"] {
+        return async record => {
+            const offset = BigInt(records.length);
+            records.push({ offset, record: decodeSessionRecord(record.sessionId, encodeSessionRecord(record)) });
+            await onSend?.(record);
+            return { offset, partition: 0 };
+        };
+    }
+
+    it("applies every tool group member after one ACK and before the first Pi receipt", async () => {
+        const records: ProjectionRecord[] = [];
+        let confirm!: () => void;
+        const ack = new Promise<void>(resolve => { confirm = resolve; });
+        await withKafkaStorage(async (storage, lease, writer) => {
+            await seedTools(storage);
+            const receipts: number[][] = [];
+            const allocated = await storage.mintId<EntryId>();
+            let firstRead: ReturnType<typeof readTools> | undefined;
+            const pending = storage.commit(updates, (index, seq) => {
+                receipts.push([index, seq]);
+                firstRead ??= readTools(storage);
+            }, context);
+            try {
+                await expect.poll(() => records.length).toBe(2);
+                expect(records[1].record.kind).toBe("tool_group");
+                expect(await readTools(storage)).toEqual([tool(2, "prior").value, tool(3, "prior").value]);
+                expect(receipts).toEqual([]);
+            } finally { confirm(); }
+            expect(await pending).toEqual({ kind: "stored", stored: 2 });
+            expect(receipts).toEqual([[0, 2], [1, 3]]);
+            expect(storage.pendingAllocation).toBe(true);
+            expect(storage.laggingPosition({ lease, nextSeq: "2", deadline: Infinity })).toMatchObject({ partition: 0, offset: 1n });
+            const expected = updates.map(([write]) => write.value);
+            expect(await firstRead).toEqual(expected);
+
+            const projection = new PartitionProjection(pool, writer.topic, 0, 0n);
+            await projection.apply(records);
+            expect(projection.nextOffset).toBe(2n);
+            await expect(new PartitionProjection(pool, writer.topic, 0, 0n).apply(records)).rejects.toThrow("position changed");
+            const reopened = await KafkaSessionStorage.open(pool, writer, lease, new AbortController().signal);
+            try {
+                expect(await readTools(reopened)).toEqual(expected);
+                expect(await reopened.mintId()).toBe(allocated + 1);
+                expect(await commitWrites(reopened, [tool(2, "next")], context)).toBe(4);
+            } finally { await reopened.close(context); }
+        }, capture(records, async record => { if (record.kind === "tool_group") await ack; }));
+    });
+
+    it("never retries a tool group after an uncertain ACK or exposes it through the old writer", async () => {
+        const records: ProjectionRecord[] = [];
+        const lost = new Error("lost ACK");
+        await withKafkaStorage(async (storage, lease, writer) => {
+            await seedTools(storage);
+            const receipt = vi.fn();
+            await expect(storage.commit(updates, receipt, context)).rejects.toBe(lost);
+            await expect(storage.commit(updates, receipt, context)).rejects.toBe(lost);
+            expect(receipt).not.toHaveBeenCalled();
+            expect(await readTools(storage)).toEqual([tool(2, "prior").value, tool(3, "prior").value]);
+            expect(records.map(row => row.record.kind)).toEqual(["commit", "tool_group"]);
+            await new PartitionProjection(pool, writer.topic, 0, 0n).apply(records);
+            const recovered = await KafkaSessionStorage.open(pool, writer, lease, new AbortController().signal);
+            try { expect(await readTools(recovered)).toEqual(updates.map(([write]) => write.value)); }
+            finally { await recovered.close(context); }
+        }, capture(records, async record => { if (record.kind === "tool_group") throw lost; }), lost);
+    });
+
+    it("uses single commits for repeated IDs, other phases and Tasks missing from the tool group view", async () => {
+        const records: ProjectionRecord[] = [];
+        await withKafkaStorage(async storage => {
+            await seedTools(storage);
+            await storage.commit([[tool(2, "a")], [tool(2, "b")]], vi.fn(), context);
+            expect(await storage.task(2 as TaskId, context)).toEqual(tool(2, "b").value);
+            await storage.commit([[tool(2, "c")], [tool(3, "d", "call")]], vi.fn(), context);
+            await storage.commit([[tool(2, "e")], [tool(4, "f")]], vi.fn(), context);
+            expect(records.map(row => row.record.kind)).toEqual(Array(7).fill("commit"));
+        }, capture(records));
+    });
+
+    it("splits an oversized tool group only before sending and receipts the prefix before a single oversize refusal", async () => {
+        const sent: string[] = [];
+        await withKafkaStorage(async storage => {
+            await seedTools(storage);
+            const receipt = vi.fn();
+            const large = "x".repeat(maxSessionRecordBytes / 2);
+            expect(await storage.commit([[tool(2, large)], [tool(3, large)]], receipt, context))
+                .toEqual({ kind: "stored", stored: 2 });
+            const result = await storage.commit([[tool(2, "next")], [tool(3, large + large)]], receipt, context);
+            expect(result).toMatchObject({ kind: "refused", stored: 1, refused: expect.any(SessionRecordTooLarge) });
+            expect(sent).toEqual(["commit", "commit", "commit", "commit"]);
+            expect(receipt.mock.calls).toEqual([[0, 2], [1, 3], [0, 4]]);
+            expect(await storage.task(2 as TaskId, context)).toEqual(tool(2, "next").value);
+            expect(await commitWrites(storage, [tool(3, "after")], context)).toBe(5);
+        }, async record => {
+            if (encodeSessionRecord(record).byteLength > maxSessionRecordBytes - 1024) throw new SessionRecordTooLarge();
+            const offset = BigInt(sent.length);
+            sent.push(record.kind);
+            return { offset, partition: 0 };
+        });
+    });
+
+    it("rolls back a tool group on a bad sequence or second command before accepting both commands together", async () => {
+        const records: ProjectionRecord[] = [];
+        await withKafkaStorage(async (storage, lease, writer) => {
+            await seedTools(storage);
+            const pg = new PartitionProjection(pool, writer.topic, 0, 0n);
+            await pg.apply(records);
+            const command = { name: "schedule", arguments: { action: "list" } };
+            const operation = (id: number, digest: string): StorageWrite => ({
+                type: "task", value: { ...tool(id, "command").value, memos: { "pma.operation": {
+                    id: randomUUID(), kind: "platform", tool: command.name, arguments: command.arguments, commandHash: digest,
+                } } },
+            });
+            const group = toolGroup(lease.sessionId, 2);
+            const [first, second] = group.parts;
+            const pending = async () => (await pool.query(
+                "SELECT task_id FROM pma_platform.tool_operations WHERE session_id=$1 AND state='pending' ORDER BY task_id",
+                [lease.sessionId])).rows;
+            const bad = { ...group, parts: [first, { ...second, seq: 4 as Seq }] };
+            await expect(pg.apply([{ offset: 1n, record: bad }])).rejects.toThrow(/out of order/);
+            const valid = [2, 3].map(id => [operation(id, commandHash(command))]);
+            await storage.commit(valid, vi.fn(), context);
+            const corrupt = { ...group, parts: [{ ...first, writes: valid[0] }, { ...second, writes: [operation(3, "bad")] }] };
+            await expect(pg.apply([{ offset: 1n, record: corrupt }])).rejects.toThrow("identity mismatch");
+            expect(pg.nextOffset).toBe(1n);
+            expect(await pending()).toEqual([]);
+            expect(records[1].record.kind).toBe("tool_group");
+            try {
+                await pg.apply([records[1]]);
+                expect(pg.nextOffset).toBe(2n);
+                expect(await pending()).toEqual([{ task_id: "2" }, { task_id: "3" }]);
+            } finally {
+                await pool.query("DELETE FROM pma_platform.tool_operations WHERE session_id=$1", [lease.sessionId]);
+            }
+        }, capture(records));
+    });
 
     const note = (id: number): StorageWrite[] => [{
         type: "entry", value: { id: id as EntryId, conversationId: ROOT_CONVERSATION_ID, kind: "test.note", data: id },

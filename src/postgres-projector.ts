@@ -14,6 +14,12 @@ type ProjectionSession = {
 };
 export type ProjectionRecord = Readonly<{ offset: bigint; record: SessionRecord }>;
 
+function acceptCommit(state: ProjectionSession, commands: PlatformCommands, commit: NativeCommit) {
+    if (String(commit.seq) !== state.next_seq) throw new Error("Kafka native commit sequence is out of order");
+    collectCommands(commands, commit.sessionId, commit.writes);
+    state.next_seq = String(BigInt(commit.seq) + 1n);
+}
+
 export async function projectionOffsets(pool: Pool, topic: string, partitions: number[]) {
     const positions = new Map<number, bigint>();
     if (partitions.length) {
@@ -146,19 +152,27 @@ export class PartitionProjection {
                         record.wakeAt === undefined ? null : new Date(record.wakeAt).toISOString());
                     continue;
                 }
-                if (String(record.seq) !== state.next_seq) throw new Error("Kafka native commit sequence is out of order");
                 if (state.kafka_partition === null) {
                     bindings.push({ session_id: record.sessionId, epoch: record.epoch });
                     state.kafka_partition = this.partition;
                 } else if (state.kafka_partition !== this.partition) throw new Error("Kafka Session partition changed");
-                collectCommands(commands, record.sessionId, record.writes);
+                if (record.kind === "tool_group") {
+                    // The decoder admits only Task updates. Collect every command before coalescing Task state.
+                    const { sessionId, epoch } = record;
+                    for (const { seq, nextId, writes } of record.parts) {
+                        const commit: NativeCommit = { kind: "commit", sessionId, epoch, seq, nextId, writes };
+                        acceptCommit(state, commands, commit);
+                        commits.push(commit);
+                    }
+                    continue;
+                }
+                acceptCommit(state, commands, record);
                 const projected = projectLive(record, state.live_versions);
                 if (canBatchNativeCommit(projected)) commits.push(projected);
                 else {
                     await flush();
                     await PostgresStorage.writeNativeBatch(db, projected.writes, record.seq, record.nextId);
                 }
-                state.next_seq = String(BigInt(record.seq) + 1n);
             }
             await flush();
             if (commands.length) await enqueueCommands(client, commands);

@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-it.each(["pass", "runtime", "counts"])("reads trace chunks and preserves check outcomes (%s)", (kind) => {
-    const failed = kind !== "pass";
+it.each(["pass", "runtime", "counts", "group", "projection", "storage"])("checks mixed load traces (%s)", (kind) => {
+    const failed = kind !== "pass" && kind !== "group";
     const dir = mkdtempSync(join(tmpdir(), "pma-report-"));
     try {
         const path = (name) => join(dir, name);
@@ -26,6 +26,17 @@ it.each(["pass", "runtime", "counts"])("reads trace chunks and preserves check o
             events[3].entries = ["pi.tool-result"];
         }
         if (kind === "runtime") events.push({ type: "error", role: "projector0", t: 1100, message: "private".repeat(12000) });
+        if (["group", "projection", "storage"].includes(kind)) {
+            const single = events[3];
+            Object.assign(single, { kind: "commit", logical: 1 });
+            events.push(
+                { ...single, kind: "tool_group", logical: 3, o: 2 },
+                { ...single, kind: "work_parked", logical: 0, o: 3 },
+                { type: "commit", sid: "s", n: 1, ok: true, from: 120, t: 125 },
+                { type: "commit", sid: "s", n: kind === "storage" ? 2 : 3, ok: true, from: 120, t: 125 },
+            );
+            Object.assign(events[4], { hi: 3, n: 3, logical: kind === "projection" ? 3 : 4 });
+        }
         writeFileSync(path("trace.ndjson"), events.map((e) => JSON.stringify(e)).join("\n"));
         const script = fileURLToPath(new URL("./report.mjs", import.meta.url));
         const result = spawnSync(process.execPath, [script, dir], { encoding: "utf8" });
@@ -34,6 +45,14 @@ it.each(["pass", "runtime", "counts"])("reads trace chunks and preserves check o
         expect(existsSync(path("report.failed.json"))).toBe(failed);
         const report = JSON.parse(readFileSync(path(failed ? "report.failed.json" : "report.json"), "utf8"));
         expect(report.all.visibleMs.p95).toBe(20);
+        if (kind === "group") {
+            expect(report.all).toMatchObject({
+                commits: 2, records: 3, toolGroups: 1, logicalCommits: 4, publishedPerSec: 0.6, logicalCommitsPerSec: 0.8,
+            });
+            expect(report.totals).toMatchObject({ publish: 3, project: 3, logicalCommits: 4, projectedCommits: 4 });
+        }
+        if (kind === "projection") expect(report.check).toContain("Projected Pi commit count");
+        if (kind === "storage") expect(report.check).toContain("Stored Pi commit count");
         if (kind === "counts") {
             expect(report.check).toContain("Tool result count");
             expect(report.toolTaskUpdates).toEqual({ pending: 1, terminal: 1 });

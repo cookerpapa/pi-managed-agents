@@ -32,7 +32,7 @@ The fence publisher scans pending Sessions in key order with bounded concurrent 
 
 Loss of a lease starts a local cleanup deadline. A stuck Harness retains its slot. Once that deadline passes, the Worker stops claiming, lets healthy Sessions renew and finish within a bounded drain, then exits for replacement. Long-running work under a healthy lease has no cleanup deadline.
 
-Pi Durable 1.10.0 may group several ordered commits. Each accepted batch keeps its own sequence and Kafka record. The Worker acknowledges only the durable prefix. A validation refusal stops the group, and an uncertain write ends the writer. The PG path commits the accepted prefix together. Sleeping tasks keep their Turn. Worker-local timers resume resident waits. PostgreSQL owns the wake deadline of a released Turn. Progress uses immediate persistence after the SDK throttle.
+Pi Durable 1.10.0 may group several ordered commits. Each accepted batch keeps its own sequence. [Independent tool checkpoints](0040-parallel-tool-commits.md) may share a Kafka record. The Worker acknowledges only the durable prefix. A validation refusal stops the group, and an uncertain write ends the writer. The PG path commits the accepted prefix together. Sleeping tasks keep their Turn. Worker-local timers resume resident waits. PostgreSQL owns the wake deadline of a released Turn. Progress uses immediate persistence after the SDK throttle.
 
 
 ## Reclaimable capacity and ordered handoff

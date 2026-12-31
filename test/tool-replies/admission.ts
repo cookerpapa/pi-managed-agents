@@ -12,6 +12,7 @@ import { Type } from "typebox";
 import { PlatformMailbox, PlatformTurns, SessionLeases, type ToolRequest } from "../../src/index.ts";
 import { connectKafkaWriter } from "../../src/kafka-writer.ts";
 import { KafkaSessionStorage } from "../../src/kafka-storage.ts";
+import { commitParts } from "../../src/session-log.ts";
 import { SessionJobs } from "../../src/tool-replies.ts";
 import { context, openHarness } from "../fixtures/harness.ts";
 import { trial } from "./database.ts";
@@ -52,12 +53,13 @@ try {
                 publish: async (record: Parameters<typeof kafka.publish>[0]) => {
                     const position = await kafka.publish(record);
                     const ack = milliseconds();
-                    if (record.kind === "commit")
-                        for (const w of record.writes) {
+                    for (const part of commitParts(record)) {
+                        for (const w of part.writes) {
                             if (w.type !== "task") continue;
                             const op = w.value.memos?.["pma.operation"] as { id: string } | undefined;
                             if (op && !acks.has(op.id)) acks.set(op.id, ack);
                         }
+                    }
                     return position;
                 },
             };

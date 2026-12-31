@@ -1,9 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import kafka, { type Assignment, type Message, type WatermarkOffsets } from "@confluentinc/kafka-javascript";
 import { DatabaseError, type Pool } from "pg";
-import { PartitionProjection, projectionOffset, projectionOffsets } from "./postgres-projector.ts";
+import { PartitionProjection, projectionOffset, projectionOffsets, type ProjectionRecord } from "./postgres-projector.ts";
 import { ProjectionLockTimeout } from "./postgres.ts";
-import { decodeSessionRecord } from "./session-log.ts";
+import { decodeSessionRecord, recordWeight } from "./session-log.ts";
 
 const { CODES, KafkaConsumer } = kafka;
 const batchSize = 128;
@@ -16,18 +16,25 @@ const batchBytes = 8 * 1024 * 1024;
 const queueBytes = 64 * 1024 * 1024;
 
 export function takeProjectionBatch(queue: Message[]) {
+    const batch: ProjectionRecord[] = [];
     let bytes = 0;
-    let count = 0;
-    while (count < queue.length && count < batchSize) {
-        const size = queue[count].value?.length ?? 0;
-        if (count && bytes + size > batchBytes) break;
+    let logical = 0;
+    while (batch.length < queue.length && logical < batchSize) {
+        const message = queue[batch.length];
+        const size = message.value?.length ?? 0;
+        if (bytes + size > batchBytes) {
+            if (!batch.length) throw new Error("Kafka record exceeds the projection batch limit");
+            break;
+        }
+        const record = decodeSessionRecord(message.key, message.value);
+        const weight = recordWeight(record);
+        // A physical offset must fit entirely in the transaction that advances it.
+        if (logical + weight > batchSize) break;
+        batch.push({ offset: BigInt(message.offset), record });
+        logical += weight;
         bytes += size;
-        count++;
     }
-    const batch = queue.splice(0, count).map(message => ({
-        offset: BigInt(message.offset),
-        record: decodeSessionRecord(message.key, message.value),
-    }));
+    queue.splice(0, batch.length);
     return { batch, bytes };
 }
 

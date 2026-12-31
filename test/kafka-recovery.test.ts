@@ -182,11 +182,13 @@ it.skipIf(!databaseUrl || !brokers)("replays a Kafka partition after loss of Pro
             });
             await waitForProjection(pool, topic, stale, deadline);
             expect(await snapshot()).toEqual(fenced);
-            const tailStart = await projectionOffset(pool, topic, stale.partition);
 
             if (crashPostgres) {
-                // The synchronous reservation flushes the prefix before the asynchronous commit and fence.
+                const group = await prepareGroupReplay(pool, writer, deadline);
+                const tailStart = await projectionOffset(pool, topic, stale.partition);
+                // Flush both Session prefixes before either asynchronous tail.
                 await reserveTestFence(pool, sessionId);
+                await group.publish();
                 const tailId = Number(fenced.next_id) as EntryId;
                 const taskId = (tailId + 1) as TaskId<null>;
                 const receiptId = (tailId + 2) as SubmissionId;
@@ -211,6 +213,7 @@ it.skipIf(!databaseUrl || !brokers)("replays a Kafka partition after loss of Pro
                 try {
                     await promisify(execFile)(crashPostgres, []);
                     expect(await snapshot()).toEqual(fenced);
+                    expect(await group.state()).toEqual(group.prefix);
                     expect((await replacement.entry(checkpoint.id, context))?.entry.data).toBe("before refresh");
                     expect(await pendingKafkaFences(pool, 128, topic)).toContainEqual(fence);
                     expect(await projectionOffset(pool, topic, boundary.partition)).toBe(tailStart);
@@ -220,6 +223,7 @@ it.skipIf(!databaseUrl || !brokers)("replays a Kafka partition after loss of Pro
                 await waitForProjection(pool, topic, boundary, deadline);
                 expect(child.exitCode).toBeNull();
                 expect(await snapshot()).toEqual(afterFence);
+                await group.verifyRecovery();
                 await writer.publish(fence);
                 const late = await writer.publish({
                     kind: "commit", ...b, seq: Number(afterFence.next_seq) as Seq, nextId: Number(afterFence.next_id), writes: [],
@@ -288,6 +292,75 @@ async function takeOverTestSession(pool: Pool, writer: Awaited<ReturnType<typeof
     const lease = await grantTestLease(pool, target.sessionId, writer.topic);
     expect(lease.epoch).toBe(target.epoch);
     return lease;
+}
+
+// Share the real broker, Projector and PostgreSQL crash with the ordinary single-record recovery case.
+async function prepareGroupReplay(pool: Pool, writer: Awaited<ReturnType<typeof connectKafkaWriter>>, signal: AbortSignal) {
+    const sessionId = randomUUID();
+    const lease = await grantTestLease(pool, sessionId, writer.topic);
+    const lost = new Error("lost tool group ACK");
+    const storage = await KafkaSessionStorage.open(pool, {
+        ...writer,
+        async publish(record) {
+            const position = await writer.publish(record);
+            if (record.kind === "tool_group") throw lost;
+            return position;
+        },
+    }, lease, signal);
+    const task = (id: number, marker: string) => ({ type: "task", value: {
+        id: id as TaskId<null>, kind: "pi.tool", version: 5, conversationId: ROOT_CONVERSATION_ID,
+        input: { kind: "model", callId: String(id) }, background: false, abortRequested: false,
+        state: { status: "running", checkpoint: { phase: "execute", arguments: { marker }, replay: "safe" } },
+    } } as const satisfies StorageWrite);
+    await commitWrites(storage, [{ type: "conversation", value: { id: ROOT_CONVERSATION_ID } },
+        task(2, "prior"), task(3, "prior")], context);
+    await storage.waitUntilProjected(signal);
+    await reserveTestFence(pool, sessionId);
+    const state = async () => (await pool.query(`
+        SELECT f.epoch, f.epoch_reserved, s.next_seq, t.state, t.lease_id IS NULL AS free,
+            (SELECT jsonb_agg(r.record::jsonb ORDER BY r.id) FROM pi_durable.tasks r WHERE r.session_id=$1) AS tasks
+        FROM pma_platform.session_fencing f JOIN pi_durable.sessions s USING (session_id)
+        JOIN pma_platform.turns t USING (session_id) WHERE f.session_id=$1`, [sessionId])).rows[0];
+    const prefix = await state();
+    expect(prefix).toMatchObject({ epoch: "1", epoch_reserved: true, next_seq: "2", state: "running" });
+    let boundary: Awaited<ReturnType<typeof writer.publish>>;
+    return {
+        state, prefix,
+        async publish() {
+            const receive = vi.fn();
+            await expect(storage.commit([[task(2, "left")], [task(3, "right")]], receive, context)).rejects.toBe(lost);
+            expect(receive).not.toHaveBeenCalled();
+            await expect(storage.close(context)).rejects.toBe(lost);
+            boundary = await writer.publish({ kind: "fence", sessionId, epoch: "2" });
+            await waitForProjection(pool, writer.topic, boundary, signal);
+            expect(await state()).toMatchObject({ epoch: "2", next_seq: "4", state: "queued", free: true });
+        },
+        async verifyRecovery() {
+            await waitForProjection(pool, writer.topic, boundary, signal);
+            const restored = await state();
+            expect(restored).toMatchObject({ epoch: "2", epoch_reserved: false, next_seq: "4", state: "queued", free: true });
+            // Even with the expected next sequence a group from the old epoch has no effect.
+            const late = await writer.publish({ kind: "tool_group", sessionId, epoch: "1",
+                parts: [2, 3].map(id => ({ seq: (id + 2) as Seq, nextId: 4, writes: [task(id, "obsolete")] })) });
+            await waitForProjection(pool, writer.topic, late, signal);
+            expect(await state()).toEqual(restored);
+
+            const next = await grantTestLease(pool, sessionId, writer.topic);
+            const current = await KafkaSessionStorage.open(pool, writer, next, signal);
+            try {
+                for (const [id, marker] of [[2, "left"], [3, "right"]] as const) {
+                    expect((await current.task(id as TaskId, context))?.state.checkpoint).toMatchObject({ arguments: { marker } });
+                }
+                const terminal = [2, 3].map((id): StorageWrite => ({ type: "task", value: {
+                    ...task(id, "done").value, state: { status: "terminal", outcome: { status: "completed", result: null } },
+                } }));
+                expect(await commitWrites(current, terminal, context)).toBe(4);
+                await current.waitUntilProjected(signal);
+                expect((await state()).next_seq).toBe("5");
+            } finally { await current.close(context); }
+            expect(await new PlatformTurns(pool).finishEmpty(next, next.turn.id)).toBe(true);
+        },
+    };
 }
 
 async function runDraftHandoff(pool: Pool, writer: Awaited<ReturnType<typeof connectKafkaWriter>>, applicationName: string,

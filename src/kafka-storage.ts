@@ -10,7 +10,7 @@ import { KafkaStorageView } from "./kafka-storage-view.ts";
 import { SessionRecordTooLarge, waitForProjection, type KafkaWriter } from "./kafka-writer.ts";
 import type { SessionLease, TurnClaim, RenewedProjection } from "./session-leases.ts";
 import { nativeNextId } from "./storage.ts";
-import type { LogPosition } from "./session-log.ts";
+import { executionTaskId, maxToolGroup, type LogPosition } from "./session-log.ts";
 
 export const REFRESH_GROWTH_BYTES = 8 * 1024 * 1024;
 const ESTIMATED_HEAP_FACTOR = 3;
@@ -260,6 +260,10 @@ export class KafkaSessionStorage implements Storage {
         const write = this.pending.then(async (): Promise<CommitResult> => {
             const seqs: Seq[] = [];
             try {
+                if (detached.length > 1 && detached.length <= maxToolGroup &&
+                    await this.publishToolGroup(detached, view, owner, context, seqs)) {
+                    return { kind: "stored", stored: seqs.length };
+                }
                 for (const batch of detached) {
                     this.assertOwner(owner, true);
                     let prepared;
@@ -310,6 +314,46 @@ export class KafkaSessionStorage implements Storage {
         });
         this.pending = write.catch(() => {});
         return write;
+    }
+
+    private async publishToolGroup(
+        batches: readonly (readonly StorageWrite[])[], view: KafkaStorageView, owner: Owner | undefined,
+        context: Context, seqs: Seq[],
+    ): Promise<boolean> {
+        this.assertOwner(owner, true);
+        const ids = new Set<TaskId>();
+        const prepared = [];
+        // Distinct, existing Tasks can all be checked against the same committed view.
+        // Anything dependent or invalid takes the ordinary prefix-preserving path.
+        for (const batch of batches) {
+            const id = executionTaskId(batch);
+            if (id === undefined || ids.has(id) || id >= this.committedNextId) return false;
+            if ((await view.memory.task(id, context))?.kind !== "pi.tool") return false;
+            ids.add(id);
+            try {
+                prepared.push(view.memory.prepareCommit(batch, (this.nextSequence + prepared.length) as Seq));
+            } catch {
+                return false;
+            }
+        }
+        // No new IDs are committed. Keep outstanding allocations pending across the ACK.
+        const nextId = this.nextObjectId;
+        const parts = prepared.map(({ seq, writes }) => ({ seq, nextId, writes }));
+        const record = { kind: "tool_group", sessionId: this.sessionId, epoch: this.epoch, parts } as const;
+        this.assertOwner(owner, true);
+        let position;
+        try {
+            position = await this.writer.publish(record);
+        } catch (error) {
+            if (error instanceof SessionRecordTooLarge) return false; // Rejected before producer.send.
+            throw error;
+        }
+        this.lastPosition = position;
+        for (const part of prepared) seqs.push(part.seq);
+        for (const part of prepared) part.apply();
+        this.nextSequence += parts.length;
+        view.appendedBytes += position.bytes ?? Buffer.byteLength(JSON.stringify(record));
+        return true;
     }
 
     private assertOwner(owner?: Owner, admitted = false): void {

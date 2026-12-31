@@ -62,7 +62,7 @@ const input = "Run the checks and summarize the results.";
 const answer =
     "The test suite passed. The output directory contains the requested report and supporting data. Review the report before publishing and keep the run log alongside the artifacts for reproducibility.";
 const agent = { model: { provider: "faux", modelId: "faux-1" } };
-const reports = { parks: [], writes: [], tools: [], reply: [], finish: [], turns: [], errors: 0 };
+const reports = { acks: [], parks: 0, writes: [], tools: [], reply: [], finish: [], turns: [], errors: 0 };
 function err(e) {
     if (++reports.errors < 5) console.error(role, e.stack ?? e);
 }
@@ -153,7 +153,8 @@ if (role === "exec") {
         const publish = writer.publish;
         writer.publish = async (r) => {
             const pos = await publish(r);
-            if (r.kind === "work_parked") reports.parks.push(ms());
+            reports.acks.push(ms());
+            if (r.kind === "work_parked") reports.parks++;
             return pos;
         };
     }
@@ -370,13 +371,13 @@ if (role === "exec") {
         await stop("exec");
         if (k) await Promise.all([stop("p1"), stop("p2")]);
         const all = [...children.keys()].map((key) => JSON.parse(readFileSync(infile(key))));
-        const writes = all.flatMap((w) => w.writes).sort((a, b) => a[0] - b[0]);
-        const parks = all.flatMap((w) => w.parks);
-        let offset = 0,
-            total = 0;
+        const writes = all.flatMap((w) => w.writes);
+        // A group of Pi commits has one delivery report and advances one partition offset.
+        const acks = all.flatMap((w) => w.acks).sort((a, b) => a - b);
+        let delivered = 0;
         for (const s of samples) {
-            while (offset < writes.length && writes[offset][0] <= s.time) total += writes[offset++][2];
-            s.acks = total + parks.filter((t) => t <= s.time).length;
+            while (delivered < acks.length && acks[delivered] <= s.time) delivered++;
+            s.acks = delivered;
             s.lag = s.acks - s.projected;
         }
         const window = (rows) => rows.filter(([x]) => x >= begin && x < end);
@@ -419,7 +420,8 @@ if (role === "exec") {
                 lag: k ? [samples[0].lag, samples.at(-1).lag, Math.max(...samples.map((s) => s.lag))] : null,
                 drain_s: +((final.time - end) / 1000).toFixed(1),
                 accepted,
-                parks: parks.length,
+                records: k ? acks.length : null,
+                parks: all.reduce((sum, w) => sum + w.parks, 0),
                 dispatched: calls.length,
                 final,
                 state,
@@ -434,7 +436,7 @@ if (role === "exec") {
             !timings.length ||
             state.batches !== accepted ||
             state.results !== calls.length ||
-            (k && accepted + parks.length !== final.projected) ||
+            (k && acks.length !== final.projected) ||
             state.pending ||
             state.unplaced ||
             state.unsettled ||

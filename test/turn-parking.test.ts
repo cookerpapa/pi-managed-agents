@@ -26,7 +26,7 @@ import {
 } from "../src/index.ts";
 import type { KafkaWriter } from "../src/kafka-writer.ts";
 import { PartitionProjection, type ProjectionRecord } from "../src/postgres-projector.ts";
-import { decodeSessionRecord, encodeSessionRecord, type SessionRecord } from "../src/session-log.ts";
+import { commitParts, decodeSessionRecord, encodeSessionRecord, type SessionRecord } from "../src/session-log.ts";
 import { chooseWaits } from "../src/worker-capacity.ts";
 import { startFencePublisher } from "../src/fence-publisher.ts";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
@@ -794,9 +794,8 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
     });
 
     function toolWrites(records: ProjectionRecord[]) {
-        return records.flatMap(({ record }) => record.kind === "commit"
-            ? record.writes.flatMap(write => write.type === "task" && write.value.kind === "pi.tool" ? [write.value] : [])
-            : []);
+        return records.flatMap(({ record }) => commitParts(record)).flatMap(({ writes }) =>
+            writes.flatMap(write => write.type === "task" && write.value.kind === "pi.tool" ? [write.value] : []));
     }
 
     it.each([false, true])("settles Stop without waiting for command-free preparation (projection %s)", async kafka => {
@@ -868,6 +867,9 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         const confirmed: ProjectionRecord[] = [];
         const publish = writer.publish;
         writer.publish = async record => {
+            // Let sibling calls reach Pi's writer while the first checkpoint is in flight.
+            if (record.kind === "commit" && record.writes.some(w =>
+                w.type === "task" && w.value.kind === "pi.tool" && w.value.state.status === "running")) await delay(20);
             const ack = await publish(record);
             confirmed.push(records[Number(ack.offset)]);
             return ack;
@@ -876,7 +878,7 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         const { faux, worker } = addWorker(1, 1_000_000, {
             async prepare() {
                 return { decision: "ready", route: { backend: "test", allocation: randomUUID(), boot: randomUUID() },
-                    numbers: [randomUUID(), randomUUID()] };
+                    numbers: [randomUUID(), randomUUID(), randomUUID(), randomUUID()] };
             },
             async execute(_route, { address }) {
                 const task = toolWrites(confirmed).findLast(t => t.id === address.taskId);
@@ -888,7 +890,7 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         try {
             for (const content of ["first", "again"]) {
                 const bash = () => call("bash", { command: "pwd" });
-                faux.setResponses([msg([bash(), bash()], { stopReason: "toolUse" }), () => {
+                faux.setResponses([msg([bash(), bash(), bash(), bash()], { stopReason: "toolUse" }), () => {
                     text.push(progress());
                     return msg("done");
                 }]);
@@ -897,8 +899,10 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
                 await expect.poll(() => worker.activeSessions).toBe(0);
             }
             expect(worker.stats).toMatchObject({ harnessOpens: 1, warmHarnessHits: 1 });
-            expect(sent).toHaveLength(4);
-            expect(new Set(sent.map(item => item.id)).size).toBe(4);
+            const grouped = confirmed.filter(({ record }) => record.kind === "tool_group");
+            expect(toolWrites(grouped).some(task => task.memos?.["pma.operation"])).toBe(true);
+            expect(sent).toHaveLength(8);
+            expect(new Set(sent.map(item => item.id)).size).toBe(8);
             for (const item of sent) expect(item).toMatchObject({ progress: 100, saved: { id: item.id } });
             expect(text).toEqual(Array(2).fill({ partialIntervalMs: 250, persistWithinMs: 0 }));
             expect(errors).toEqual([]);

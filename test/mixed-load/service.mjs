@@ -4,7 +4,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { connectKafkaWriter } from "../../src/kafka-writer.ts";
 import { KafkaSessionStorage } from "../../src/kafka-storage.ts";
-import { isDraftOp } from "../../src/kafka-drafts.ts";
+import { commitParts } from "../../src/session-log.ts";
 import { runKafkaProjector } from "../../src/kafka-projector.ts";
 import { PartitionProjection } from "../../src/postgres-projector.ts";
 import { SessionLeases } from "../../src/session-leases.ts";
@@ -16,7 +16,7 @@ import { startFencePublisher } from "../../src/fence-publisher.ts";
 import { createAccountServer } from "../../src/account-api.ts";
 import { openaiDefaults } from "../../src/agent-settings.ts";
 import { config, meter, now } from "./meter.mjs";
-import { observeWorkspace, toolTrace } from "./tool-trace.mjs";
+import { observeWorkspace, publicationTrace } from "./tool-trace.mjs";
 
 const role = process.argv[2];
 const {
@@ -99,6 +99,7 @@ if (role === "control") {
             lo: Number(batch[0].offset),
             hi: Number(batch.at(-1).offset),
             n: batch.length,
+            logical: batch.reduce((sum, { record }) => sum + commitParts(record).length, 0),
         });
     };
     const stop = new AbortController();
@@ -133,23 +134,13 @@ if (role === "control") {
     kafka.publish = async (r) => {
         const from = now(),
             pos = await publish(r);
-        const changes = r.writes ?? [];
-        const state = changes.filter((w) => w.type === "task").map((w) => w.value.kind + "/" + w.value.state.status);
-        const entries = changes.filter((w) => w.type === "entry").map((w) => w.value);
         write("publish", {
             from,
             sid: r.sessionId,
             p: pos.partition,
             o: Number(pos.offset),
             bytes: pos.bytes,
-            kind: r.kind,
-            state,
-            draft: changes.some(
-                (w) => w.type === "document.change" && w.content.kind === "delta" && w.content.ops.some(isDraftOp),
-            ),
-            entries: entries.map((e) => e.kind),
-            tools: toolTrace(changes),
-            failed: entries.filter((e) => e.model?.some((m) => m.isError)).length,
+            ...publicationTrace(r),
         });
         return pos;
     };
@@ -158,7 +149,10 @@ if (role === "control") {
     KafkaSessionStorage.prototype.commit = async function (...args) {
         const from = now(),
             result = await commit.apply(this, args);
-        write("commit", { from, sid: this.sessionId, n: args[0].length, ok: result.kind === "stored" });
+        write("commit", {
+            from, sid: this.sessionId, n: result.stored,
+            ok: result.kind === "stored" && result.stored === args[0].length,
+        });
         return result;
     };
     const claim = SessionLeases.prototype.claimBatch;

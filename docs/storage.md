@@ -20,7 +20,7 @@ harness.resume();
 
 Supply the model collection and tool registry when opening the Harness, including after a restart. Call `harness.close(context)` before ending the application-owned connection pool.
 
-Pi can submit multiple batches together. Each accepted batch receives its own sequence. Direct PostgreSQL writes lock the Session once per group, stop at the first validation refusal and acknowledge the accepted prefix after synchronous commit. Kafka writes keep one record per batch. An uncertain send retires the writer and preserves receipts for previously confirmed batches. The adapter expects one driving Harness per Session. Different Sessions can commit concurrently.
+Pi can submit multiple batches together. Each accepted batch receives its own sequence. Direct PostgreSQL writes lock the Session once per group, stop at the first validation refusal and acknowledge the accepted prefix after synchronous commit. In Kafka mode, two to eight [independent tool checkpoints](adr/0040-parallel-tool-commits.md) already grouped by Pi may share one record. Each part keeps its own sequence, allocation boundary and writes. The Worker applies the group only after acknowledgement and makes the whole group visible before the first receipt. Other batches keep one record each. An uncertain send retires the writer and preserves receipts for previously confirmed batches. The adapter expects one driving Harness per Session. Different Sessions can commit concurrently.
 
 When a commit contains just one document delta, the adapter calls a PostgreSQL function to validate the document, append the revision and advance the Session counters in one round trip after acquiring the lease lock.
 

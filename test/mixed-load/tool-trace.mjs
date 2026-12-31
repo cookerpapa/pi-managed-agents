@@ -1,3 +1,24 @@
+import { isDraftOp } from "../../src/kafka-drafts.ts";
+import { commitParts } from "../../src/session-log.ts";
+
+// One event per Kafka position, including all the Pi updates it carries.
+export function publicationTrace(record) {
+    const parts = commitParts(record);
+    const changes = parts.length === 1 ? parts[0].writes : parts.flatMap((part) => part.writes);
+    const entries = changes.filter((w) => w.type === "entry").map((w) => w.value);
+    return {
+        kind: record.kind,
+        logical: parts.length,
+        state: changes.filter((w) => w.type === "task").map((w) => w.value.kind + "/" + w.value.state.status),
+        draft: changes.some(
+            (w) => w.type === "document.change" && w.content.kind === "delta" && w.content.ops.some(isDraftOp),
+        ),
+        entries: entries.map((e) => e.kind),
+        tools: toolTrace(changes),
+        failed: entries.filter((e) => e.model?.some((m) => m.isError)).length,
+    };
+}
+
 // Record only identities and outcomes, never prompts, arguments, output or images.
 export function toolTrace(writes) {
     const events = [];

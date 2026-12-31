@@ -39,3 +39,4 @@
 - [Separate queue discovery from owner hints](0037-bounded-wakes.md)
 - [Make Worker renewal batches explicit and share projection reads](0038-worker-batches.md)
 - [Separate allocation hints from sandbox expiry](0039-allocation-wakes.md)
+- [Publish independent tool checkpoints together](0040-parallel-tool-commits.md)

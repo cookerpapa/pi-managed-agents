@@ -1,5 +1,7 @@
 # Open work
 
+In the multi-host trial, compare single tools with parallel calls grouped by the number of tools per response. Record [shared Kafka publications](adr/0040-parallel-tool-commits.md), native commits, time to Guest dispatch and acknowledgement latency separately. Verify takeover after an uncertain group acknowledgement under sustained load.
+
 During multi-host acceptance, record the number of empty candidate reads per successful claim, owner refresh frequency above 768 targets, background checks per allocation change and Stop time to actual settlement. Keep a long-reconciliation control for healthy paths and a separate lost-hint recovery test. Measure repeated delivery of the same pending fence during sustained projection lag before adding another retry policy.
 
 Check [Cube retirement](adr/0035-cube-deletion.md) with an actual Cubelet losing its node registration. Verify that a lost route cannot release the allocation. Work with upstream on an explicit physical outcome. Run the optional two-mount CephFS lock test and inject a delayed remote create before production use.

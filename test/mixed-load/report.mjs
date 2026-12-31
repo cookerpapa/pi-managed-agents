@@ -88,9 +88,15 @@ assert.equal(new Set(guest.map((x) => x.key)).size, guest.length, "Duplicate Gue
 const pg = new Map();
 for (const r of project) for (let o = r.lo; o <= r.hi; o++) pg.set(r.p + "/" + o, r.t);
 for (const e of publish) {
-    const t = pg.get(e.p + "/" + e.o);
-    assert.ok(t, "Missing projection");
+    const key = e.p + "/" + e.o;
+    const t = pg.get(key);
+    assert.ok(pg.delete(key), "Missing projection or duplicate publication");
     e.visibility = t - e.from;
+    // Older runs predate grouped records and count one Pi commit per ordinary publication.
+    if (e.logical === undefined) {
+        assert.notEqual(e.kind, "tool_group", "Missing grouped Pi commit count");
+        e.logical = e.kind === "work_parked" || e.kind === "fence" ? 0 : 1;
+    }
 }
 const first = (list, key = "t") => {
     const result = new Map();
@@ -145,6 +151,9 @@ function profileStats(name) {
         commits: commits.length,
         commitMs: dist(commits.map(cost)),
         records: p.length,
+        logicalCommits: total(p.map((e) => e.logical)),
+        logicalCommitsPerSec: rates(p, "logical"),
+        toolGroups: p.filter((e) => e.kind === "tool_group").length,
         bytes: total(p.map((e) => e.bytes)),
         publishMs: dist(p.map(cost)),
         visibleMs: dist(p.map((e) => e.visibility)),
@@ -414,6 +423,9 @@ const summary = {
         results: publish.flatMap((e) => e.entries).filter((k) => k === "pi.tool-result").length,
         publish: publish.length,
         project: total(project.map((r) => r.n)),
+        logicalCommits: total(publish.map((e) => e.logical)),
+        projectedCommits: project.every((r) => r.logical !== undefined) ? total(project.map((r) => r.logical)) : undefined,
+        toolGroups: publish.filter((e) => e.kind === "tool_group").length,
         projectionLockRetries: (events.lockRetry ?? []).length,
         runtimeErrors: (events.error ?? []).length,
     },
@@ -441,6 +453,10 @@ try {
     assert.equal(summary.totals.unsent, 0);
     assert.equal(summary.totals.refused, 0);
     assert.equal(summary.totals.publish, summary.totals.project);
+    if (summary.totals.toolGroups || summary.totals.projectedCommits !== undefined) {
+        assert.equal(summary.totals.logicalCommits, summary.totals.projectedCommits, "Projected Pi commit count");
+        assert.equal(summary.totals.logicalCommits, total(commit.map((e) => e.n)), "Stored Pi commit count");
+    }
     assert.equal(summary.totals.firstClaimed, roots.length);
     assert.equal(summary.db.drainedLag, 0);
     assert.equal(summary.totals.runtimeErrors, 0, "Runtime errors during workload");

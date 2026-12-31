@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { SessionJobs } from "../../src/tool-replies.ts";
-import { auditTools, observeWorkspace, toolTrace } from "./tool-trace.mjs";
+import { auditTools, observeWorkspace, publicationTrace, toolTrace } from "./tool-trace.mjs";
 
 function fixture(names = ["read"]) {
     const sid = "S", turn = "T";
@@ -27,6 +27,20 @@ function fixture(names = ["read"]) {
         },
     };
 }
+
+it("counts grouped checkpoints once per Pi commit without exposing operation details", () => {
+    const parts = [21, 22, 23].map((seq) => ({
+        seq, nextId: 99, writes: [{ type: "task", value: {
+            id: seq + 10, kind: "pi.tool", memos: { "pma.operation": { id: "secret" } },
+            state: { status: "running", checkpoint: { phase: "execute", arguments: { command: "secret" } } },
+        } }],
+    }));
+    const trace = publicationTrace({ kind: "tool_group", parts });
+    expect(trace).toMatchObject({ logical: 3, state: Array(3).fill("pi.tool/running") });
+    expect(JSON.stringify(trace)).not.toContain("secret");
+    expect(publicationTrace({ kind: "work_parked" }).logical).toBe(0);
+    expect(publicationTrace({ kind: "commit", ...parts[0] }).logical).toBe(1);
+});
 
 it("traces the native identities without storing prompts, arguments or result bodies", () => {
     const task = { kind: "pi.tool", id: 4, input: { callId: "id", assistant: 3 }, state: { status: "pending" } };
