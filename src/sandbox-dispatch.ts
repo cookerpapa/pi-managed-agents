@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ResourceManager } from "./resource-manager.ts";
 import type { SessionLease } from "./session-leases.ts";
-import { batchSize, lifetimeMs, sandboxClient, type Delivery, type Preparation, type Route } from "./sandbox-protocol.ts";
+import { batchSize, initialBatchSize, lifetimeMs, sandboxClient, type Delivery, type Preparation, type Route } from "./sandbox-protocol.ts";
 import { runGuest, sessionLabel } from "./sandbox-provider.ts";
 import { commandHash, type ToolRequest } from "./tool-executor.ts";
 import { shortWaitMs, type ToolReplies } from "./tool-replies.ts";
@@ -78,22 +78,23 @@ export function sandboxDispatch(
     const peer = (id: string, forwarded: boolean) => !forwarded && peers && Object.hasOwn(peers, id)
         ? sandboxClient(peers[id], secret, true) : undefined;
 
-    function issue(owner: SessionLease, allocation: string, activated: boolean): Preparation {
+    function issue(owner: SessionLease, allocation: string, activated: boolean, size: number): Preparation {
         const now = performance.now();
         for (const [id, grant] of unused) {
             if (grant.expires > now) break;
             consume(id, grant);
         }
-        const requested = (counts.get(owner.leaseId) ?? 0) + batchSize;
-        if (unused.size + batchSize > maxNumbers || requested > maxPerLease) return { decision: "unavailable" };
+        const requested = (counts.get(owner.leaseId) ?? 0) + size;
+        if (unused.size + size > maxNumbers || requested > maxPerLease) return { decision: "unavailable" };
         counts.set(owner.leaseId, requested);
         const grant = { owner, allocation, activated, expires: now + lifetimeMs };
-        const numbers = Array.from({ length: batchSize }, () => randomUUID());
+        const numbers = Array.from({ length: size }, () => randomUUID());
         for (const id of numbers) unused.set(id, grant);
         return { decision: "ready", route: { backend, boot, allocation }, numbers };
     }
 
-    async function prepare(owner: SessionLease, forwarded: boolean): Promise<Preparation> {
+    async function prepare(owner: SessionLease, forwarded: boolean, refill = false): Promise<Preparation> {
+        const size = refill ? batchSize : initialBatchSize;
         const { sessionId, epoch, leaseId } = owner;
         let row;
         try {
@@ -107,7 +108,7 @@ export function sandboxDispatch(
             if (code === "PMA92") return { decision: "fenced" };
             if (code === "PMA93" && detail) {
                 const next = peer(detail, forwarded);
-                return next ? next.prepare(owner) : { decision: "unavailable" };
+                return next ? next.prepare(owner, refill) : { decision: "unavailable" };
             }
             throw error;
         }
@@ -118,11 +119,11 @@ export function sandboxDispatch(
                 return { decision: "preparing" };
             case "preparing": {
                 const target = await within(manager.reconcile(row.target), 8000);
-                if (target) return issue(owner, target.allocation, true);
+                if (target) return issue(owner, target.allocation, true, size);
                 await manager.waitForChange(row.target, 1000);
                 return { decision: "preparing" };
             }
-            case "guest": return issue(owner, row.target, false);
+            case "guest": return issue(owner, row.target, false, size);
             default: return { decision: "unavailable" };
         }
     }

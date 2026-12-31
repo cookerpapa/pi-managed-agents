@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 import { WebSocket } from "ws";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider, fauxAssistantMessage as answer } from "@earendil-works/pi-ai/providers/faux";
 import { type EntryId, type EntryRecord, type Seq, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
@@ -21,7 +21,10 @@ import {
 } from "../src/index.ts";
 import { PartitionProjection, type ProjectionRecord } from "../src/postgres-projector.ts";
 import { displayEntry, type TranscriptEntry } from "../src/transcript.ts";
-import { WorkerPreviews } from "../src/worker-preview.ts";
+import * as transcript from "../src/transcript.ts";
+import { LiveSessions } from "../src/live-session.ts";
+import { LiveConnections } from "../src/live-transport.ts";
+import { WorkerPreviews, type Preview } from "../src/worker-preview.ts";
 import type { KafkaWriter } from "../src/kafka-writer.ts";
 import { isDraftOp } from "../src/kafka-drafts.ts";
 
@@ -93,6 +96,66 @@ it("keeps private model and tool metadata out of both views", () => {
         }),
     ).toEqual({ position: 1, type: "toolResult", name: "echo", callId: "c", text: "ok", failed: false });
     expect(item("pi.compaction", { role: "user", content: "SECRET" })).toEqual({ position: 1, type: "compaction" });
+});
+
+it("shares threshold reads, folds concurrent frames into a bounded snapshot and recovers the gap", async () => {
+    const actor = { userId: uuid(), tenantId: uuid() }, sessionId = uuid(), leaseId = uuid();
+    const sinks: ((frame: unknown) => void)[] = [];
+    vi.spyOn(LiveConnections.prototype, "subscribe").mockImplementation((_url, _lease, receive) => {
+        sinks.push(receive);
+        return () => {};
+    });
+    const snapshot = { leaseId, nextSeq: 1, lastAnswer: 0,
+        page: { sessionId, revision: "1/1", pending: [], before: null, entries: [] } };
+    const read = vi.spyOn(transcript, "transcriptPage").mockResolvedValue(snapshot);
+    const db = new Pool();
+    const live = new LiveSessions(db, { schedulerUrl: "ws://scheduler", secret: uuid() });
+    const subscribe = () => {
+        const frames: { gap: boolean; preview: TranscriptEntry[]; draft: string | null }[] = [];
+        live.subscribe(actor, sessionId, leaseId, raw => {
+            if (raw.startsWith("event: session.snapshot")) frames.push(JSON.parse(raw.split("data: ")[1]));
+        }, () => { throw Error("Feed failed"); });
+        return frames;
+    };
+    const send = (seq: number, text = "line") => sinks[1]({
+        sessionId, seq, omitted: 0, snapshot: seq === 1,
+        entries: [{ seq, item: { position: seq, type: "input", source: "user", text } }],
+    } satisfies Preview);
+    try {
+        const first = subscribe();
+        sinks[0]("ws://worker");
+        send(1);
+        await delay(0);
+        for (let i = 2; i <= 127; ++i) send(i);
+        expect(read).toHaveBeenCalledOnce();
+        let finish!: () => void;
+        read.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(snapshot); }));
+        send(128);
+        const second = subscribe();
+        for (let i = 129; i <= 260; ++i) send(i);
+        send(180, "late");
+        finish();
+        await delay(0);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(first.at(-1)).toEqual(second.at(-1));
+        expect(first.at(-1)?.gap).toBe(true);
+        expect(first.at(-1)?.preview.map(e => e.position)).toEqual(Array.from({ length: 50 }, (_, i) => 211 + i));
+        send(261, "界".repeat(700_000));
+        expect(read).toHaveBeenCalledTimes(2);
+        send(262, "界".repeat(700_000));
+        await delay(0);
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(second.at(-1)?.preview.map(e => e.position)).toEqual([262]);
+        expect(second.at(-1)?.gap).toBe(true);
+        read.mockResolvedValue({ ...snapshot, nextSeq: 263 });
+        live.changed(sessionId);
+        await delay(0);
+        expect(first.at(-1)).toMatchObject({ gap: false, preview: [] });
+    } finally {
+        live.close();
+        vi.restoreAllMocks();
+        await db.end();
+    }
 });
 
 describe.skipIf(!base)("live transcript", () => {

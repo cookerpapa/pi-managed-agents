@@ -23,7 +23,7 @@ export type Page = {
 };
 export type Snapshot = Page & { preview: Entry[]; draft: string | null; gap: boolean };
 export type Update = { entries: Entry[]; draft?: { op: "clear" } | { op: "append" | "replace"; text: string } };
-export type Feed = Snapshot & { read: Set<string>; draftBatch?: { from: number; received: number } };
+export type Feed = Snapshot & { read: Set<string>; previewBytes?: number; draftBatch?: { from: number; received: number } };
 export type Session = {
     sessionId: string;
     workspaceId: string;
@@ -44,11 +44,39 @@ export type Workspace = { workspaceId: string; name: string };
 export type Space = { tenantId: string; personal: boolean; name: string };
 export type Account = { mcpEnabled: boolean; workspaceFiles: boolean; userId: string; username: string; spaces: Space[]; models: ModelChoice[] };
 
-function merge(previous: Entry[], latest: Entry[]) {
-    if (!latest.length) return previous;
-    const byId = new Map(previous.map((e) => [e.position, e]));
+const encoder = new TextEncoder();
+const sizes = new WeakMap<Entry, number>();
+function entryBytes(entry: Entry) {
+    let bytes = sizes.get(entry);
+    if (bytes === undefined) {
+        bytes = encoder.encode(JSON.stringify(entry)).byteLength;
+        sizes.set(entry, bytes);
+    }
+    return bytes;
+}
+
+function bytesOf(entries: Entry[]) {
+    return entries.reduce((sum, entry) => sum + entryBytes(entry), 0);
+}
+
+// Keep provisional rows separate from the paged transcript. If projection stalls, the
+// next snapshot can close this gap. Tool results cannot match calls across it.
+function bounded(entries: Entry[], bytes: number) {
+    let start = 0;
+    while (entries.length - start > 128 || bytes > 4 * 1024 * 1024) bytes -= entryBytes(entries[start++]);
+    return { preview: start ? entries.slice(start) : entries, previewBytes: bytes, ...(start && { gap: true }) };
+}
+
+function merge(previous: Feed, latest: Entry[]) {
+    const tail = previous.preview;
+    const last = tail.at(-1)?.position ?? 0;
+    if (latest.every((e, i) => e.position > (i ? latest[i - 1].position : last))) {
+        return bounded(tail.concat(latest), (previous.previewBytes ?? bytesOf(tail)) + bytesOf(latest));
+    }
+    const byId = new Map(tail.map(e => [e.position, e]));
     for (const item of latest) byId.set(item.position, item);
-    return [...byId.values()].sort((a, b) => a.position - b.position);
+    const sorted = [...byId.values()].sort((a, b) => a.position - b.position);
+    return bounded(sorted, bytesOf(sorted));
 }
 
 export function snapshot(previous: Feed | null, next: Snapshot, read: Set<string>): Feed {
@@ -58,6 +86,7 @@ export function snapshot(previous: Feed | null, next: Snapshot, read: Set<string
     const earlier = keep ? previous.entries.filter((e) => e.position < next.before!) : [];
     return {
         ...next,
+        ...bounded(next.preview, bytesOf(next.preview)),
         draftBatch: undefined,
         read,
         entries: earlier.concat(next.entries),
@@ -66,10 +95,13 @@ export function snapshot(previous: Feed | null, next: Snapshot, read: Set<string
 }
 
 export function update(previous: Feed, { entries, draft }: Update, received: number): Feed {
+    const confirmed = previous.entries.at(-1)?.position;
+    if (confirmed !== undefined && entries.length) entries = entries.filter(e => e.position > confirmed);
+    if (!entries.length) return draft ? { ...previous, ...draftUpdate(previous.draft, draft, received) } : previous;
     const placed = new Set(entries.flatMap((e) => (e.type === "input" && e.messageId ? [e.messageId] : [])));
     return {
         ...previous,
-        preview: merge(previous.preview, entries),
+        ...merge(previous, entries),
         pending: placed.size ? previous.pending.filter((m) => !placed.has(m.messageId)) : previous.pending,
         ...draftUpdate(previous.draft, draft, received),
     };

@@ -5,6 +5,7 @@ import type { SessionLease } from "./session-leases.ts";
 import type { Admission, ToolRequest } from "./tool-executor.ts";
 import type { JobReply } from "./tool-replies.ts";
 
+export const initialBatchSize = 8;
 export const batchSize = 32;
 export const lifetimeMs = 60_000;
 const uuid = Type.String({ pattern: "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$" });
@@ -14,6 +15,10 @@ const routeSchema = Type.Object({
 const leaseSchema = Type.Object({
     sessionId: uuid, leaseId: uuid, epoch: Type.String({ pattern: "^[1-9][0-9]{0,18}$" }),
 }, { additionalProperties: false });
+const preparationSchema = Type.Object({
+    ...leaseSchema.properties, refill: Type.Optional(Type.Literal(true)),
+}, { additionalProperties: false });
+export const isPreparation = (x: unknown): x is Static<typeof preparationSchema> => Value.Check(preparationSchema, x);
 export type Route = Static<typeof routeSchema>;
 export const isLease = (x: unknown): x is SessionLease => Value.Check(leaseSchema, x);
 export const isRoute = (x: unknown): x is Route => Value.Check(routeSchema, x);
@@ -58,8 +63,8 @@ export function sandboxClient(url: string, secret: string, forwarded = false) {
             if (!outcomes.includes(decision)) throw Error("Invalid admission response");
             return decision;
         },
-        async prepare({ sessionId, leaseId, epoch }: SessionLease): Promise<Preparation> {
-            const result = await post("/prepare", { sessionId, leaseId, epoch }) as Preparation;
+        async prepare({ sessionId, leaseId, epoch }: SessionLease, refill = false): Promise<Preparation> {
+            const result = await post("/prepare", { sessionId, leaseId, epoch, refill: refill || undefined }) as Preparation;
             if (result.decision === "ready" ? isRoute(result.route) &&
                 Value.Check(Type.Array(uuid, { minItems: 1, maxItems: batchSize, uniqueItems: true }), result.numbers)
                 : ["stopped", "fenced", "unavailable", "preparing"].includes(result.decision)) return result;
@@ -83,7 +88,8 @@ export function workspaceChannel(transport: WorkspaceTransport) {
     let preparing: Promise<Preparation> | undefined;
     async function refill(lease: SessionLease) {
         const started = performance.now();
-        const result = await transport.prepare(lease);
+        const exhausted = !!batch && !batch.numbers.length && batch.expires > started;
+        const result = await transport.prepare(lease, exhausted);
         if (result.decision === "ready")
             batch = { ...result, expires: started + lifetimeMs - 1000 };
         return result;

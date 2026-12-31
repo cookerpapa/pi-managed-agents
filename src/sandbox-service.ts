@@ -11,7 +11,7 @@ import { serveFiles } from "./workspace-files.ts";
 import { ControlError } from "./tenant-control.ts";
 import { isToolRequest } from "./sandbox-tools.ts";
 
-import { isLease, isRoute } from "./sandbox-protocol.ts";
+import { isLease, isPreparation, isRoute } from "./sandbox-protocol.ts";
 import { sandboxDispatch } from "./sandbox-dispatch.ts";
 import { installPreviewConnections, probeApplication } from "./preview-connect.ts";
 export { sandboxClient } from "./sandbox-protocol.ts";
@@ -148,8 +148,8 @@ export async function startSandboxService(options: Options) {
                 if (!isLease(body?.lease)) throw new ControlError(400);
                 result = { allocation: await probeApplication(options, body.lease, body.port, forwarded) };
             } else if (req.url === "/prepare") {
-                if (!isLease(body)) throw new ControlError(400);
-                result = await dispatch.prepare(body, forwarded);
+                if (!isPreparation(body)) throw new ControlError(400);
+                result = await dispatch.prepare(body, forwarded, body.refill);
             } else if (isToolRequest(body) && (body.command.name === "skill" || body.command.name.startsWith("mcp__"))) {
                 result = { decision: await hosted.submit(body) };
             } else {

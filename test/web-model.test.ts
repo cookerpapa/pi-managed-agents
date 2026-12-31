@@ -111,3 +111,43 @@ it("moves a twenty-button window over human messages only", () => {
     expect(end.current).toBe(58);
     expect(end.items[0].caption).toBe("message 39");
 });
+
+it("appends ordered entries, replaces overlaps and ignores late previews of confirmed rows", () => {
+    let feed = snapshot(null, { ...initial, entries: [input(1)] }, new Set());
+    feed = update(feed, { entries: [input(2), call(4)] }, 0);
+    const replacement: Entry = { ...input(2), type: "input", source: "agent", text: "corrected" };
+    feed = update(feed, { entries: [reply(5), input(3), replacement, input(1)] }, 1);
+    expect(feed.preview).toEqual([replacement, input(3), call(4), reply(5)]);
+    expect(timeline(feed).rows.at(-1)).toMatchObject({ parts: [{ result: reply(5) }] });
+    const confirmed = snapshot(feed, { ...initial, entries: [call(4)], preview: [reply(5)] }, new Set());
+    expect(timeline(confirmed).rows).toMatchObject([{ parts: [{ result: reply(5) }] }]);
+    expect(update(confirmed, { entries: [call(4)] }, 2).preview).toBe(confirmed.preview);
+});
+
+it("bounds a stalled preview, keeps recent pairs and clears the gap only on a new snapshot", () => {
+    let feed = snapshot(null, { ...initial, entries: [call(1)] }, new Set());
+    for (let i = 2; i <= 257; ++i) feed = update(feed, { entries: [i % 2 ? call(i) : reply(i)] }, i);
+    expect(feed.preview).toHaveLength(128);
+    expect(feed.gap).toBe(true);
+    const { rows, missingCall } = timeline(feed);
+    expect(rows.slice(0, 2)).toEqual([call(1), { type: "gap", position: -1 }]);
+    expect(missingCall).toBe(false);
+    expect(rows.at(-2)).toMatchObject({ parts: [{ result: reply(256) }] });
+    const next = snapshot(feed, { ...initial, entries: [call(257)], preview: [reply(258)] }, new Set());
+    expect(next.gap).toBe(false);
+    expect(timeline(next).rows).toMatchObject([{ parts: [{ result: reply(258) }] }]);
+});
+
+it("counts only new payloads on ordered updates and bounds multi-byte previews", () => {
+    let reads = 0;
+    const large = (position: number): Entry => ({
+        position, type: "input", source: "agent", get text() { reads++; return "界".repeat(700_000); },
+    });
+    let feed = snapshot(null, { ...initial, preview: [large(1)] }, new Set());
+    for (let i = 2; i < 25; ++i) feed = update(feed, { entries: [input(i)] }, i);
+    feed = update(feed, { entries: [large(25)] }, 25);
+    expect(reads).toBe(2);
+    expect(feed.gap).toBe(true);
+    expect(feed.preview[0].position).toBe(2);
+    expect(feed.previewBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+});

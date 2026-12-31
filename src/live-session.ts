@@ -8,6 +8,9 @@ type Pending = { messageId: string; mode: string; editable: boolean };
 type Send = (frame: string) => void;
 type Links = { url: string; routes: LiveConnections<string | null>; workers: LiveConnections<Preview> };
 
+const refreshEntries = 128;
+const previewBytes = 4 * 1024 * 1024;
+
 function event(kind: "session.snapshot" | "session.update", body: unknown) {
     return "event: " + kind + "\ndata: " + JSON.stringify(body) + "\n\n";
 }
@@ -25,7 +28,10 @@ class SessionFeed {
     private route?: string;
     private nextSeq?: number;
     private joining?: NodeJS.Timeout;
-    private tail: Preview["entries"] = [];
+    private tail: (Preview["entries"][number] & { bytes: number })[] = [];
+    private tailBytes = 0;
+    private sentEntries = 0;
+    private sentBytes = 0;
     private omitted = 0;
     private draft = "";
     private seq = -1;
@@ -53,6 +59,7 @@ class SessionFeed {
         this.seq = -1;
         this.draft = "";
         this.tail = [];
+        this.tailBytes = 0;
         this.omitted = 0;
         this.route = undefined;
         const links = this.links;
@@ -79,15 +86,29 @@ class SessionFeed {
     }
 
     private receive(frame: Preview) {
-        if (!frame.snapshot && frame.seq <= this.seq) return;
+        if (frame.seq < this.seq || (!frame.snapshot && frame.seq === this.seq)) return;
         this.seq = frame.seq;
         if (frame.snapshot) {
             this.tail = [];
+            this.tailBytes = 0;
+            this.omitted = 0;
             this.draft = "";
         }
-        this.omitted = frame.omitted;
-        this.tail.push(...frame.entries);
-        if (this.tail.length > historyWindow) this.tail = this.tail.slice(-historyWindow);
+        this.omitted = Math.max(this.omitted, frame.omitted);
+        const entries = [];
+        for (const { seq, item } of frame.entries) {
+            if (this.nextSeq !== undefined && seq < this.nextSeq) continue;
+            const bytes = Buffer.byteLength(JSON.stringify(item));
+            this.tail.push({ seq, item, bytes });
+            this.tailBytes += bytes;
+            while (this.tail.length > historyWindow || this.tailBytes > previewBytes) {
+                const removed = this.tail.shift()!;
+                this.tailBytes -= removed.bytes;
+                this.omitted = Math.max(this.omitted, removed.seq);
+            }
+            entries.push(item);
+            this.sentBytes += bytes;
+        }
         const change = frame.draft;
         if (change)
             this.draft = change.op === "clear" ? "" : change.op === "replace" ? change.text : this.draft + change.text;
@@ -98,10 +119,10 @@ class SessionFeed {
             this.refresh();
             return;
         }
-        const nextSeq = this.nextSeq;
-        if (this.reading || nextSeq === undefined) return;
-        const entries = frame.entries.filter((e) => e.seq >= nextSeq).map((e) => e.item);
-        if (!change && !entries.length) return;
+        if (this.reading || this.nextSeq === undefined || (!change && !entries.length)) return;
+        this.sentEntries += entries.length;
+        // One read per feed. While it runs, all viewers will receive the latest bounded tail.
+        if (entries.length && (this.sentEntries >= refreshEntries || this.sentBytes >= previewBytes)) return this.refresh();
         this.emit(event("session.update", { sessionId: this.sessionId, entries, draft: change }));
     }
 
@@ -115,17 +136,11 @@ class SessionFeed {
             this.dirty = true;
             return;
         }
-        this.reading = true;
-        void this.load()
-            .catch(this.failed)
-            .finally(() => {
-                this.reading = false;
-                if (this.dirty) this.refresh();
-            });
+        void this.load().catch(this.failed);
     }
 
     joined() {
-        if (!this.joining) this.refresh();
+        if (!this.joining && !this.reading) this.refresh();
     }
 
     placed(messageId: string) {
@@ -145,34 +160,48 @@ class SessionFeed {
     }
 
     private async load() {
-        do {
-            this.dirty = false;
-            const snapshot = await transcriptPage(this.pool, this.actor, this.sessionId);
-            if (!this.viewers.size) return;
-            if (this.dirty) continue;
-            this.bind(snapshot.leaseId);
-            if (this.joining) continue;
-            this.nextSeq = snapshot.nextSeq;
-            // PG may already have the answer while its draft-clear frame is still in flight.
-            if (this.seq > 0 && snapshot.lastAnswer > this.seq) {
-                this.draft = "";
-                this.seq = snapshot.lastAnswer;
-            }
-            const { page, nextSeq } = snapshot;
-            // Compare against the PG snapshot before hiding entries also visible in the Worker preview.
-            this.pending = page.pending.map(({ messageId, mode, editable }) => ({ messageId, mode, editable }));
-            const preview = this.tail.filter((e) => e.seq >= nextSeq).map((e) => e.item);
-            const shown = new Set(preview.flatMap((e) => (e.type === "input" && e.messageId ? [e.messageId] : [])));
-            this.emit(
-                event("session.snapshot", {
-                    ...page,
-                    pending: page.pending.filter((m) => !shown.has(m.messageId)),
-                    preview,
-                    draft: this.draft || null,
-                    gap: this.omitted >= nextSeq,
-                }),
-            );
-        } while (this.dirty);
+        this.reading = true;
+        try {
+            do {
+                this.dirty = false;
+                const snapshot = await transcriptPage(this.pool, this.actor, this.sessionId);
+                if (!this.viewers.size) return;
+                if (this.dirty) continue;
+                this.bind(snapshot.leaseId);
+                if (!this.joining) this.show(snapshot);
+            } while (this.dirty);
+        } finally {
+            this.reading = false;
+        }
+    }
+
+    private show(snapshot: Awaited<ReturnType<typeof transcriptPage>>) {
+        this.nextSeq = snapshot.nextSeq;
+        // PG may already have the answer while its draft-clear frame is still in flight.
+        if (this.seq > 0 && snapshot.lastAnswer > this.seq) {
+            this.draft = "";
+            this.seq = snapshot.lastAnswer;
+        }
+        const { page, nextSeq } = snapshot;
+        // Compare against the PG snapshot before hiding entries also visible in the Worker preview.
+        this.pending = page.pending.map(({ messageId, mode, editable }) => ({ messageId, mode, editable }));
+        const visible = this.tail.filter(e => e.seq >= nextSeq);
+        const preview = visible.map(e => e.item);
+        // Count the initial preview too. A stalled projection gets a fresh budget
+        // instead of forcing another read on every addition to a full tail.
+        const gap = this.omitted >= nextSeq;
+        this.sentEntries = gap ? 0 : preview.length;
+        this.sentBytes = gap ? 0 : visible.reduce((sum, row) => sum + row.bytes, 0);
+        const shown = new Set(preview.flatMap((e) => (e.type === "input" && e.messageId ? [e.messageId] : [])));
+        this.emit(
+            event("session.snapshot", {
+                ...page,
+                pending: page.pending.filter((m) => !shown.has(m.messageId)),
+                preview,
+                draft: this.draft || null,
+                gap,
+            }),
+        );
     }
 
     close() {

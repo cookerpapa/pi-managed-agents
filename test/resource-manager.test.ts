@@ -16,7 +16,35 @@ import { sandboxPrice, sandboxReport } from "../src/sandbox-metering.ts";
 import { WorkspaceStorage, type Volume } from "../src/workspace-storage.ts";
 import type { SandboxProvider } from "../src/sandbox-provider.ts";
 import { SessionLeases, migratePostgres, type TurnClaim } from "../src/index.ts";
+import { workspaceChannel, isPreparation } from "../src/sandbox-protocol.ts";
 import { sandboxClient, startSandboxService } from "../src/sandbox-service.ts";
+
+it("shares refills between concurrent commands and starts small after expiry", async () => {
+    const lease = { sessionId: id(), leaseId: id(), epoch: "1" };
+    expect(isPreparation({ ...lease, refill: 64 })).toBe(false);
+    const sizes: number[] = [];
+    const channel = workspaceChannel({
+        async prepare(_lease, refill) {
+            const length = refill ? 32 : 8;
+            sizes.push(length);
+            return { decision: "ready", route: { boot: id(), allocation: id(), backend: "local" },
+                numbers: Array.from({ length }, () => id()) };
+        },
+        async execute() { throw Error("Unexpected execution"); },
+    });
+    const take = () => channel.take(lease, undefined, 5000, () => true);
+    const time = vi.spyOn(performance, "now");
+    try {
+        const items = await Promise.all(Array.from({ length: 41 }, take));
+        expect(new Set(items.map(item => typeof item === "object" && item.id)).size).toBe(41);
+        expect(sizes).toEqual([8, 32, 32]);
+        time.mockReturnValue(performance.now() + 61_000);
+        await take();
+        expect(sizes).toEqual([8, 32, 32, 8]);
+    } finally {
+        time.mockRestore();
+    }
+});
 
 const db = process.env.PMA_TEST_DATABASE_URL;
 describe.skipIf(!db)("workspace ownership", () => {
@@ -497,6 +525,51 @@ describe.skipIf(!db)("workspace ownership", () => {
         expect(await periods()).toMatchObject([{ price: { revision: "r1" } }, { price: { revision: "r2" }, ended_at: null }]);
     });
 
+    it("skips a locked prefix before spending the expiry budget and leaves later allocations unlocked", async () => {
+        const reserve = async () => {
+            const workspace = await tc.request(actor, "POST", ["workspaces"], { name: id() });
+            w = (workspace as { workspaceId: string }).workspaceId;
+            return (await binding(id())).target;
+        };
+        const busy = await reserve(), next = await reserve(), last = await reserve();
+        await service.reconcile(next);
+        await sql("UPDATE pma_platform.sandbox_service_periods SET started_at=now()-interval '1 hour'");
+        const [{ cutoff }] = await sql("SELECT date_trunc('second',now())-interval '5 minutes' AS cutoff");
+        await sql(`UPDATE pma_platform.sandbox_turn_uses SET release_at=$1::timestamptz +
+            CASE allocation_id WHEN $2 THEN interval '-2 minutes' WHEN $3 THEN interval '0' ELSE interval '1 minute' END`,
+            cutoff, busy, next);
+        await sql(`INSERT INTO pma_platform.sandbox_turn_uses(turn_id,allocation_id,release_at)
+            SELECT gen_random_uuid(),a,$1::timestamptz-delay FROM
+                (VALUES ($2::uuid,127,interval '2 minutes'),($3::uuid,128,interval '1 minute')) v(a,n,delay),
+                generate_series(1,n)`, cutoff, busy, next);
+        const reader = await pool.connect(), sweep = await pool.connect();
+        try {
+            await reader.query("BEGIN");
+            await reader.query("SELECT FROM pma_platform.workspace_allocations WHERE allocation_id=$1 FOR SHARE", [busy]);
+            await sweep.query("BEGIN");
+            await sweep.query("SET LOCAL plan_cache_mode=force_generic_plan");
+            await sweep.query("SET LOCAL lock_timeout='500ms'");
+            const run = async () => (await sweep.query("SELECT * FROM pma_platform.expire_sandbox_uses(128)")).rows;
+            expect(await run()).toEqual([{ target: next, action: "kept" }]);
+            expect((await sweep.query("SELECT count(*)::int AS n FROM pma_platform.sandbox_turn_uses")).rows)
+                .toEqual([{ n: 130 }]);
+            // The 129th available use and the next allocation must wait for the next batch.
+            await sql("SELECT FROM pma_platform.workspace_allocations WHERE allocation_id=$1 FOR UPDATE NOWAIT", last);
+            expect(await run()).toEqual(expect.arrayContaining([
+                { target: next, action: "retiring" }, { target: last, action: "cancelled" },
+            ]));
+            await sweep.query("COMMIT");
+            expect(await periods()).toMatchObject([{ allocation_id: next, ended_at: cutoff, end_reason: "idle" }]);
+            expect(await uses()).toHaveLength(128);
+            await reader.query("COMMIT");
+            expect(await run()).toEqual([{ target: busy, action: "cancelled" }]);
+            expect(await uses()).toEqual([]);
+        } finally {
+            reader.release(true);
+            sweep.release(true);
+        }
+    });
+
     it("uses the last effective release deadline across bounded batches and excludes cleanup time", async () => {
         const [a, b] = [await start(), await start()];
         const { target } = await binding(a.turn.id);
@@ -876,6 +949,9 @@ describe.skipIf(!db)("workspace ownership", () => {
             const client = sandboxClient("http://127.0.0.1:" + server.port, secret);
             const first = await client.prepare(a);
             if (first.decision !== "ready") throw Error(first.decision);
+            expect(first.numbers).toHaveLength(8);
+            for (let i = 0; i < 3; i++) expect((await client.prepare(a, true)).decision).toBe("ready");
+            expect((await client.prepare(a, true)).decision).toBe("unavailable");
             for (let i = 0; i < 3; i++) expect((await client.prepare(a)).decision).toBe("ready");
             expect((await client.prepare(a)).decision).toBe("unavailable");
             expect((await client.prepare(b)).decision).toBe("ready");
@@ -944,6 +1020,10 @@ describe.skipIf(!db)("workspace ownership", () => {
             const batch = await client.prepare(a);
             if (batch.decision !== "ready") throw Error(batch.decision);
             expect(batch.route.backend).toBe("local");
+            expect(batch.numbers).toHaveLength(8);
+            const more = await client.prepare(a, true);
+            if (more.decision !== "ready") throw Error(more.decision);
+            expect(more.numbers).toHaveLength(32);
             const r = request(a);
             r.address.id = batch.numbers.pop()!;
             provider.execute = async () => {

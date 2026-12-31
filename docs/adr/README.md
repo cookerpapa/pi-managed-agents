@@ -30,3 +30,4 @@
 - [Bound platform inputs before publishing](0028-bounded-mail.md)
 - [Let the lease owner settle an accepted Stop](0029-stop-settlement.md)
 - [Bound slow sandbox operations and recover confirmed deletions](0030-sandbox-recovery.md)
+- [Issue small initial workspace command batches](0031-tool-batches.md)

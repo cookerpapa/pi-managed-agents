@@ -237,7 +237,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         if (!schema.mcp) await install("mcp");
         if (!schema.sandboxes) await install("sandbox");
         if (!schema.sandbox_periods) await install("sandbox-periods");
-        await install("bind-workspace");
+        await install("sandbox-expiry", "bind-workspace");
         if (!schema.native_fields || !schema.commandState || !schema.dispatch || !schema.sandboxes) await install("tool-admission");
         if (!schema.native_fields || !schema.commandState || upgradeDispatch) await install("sandbox-dispatch");
         if (schema.fresh) await install("turn-continue");

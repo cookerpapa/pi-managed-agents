@@ -1,38 +1,3 @@
-CREATE OR REPLACE FUNCTION pma_platform.expire_sandbox_uses(batch integer DEFAULT 128)
-RETURNS TABLE(target uuid, action text) LANGUAGE plpgsql AS $$
-DECLARE a record;
-BEGIN
-    PERFORM set_config('synchronous_commit','on',true);
-    IF batch IS NULL OR batch<1 OR batch>1024 THEN RAISE EXCEPTION 'invalid batch size'; END IF;
-    FOR a IN
-        WITH due AS MATERIALIZED (
-           SELECT u.turn_id,u.allocation_id FROM pma_platform.sandbox_turn_uses u
-           WHERE u.release_at<=statement_timestamp() ORDER BY u.release_at,u.allocation_id LIMIT batch
-        ), grouped AS (
-           SELECT allocation_id,array_agg(turn_id) AS ids FROM due GROUP BY allocation_id
-        )
-        SELECT x.allocation_id,x.phase,g.ids FROM grouped g
-        JOIN pma_platform.workspace_allocations x ON x.allocation_id=g.allocation_id
-        ORDER BY x.allocation_id FOR UPDATE OF x SKIP LOCKED
-    LOOP
-        -- Keep the final deadlines visible to the retirement trigger until the state changes.
-        IF EXISTS(SELECT FROM pma_platform.sandbox_turn_uses WHERE allocation_id=a.allocation_id
-            AND (turn_id<>ALL(a.ids) OR release_at IS NULL OR release_at>statement_timestamp())) THEN
-            action:='kept';
-        ELSIF a.phase='reserved' THEN
-            DELETE FROM pma_platform.workspace_allocations WHERE allocation_id=a.allocation_id;
-            action:='cancelled';
-        ELSE
-            UPDATE pma_platform.workspace_allocations SET phase='retiring' WHERE allocation_id=a.allocation_id;
-            action:='retiring';
-        END IF;
-        DELETE FROM pma_platform.sandbox_turn_uses WHERE turn_id=ANY(a.ids)
-            AND allocation_id=a.allocation_id AND release_at<=statement_timestamp();
-        target:=a.allocation_id;
-        RETURN NEXT;
-    END LOOP;
-END $$;
-
 CREATE TABLE pma_platform.sandbox_service_periods (
     allocation_id uuid NOT NULL,
     started_at timestamptz NOT NULL,
