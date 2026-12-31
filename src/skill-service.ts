@@ -82,6 +82,6 @@ export async function serveSkills(manager: ResourceManager, who: Access, value: 
         );
         return { name, scope: command.scope, path: location(command.scope, name!), commit: remote?.commit };
     };
-    if (command.scope === "user") return publish(workspace);
+    if (command.scope === "user" && !local) return publish();
     return manager.withUpload(owner, (volume, lock) => publish(volume.path, lock));
 }

@@ -76,6 +76,13 @@ export class PlatformTurns {
         if (offer?.action) return { stoppedTurnId: offer.stopped_turn, action: offer.action };
     }
 
+    async interruptedTurn(sessionId: string, target: string) {
+        const { rows: [result] } = await this.pool.query<{ interrupted: boolean }>(
+            "SELECT pma_platform.interrupted_turn($1,$2) AS interrupted", [sessionId, target],
+        );
+        return result.interrupted;
+    }
+
     async continueAfterStop(sessionId: string, stoppedTurnId: string) {
         const { rows: [result] } = await this.pool.query<{
             status: "queued" | "already_requested" | "stale" | "nothing_to_continue";
@@ -88,8 +95,8 @@ export class PlatformTurns {
         const opened = await inTransaction(this.pool, "write", async client => {
             await lockSessionFencing(client, sessionId);
             const changed = await client.query(`
-                UPDATE pma_platform.sessions SET auto_wake_paused=false
-                WHERE session_id=$1 AND auto_wake_paused AND pma_platform.available(sessions) AND NOT pma_platform.edit_pending($1) AND NOT EXISTS
+                UPDATE pma_platform.sessions SET pause_id=NULL
+                WHERE session_id=$1 AND pause_id IS NOT NULL AND pma_platform.available(sessions) AND NOT pma_platform.edit_pending($1) AND NOT EXISTS
                   (SELECT FROM pma_platform.turns WHERE session_id=$1 AND state IN ('queued','running','sleeping'))
                 RETURNING pg_notify('pma_session_changed',session_id::text)
             `, [sessionId]);

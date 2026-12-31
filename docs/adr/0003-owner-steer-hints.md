@@ -4,6 +4,8 @@ The platform mailbox owns order, edits, withdrawal and reservations for user, sc
 
 Subject to the [batch limits](0028-bounded-mail.md), at the end of a tool batch reserve pending steers in mailbox order, skipping the query without a hint. At yield select remaining steers and the earliest follow-up, in position order. Pi commits the current answer first. The Worker starts the next run with exactly the reserved batch. Each input keeps its own Entry, request ID and Submission. A replacement reuses held IDs and queued receipts. Later mail stays eligible for its next boundary.
 
+**Recovery exception.** A steer already queued in the native Inbox with `onAbort: "keep"` retains its Submission ID through Stop and recovery. Pi may adopt it at a boundary before an earlier follow-up still in the platform mailbox. For example, after F1 starts the resumed run, a retained steer S3 can become visible before F2. Preserve the original receipts and do not resubmit them with new IDs.
+
 The Session row serializes delivery, reservation, reordering and withdrawal. A request key binds the original input under its sender and source. Mode and queue position are editable. The original input remains available for retries for the lifetime of the mailbox record.
 
 The first projected platform user Submission with an Entry marks that message read. The existing handoff trigger notifies Session API replicas in the same transaction. A shared listener delivers these IDs to authorized viewers. Session lifecycle hints cause a coalesced read of current state. Streams start listening before reading the snapshot and reconcile outstanding message IDs on reconnect. Notifications carry no content and have no durable cursor.

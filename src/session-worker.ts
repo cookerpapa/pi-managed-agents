@@ -465,7 +465,16 @@ export function startSessionWorker(options: WorkerOptions) {
             const current = harness;
             const initial = await current.inspect(context);
             const busy = initial.tasks.length > 0;
-            if (!busy && !owner.stop) await cancelIdleSummaries(current, initial.submissions, context);
+            if (!busy && !owner.stop && await cancelIdleSummaries(current, initial.submissions, context)) {
+                // The cancellation itself can settle a recovered Turn. Do not start
+                // another delivery on the lease until its projection has committed.
+                await kafkaStorage?.waitUntilProjected(abort.signal, pause);
+                const state = await turns.leaseState(lease, lease.turn.id);
+                if (state !== "running") {
+                    settled = state === "completed";
+                    return;
+                }
+            }
             if (lease.managed && options.mcp)
                 await installMcp(registry,current,context,busy,jobs,lease,options.mcp);
             const preview = previews?.attach(lease.sessionId, lease.leaseId, abort.signal,
@@ -513,7 +522,9 @@ export function startSessionWorker(options: WorkerOptions) {
                 while (!abort.signal.aborted && !owner.stop) {
                     if (await delivery.start(context, false, prepare)) break;
                     if ((await current.inspect(context)).tasks.length > 0) break;
-                    if (lease.turn.continuedFrom && await delivery.continueRun(lease.turn.id, context)) break;
+                    // A consumed mailbox pause is a retry key only. It cannot resume an older failed run.
+                    if (lease.turn.continuedFrom && await turns.interruptedTurn(lease.sessionId, lease.turn.continuedFrom)
+                        && await delivery.continueRun(lease.turn.id, context)) break;
                     await kafkaStorage?.waitUntilProjected(abort.signal, pause);
                     if (await turns.finishEmpty(lease, lease.turn.id)) {
                         settled = true;
@@ -571,6 +582,7 @@ export function startSessionWorker(options: WorkerOptions) {
                     if (owner.stop || owner.reply || observed !== progress || wakeNow.active) continue;
                     if (view.tasks.length===0) {
                         owner.wait = undefined;
+                        if (view.submissions.length && await cancelIdleSummaries(current, view.submissions, context)) continue;
                         probeAt ??= performance.now() + retryProbeMs;
                         const remaining = probeAt - performance.now();
                         if (!owner.settlementHint && remaining > 0) {

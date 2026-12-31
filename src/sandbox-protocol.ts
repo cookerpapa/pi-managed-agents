@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
@@ -82,16 +83,36 @@ export function sandboxClient(url: string, secret: string, forwarded = false) {
 
 export type WorkspaceTransport = Pick<ReturnType<typeof sandboxClient>, "prepare" | "execute">;
 
+// Only this caller stops waiting. The shared request can still supply numbers to its siblings.
+async function waitForPreparation(request: Promise<Preparation>, signal: AbortSignal) {
+    let listener: ReturnType<typeof addAbortListener> | undefined;
+    const cancelled = new Promise<never>((_, reject) => {
+        listener = addAbortListener(signal, () => reject(signal.reason));
+    });
+    try {
+        return await Promise.race([request, cancelled]);
+    } finally {
+        listener?.[Symbol.dispose]();
+    }
+}
+
 /** Created with the extension on each lease, including warm Harness reuse. */
 export function workspaceChannel(transport: WorkspaceTransport) {
     let batch: { route: Route; numbers: string[]; expires: number } | undefined;
     let preparing: Promise<Preparation> | undefined;
+    let retryAfter = 0, backoff = 100;
     async function refill(lease: SessionLease) {
         const started = performance.now();
         const exhausted = !!batch && !batch.numbers.length && batch.expires > started;
         const result = await transport.prepare(lease, exhausted);
-        if (result.decision === "ready")
-            batch = { ...result, expires: started + lifetimeMs - 1000 };
+        if (result.decision === "preparing") {
+            // One retry schedule per lease, even with many parallel tool calls.
+            retryAfter = performance.now() + backoff * (0.5 + Math.random());
+            backoff = Math.min(500, backoff * 2);
+        } else {
+            backoff = 100;
+            if (result.decision === "ready") batch = { ...result, expires: started + lifetimeMs - 1000 };
+        }
         return result;
     }
     return {
@@ -100,12 +121,16 @@ export function workspaceChannel(transport: WorkspaceTransport) {
             while (performance.now() < until) {
                 signal?.throwIfAborted();
                 if (!canSend()) return;
-                if (batch && batch.expires > performance.now() && batch.numbers.length)
+                const now = performance.now();
+                if (batch && batch.expires > now && batch.numbers.length)
                     return { id: batch.numbers.pop()!, route: batch.route };
+                if (retryAfter > now) {
+                    await delay(Math.ceil(Math.min(until, retryAfter) - now), undefined, { signal });
+                    continue;
+                }
                 preparing ??= refill(lease).finally(() => { preparing = undefined; });
-                const result = await preparing;
-                if (result.decision === "preparing") await delay(100, undefined, { signal });
-                else if (result.decision !== "ready") return result.decision;
+                const result = await (signal ? waitForPreparation(preparing, signal) : preparing);
+                if (result.decision !== "ready" && result.decision !== "preparing") return result.decision;
             }
             return "unavailable" as const;
         },

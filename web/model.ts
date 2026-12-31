@@ -90,7 +90,8 @@ export function snapshot(previous: Feed | null, next: Snapshot, read: Set<string
         draftBatch: undefined,
         read,
         entries: earlier.concat(next.entries),
-        before: keep ? previous.before : next.before,
+        // A trim can move the overlapping page backwards. Cursors include hidden rows.
+        before: keep ? (previous.before === null ? null : Math.min(previous.before, next.before!)) : next.before,
     };
 }
 

@@ -1,28 +1,18 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants, promises as fs } from "node:fs";
-import { join } from "node:path";
-import { uuid } from "./tenant-control.ts";
-
-export async function checkLockDirectory(directory: string) {
-    const info = await fs.stat(directory);
-    if (
-        !info.isDirectory() ||
-        (info.mode & 0o077) !== 0 ||
-        info.uid !== process.getuid!() ||
-        (await fs.realpath(directory)) !== directory
-    )
-        throw Error("Use a private, absolute lock directory owned by the sandbox service");
-}
 
 // flock(1) locks the open description shared with this process and the final file helper.
-export async function fileLock(directory: string, workspace: string) {
+export async function fileLock(path: string) {
     const fd = await fs.open(
-        join(directory, uuid(workspace)),
-        constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW,
+        path,
+        constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK,
         0o600,
     );
     try {
+        const meta = await fd.stat();
+        if (!meta.isFile() || meta.nlink !== 1 || meta.uid !== process.getuid!() || meta.mode & 0o077)
+            throw Error("Invalid workspace lock file");
         const child = spawn("/usr/bin/flock", ["-n", "-E", "75", "3"], {
             stdio: ["ignore", "ignore", "ignore", fd.fd],
             env: {},

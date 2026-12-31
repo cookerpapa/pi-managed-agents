@@ -1,0 +1,9 @@
+# 35. Require proof from the physical Cube owner before releasing a workspace
+
+[CubeMaster 0.9.0](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/CubeMaster/pkg/service/sandbox/sandbox_remove.go#L212-L280) can skip destruction if its node lookup misses and still remove the route. The [API](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/CubeAPI/src/handlers/sandboxes.rs#L386-L406) can then return 204. The same conditional remains in [0.9.1](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.1/CubeMaster/pkg/service/sandbox/sandbox_remove.go). A local simulation backed by two BoxLite guests observed both machines writing to one directory after a route-only response.
+
+Keep the existing retiring allocation, storage hold and creation receipt until the trusted operator or its node lifecycle integration confirms physical destruction of the exact recorded instance. Store that confirmation next to the private Cube creation receipt. The manager verifies the pair even when it has a deletion marker from a previous release. PG must commit the conditional removal before either receipt can be discarded. No Guest can publish this proof. Route absence, timeout, and an unqualified HTTP 204 are insufficient. The check runs only during lifecycle management.
+
+Stock Cube does not publish the confirmation. Without an operator integration each deletion requires manual reconciliation. Prefer an upstream change propagating an explicit, identity-bound physical outcome through the synchronous API, with distinct results for an unreachable node and for removal of only a route. Do not assume that handler success has acquired this meaning. Keep BoxLite's existing native confirmation.
+
+Drain old managers before enabling this rule. Reconcile any older unresolved and already released Cube assignments against the original nodes before reusing storage. Do not roll back to an adapter that automatically accepts a 204 while such assignments are possible.

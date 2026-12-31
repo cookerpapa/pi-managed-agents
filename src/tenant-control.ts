@@ -169,7 +169,7 @@ function publicAgent(agent: AgentSettings) {
 export async function sessionList(db: PoolClient, actor: Actor, member?: string, selection?: { ids: string[]; roots?: boolean }) {
     const { rows } = await db.query(
         `
-        SELECT s.session_id AS "sessionId",s.workspace_id AS "workspaceId",s.cwd,s.auto_wake_paused AS paused,
+        SELECT s.session_id AS "sessionId",s.workspace_id AS "workspaceId",s.cwd,s.pause_id IS NOT NULL AS paused,
             t.id AS "turnId",t.state, a.name AS "agentName",a.parent_session_id AS "parentSessionId",
             coalesce(a.root_session_id,s.session_id) AS "rootSessionId", s.display_title, s.sidebar,
             ${selection ? `CASE WHEN a.child_session_id IS NOT NULL THEN pma_platform.agent_path(s.session_id)
@@ -503,7 +503,7 @@ export class TenantControl {
                 const result = await db.query(`
                     INSERT INTO pma_platform.turns(session_id,id,workspace_snapshot,manual_compaction)
                     SELECT s.session_id,$2,pma_platform.workspace_choice(s),true FROM pma_platform.sessions s
-                    WHERE s.session_id=$1 AND NOT s.auto_wake_paused AND pma_platform.available(s)
+                    WHERE s.session_id=$1 AND s.pause_id IS NULL AND pma_platform.available(s)
                       AND NOT EXISTS (SELECT FROM pma_platform.user_or_agent_messages WHERE session_id=$1
                           AND state IN ('pending','sending'))
                       AND EXISTS (SELECT FROM pma_platform.history_links WHERE session_id=$1)

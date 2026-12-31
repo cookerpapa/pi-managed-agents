@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID as uuid } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
@@ -110,8 +110,6 @@ try {
         const root = await mkdtemp(join(tmpdir(), "web-guest-"));
         const key = uuid(),
             fileSecret = uuid();
-        const fileLocks = join(root, "locks");
-        await mkdir(fileLocks, { mode: 0o700 });
         const storage = new WorkspaceStorage({ poolId: uuid(), root });
         await storage.initialize();
         const provider = await boxliteProvider({ home: join(root, "runtime"), image, cpus: 1, memoryMib: 512 });
@@ -119,7 +117,6 @@ try {
             pool,
             secret: key,
             fileSecret,
-            fileLocks,
             backend: "browser",
             mcp: {key:Buffer.from(uuid().replaceAll("-","")),remote:exampleMcp(mcpToken,async name=>{
                 mcpCalls.push(name);
@@ -1238,7 +1235,7 @@ try {
     assert.equal(await input.inputValue(), "");
     await p.locator(".sess").filter({hasText:"周报整理"}).waitFor({state:"detached"});
     console.log("Browser draft recovery, lost ACK, organization, export, compaction and retirement passed");
-    const retained = (await pool.query("SELECT session_id FROM pma_platform.sessions WHERE auto_wake_paused"))
+    const retained = (await pool.query("SELECT session_id FROM pma_platform.sessions WHERE pause_id IS NOT NULL"))
         .rows[0].session_id;
     const entries: object[] = Array.from({ length: 134 }, (_, i) =>
         i % 2

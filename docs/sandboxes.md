@@ -57,7 +57,9 @@ On the Worker, supply `PMA_SANDBOX_URL=http://127.0.0.1:8321` and the same `PMA_
 
 ## Reconciliation and recovery
 
-Each manager admits up to four slow operations before borrowing connections, reserving room for the listener and short requests. The queue holds up to 32 waiters for eight seconds. An HTTP timeout does not free a running slot. PostgreSQL retains pending allocations for reconciliation.
+The [default ten-connection budget](adr/0034-sandbox-budget.md) allows four slow operations, three preparation queries and a listener, leaving two connections for short work. Admission happens before checkout. Slow work and preparation each have 32 waiting places, with limits of eight seconds and 250 ms respectively. Smaller pools lower concurrency. At two or three connections both queues share a slot. A two-connection service relies on periodic reconciliation.
+
+Prepare can return `preparing` under contention, including a 150 ms lock timeout. Parallel tools on one lease share a retry schedule with jitter. Stopping a waiter leaves the shared preparation available to its siblings. Once a command is sent, uncertainty still precludes retry. The periodic expiry check runs independently of slow jobs. An allocation can become retiring while all physical deletion slots are busy. Shutdown drains active work.
 
 Keep private [deletion evidence](adr/0030-sandbox-recovery.md) in the storage pool root across restarts. After a confirmed deletion, a retry can use the exact allocation or volume identity to finish the database change. If confirmation was lost before the evidence reached disk, preserve ownership and reconcile with the provider. A missing instance or directory alone cannot release it.
 
@@ -117,17 +119,15 @@ For the single-host directory pool, enable the file API on both the sandbox and 
 ```sh
 # Run once as the sandbox service user
 umask 077
-mkdir -m 700 "$base/file-locks"
 openssl rand -hex 48 > "$base/files.secret"
 # Sandbox
-export PMA_FILES_LOCK_DIR="$base/file-locks"
 export PMA_FILES_SECRET_FILE="$base/files.secret"
 # Accounts on the same host, using its own read-only mount of the same credential
 export PMA_FILES_URL=http://127.0.0.1:8321
 export PMA_FILES_SECRET_FILE=/run/secrets/files
 ```
 
-Use a stable absolute lock directory owned by this backend, mode 0700. Keep the same lock files across restarts. The backend must have /usr/bin/flock, /usr/bin/python3, /proc, and Linux storage supporting anonymous temporary files, hard link publication and directory fsync. This path has been exercised with local ext4 and BoxLite. Check the storage semantics before enabling it on a different filesystem. Private HTTP is limited to loopback. For a separate host use HTTPS to the managing backend. File operations do not forward to tool peers.
+[Storage coordination](adr/0033-storage-coordination.md) now uses persistent `.pma-lock-<workspace UUID>` files directly under the verified storage pool root. Retire the old `PMA_FILES_LOCK_DIR` setting. Drain all managers, file requests and helpers before switching. Every manager must see the same files and lock domain even if its file API is disabled. Never unlink the locks while managers or helpers could be active. The backend must have /usr/bin/flock, /usr/bin/python3, /proc, and Linux storage supporting anonymous temporary files, hard link publication and directory fsync. This path has been exercised with local ext4 and BoxLite. Check the storage semantics before enabling it on a different filesystem. Private HTTP is limited to loopback. For a separate host use HTTPS to the managing backend. File operations do not forward to tool peers.
 
 The accounts role authenticates each operation and streams the request or response. Allow 256 MiB uploads and disable request buffering at the reverse proxy. The sandbox service checks workspace assignment and the login again before publishing a new name. Only the completed file is visible to the Guest. Browsing an empty workspace does not prepare the volume. First upload prepares storage without allocating a VM. An interrupted transfer leaves no partial file name. If publication succeeds but the reply is lost, list the directory and check the file before retrying.
 
@@ -138,6 +138,8 @@ Drain file requests before removing the configuration. Confirm no upload reserva
 Provision a filesystem and a dedicated subvolume group. Mount its root at the same absolute path on all eligible nodes. Restrict infrastructure access to the mount. Supply an installed `ceph` CLI with narrowly scoped subvolume management credentials to the sandbox service. Set `PMA_STORAGE_TYPE=cephfs`, `PMA_STORAGE_ROOT`, `PMA_STORAGE_POOL_ID`, `PMA_CEPH_FS`, and `PMA_CEPH_GROUP`. Ensure the service UID can create the pool marker and access the data directories. Initialize once before starting the first service. Nodes must verify that the mount is available before accepting placement. Never fall back to a local directory if a network mount is lost.
 
 Each workspace gets a distinct CephFS subvolume on demand. Management uses the pool marker, a private volume receipt and the data directory inode. Mount only the data directory in the VM. An initial probe checks that the intended directory really reached the guest. A storage migration must preserve or explicitly reconcile identities with writers drained. Deleting a non-default workspace closes admission first. The service waits for all physical writers to be confirmed closed before removing data. History edits never remove volumes.
+
+Before enabling multiple managers run the two-mount check in [testing](testing.md). A CephFS create records an intent in `.pma-creating-<workspace UUID>`. If creation times out or the manager dies, keep the workspace assigned to this pool. Drain writers and check the matching pool, filesystem, group and workspace with the storage operator. Confirm that the request is no longer in flight and reconcile the exact physical outcome before clearing an intent. A missing directory alone is insufficient.
 
 ## CubeSandbox 0.9.0
 
@@ -155,6 +157,14 @@ Use the same CephFS mount on the manager and every eligible Cubelet. Explicitly 
 | PMA_CUBE_RECEIPTS | Persistent service-owned 0700 directory outside all workspaces for 0600 private ingress receipts |
 
 The API key goes only to the management endpoint. The [Cube envd Process API](https://github.com/TencentCloud/CubeSandbox/blob/v0.9.0/cube-envd/doc/cube-envd-api.md) carries the resident process and the bounded tool requests and replies. Incomplete Connect framing or a dropped reply produces an unknown outcome. An ambiguous create without its private receipt stays blocked. Reconcile it with the cluster operator. A list or HTTP 404 alone cannot prove that the old sandbox stopped writing.
+
+### Physical destruction confirmation
+
+[Decision 35](adr/0035-cube-deletion.md) requires independent confirmation from the original node. A 204 from the stock control API cannot release the allocation. While waiting for confirmation the allocation remains `retiring`. Its volume is protected and a replacement cannot start. This restriction applies even to a deletion marker left by an older PMA release.
+
+The trusted node lifecycle integration or cluster operator must verify physical destruction of the exact instance and its attachments. Compare the retiring PG allocation and backend with the original `PMA_CUBE_RECEIPTS/<allocation>.json` receipt. After verification, atomically publish a service-owned private file `<allocation>.destroyed` in that same directory. The file must be a regular file, mode 0600, containing a JSON object of at most 512 bytes with `allocation` (the allocation UUID) and `instance` (the original sandboxID). Write and sync a temporary file, rename it and sync the directory. Keep credentials out of this file. The manager will retry settlement automatically and remove the two receipts after PG commits.
+
+Stock Cube does not generate this proof. Plan for manual confirmation on every deletion until a trusted integration is installed. Never generate it from just the DELETE response, a subsequent 404 or node unreachability. Reconcile outstanding and previously released Cube assignments with the cluster operator before cutover.
 
 ## Private application previews
 

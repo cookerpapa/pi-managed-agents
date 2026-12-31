@@ -1,8 +1,7 @@
 import { EventEmitter, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { checkLockDirectory, fileLock } from "./file-lock.ts";
 import { ControlError } from "./tenant-control.ts";
-import type { Pool, PoolClient } from "pg";
+import { DatabaseError, type Pool, type PoolClient } from "pg";
 import { verifyMount, type Instance, type SandboxProvider } from "./sandbox-provider.ts";
 import { WorkspaceStorage, type Volume } from "./workspace-storage.ts";
 import type { SandboxPrice } from "./sandbox-metering.ts";
@@ -21,7 +20,6 @@ type Allocation = {
 };
 export type FileOwner = { tenantId: string; userId: string; workspaceId: string };
 export type ManagerOptions = {
-    fileLocks?: string;
     pool: Pool;
     storage: WorkspaceStorage;
     provider: SandboxProvider;
@@ -34,12 +32,18 @@ const allocationSql =
     "SELECT a.*, w.storage_receipt,w.deleted_at,w.tenant_id,w.assigned_user_id FROM pma_platform.workspace_allocations a " +
     "JOIN pma_platform.workspaces w USING(workspace_id) WHERE backend_id=$1 AND storage_pool_id=$2 AND allocation_id=$3";
 
+type Budget = { free: number; waiting: Set<(admit: boolean) => void> };
+const budget = (free: number): Budget => ({ free, waiting: new Set() });
+
 export class ResourceManager {
     readonly options: ManagerOptions;
     private readonly running = new Map<string, Promise<Instance | undefined>>();
-    private readonly waiting = new Set<(admit: boolean) => void>();
+    private readonly cleaning = new Map<string, Promise<void>>();
+    private readonly preparing = new Set<Promise<unknown>>();
     private readonly notifications: boolean;
-    private slots: number;
+    private readonly slow: Budget;
+    private readonly preparation: Budget;
+    private cleanupFirst = false;
     private listener?: PoolClient;
     private timer?: NodeJS.Timeout;
     private sweeping?: Promise<void>;
@@ -53,13 +57,15 @@ export class ResourceManager {
         const max = options.pool.options.max ?? 10;
         if (!Number.isSafeInteger(max) || max < 2) throw Error("Sandbox requires at least two pool connections");
         this.notifications = max >= 3;
-        this.slots = Math.min(4, max - (this.notifications ? 2 : 1));
+        // Reserve LISTEN and two short queries (one for very small pools).
+        const available = max - Number(this.notifications) - (max >= 5 ? 2 : 1);
+        this.slow = budget(Math.min(4, Math.ceil(available / 2)));
+        this.preparation = available === 1 ? this.slow : budget(available - this.slow.free);
         this.options = options;
     }
 
     async start() {
         await this.options.storage.check();
-        if (this.options.fileLocks) await checkLockDirectory(this.options.fileLocks);
         if (this.notifications) await this.listen();
         this.timer = setInterval(() => this.wake(), 1000);
         this.wake();
@@ -101,7 +107,7 @@ export class ResourceManager {
 
     private wake() {
         if (!this.stopping && !this.sweeping)
-            this.sweeping = this.sweep()
+            this.sweeping = this.scan(true)
                 .catch(() => this.options.onError?.("Resource reconciliation failed"))
                 .finally(() => {
                     this.sweeping = undefined;
@@ -111,76 +117,137 @@ export class ResourceManager {
     async close() {
         this.stopping = true;
         clearInterval(this.timer);
-        for (const resume of this.waiting) resume(false);
+        for (const limit of [this.slow, this.preparation]) {
+            for (const resume of limit.waiting) resume(false);
+        }
         await this.sweeping;
         const listener = this.listener;
         this.listener = undefined;
         listener?.release(true);
-        await Promise.allSettled(this.running.values());
+        await Promise.allSettled([...this.running.values(), ...this.cleaning.values(), ...this.preparing]);
         await this.options.provider.close();
     }
 
-    async sweep() {
-        const { pool, backend, storage } = this.options;
-        if (this.notifications && this.timer && !this.listener && !this.stopping) await this.listen();
-        for (let i = 0; i < 8; i++) {
-            const batch = await pool.query("SELECT * FROM pma_platform.expire_sandbox_uses()");
+    sweep() {
+        return this.scan(false);
+    }
+
+    private async scan(background: boolean) {
+        if (background && this.notifications && !this.listener && !this.stopping) await this.listen();
+        for (let i = 0; i < 8 && !this.stopping; i++) {
+            const batch = await this.options.pool.query("SELECT * FROM pma_platform.expire_sandbox_uses()");
             if (!batch.rowCount) break;
         }
+        // Alternate first choice so even a single free slot can serve both kinds of work.
+        if (background && !this.slow.free) return;
+        if (background) this.cleanupFirst = !this.cleanupFirst;
+        if (background && this.cleanupFirst) {
+            await this.scanDeleted(true);
+            await this.scanAllocations(true);
+        } else {
+            await this.scanAllocations(background);
+            await this.scanDeleted(background);
+        }
+    }
+
+    private async scanAllocations(background: boolean) {
+        if (this.stopping || (background && !this.slow.free)) return;
+        const { pool, backend } = this.options;
         const { rows } = await pool.query<{ allocation_id: string }>(
             "SELECT allocation_id FROM pma_platform.workspace_allocations WHERE backend_id=$1 " +
-                "AND (phase IN ('reserved','starting','retiring') OR recheck_id IS NOT NULL OR ($3 AND phase='upload')) " +
+                "AND (phase IN ('reserved','starting','retiring','upload') OR recheck_id IS NOT NULL) " +
                 "AND ($2::uuid IS NULL OR allocation_id>$2) ORDER BY allocation_id LIMIT 32",
-            [backend, this.cursor, Boolean(this.options.fileLocks)],
+            [backend, this.cursor],
         );
-        this.cursor = rows.length === 32 ? rows.at(-1)!.allocation_id : null;
-        for (let i = 0; i < rows.length && !this.stopping; i += 4) {
-            await Promise.all(rows.slice(i, i + 4).map((r) => this.reconcile(r.allocation_id)));
+        if (background) {
+            for (const row of rows) {
+                if (!this.slow.free || this.stopping) return;
+                this.cursor = row.allocation_id;
+                void this.reconcile(row.allocation_id);
+            }
+        } else {
+            for (let i = 0; i < rows.length && !this.stopping; i += 4)
+                await Promise.all(rows.slice(i, i + 4).map((r) => this.reconcile(r.allocation_id)));
         }
-        const deleted = await pool.query<{ workspace_id: string }>(
+        this.cursor = rows.length === 32 ? rows.at(-1)!.allocation_id : null;
+    }
+
+    private async scanDeleted(background: boolean) {
+        if (this.stopping || (background && !this.slow.free)) return;
+        const { pool, storage } = this.options;
+        const { rows } = await pool.query<{ workspace_id: string }>(
             "SELECT workspace_id FROM pma_platform.workspaces w WHERE storage_pool_id=$1 AND deleted_at IS NOT NULL " +
                 "AND NOT EXISTS (SELECT FROM pma_platform.workspace_allocations a WHERE a.workspace_id=w.workspace_id) " +
                 "AND ($2::text IS NULL OR w.workspace_id>$2) ORDER BY workspace_id LIMIT 16",
             [storage.poolId, this.cleanupCursor],
         );
-        this.cleanupCursor = deleted.rowCount === 16 ? deleted.rows.at(-1)!.workspace_id : null;
-        for (const row of deleted.rows)
-            await this.limited(() => this.cleanup(row.workspace_id)).catch(() =>
-                this.options.onError?.("Workspace cleanup still pending"),
-            );
+        for (const { workspace_id: id } of rows) {
+            if (this.stopping || (background && !this.slow.free)) return;
+            if (background) this.cleanupCursor = id;
+            let job = this.cleaning.get(id);
+            if (!job) {
+                job = this.limited(this.slow, 8000, () => this.cleanup(id))
+                    .catch(() => this.options.onError?.("Workspace cleanup still pending"))
+                    .finally(() => this.cleaning.delete(id));
+                this.cleaning.set(id, job);
+            }
+            if (!background) await job;
+        }
+        this.cleanupCursor = rows.length === 16 ? rows.at(-1)!.workspace_id : null;
     }
 
-    private get full() {
-        return this.stopping || this.waiting.size >= 32;
+    // A command-free binding can back off on contention. Release before any external wait.
+    async prepare<T>(run: () => Promise<T>): Promise<T | undefined> {
+        const job = this.limited(this.preparation, 250, run);
+        this.preparing.add(job);
+        try {
+            return await job;
+        } catch (error) {
+            if (error instanceof DatabaseError && error.code === "55P03") return;
+            throw error;
+        } finally {
+            this.preparing.delete(job);
+        }
     }
 
     // Acquire before even the initial load. Hand the slot directly to the oldest waiter.
     // Dropping an HTTP wait never cancels a running operation or releases its connection.
-    private async limited<T>(run: () => Promise<T>): Promise<T | undefined> {
-        if (this.full) return;
-        if (this.slots) this.slots--;
+    private async limited<T>(limit: Budget, waitMs: number, run: () => Promise<T>): Promise<T | undefined> {
+        if (this.stopping || limit.waiting.size >= 32) return;
+        if (limit.free) limit.free--;
         else {
             const admitted = await new Promise<boolean>((resolve) => {
                 const resume = (admit: boolean) => {
                     clearTimeout(timer);
-                    this.waiting.delete(resume);
+                    limit.waiting.delete(resume);
                     resolve(admit);
                 };
-                const timer = setTimeout(resume, 8000, false);
-                this.waiting.add(resume);
+                const timer = setTimeout(resume, waitMs, false);
+                limit.waiting.add(resume);
             });
             if (!admitted) return;
         }
         try {
             if (!this.stopping) return await run();
         } finally {
-            const next = this.waiting.values().next().value;
+            const next = limit.waiting.values().next().value;
             if (next) next(true);
-            else this.slots++;
+            else limit.free++;
         }
     }
 
-    // Serialize storage preparation and physical cleanup across service restarts.
+    // A manager or its publishing helper may outlive the advisory lock's PG connection.
+    private async withStorageLock<T>(w: string, run: (fd: number) => Promise<T>) {
+        const guard = await this.options.storage.lock(w);
+        if (!guard) return;
+        try {
+            return await run(guard.fd);
+        } finally {
+            await guard.close();
+        }
+    }
+
+    // Serialize provider reconciliation across service restarts.
     // No database transaction spans an external call.
     private async exclusive<T>(w: string, run: (db: PoolClient) => Promise<T>) {
         const db = await this.options.pool.connect();
@@ -213,7 +280,7 @@ export class ResourceManager {
 
     private async cleanup(w: string) {
         const { storage } = this.options;
-        await this.exclusive(w, async (db) => {
+        await this.withStorageLock(w, () => this.exclusive(w, async (db) => {
             const eligible = " WHERE workspace_id=$1 AND deleted_at IS NOT NULL AND storage_pool_id=$2 " +
                 "AND NOT EXISTS (SELECT FROM pma_platform.workspace_allocations WHERE workspace_id=$1)";
             const {
@@ -243,7 +310,7 @@ export class ResourceManager {
                 [w, storage.poolId, receipt],
             );
             if (settled.rowCount === 1) await evidence?.forget();
-        });
+        }));
     }
 
     async load(id: string, db: Pool | PoolClient = this.options.pool) {
@@ -254,30 +321,20 @@ export class ResourceManager {
     }
 
     async withUpload<T>(owner: FileOwner, publish: (volume: Volume, lock: number) => Promise<T>): Promise<T> {
-        const { fileLocks } = this.options;
-        if (!fileLocks) throw Error("File service disabled");
         const until = Date.now() + 5000;
         do {
-            const guard = await fileLock(fileLocks, owner.workspaceId);
-            if (!guard) {
-                await delay(50);
-                continue;
-            }
-            let waiting: string;
-            try {
+            const result = await this.withStorageLock(owner.workspaceId, async lock => {
                 const route = await this.reserveUpload(owner);
-                if (route.route === "wait") waiting = route.id;
-                else {
-                    try {
-                        return await publish(route.volume, guard.fd);
-                    } finally {
-                        if (route.allocation) await this.finishUpload(route.allocation);
-                    }
+                if (route.route === "wait") return route;
+                try {
+                    return { value: await publish(route.volume, lock) };
+                } finally {
+                    if (route.allocation) await this.finishUpload(route.allocation, owner.workspaceId);
                 }
-            } finally {
-                await guard.close();
-            }
-            await this.waitForChange(waiting, Math.min(750, Math.max(1, until - Date.now())));
+            });
+            if (!result) await delay(50);
+            else if ("value" in result) return result.value;
+            else await this.waitForChange(result.id, Math.min(750, Math.max(1, until - Date.now())));
         } while (!this.stopping && Date.now() < until);
         throw Error("Workspace busy");
     }
@@ -287,7 +344,8 @@ export class ResourceManager {
     ): Promise<{ route: "publish"; allocation?: string; volume: Volume } | { route: "wait"; id: string }> {
         const { pool, backend, storage } = this.options;
         const w = owner.workspaceId;
-        const route = await inTransaction(pool, "write", async (db) => {
+        const route = await this.prepare(() => inTransaction(pool, "write", async (db) => {
+            await db.query("SET LOCAL lock_timeout='150ms'");
             const checked = await db.query(
                 "SELECT FROM pma_platform.tenant_members m JOIN pma_platform.workspaces w " +
                     "ON (m.tenant_id,m.user_id)=(w.tenant_id,w.assigned_user_id) " +
@@ -303,7 +361,8 @@ export class ResourceManager {
                     storage.poolId,
                 ])
             ).rows[0];
-        });
+        }));
+        if (!route) return { route: "wait", id: w };
         if (route.route === "wait") return { route: "wait", id: route.target };
         if (route.route === "guest") {
             const item = await this.load(route.target);
@@ -321,7 +380,8 @@ export class ResourceManager {
         if (route.route !== "direct" && route.route !== "initialize") throw Error("Workspace unavailable");
         try {
             const item = await this.load(route.target);
-            if (!item || item.deleted_at) throw Error("Upload no longer authorized");
+            if (!item || item.phase !== "upload" || item.workspace_id !== w || item.deleted_at)
+                throw Error("Upload no longer authorized");
             const volume = await storage.volume(w, item.storage_receipt);
             if (!item.storage_receipt)
                 await inTransaction(pool, "write", async (db) => {
@@ -335,20 +395,22 @@ export class ResourceManager {
                 });
             return { route: "publish", allocation: route.target, volume };
         } catch (e) {
-            await this.finishUpload(route.target);
+            await this.finishUpload(route.target, w);
             throw e;
         }
     }
 
-    private async finishUpload(id: string) {
+    private async finishUpload(id: string, w: string) {
         return inTransaction(
             this.options.pool,
             "write",
             async (db) =>
                 (
                     await db.query(
-                        "DELETE FROM pma_platform.workspace_allocations WHERE allocation_id=$1 AND backend_id=$2 AND phase='upload'",
-                        [id, this.options.backend],
+                        "DELETE FROM pma_platform.workspace_allocations a USING pma_platform.workspaces w " +
+                            "WHERE a.allocation_id=$1 AND a.backend_id=$2 AND a.phase='upload' AND a.workspace_id=$3 " +
+                            "AND w.workspace_id=a.workspace_id AND w.storage_pool_id=$4",
+                        [id, this.options.backend, w, this.options.storage.poolId],
                     )
                 ).rowCount === 1,
         );
@@ -365,8 +427,8 @@ export class ResourceManager {
     reconcile(id: string): Promise<Instance | undefined> {
         const existing = this.running.get(id);
         if (existing) return existing;
-        if (this.full) return Promise.resolve(undefined);
-        const job = this.limited(() => this.manage(id))
+        if (this.stopping || this.slow.waiting.size >= 32) return Promise.resolve(undefined);
+        const job = this.limited(this.slow, 8000, () => this.manage(id))
             .catch(() => {
                 this.options.onError?.("Sandbox verification pending for allocation " + id);
                 return undefined;
@@ -379,7 +441,8 @@ export class ResourceManager {
     private async retire(db: PoolClient, row: Allocation, target: Instance, inspected: boolean): Promise<undefined> {
         const { provider, backend, storage } = this.options;
         const evidence = await storage.deletion({ ...target, backend, workspaceId: row.workspace_id });
-        if (!evidence.confirmed) {
+        if (evidence.confirmed) await provider.verifyDeletion?.(target);
+        else {
             if (!inspected && await provider.inspect(target) === "unknown") return;
             const closing = await db.query(
                 "UPDATE pma_platform.workspace_allocations SET phase='retiring',recheck_id=NULL " +
@@ -408,18 +471,10 @@ export class ResourceManager {
         const initial = await this.load(id);
         if (!initial) return;
         if (initial.phase === "upload") {
-            if (!this.options.fileLocks) return;
-            const guard = await fileLock(this.options.fileLocks, initial.workspace_id);
-            if (guard) {
-                try {
-                    await this.finishUpload(id);
-                } finally {
-                    await guard.close();
-                }
-            }
+            await this.withStorageLock(initial.workspace_id, () => this.finishUpload(id, initial.workspace_id));
             return;
         }
-        return this.exclusive(initial.workspace_id, async (db) => {
+        const reconcile = () => this.exclusive(initial.workspace_id, async (db) => {
             const row = await this.load(id, db);
             if (!row || row.workspace_id !== initial.workspace_id || row.phase === "upload") return;
             const w = row.workspace_id;
@@ -430,6 +485,7 @@ export class ResourceManager {
             let instance = row.instance_id;
             let verified = false;
             if (row.phase === "reserved") {
+                if (initial.phase !== "reserved" || row.deleted_at) return;
                 const volume = await storage.volume(w, row.storage_receipt);
                 volume.skills = await storage.userSkills(row.tenant_id, row.assigned_user_id);
                 if (!row.storage_receipt)
@@ -484,5 +540,6 @@ export class ResourceManager {
             );
             return ready.rows[0].ok ? target : undefined;
         });
+        return initial.phase === "reserved" ? this.withStorageLock(initial.workspace_id, reconcile) : reconcile();
     }
 }

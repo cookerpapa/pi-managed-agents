@@ -103,7 +103,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             dispatch: boolean; legacy_dispatch: boolean; sandboxes: boolean; sandbox_periods: boolean; legacy_sandbox_type: boolean;
             commandState: boolean; turn_model: boolean; queue_index: boolean; history_indexes: boolean;
             task_index: boolean; session_events: boolean; sleeping: boolean; single_reservation: boolean;
-            legacy_input: boolean; legacy_draft_start: boolean; stop_settlement: boolean; native_fields: boolean;
+            legacy_input: boolean; legacy_draft_start: boolean; stop_settlement: boolean; pause_id: boolean; native_fields: boolean;
         }>(`
             SELECT NOT EXISTS (
                     SELECT FROM pg_class WHERE relnamespace IN (to_regnamespace('pi_durable'),
@@ -116,6 +116,8 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                     AND to_regclass('pma_platform.history_edits') IS NOT NULL
                     AND to_regclass('pi_durable.projection_offsets') IS NOT NULL AS managed,
                 to_regprocedure('pma_platform.settle_stopped_turn(uuid,uuid,bigint,uuid,bigint[])') IS NOT NULL AS stop_settlement,
+                EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('pma_platform.sessions')
+                    AND attname='pause_id' AND NOT attisdropped) AS pause_id,
                 to_regclass('pma_platform.schedules') IS NOT NULL AS schedules,
                 to_regprocedure('pma_platform.agent_path(uuid)') IS NOT NULL AS tree,
                 to_regprocedure('pma_platform.apply_agent_command(uuid,bigint,uuid)') IS NOT NULL AS "agentCommands",
@@ -172,6 +174,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             await install("schema", "auth-schema", "tenants", "history-ranges", "turn-leases", "turn-parking");
         } else {
             await install("turn-lease-check");
+            if (!schema.pause_id) await install("pause-upgrade");
         }
         if (!schema.stop_settlement) await install("fence-projection");
         if (!schema.fresh && !schema.sleeping) await client.query(`
@@ -211,7 +214,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                 THEN RAISE EXCEPTION 'Drain Turns, outstanding jobs, fences and edits before switching tool delivery'; END IF;
             END $$;
         `);
-        if (!schema.schedules) await install("schedules");
+        if (!schema.schedules || !schema.pause_id) await install("schedules");
         if (!schema.tree) await install("agent-tree");
         await install("native-fields", "turn-locks");
         if (upgradeCommands || !schema.session_events) await install("turn-stop");
@@ -237,11 +240,11 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         if (!schema.mcp) await install("mcp");
         if (!schema.sandboxes) await install("sandbox");
         if (!schema.sandbox_periods) await install("sandbox-periods");
-        await install("sandbox-expiry", "bind-workspace");
+        await install("sandbox-expiry", "bind-workspace", "prepare-sandbox");
         if (!schema.native_fields || !schema.commandState || !schema.dispatch || !schema.sandboxes) await install("tool-admission");
         if (!schema.native_fields || !schema.commandState || upgradeDispatch) await install("sandbox-dispatch");
-        if (schema.fresh) await install("turn-continue");
-        if (schema.fresh || schema.turn_model) await install("turn-admission");
+        if (!schema.pause_id) await install("turn-continue");
+        if (!schema.pause_id || schema.turn_model) await install("turn-admission");
         if (!schema.queue_index) await client.query(`
             CREATE INDEX IF NOT EXISTS platform_turns_queued
                 ON pma_platform.turns (created_at, session_id) WHERE state='queued';
@@ -258,14 +261,14 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                   AND s.request_id=to_json('platform-mail:' || m.id::text)::text
             `);
         }
-        if (!schema.stop_settlement || !schema.manual_compaction || !schema.commandState || !schema.session_events || !schema.sleeping || schema.single_reservation) {
+        if (!schema.pause_id || !schema.stop_settlement || !schema.manual_compaction || !schema.commandState || !schema.session_events || !schema.sleeping || schema.single_reservation) {
             await install("turn-settlement");
         }
         if (schema.single_reservation) {
             await client.query(`SELECT pma_platform.open_next_turn(session_id)
                 FROM (SELECT DISTINCT session_id FROM pma_platform.user_or_agent_messages WHERE state IN ('pending','sending')) waiting`);
         }
-        if (!schema.fresh && !schema.stop_settlement) await install("stop-recovery");
+        if (!schema.fresh && (!schema.stop_settlement || !schema.pause_id)) await install("stop-recovery");
         if (upgradeCommands && !schema.fresh) await client.query(`
             ALTER TABLE pma_platform.user_or_agent_messages DROP CONSTRAINT IF EXISTS user_or_agent_messages_source_check;
             ALTER TABLE pma_platform.user_or_agent_messages ADD CONSTRAINT user_or_agent_messages_source_check

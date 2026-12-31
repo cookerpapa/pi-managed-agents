@@ -98,10 +98,11 @@ export function sandboxDispatch(
         const { sessionId, epoch, leaseId } = owner;
         let row;
         try {
-            const result = await pool.query<{ route: string; target: string }>(
+            const result = await manager.prepare(() => pool.query<{ route: string; target: string }>(
                 "SELECT * FROM pma_platform.prepare_sandbox($1,$2,$3,$4,$5)",
                 [sessionId, epoch, leaseId, backend, storage.poolId],
-            );
+            ));
+            if (!result) return { decision: "preparing" };
             row = result.rows[0];
         } catch (error) {
             const { code, detail } = error as { code?: string; detail?: string };

@@ -1,4 +1,4 @@
-CREATE TABLE pma_platform.schedules (
+CREATE TABLE IF NOT EXISTS pma_platform.schedules (
     id uuid PRIMARY KEY,
     session_id uuid NOT NULL REFERENCES pma_platform.sessions(session_id) ON DELETE CASCADE,
     name text NOT NULL CHECK (length(name) BETWEEN 1 AND 128),
@@ -11,10 +11,10 @@ CREATE TABLE pma_platform.schedules (
     created_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE (session_id,name)
 );
-CREATE INDEX schedules_due ON pma_platform.schedules(next_fire_at,id)
+CREATE INDEX IF NOT EXISTS schedules_due ON pma_platform.schedules(next_fire_at,id)
     WHERE NOT paused AND next_fire_at IS NOT NULL;
 
-CREATE FUNCTION pma_platform.schedule_busy(s uuid, plan uuid)
+CREATE OR REPLACE FUNCTION pma_platform.schedule_busy(s uuid, plan uuid)
 RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS (
         SELECT FROM (
@@ -28,7 +28,7 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
     )
 $$;
 
-CREATE FUNCTION pma_platform.send_occurrences(batch jsonb)
+CREATE OR REPLACE FUNCTION pma_platform.send_occurrences(batch jsonb)
 RETURNS integer LANGUAGE plpgsql AS $$
 DECLARE
     p record;
@@ -54,7 +54,7 @@ BEGIN
                 json_build_object('name',p.name,'scheduledAt',p.due,'timezone',p.timezone))::text;
             PERFORM pma_platform.accept_mail(p.session_id,'schedule',p.id::text,p.due,p.mode,body,gen_random_uuid());
             PERFORM pg_notify('pma_turn_ready',json_build_array(json_build_array(p.session_id,1))::text);
-            IF EXISTS (SELECT FROM pma_platform.sessions WHERE session_id=p.session_id AND auto_wake_paused) THEN
+            IF EXISTS (SELECT FROM pma_platform.sessions WHERE session_id=p.session_id AND pause_id IS NOT NULL) THEN
                 PERFORM pg_notify('pma_session_changed',p.session_id::text);
             END IF;
         ELSIF p.cron IS NULL THEN
@@ -67,10 +67,10 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION pma_platform.send_occurrences(jsonb) FROM PUBLIC;
 
-CREATE FUNCTION pma_platform.schedule_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION pma_platform.schedule_changed() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM pg_notify('pma_schedule_changed',coalesce(NEW.session_id,OLD.session_id)::text);
     RETURN NULL;
 END $$;
-CREATE TRIGGER schedule_changed AFTER INSERT OR UPDATE OR DELETE ON pma_platform.schedules
+CREATE OR REPLACE TRIGGER schedule_changed AFTER INSERT OR UPDATE OR DELETE ON pma_platform.schedules
 FOR EACH ROW EXECUTE FUNCTION pma_platform.schedule_changed();

@@ -710,6 +710,76 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         }
     }, 12_000);
 
+    it.each(["direct", "Kafka", "handoff", "upgrade", ...(process.env.PMA_TEST_KAFKA_BROKERS ? ["R3"] : [])])(
+        "withdraws an unplaced threshold summary after model failure (%s)", async path => {
+            const a = target(), hold = latch();
+            const { addWorker, errors, writer, projection, records, hooks } = await lab(path !== "direct", path === "R3");
+            const { faux, worker } = addWorker();
+            const pending: FauxResponseFactory = async (_messages, opts) => {
+                if (opts?.cacheRetention === "none") return msg("summary");
+                await hold.promise;
+                return msg("Bad request", { stopReason: "error", errorMessage: "Invalid model parameters" });
+            };
+            faux.setResponses([msg("first answer"), pending, pending]);
+            const summary = async () => (await pool.query(`SELECT status,record::json->>'reason' AS reason
+                FROM pi_durable.submissions WHERE session_id=$1 AND request_id LIKE '"compaction:%'`, [a.sessionId])).rows;
+            try {
+                await start(a);
+                await expect.poll(() => turns.active(a.sessionId), { timeout: 15000 }).toBeUndefined();
+                const input = await mail.accept(a, user("x".repeat(320000)));
+                await expect.poll(summary).toMatchObject([{ status: "queued" }]);
+                const { id } = (await turns.active(a.sessionId))!;
+                const lost = path === "handoff" || path === "upgrade";
+                if (lost || path === "Kafka") {
+                    const publish = writer.publish.bind(writer);
+                    writer.publish = async record => {
+                        if (record.kind === "commit" && record.writes.some(w => w.type === "submission" &&
+                            w.value.type === "write" && w.value.status === "unanswered")) {
+                            writer.publish = publish;
+                            if (lost) {
+                                worker.changeAdmission("drain", worker.admission.revision);
+                                throw Error("Lost owner before summary abort");
+                            }
+                            hooks.defer = true;
+                        }
+                        return publish(record);
+                    };
+                }
+                hold.resolve();
+                if (path === "Kafka") {
+                    await expect.poll(() => hooks.defer).toBe(true);
+                    expect(await turns.active(a.sessionId)).toMatchObject({ id, state: "running" });
+                    expect(await summary()).toMatchObject([{ status: "queued" }]);
+                    hooks.defer = false;
+                    await projection.apply([records.at(-1)!]);
+                }
+                if (lost) {
+                    await expect.poll(() => worker.activeSessions).toBe(0);
+                    await expect.poll(() => turns.active(a.sessionId)).toMatchObject({ id, state: "queued" });
+                    expect(await summary()).toMatchObject([{ status: "queued" }]);
+                    if (path === "upgrade") {
+                        // The old terminal trigger had already released the lease.
+                        await pool.query("UPDATE pma_platform.turns SET state='completed',finished_at=now() WHERE id=$1", [id]);
+                        await pool.query(`ALTER TABLE pma_platform.sessions DROP COLUMN pause_id,
+                            ADD COLUMN auto_wake_paused boolean NOT NULL DEFAULT false`);
+                        await migratePostgres(pool);
+                        await migratePostgres(pool);
+                        expect(await turns.active(a.sessionId)).toMatchObject({ id, state: "queued" });
+                    }
+                    addWorker();
+                }
+                await expect.poll(() => turns.active(a.sessionId), { timeout: 5000 }).toBeUndefined();
+                expect(await summary()).toEqual([{ status: "unanswered", reason: "aborted" }]);
+                expect(await mail.status(a, input.id)).toMatchObject({ submissionStatus: "unanswered" });
+                expect(errors.filter(e => !lost || !String(e).includes("Lost owner"))).toEqual([]);
+                await editHistory(a.sessionId, "clear");
+                await editHistory(a.sessionId, "delete");
+            } finally {
+                hold.resolve();
+            }
+        }, 30000,
+    );
+
     it.each(["placed", "queued"])("refuses fast Stop and settlement with an unknown %s receipt", async status => {
         const a = target();
         await start(a);
@@ -733,6 +803,36 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
             ? record.writes.flatMap(write => write.type === "task" && write.value.kind === "pi.tool" ? [write.value] : [])
             : []);
     }
+
+    it.each([false, true])("settles Stop without waiting for command-free preparation (projection %s)", async kafka => {
+        const { addWorker, errors } = await lab(kafka);
+        const a = target();
+        const preparing = latch(), release = latch();
+        let sends = 0;
+        const { faux, worker } = addWorker(1, 1_000_000, {
+            async prepare() {
+                preparing.resolve();
+                await release.promise;
+                return { decision: "ready", numbers: [randomUUID()],
+                    route: { backend: "test", allocation: randomUUID(), boot: randomUUID() } };
+            },
+            async execute() { sends++; return { decision: "pending" }; },
+        });
+        faux.setResponses([msg(call("bash", { command: "pwd" }), { stopReason: "toolUse" })]);
+        try {
+            await start(a, "first");
+            await preparing.promise;
+            const active = (await turns.active(a.sessionId))!;
+            expect(await turns.requestStop(a.sessionId, active.id)).toBe("requested");
+            await expect.poll(() => turns.active(a.sessionId)).toBeUndefined();
+            await expect.poll(() => worker.activeSessions).toBe(0);
+        } finally {
+            release.resolve();
+        }
+        await delay(0);
+        expect(sends).toBe(0);
+        expect(errors).toEqual([]);
+    });
 
     it("keeps the end of Bash and the beginning of read through Pi's line limit", async () => {
         const { addWorker, errors } = await lab();

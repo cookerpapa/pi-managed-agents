@@ -623,6 +623,65 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         expect((await call(path + "/events", a.cookie)).status).toBe(404);
     }, 12_000);
 
+    it.each([false, true])("resumes only the current idle membership pause (previous Stop %s)", async stopped => {
+        await listen();
+        const owner = await account("teamowner"), member = await account("teamreader");
+        const { tenantId } = await createOrganization(pool, owner.userId, "team");
+        const prefix = "tenants/" + tenantId + "/";
+        const membership = prefix + "members/" + member.userId + "/";
+        expect((await call(membership + "add", owner.cookie, {})).ok).toBe(true);
+        const { sessionId } = await (await call(prefix + "sessions", member.cookie, letter("first"))).json();
+        const path = prefix + "sessions/" + sessionId + "/";
+        const turns = new PlatformTurns(pool), mail = new PlatformMailbox(pool);
+        const schedule = () => mail.accept({ sessionId }, {
+            source: "schedule", senderId: randomUUID(), requestKey: randomUUID(), mode: "steer", content: "scheduled",
+        });
+        const resume = async (turnId: string) => (await (await call(path + "continue", member.cookie, { turnId })).json()).status;
+        let previous = (await turns.active(sessionId))!.id;
+        if (stopped) {
+            expect((await call(path + "stop", member.cookie, { turnId: previous })).ok).toBe(true);
+            await schedule();
+            expect(await resume(previous)).toBe("queued");
+        }
+        const scheduler = await startWakeScheduler({ databaseUrl, secret }), models = createModels();
+        const faux = fauxProvider({ api: "pma-test-model", provider: "pma-test", tokensPerSecond: 1_000_000 });
+        models.setProvider(faux.provider);
+        faux.setResponses([message("first"), message("second"), message("third")]);
+        const errors: unknown[] = [];
+        const worker = startSessionWorker({
+            pool, models, secret, agent: defaults.agent, maxSessions: 1, leaseMs: 30000,
+            schedulerUrl: "ws://127.0.0.1:" + scheduler.port + "/worker", onError: error => errors.push(error),
+        });
+        try {
+            await expect.poll(() => turns.active(sessionId)).toBeUndefined();
+            for (let i = 0; i < 2; i++) {
+                expect((await call(membership + "disable", owner.cookie, {})).ok).toBe(true);
+                expect((await call(path + "continue", member.cookie, { turnId: previous })).status).toBe(404);
+                expect((await call(membership + "enable", owner.cookie, {})).ok).toBe(true);
+                expect(await turns.continuationOffer(sessionId)).toBeUndefined();
+                const scheduled = await schedule();
+                const live = await stream(path + "events?live=1", member.cookie);
+                const { control, state, paused } = (await live.next())!.data;
+                await live.close();
+                expect({ control, state, paused }).toEqual({
+                    control: { action: "mail", target: expect.any(String) }, state: "idle", paused: true,
+                });
+                expect(control.target).not.toBe(previous);
+                expect(await resume(previous)).toBe(stopped || i ? "already_requested" : "stale");
+                expect(await turns.active(sessionId)).toBeUndefined();
+                expect((await Promise.all([resume(control.target), resume(control.target)])).sort())
+                    .toEqual(["already_requested", "queued"]);
+                await expect.poll(() => turns.active(sessionId)).toBeUndefined();
+                expect(await mail.status({ sessionId }, scheduled.id)).toMatchObject({ submissionStatus: "done" });
+                previous = control.target;
+            }
+            expect(errors).toEqual([]);
+        } finally {
+            await worker.stop(1500);
+            await scheduler.close();
+        }
+    }, 15000);
+
     it("keeps registration closed by default and provisions a personal space with the operator command", async () => {
         const { getMigrations } = await import("better-auth/db/migration");
         const plan = await getMigrations(authenticationProvider(settings(), false).options);

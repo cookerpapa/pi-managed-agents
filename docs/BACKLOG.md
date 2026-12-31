@@ -1,5 +1,11 @@
 # Open work
 
+Check [Cube retirement](adr/0035-cube-deletion.md) with an actual Cubelet losing its node registration. Verify that a lost route cannot release the allocation. Work with upstream on an explicit physical outcome. Run the optional two-mount CephFS lock test and inject a delayed remote create before production use.
+
+Measure the [preparation budget](adr/0034-sandbox-budget.md) under sustained cold bursts across hosts. Track slot saturation, time from expiry to physical deletion and reply latency separately. Verify the [pause migration](adr/0032-pause-cleanup.md) on the source deployment before cutover.
+
+Watch staggered viewer joins before changing snapshot fanout. Keep the existing native order for previously accepted steers when testing recovery against a new Pi version.
+
 The [December runtime study](performance/runtime-study.md) measured five open questions without changing the runtime. Follow up on them independently.
 
 Measure [workspace number refills](adr/0031-tool-batches.md) with long tool bursts and multiple backends. Observe locked expiry windows exceeding 4,096 uses before adding persistent scan state. Exercise sustained multi-viewer sessions with slow projection and large outputs.

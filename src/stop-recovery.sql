@@ -1,21 +1,18 @@
--- One-time upgrade. Old terminal callbacks could close a Stop before its owner withdrew a
--- queued automatic summary. Reclaim the original Turn for native cleanup only.
+-- Reclaim the last idle Turn for native cleanup under a new lease. Preserve
+-- the original Stop target and never reopen an older Stop or manual compaction.
 WITH stranded AS (
-    SELECT DISTINCT r.session_id FROM pi_durable.submissions r
+    SELECT DISTINCT r.session_id,a.pause_id FROM pma_platform.queued_summaries r
     JOIN pma_platform.sessions a USING(session_id)
     JOIN pma_platform.session_fencing f USING(session_id)
-    JOIN pi_durable.tasks t ON t.session_id=r.session_id AND t.id=CASE
-        WHEN r.request_id ~ '^"compaction:[1-9][0-9]{0,15}"$' THEN substring(r.request_id FROM '[0-9]+')::bigint END
-    WHERE a.auto_wake_paused AND NOT f.epoch_reserved AND f.retired_at IS NULL
-      AND r.status='queued' AND r.conversation_id=1 AND pma_platform.native_metadata(r.record)->>'type'='write'
-      AND t.conversation_id=1 AND t.kind='"pi.compaction"' AND t.status='terminal'
-      AND pma_platform.native_metadata(t.record)#>>'{input,reason}'='threshold'
-      AND pma_platform.native_metadata(t.record)#>>'{state,outcome,status}'='completed'
-      AND pma_platform.native_metadata(t.record)#>>'{state,outcome,result,submissionId}'=r.id::text
-      AND NOT pma_platform.edit_pending(r.session_id)
+    WHERE NOT f.epoch_reserved AND f.retired_at IS NULL AND NOT pma_platform.edit_pending(r.session_id)
       AND NOT EXISTS (SELECT FROM pma_platform.turns
           WHERE session_id=r.session_id AND state IN ('queued','running','sleeping'))
+      AND NOT EXISTS (SELECT FROM pi_durable.tasks WHERE session_id=r.session_id AND status<>'terminal')
+), latest AS (
+    SELECT DISTINCT ON (t.session_id) t.id,t.stop_requested,t.manual_compaction,s.pause_id
+    FROM pma_platform.turns t JOIN stranded s USING(session_id)
+    WHERE t.state='completed'
+    ORDER BY t.session_id,t.finished_at DESC,t.created_at DESC,t.id DESC
 )
-UPDATE pma_platform.turns SET state='queued',finished_at=NULL
-WHERE id IN (SELECT (SELECT id FROM pma_platform.turns WHERE session_id=s.session_id
-    AND state='completed' AND stop_requested ORDER BY finished_at DESC LIMIT 1) FROM stranded s);
+UPDATE pma_platform.turns t SET state='queued',finished_at=NULL
+FROM latest l WHERE t.id=l.id AND (l.id=l.pause_id OR (NOT l.stop_requested AND NOT l.manual_compaction));

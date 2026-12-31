@@ -57,7 +57,7 @@ export function agentControl(
                     FROM origin o JOIN pma_platform.sessions s ON s.session_id=o.target
                     WHERE (s.tenant_id,s.assigned_user_id) IS NOT DISTINCT FROM (o.tenant_id,o.assigned_user_id)
                 )
-                SELECT p.base,m.name,coalesce(t.state,CASE WHEN m.auto_wake_paused THEN 'paused' ELSE 'idle' END) AS state
+                SELECT p.base,m.name,coalesce(t.state,CASE WHEN m.pause_id IS NOT NULL THEN 'paused' ELSE 'idle' END) AS state
                 FROM directory p LEFT JOIN LATERAL (${childPage}) m ON true
                 LEFT JOIN pma_platform.turns t ON t.session_id=m.child_session_id AND t.state IN ('queued','running','sleeping')
                 ORDER BY m.name`,

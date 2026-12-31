@@ -103,29 +103,28 @@ export async function serveFiles(manager: ResourceManager, req: IncomingMessage,
         throw new ControlError(400);
     const length = upload ? uploadSize(req) : 0;
     const receipt = await access(manager, owner);
-    const volume = receipt
-        ? await manager.options.storage.volume(owner.workspaceId, receipt)
-        : upload
-          ? await manager.withUpload(owner, async (volume) => volume)
-          : undefined;
     res.setHeader("Content-Type", "application/json");
     if (!upload) {
-        if (!volume) {
+        if (!receipt) {
             if (path) throw new ControlError(404);
             return res.end(JSON.stringify({ items: [], after: null }));
         }
+        const volume = await manager.options.storage.volume(owner.workspaceId, receipt);
         const result = await operate(volume.path, operation!, path, cursor, res);
         return res.end(
             operation === "list" ? JSON.stringify({ items: result.items, after: result.after }) : undefined,
         );
     }
-    const incoming = join(dirname(volume!.path), "incoming");
-    try {
-        await fs.mkdir(incoming, { mode: 0o700 });
-    } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-    }
-    const file = await fs.open(incoming, temporary, 0o600);
+    // Create the staging directory under the same lock as deletion. The transfer is anonymous.
+    const incoming = await manager.withUpload(owner, async volume => {
+        if (receipt && receipt !== volume.receipt) throw new ControlError(409);
+        const path = join(dirname(volume.path), "incoming");
+        await fs.mkdir(path, { mode: 0o700 }).catch(e => {
+            if (e.code !== "EEXIST") throw e;
+        });
+        return { path, receipt: volume.receipt };
+    });
+    const file = await fs.open(incoming.path, temporary, 0o600);
     try {
         const hash = createHash("sha256");
         let size = 0;
@@ -140,7 +139,7 @@ export async function serveFiles(manager: ResourceManager, req: IncomingMessage,
         await manager.withUpload(owner, async (current, lock) => {
             if (
                 res.destroyed ||
-                current.receipt !== volume!.receipt ||
+                current.receipt !== incoming.receipt ||
                 (await access(manager, owner)) !== current.receipt
             )
                 throw new ControlError(409);

@@ -17,7 +17,7 @@ const visible = `JOIN pma_platform.history_links h ON h.session_id=s.session_id
 const allowed = `s.tenant_id=$1 AND s.assigned_user_id=$2 AND m.disabled_at IS NULL AND f.retired_at IS NULL`;
 
 async function session(db: PoolClient, actor: Reader, id: string) {
-    const { rows: [item] } = await db.query(`SELECT s.desired_agent,s.display_title,s.auto_wake_paused,
+    const { rows: [item] } = await db.query(`SELECT s.desired_agent,s.display_title,s.pause_id IS NOT NULL AS paused,
         t.manual_compaction,t.state ${assigned} LEFT JOIN pma_platform.turns t
         ON t.session_id=s.session_id AND t.state IN ('queued','running','sleeping')
         WHERE ${allowed} AND s.session_id=$3`, [actor.tenantId, actor.userId, id]);
@@ -205,7 +205,7 @@ export async function sessionUsage(pool: Pool, actor: Reader, id: string) {
               AND pma_platform.native_metadata(record) #>> '{input,reason}'='manual' ORDER BY id DESC LIMIT 1`, [id]);
         const outcome = task && JSON.parse(task.record).state?.outcome;
         return { usage, context, limit, modelId, revision: await historyVersion(db, id),
-            compacting: !!selected.manual_compaction, busy: !!selected.state || selected.auto_wake_paused,
+            compacting: !!selected.manual_compaction, busy: !!selected.state || selected.paused,
             lastCompact: task?.id, compactResult: !outcome ? undefined : outcome.status !== "completed" ? "failed"
                 : outcome.result?.submissionId ? "completed" : "unchanged" };
     });

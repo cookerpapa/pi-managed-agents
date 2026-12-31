@@ -147,7 +147,7 @@ export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { a
                     NOT EXISTS (SELECT FROM pi_durable.tasks WHERE session_id=f.session_id AND status<>'terminal')
                     AND NOT EXISTS (SELECT FROM pi_durable.submissions r WHERE r.session_id=f.session_id
                       AND r.status IN ('queued','placed') AND (r.status='placed' OR r.conversation_id<>1 OR NOT EXISTS (
-                        SELECT FROM pma_platform.sessions WHERE session_id=f.session_id AND auto_wake_paused)))
+                        SELECT FROM pma_platform.sessions WHERE session_id=f.session_id AND pause_id IS NOT NULL)))
                   ))
                   AND NOT EXISTS (SELECT FROM pma_platform.turns
                     WHERE session_id=f.session_id AND state IN ('queued','running','sleeping'))

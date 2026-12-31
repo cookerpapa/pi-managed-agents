@@ -1,5 +1,4 @@
-import { mkdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import type { KafkaWriter } from "./kafka-writer.ts";
 
@@ -159,10 +158,6 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
                   receipts: required("PMA_CUBE_RECEIPTS"),
               });
     const files = await fileSecret();
-    const fileLocks =
-        process.env.PMA_FILES_LOCK_DIR ||
-        join(required(runtime === "cube" ? "PMA_CUBE_RECEIPTS" : "PMA_BOXLITE_HOME"), ".pma-file-locks");
-    await mkdir(fileLocks, { mode: 0o700, recursive: true });
     const { mcpRemote, publicMcpFetch } = await import("./mcp-remote.ts");
     const service = await startSandboxService({
         price: sandboxPrice(process.env.PMA_SANDBOX_PRICE),
@@ -171,7 +166,6 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
             remote: mcpRemote(publicMcpFetch(denyCidrs)),
         } : undefined,
         fileSecret: files,
-        fileLocks,
         pool,
         storage,
         provider,

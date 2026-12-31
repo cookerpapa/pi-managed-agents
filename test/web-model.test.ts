@@ -89,6 +89,18 @@ it("keeps loaded older pages when a snapshot overlaps, never resurrects a trimme
     expect(snapshot(next, { ...initial, entries: [input(1)] }, new Set()).entries).toEqual([input(1)]);
 });
 
+it("keeps the earliest raw cursor when pruning moves an overlapping page backwards", () => {
+    const old = snapshot(null, { ...initial, before: 951, entries: [input(952), input(999)] }, new Set());
+    const trimmed = snapshot(old, { ...initial, before: 921, entries: [reply(921), input(952)] }, new Set());
+    expect(trimmed.before).toBe(921);
+    expect(trimmed.entries).toEqual([reply(921), input(952)]);
+    expect(timeline(trimmed).missingCall).toBe(true);
+    expect(timeline({ ...trimmed, entries: [call(920), ...trimmed.entries] }).missingCall).toBe(false);
+    const advanced = snapshot(trimmed, { ...initial, before: 950, entries: [input(952), input(1001)] }, new Set());
+    expect(advanced.before).toBe(921);
+    expect(advanced.entries).toEqual([reply(921), input(952), input(1001)]);
+});
+
 it("pairs tool replies with the nearest open call, without pairing across a gap", () => {
     const separate = timeline({ entries: [call(1)], preview: [reply(2)], gap: true });
     expect(separate.rows).toEqual([call(1), { type: "gap", position: -1 }]);

@@ -161,7 +161,7 @@ BEGIN
             VALUES(letter,target,'agent',sender::text,tool||':'||task,mode,body);
         IF pma_platform.open_next_turn(target) IS NULL THEN
             IF tool='subagent' THEN RAISE EXCEPTION 'Child Turn not queued'; END IF;
-            IF EXISTS(SELECT FROM pma_platform.sessions WHERE session_id=target AND auto_wake_paused) THEN
+            IF EXISTS(SELECT FROM pma_platform.sessions WHERE session_id=target AND pause_id IS NOT NULL) THEN
                 PERFORM pg_notify('pma_session_changed',target::text);
             END IF;
         END IF;

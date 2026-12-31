@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, stat, unlink } from "node:fs/promises";
+import { constants, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { publicEgress } from "./public-egress.ts";
 import { uuid } from "./tenant-control.ts";
@@ -110,6 +110,36 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
         if (info.sandboxID !== target.instance) throw Error("Cube identity mismatch");
         return info;
     }
+    // Only the physical owner or its operator can attest destruction. CubeAPI can
+    // return 204 after removing just the route. Keep both receipts until settlement.
+    const proof = (target: Instance) => join(config.receipts, uuid(target.allocation) + ".destroyed");
+    async function destroyed(target: Instance) {
+        const file = await open(proof(target), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+            .catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "ENOENT") throw error;
+            });
+        if (!file) return false;
+        try {
+            const info = await file.stat();
+            if (!info.isFile() || info.size > 512 || info.uid !== process.getuid?.() || info.mode & 0o077)
+                throw Error("Invalid Cube destruction receipt");
+            const value = JSON.parse(await file.readFile("utf8"));
+            if (value?.allocation !== target.allocation || value.instance !== target.instance)
+                throw Error("Cube destruction identity mismatch");
+            return true;
+        } finally {
+            await file.close();
+        }
+    }
+    async function verifyDeletion(target: Instance) {
+        await exact(target);
+        if (!await destroyed(target)) throw Error("Cube physical deletion not confirmed");
+    }
+    async function forgetReceipt(target: Instance) {
+        await exact(target);
+        await unlink(path(target.allocation));
+        await unlink(proof(target));
+    }
     async function processApi(target: Instance) {
         const access = await exact(target);
         const token = access.trafficAccessToken;
@@ -213,6 +243,7 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
         },
         async inspect(target) {
             await exact(target);
+            if (await destroyed(target)) return "stopped";
             const detail = JSON.parse(
                 (await body(await control("/sandboxes/" + target.instance), 262144)).toString(),
             );
@@ -240,15 +271,16 @@ export async function cubeProvider(config: CubeOptions): Promise<SandboxProvider
         async destroy(target, receipt) {
             await exact(target);
             await guests.detach(target);
-            const result = await control("/sandboxes/" + target.instance, "DELETE");
-            await result.body?.cancel();
-            if (result.status !== 204) throw Error("Cube deletion not confirmed");
-            if (!receipt) await unlink(path(target.allocation));
+            if (!await destroyed(target)) {
+                const result = await control("/sandboxes/" + target.instance, "DELETE");
+                await result.body?.cancel();
+                if (result.status !== 204) throw Error("Cube deletion not confirmed");
+                await verifyDeletion(target);
+            }
+            if (!receipt) await forgetReceipt(target);
         },
-        async forgetReceipt(target) {
-            await exact(target);
-            await unlink(path(target.allocation));
-        },
+        verifyDeletion,
+        forgetReceipt,
         close: () => guests.close(),
     };
 }

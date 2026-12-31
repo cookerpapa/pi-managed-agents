@@ -52,7 +52,7 @@ CREATE TRIGGER initialize_user AFTER INSERT ON pma_auth."user"
 CREATE TABLE pma_platform.sessions (
     session_id uuid CONSTRAINT session_settings_pkey PRIMARY KEY,
     desired_agent jsonb NOT NULL,
-    auto_wake_paused boolean NOT NULL DEFAULT false,
+    pause_id uuid,
     tenant_id uuid,
     assigned_user_id uuid,
     workspace_id text,

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
@@ -197,6 +197,18 @@ it("uses Cube private ingress, validates the pinned instance and reuses the veri
         expect(eof).toBe(1);
         expect(await other.find(allocation)).toBe(instance);
         deleteCode = 204;
+        await expect(other.destroy(target)).rejects.toThrow("physical deletion not confirmed");
+        expect(await other.find(allocation)).toBe(instance);
+        const evidence = join(receipts, allocation + ".destroyed");
+        await writeFile(evidence, JSON.stringify({ ...target, allocation: randomUUID() }), { mode: 0o600 });
+        await expect(other.destroy(target)).rejects.toThrow("identity mismatch");
+        await writeFile(evidence, JSON.stringify({ ...target, instance: "other" }));
+        await expect(other.verifyDeletion!(target)).rejects.toThrow("identity mismatch");
+        await writeFile(evidence, JSON.stringify(target));
+        await chmod(evidence, 0o644);
+        await expect(other.destroy(target)).rejects.toThrow("Invalid Cube destruction receipt");
+        await chmod(evidence, 0o600);
+        expect(await other.inspect(target)).toBe("stopped");
         await other.destroy(target);
         expect(await other.find(allocation)).toBeUndefined();
         expect(calls.filter((x) => x === "POST /sandboxes")).toHaveLength(1);

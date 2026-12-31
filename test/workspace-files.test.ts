@@ -63,8 +63,6 @@ describe.skipIf(!base)("workspace file service", () => {
         root = await mkdtemp(join(tmpdir(), "files-"));
         const storage = new WorkspaceStorage({ poolId: uuid(), root });
         await storage.initialize();
-        const fileLocks = join(root, "locks");
-        await mkdir(fileLocks, { mode: 0o700 });
         const unexpected = async () => {
             throw Error("No VM expected");
         };
@@ -94,7 +92,6 @@ describe.skipIf(!base)("workspace file service", () => {
                 },
             },
             storage,
-            fileLocks,
             secret,
             fileSecret,
             provider: {

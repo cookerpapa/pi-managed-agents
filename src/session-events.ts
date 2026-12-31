@@ -33,9 +33,9 @@ const stateQuery = `
            json_build_object('workspaceId',s.workspace_id,'name',w.name,'cwd',s.cwd) AS workspace,
            json_build_object('modelId',s.desired_agent#>>'{model,modelId}',
                'thinkingLevel',coalesce(s.desired_agent->>'thinkingLevel','off')) AS agent,
-           s.auto_wake_paused AS paused, coalesce(t.stop_requested,false) AS "stopRequested",
+           s.pause_id IS NOT NULL AS paused, coalesce(t.stop_requested,false) AS "stopRequested",
            CASE WHEN NOT t.stop_requested THEN json_build_object('action','stop','target',t.id)
-                WHEN t.id IS NULL AND s.auto_wake_paused THEN (
+                WHEN t.id IS NULL AND s.pause_id IS NOT NULL THEN (
                     SELECT json_build_object('action',action,'target',stopped_turn)
                     FROM pma_platform.continuation_offer(s.session_id) WHERE action IS NOT NULL
                 ) END AS control

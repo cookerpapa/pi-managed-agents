@@ -33,6 +33,7 @@ class SessionFeed {
     private sentEntries = 0;
     private sentBytes = 0;
     private omitted = 0;
+    private gapThrough?: number;
     private draft = "";
     private seq = -1;
     private reading = false;
@@ -61,6 +62,7 @@ class SessionFeed {
         this.tail = [];
         this.tailBytes = 0;
         this.omitted = 0;
+        this.gapThrough = undefined;
         this.route = undefined;
         const links = this.links;
         if (!lease || !links) return;
@@ -139,8 +141,9 @@ class SessionFeed {
         void this.load().catch(this.failed);
     }
 
-    joined() {
-        if (!this.joining && !this.reading) this.refresh();
+    joined(leaseId: string | null) {
+        // A newer subscriber may already have observed a claim that the in-flight read missed.
+        if (leaseId !== this.lease || (!this.joining && !this.reading)) this.refresh();
     }
 
     placed(messageId: string) {
@@ -152,8 +155,11 @@ class SessionFeed {
         }
     }
 
-    reconcile(rows: Pending[]) {
-        if (rows.length !== this.pending.length || rows.some((row, i) => {
+    get gap() { return this.gapThrough; }
+
+    reconcile(rows: Pending[], nextSeq?: number) {
+        const caughtUp = this.gapThrough !== undefined && nextSeq !== undefined && nextSeq > this.gapThrough;
+        if (caughtUp || rows.length !== this.pending.length || rows.some((row, i) => {
             const shown = this.pending[i];
             return row.messageId !== shown.messageId || row.mode !== shown.mode || row.editable !== shown.editable;
         })) this.refresh();
@@ -190,6 +196,7 @@ class SessionFeed {
         // Count the initial preview too. A stalled projection gets a fresh budget
         // instead of forcing another read on every addition to a full tail.
         const gap = this.omitted >= nextSeq;
+        this.gapThrough = gap ? this.omitted : undefined;
         this.sentEntries = gap ? 0 : preview.length;
         this.sentBytes = gap ? 0 : visible.reduce((sum, row) => sum + row.bytes, 0);
         const shown = new Set(preview.flatMap((e) => (e.type === "input" && e.messageId ? [e.messageId] : [])));
@@ -240,7 +247,7 @@ export class LiveSessions {
             feed.bind(leaseId);
         }
         feed.viewers.add(send);
-        feed.joined();
+        feed.joined(leaseId);
         return () => {
             feed.viewers.delete(send);
             if (!feed.viewers.size) {
@@ -262,6 +269,13 @@ export class LiveSessions {
             const batch = viewed.slice(i, i + 256).filter(([id]) => this.feeds.has(id));
             if (!batch.length) continue;
             const feeds = new Map(batch.map(([id]) => [id, this.feeds.get(id)!]));
+            const gaps = batch.filter(([id]) => feeds.get(id)!.gap !== undefined).map(([id]) => id);
+            const progress = new Map<string, number>();
+            if (gaps.length) {
+                const { rows } = await this.pool.query<{ session_id: string; next_seq: string }>(
+                    "SELECT session_id,next_seq FROM pi_durable.sessions WHERE session_id=ANY($1::uuid[])", [gaps]);
+                for (const row of rows) progress.set(row.session_id, Number(row.next_seq));
+            }
             const { rows } = await this.pool.query<Pending & { session_id: string }>(`
                 SELECT m.session_id, m.id AS "messageId", m.mode, m.state='pending' AS editable
                 FROM unnest($1::uuid[], $2::text[]) AS v(id, sender)
@@ -276,7 +290,7 @@ export class LiveSessions {
                 bySession.set(row.session_id, pending);
             }
             for (const [id, feed] of feeds) {
-                if (this.feeds.get(id) === feed) feed.reconcile(bySession.get(id) ?? []);
+                if (this.feeds.get(id) === feed) feed.reconcile(bySession.get(id) ?? [], progress.get(id));
             }
         }
     }

@@ -30,3 +30,9 @@ npm run test:subagent:live
 ```
 
 The storage implementation is adapted from [Pi Durable 1.0.0's SQLite backend](https://github.com/earendil-works/pi/blob/a13d35a742c6ef8462812a28fbe1d8c8b7431c32/packages/durable/src/storage/sqlite/storage.ts). The upstream MIT notice is in [licenses/pi-durable.txt](../licenses/pi-durable.txt).
+
+## Workspace coordination
+
+In the disposable PostgreSQL suite, `test/sandbox-budget.test.ts` covers lock pressure, shutdown and cancellation of one caller during shared preparation. `test/resource-manager.test.ts` exercises late volume creation, interrupted publication, deletion evidence and service-period deadlines. The Cube tests simulate the control API. A plain 204 must leave the allocation retiring, even after restart.
+
+Use only a dedicated empty CephFS test pool for live volume tests. Supply `PMA_TEST_CEPH_ROOT`, `PMA_TEST_CEPH_POOL`, `PMA_TEST_CEPH_FS`, `PMA_TEST_CEPH_GROUP` and a second independent mount at `PMA_TEST_CEPH_SECOND` with the BoxLite integration settings. Run `test/sandbox.test.ts`. Verify the second client cannot acquire the same workspace lock while the first holds it. Do not enable shared management if the filesystem or mount options fail that check.

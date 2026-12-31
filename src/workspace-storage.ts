@@ -4,6 +4,7 @@ import { constants, lstat, mkdir, open, readFile, realpath, rm, stat, statfs, un
 import { join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { uuid } from "./control-error.ts";
+import { fileLock } from "./file-lock.ts";
 
 const execute = promisify(execFile);
 export type Volume = { workspaceId: string; receipt: string; path: string; skills?: string };
@@ -71,6 +72,12 @@ export class WorkspaceStorage {
             throw Error("Wrong workspace storage pool");
     }
 
+    // One stable inode per workspace across all managers, even after its volume is gone.
+    async lock(workspaceId: string) {
+        await this.check();
+        return fileLock(join(this.root, ".pma-lock-" + uuid(workspaceId)));
+    }
+
     private async subvolume(action: "create" | "getpath" | "rm", id: string) {
         const { filesystem, group } = this.ceph!;
         const args = ["fs", "subvolume", action, filesystem, id, "--group_name", group];
@@ -117,8 +124,22 @@ export class WorkspaceStorage {
     async volume(workspaceId: string, expected: string | null): Promise<Volume> {
         const id = uuid(workspaceId);
         await this.check();
-        if (this.ceph && !expected) await this.subvolume("create", id);
-        const base = await this.location(id);
+        if (!this.ceph || expected) return this.openVolume(id, await this.location(id), expected);
+
+        const prepared = await this.preparedVolume(id);
+        if (prepared) return prepared;
+        // A timed-out CLI or dead manager can leave a create running on the cluster.
+        const intent = join(this.root, ".pma-creating-" + id);
+        await createMarker(intent, JSON.stringify([this.poolId, this.ceph.filesystem, this.ceph.group, id]));
+        await syncDirectory(this.root);
+        await this.subvolume("create", id);
+        const volume = await this.openVolume(id, await this.location(id), null);
+        await unlink(intent);
+        await syncDirectory(this.root);
+        return volume;
+    }
+
+    private async openVolume(id: string, base: string, expected: string | null): Promise<Volume> {
         if (!expected && !this.ceph) await mkdir(base, { recursive: true, mode: 0o700 });
         if ((await realpath(base)) !== base) throw Error("Workspace parent changed");
         const marker = join(base, ".pma-volume");
@@ -198,7 +219,14 @@ export class WorkspaceStorage {
     // Only a reservation without a PG receipt may never have reached initialization.
     async preparedReceipt(workspaceId: string) {
         await this.check();
-        const id = uuid(workspaceId);
+        return (await this.preparedVolume(uuid(workspaceId)))?.receipt ?? null;
+    }
+
+    private async preparedVolume(id: string) {
+        const intent = await lstat(join(this.root, ".pma-creating-" + id)).catch((e: NodeJS.ErrnoException) => {
+            if (e.code !== "ENOENT") throw e;
+        });
+        if (intent) throw Error("Unconfirmed workspace creation");
         const evidence = await lstat(join(this.root, ".pma-deleted-volume-" + id)).catch((e: NodeJS.ErrnoException) => {
             if (e.code !== "ENOENT") throw e;
         });
@@ -216,7 +244,7 @@ export class WorkspaceStorage {
         if ((await realpath(base)) !== base) throw Error("Unexpected volume");
         const contents = await readFile(join(base, ".pma-volume"), "utf8");
         const receipt = uuid(contents.split("/")[1]);
-        return (await this.volume(id, receipt)).receipt;
+        return this.openVolume(id, base, receipt);
     }
 
     async destroy(workspaceId: string, receipt: string | null) {

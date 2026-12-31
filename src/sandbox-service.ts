@@ -31,9 +31,9 @@ export async function startSandboxService(options: Options) {
     if (secret.length < 32) throw Error("Dedicated sandbox secret is required");
     if (
         options.fileSecret !== undefined &&
-        (!options.fileLocks || options.fileSecret.length < 32 || options.fileSecret === secret)
+        (options.fileSecret.length < 32 || options.fileSecret === secret)
     )
-        throw Error("Use a dedicated file credential and lock directory");
+        throw Error("Use a dedicated file credential");
     const fileKey = options.fileSecret && Buffer.from("Bearer " + options.fileSecret);
     const manager = new ResourceManager(options);
     const replies = new ToolReplies(pool);

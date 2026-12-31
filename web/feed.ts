@@ -159,7 +159,7 @@ export function useFeed(path: string | null, unavailable: () => void, family: ()
         try {
             const page = await api<Page>(path + "/messages?before=" + before, undefined, job.signal);
             setFeed((old) =>
-                old && old.before === before
+                !job.signal.aborted && old && old.sessionId === page.sessionId && old.before === before
                     ? {
                           ...old,
                           entries: page.entries.concat(old.entries),
@@ -170,8 +170,10 @@ export function useFeed(path: string | null, unavailable: () => void, family: ()
         } catch {
             if (!job.signal.aborted) setOlderError(true);
         } finally {
-            paging.current = null;
-            setLoading(false);
+            if (paging.current === job) {
+                paging.current = null;
+                setLoading(false);
+            }
         }
     }, [before, path]);
     return { feed, status, plansVersion, offline, olderError, loading, earlier, reconnect };

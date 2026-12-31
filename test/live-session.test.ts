@@ -147,10 +147,50 @@ it("shares threshold reads, folds concurrent frames into a bounded snapshot and 
         expect(read).toHaveBeenCalledTimes(3);
         expect(second.at(-1)?.preview.map(e => e.position)).toEqual([262]);
         expect(second.at(-1)?.gap).toBe(true);
-        read.mockResolvedValue({ ...snapshot, nextSeq: 263 });
-        live.changed(sessionId);
+        let projected = 261;
+        const query = vi.spyOn(db, "query").mockImplementation((async (sql: string) => ({
+            rows: sql.includes("next_seq") ? [{ session_id: sessionId, next_seq: String(projected) }] : [],
+        })) as never);
+        const heartbeat = () => live.reconcileMail([[sessionId, actor.userId]]);
+        await heartbeat();
+        expect(read).toHaveBeenCalledTimes(3);
+        projected = 263;
+        read.mockResolvedValue({ ...snapshot, nextSeq: projected });
+        await heartbeat();
         await delay(0);
         expect(first.at(-1)).toMatchObject({ gap: false, preview: [] });
+        expect(read).toHaveBeenCalledTimes(4);
+        query.mockClear();
+        await heartbeat();
+        expect(query).toHaveBeenCalledOnce(); // Only the regular mailbox check.
+    } finally {
+        live.close();
+        vi.restoreAllMocks();
+        await db.end();
+    }
+});
+
+it("discards an in-flight snapshot when a joining viewer has observed a new lease", async () => {
+    const actor = { userId: uuid(), tenantId: uuid() }, sessionId = uuid(), leaseId = uuid();
+    const db = new Pool();
+    const live = new LiveSessions(db);
+    const page = { sessionId, revision: "1/1", pending: [], before: null, entries: [] };
+    const current = { page, leaseId, nextSeq: 1, lastAnswer: 0 };
+    let finish!: () => void;
+    const read = vi.spyOn(transcript, "transcriptPage").mockImplementationOnce(
+        () => new Promise(resolve => { finish = () => resolve({ ...current, leaseId: null, page: { ...page, revision: "1/0" } }); }),
+    ).mockResolvedValue(current);
+    const received = vi.fn();
+    const failed = vi.fn();
+    try {
+        const leave = live.subscribe(actor, sessionId, null, vi.fn(), failed);
+        live.subscribe(actor, sessionId, leaseId, received, failed);
+        leave();
+        finish();
+        await delay(0);
+        expect(failed).not.toHaveBeenCalled();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(received).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('"revision":"1/1"'));
     } finally {
         live.close();
         vi.restoreAllMocks();

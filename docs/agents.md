@@ -134,6 +134,8 @@ The root Conversation takes a batch at each input boundary.
 - At `afterTools`, a local hint lets the Worker skip empty checks. One reservation selects pending steers in order. Pi adopts them together from its native Inbox.
 - At `onYield`, one reservation selects pending steers and the earliest follow-up in mailbox order. Once Pi commits the answer and clears the run, the Worker starts the next run with this batch. Later mail waits for its next boundary or Turn.
 
+A steer already queued in the native Inbox with `onAbort: "keep"` retains its Submission ID through Stop and recovery. Pi may adopt it at a boundary before an earlier follow-up still in the platform mailbox. For example, after F1 starts the resumed run, a retained steer S3 can become visible before F2. Preserve the original receipts and do not resubmit them with new IDs.
+
 A [bounded batch](adr/0028-bounded-mail.md) takes up to 128 inputs and 3 MiB of encoded content, keeping a single larger item intact. Remaining pending inputs are still editable. When headers or recovered reservations exceed the budget, the Worker adopts a prefix and retains the other reservations for a later boundary.
 
 Each input keeps a separate request ID, Submission and Entry. The Worker tracks reservations through `harness.observeCommits`. A replacement reuses the projected receipts and outstanding reservations. If a failed run left inputs queued, one Pi transaction places those inputs and starts their generation.

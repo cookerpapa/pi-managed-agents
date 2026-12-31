@@ -302,6 +302,15 @@ PY`,
                         group: process.env.PMA_TEST_CEPH_GROUP!,
                     },
                 });
+                const guard = await storage.lock(workspace);
+                expect(guard).toBeDefined();
+                try {
+                    const competing = await nextVolume.lock(workspace);
+                    await competing?.close();
+                    expect(competing).toBeUndefined();
+                } finally {
+                    await guard!.close();
+                }
                 const nextHost = await boxliteProvider({
                     home: join(dir, "runtime-b"),
                     image: image!,

@@ -342,6 +342,45 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         expect(await activeTurnId(address.sessionId)).toBe(claim.turn.id);
     });
 
+    it("migrates each old pause once and keeps only a current Stop as the resume target", async () => {
+        const idle = target(), stopped = target(), resumed = target(), normal = target();
+        await turns.configure(idle, defaultConfiguration);
+        const ids = [];
+        for (const a of [stopped, resumed]) {
+            await admit(a);
+            const id = (await activeTurnId(a.sessionId))!;
+            ids.push(id);
+            await turns.requestStop(a.sessionId, id);
+            await mailbox.accept(a, { ...input, source: "schedule" });
+        }
+        expect(await turns.continueAfterStop(resumed.sessionId, ids[1])).toBe("queued");
+        await pool.query("UPDATE pma_platform.turns SET state='completed',finished_at=now() WHERE continued_from=$1", [ids[1]]);
+        await admit(normal);
+        const claim = (await new SessionLeases(pool, 30000).claimNext())!;
+        await pool.query(`ALTER TABLE pma_platform.sessions DROP COLUMN pause_id,
+            ADD COLUMN auto_wake_paused boolean NOT NULL DEFAULT false`);
+        await pool.query("UPDATE pma_platform.sessions SET auto_wake_paused=true WHERE session_id<>$1", [normal.sessionId]);
+        await expect(migratePostgres(pool)).rejects.toThrow("Drain writers");
+        expect((await pool.query("SELECT FROM pma_platform.sessions WHERE auto_wake_paused")).rowCount).toBe(3);
+        await pool.query("UPDATE pma_platform.turns SET state='queued',lease_id=NULL,lease_until=NULL WHERE lease_id=$1", [claim.leaseId]);
+        await migratePostgres(pool);
+        const pauses = async () => Object.fromEntries((await pool.query(
+            "SELECT session_id,pause_id FROM pma_platform.sessions",
+        )).rows.map(r => [r.session_id, r.pause_id]));
+        const before = await pauses();
+        await migratePostgres(pool);
+        expect(await pauses()).toEqual(before);
+        expect(before[normal.sessionId]).toBeNull();
+        expect(before[stopped.sessionId]).toBe(ids[0]);
+        expect(before[idle.sessionId]).toEqual(expect.any(String));
+        expect(before[resumed.sessionId]).toEqual(expect.any(String));
+        expect(before[resumed.sessionId]).not.toBe(ids[1]);
+        expect(await turns.continueAfterStop(resumed.sessionId, ids[1])).toBe("already_requested");
+        expect(await turns.continueAfterStop(resumed.sessionId, before[resumed.sessionId])).toBe("queued");
+        await mailbox.accept(idle, { ...input, source: "schedule" });
+        expect(await turns.continueAfterStop(idle.sessionId, before[idle.sessionId])).toBe("queued");
+    });
+
     it("upgrades the old lease check and claim function atomically without clearing a stale lease", async () => {
         const address = target();
         await admit(address);

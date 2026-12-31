@@ -31,3 +31,7 @@
 - [Let the lease owner settle an accepted Stop](0029-stop-settlement.md)
 - [Bound slow sandbox operations and recover confirmed deletions](0030-sandbox-recovery.md)
 - [Issue small initial workspace command batches](0031-tool-batches.md)
+- [Identify each pause and settle failed runs with queued summaries](0032-pause-cleanup.md)
+- [Serialize workspace publication and deletion at the storage pool](0033-storage-coordination.md)
+- [Reserve database capacity for ready sandbox commands](0034-sandbox-budget.md)
+- [Verify physical Cube deletion before releasing a workspace](0035-cube-deletion.md)

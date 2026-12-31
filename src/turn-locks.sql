@@ -8,7 +8,7 @@ BEGIN
     IF NOT FOUND THEN RETURN 'stale'; END IF;
     IF old.stop_requested THEN RETURN 'already_requested'; END IF;
     IF old.state='completed' THEN RETURN 'stale'; END IF;
-    UPDATE pma_platform.sessions SET auto_wake_paused=true WHERE session_id=s;
+    UPDATE pma_platform.sessions SET pause_id=target WHERE session_id=s;
     UPDATE pma_platform.turns SET stop_requested=true,
         state=CASE WHEN state='sleeping' THEN 'queued' ELSE state END, wake_at=NULL WHERE id=target;
     UPDATE pma_platform.user_or_agent_messages SET state='withdrawn'
@@ -34,13 +34,13 @@ BEGIN
     PERFORM pg_notify('pma_stream_revoked', NEW.tenant_id::text || '/' || NEW.user_id::text);
     PERFORM FROM pma_platform.sessions s JOIN pma_platform.session_fencing f USING(session_id)
         WHERE tenant_id=NEW.tenant_id AND assigned_user_id=NEW.user_id ORDER BY s.session_id FOR UPDATE OF f;
-    UPDATE pma_platform.sessions SET auto_wake_paused=true
-        WHERE tenant_id=NEW.tenant_id AND assigned_user_id=NEW.user_id;
     FOR running IN SELECT t.id,t.session_id FROM pma_platform.turns t JOIN pma_platform.sessions s USING(session_id)
         WHERE s.tenant_id=NEW.tenant_id AND s.assigned_user_id=NEW.user_id AND t.state IN ('queued','running','sleeping')
     LOOP
         PERFORM pma_platform.request_turn_stop(running.session_id,running.id);
     END LOOP;
+    UPDATE pma_platform.sessions SET pause_id=gen_random_uuid()
+        WHERE tenant_id=NEW.tenant_id AND assigned_user_id=NEW.user_id AND pause_id IS NULL;
     RETURN NULL;
 END $$;
 

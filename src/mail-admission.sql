@@ -46,8 +46,8 @@ BEGIN
                   AND state IN ('queued','running','sleeping') AND stop_requested) THEN
             RAISE EXCEPTION 'Stop is still settling' USING ERRCODE='PMA03';
         END IF;
-        UPDATE pma_platform.sessions SET auto_wake_paused=false
-            WHERE session_id=target_session AND auto_wake_paused;
+        UPDATE pma_platform.sessions SET pause_id=NULL
+            WHERE session_id=target_session AND pause_id IS NOT NULL;
     END IF;
     INSERT INTO pma_platform.user_or_agent_messages
         (id, session_id, source, sender_id, request_key, mode, content)

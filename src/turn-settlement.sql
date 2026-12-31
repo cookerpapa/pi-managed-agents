@@ -7,6 +7,18 @@ RETURNS void LANGUAGE sql AS $$
     );
 $$;
 
+-- The Worker also verifies the Inbox item before calling Pi's submission abort.
+CREATE OR REPLACE VIEW pma_platform.queued_summaries AS
+    SELECT r.session_id FROM pi_durable.submissions r
+    JOIN pi_durable.tasks t ON t.session_id=r.session_id AND t.id=CASE
+        WHEN r.request_id ~ '^"compaction:[1-9][0-9]{0,15}"$' THEN substring(r.request_id FROM '[0-9]+')::bigint END
+    WHERE r.status='queued' AND r.conversation_id=1 AND pma_platform.native_metadata(r.record)->>'type'='write'
+      AND t.conversation_id=1 AND t.kind='"pi.compaction"' AND t.status='terminal' AND t.background
+      AND pma_platform.native_metadata(t.record)->'owner' IS NULL
+      AND pma_platform.native_metadata(t.record)#>>'{input,reason}'='threshold'
+      AND pma_platform.native_metadata(t.record)#>>'{state,outcome,status}'='completed'
+      AND pma_platform.native_metadata(t.record)#>>'{state,outcome,result,submissionId}'=r.id::text;
+
 CREATE OR REPLACE FUNCTION pma_platform.settle_session_turn(target_session uuid, empty_only boolean)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -20,6 +32,11 @@ BEGIN
                WHERE session_id = target_session AND status IN ('pending','running','waiting','sleeping','completing'))
         OR EXISTS (SELECT 1 FROM pma_platform.user_or_agent_messages
                    WHERE session_id = target_session AND (state = 'sending' OR (empty_only AND state = 'pending'))) THEN
+        RETURN false;
+    END IF;
+
+    -- Only an otherwise idle candidate needs the outstanding summary check.
+    IF EXISTS (SELECT FROM pma_platform.queued_summaries WHERE session_id=target_session) THEN
         RETURN false;
     END IF;
 
@@ -47,7 +64,7 @@ LANGUAGE sql STABLE AS $$
         AND s.conversation_id=1 AND s.status='queued' AND s.request_id=to_json('platform-mail:'||m.id::text)::text
         AND m.source IN ('schedule','agent','system') AND m.mode='steer'
         AND pma_platform.native_metadata(s.record)->>'type'='input'
-        AND EXISTS (SELECT FROM pma_platform.sessions WHERE session_id=s.session_id AND auto_wake_paused)
+        AND EXISTS (SELECT FROM pma_platform.sessions WHERE session_id=s.session_id AND pause_id IS NOT NULL)
         AND (m.state='pending' OR ($2 AND m.state='sending'))
     WHERE s.session_id=$1 AND s.status IN ('queued','placed')
 $$;
@@ -135,7 +152,11 @@ CREATE CONSTRAINT TRIGGER observe_mail_submission
 AFTER INSERT OR UPDATE OF status ON pi_durable.submissions
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW
-WHEN (NEW.conversation_id=1 AND NEW.status <> 'queued' AND NEW.request_id ~ '^"platform-(mail|continue):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"$')
+WHEN (NEW.conversation_id=1 AND NEW.status <> 'queued' AND (
+    NEW.request_id ~ '^"platform-(mail|continue):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"$'
+    OR (NEW.status='unanswered' AND NEW.request_id ~ '^"compaction:[1-9][0-9]{0,15}"$'
+        AND strpos(NEW.record,'"type":"write"')>0 AND strpos(NEW.record,'"reason":"aborted"')>0)
+))
 EXECUTE FUNCTION pma_platform.observe_mail_submission();
 
 CREATE OR REPLACE FUNCTION pma_platform.settle_on_terminal_task()

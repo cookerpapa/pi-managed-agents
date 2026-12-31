@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spawn } from "node:child_process";
 import { randomUUID as id } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +10,6 @@ import type { TaskId } from "@earendil-works/pi-durable";
 import { provisionUser } from "../src/authentication.ts";
 import { TenantControl } from "../src/tenant-control.ts";
 import { commandHash, type ToolRequest } from "../src/tool-executor.ts";
-import { fileLock } from "../src/file-lock.ts";
 import { ResourceManager } from "../src/resource-manager.ts";
 import { boxliteProvider } from "../src/boxlite.ts";
 import { cubeProvider } from "../src/cube.ts";
@@ -69,6 +70,11 @@ describe.skipIf(!db)("workspace ownership", () => {
     const sql = async (text: string, ...args: unknown[]) => (await pool.query(text, args)).rows;
     const current = async () =>
         (await sql("SELECT * FROM pma_platform.workspace_allocations WHERE workspace_id=$1", w))[0];
+    const ownership = async () =>
+        (await sql("SELECT storage_pool_id,storage_receipt FROM pma_platform.workspaces WHERE workspace_id=$1", w))[0];
+    const peer = () => new ResourceManager({
+        pool, provider, backend: "peer", storage: new WorkspaceStorage({ root: dir, poolId: storage.poolId }),
+    });
     const uses = () => sql("SELECT * FROM pma_platform.sandbox_turn_uses");
     const binding = async (turn: string, backend = "local") =>
         (
@@ -173,9 +179,7 @@ describe.skipIf(!db)("workspace ownership", () => {
             },
             async close() {},
         };
-        const fileLocks = join(dir, "locks");
-        await mkdir(fileLocks, { mode: 0o700 });
-        service = new ResourceManager({ pool, storage, provider, backend: "local", fileLocks });
+        service = new ResourceManager({ pool, storage, provider, backend: "local" });
     });
     afterEach(async () => {
         await service.close();
@@ -322,17 +326,22 @@ describe.skipIf(!db)("workspace ownership", () => {
     });
 
     it("only the owning backend can reap a cold reservation after the writer releases its lock", async () => {
-        const lock = (await fileLock(service.options.fileLocks!, w))!;
+        const lock = (await storage.lock(w))!;
         const [{ target }] = await sql(
             "SELECT * FROM pma_platform.bind_workspace($1,null,'local',$2)",
             w,
             storage.poolId,
         );
+        // Simulate a publication helper still running after the manager's copy closed.
+        const helper = spawn("/usr/bin/cat", [], { stdio: ["pipe", "ignore", "ignore", lock.fd] });
+        const closed = once(helper, "close");
+        await lock.close();
         try {
             await service.sweep();
             expect((await current()).allocation_id).toBe(target);
         } finally {
-            await lock.close();
+            helper.stdin!.end();
+            await closed;
         }
         const other = new ResourceManager({ ...service.options, backend: "other" });
         await other.sweep();
@@ -348,6 +357,124 @@ describe.skipIf(!db)("workspace ownership", () => {
         expect((await current()).allocation_id).toBe(newOwner.target);
         await service.sweep();
         expect(await current()).toBeUndefined();
+    });
+
+    it("keeps the volume while a ready sandbox retires during publication", async () => {
+        w = (await tc.request(actor, "POST", ["workspaces"], { name: id() }) as { workspaceId: string }).workspaceId;
+        const a = await start();
+        await service.reconcile((await prepare(a)).target);
+        await finish(a);
+        const other = peer();
+        const owner = { ...actor, workspaceId: w };
+        try {
+            await service.withUpload(owner, async volume => {
+                await tc.request(actor, "POST", ["workspaces", w, "delete"], {});
+                await service.sweep();
+                expect(await current()).toBeUndefined();
+                await other.sweep();
+                expect(await ownership()).toEqual({ storage_pool_id: storage.poolId, storage_receipt: volume.receipt });
+                await writeFile(join(volume.path, "published"), "ok");
+            });
+            await expect(service.withUpload(owner, async () => {})).rejects.toMatchObject({ status: 404 });
+            await other.sweep();
+            expect(await ownership()).toEqual({ storage_pool_id: null, storage_receipt: null });
+            await expect(stat(join(dir, w))).rejects.toMatchObject({ code: "ENOENT" });
+        } finally {
+            await other.close();
+        }
+    });
+
+    it("can refill and run a ready command while publication holds the storage lock", async () => {
+        const a = await start(), secret = id();
+        const server = await startSandboxService({ ...service.options, secret });
+        try {
+            const client = sandboxClient("http://127.0.0.1:" + server.port, secret);
+            expect((await client.prepare(a)).decision).toBe("ready");
+            await service.withUpload({ ...actor, workspaceId: w }, async () => {
+                const batch = await client.prepare(a, true);
+                if (batch.decision !== "ready") throw Error(batch.decision);
+                const command = request(a);
+                command.address.id = batch.numbers[0];
+                expect((await client.execute(batch.route, command)).decision).toBe("inline");
+                expect(sent).toBe(1);
+            });
+        } finally {
+            await server.close();
+        }
+    });
+
+    it("drains first preparation after losing its PG session before settling a missing receipt", async () => {
+        w = (await tc.request(actor, "POST", ["workspaces"], { name: id() }) as { workspaceId: string }).workspaceId;
+        const { target } = await prepare(await start());
+        const other = peer(), volume = storage.volume.bind(storage);
+        let release!: () => void, enter!: () => void;
+        const gate = new Promise<void>(done => { release = done; });
+        const started = new Promise<void>(done => { enter = done; });
+        vi.spyOn(storage, "volume").mockImplementationOnce(async (...args) => {
+            enter();
+            await gate;
+            return volume(...args);
+        });
+        const first = service.reconcile(target);
+        try {
+            await started;
+            const locks = await sql("SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted " +
+                "AND database=(SELECT oid FROM pg_database WHERE datname=current_database())");
+            expect(locks).toHaveLength(1);
+            expect(await sql("SELECT pg_terminate_backend($1,1000) AS closed", locks[0].pid)).toEqual([{ closed: true }]);
+            await tc.request(actor, "POST", ["workspaces", w, "delete"], {});
+            await other.sweep();
+            expect(await current()).toBeUndefined();
+            expect(await ownership()).toEqual({ storage_pool_id: storage.poolId, storage_receipt: null });
+            release();
+            await first;
+            expect(await readdir(join(dir, w))).toContain(".pma-volume");
+            expect(createCount).toBe(0);
+            await other.sweep();
+            expect(await ownership()).toEqual({ storage_pool_id: null, storage_receipt: null });
+            await expect(stat(join(dir, w))).rejects.toMatchObject({ code: "ENOENT" });
+        } finally {
+            release();
+            await first;
+            await other.close();
+        }
+    });
+
+    it.each([true, false])("checks CephFS creation evidence on restart, lost response %s", async lost => {
+        const ceph = { filesystem: "fs", group: "group" };
+        let created = false, sent = 0;
+        const remote = () => {
+            const disk = new WorkspaceStorage({ root: dir, poolId: storage.poolId, ceph });
+            disk["checkRoot"] = async () => {};
+            disk["subvolume"] = async (action, workspace) => {
+                if (action === "create") {
+                    sent++;
+                    if (lost) throw Error("Timeout");
+                    await mkdir(join(dir, workspace));
+                    created = true;
+                }
+                if (!created) throw { stderr: "Error ENOENT: subvolume '" + workspace + "'" };
+                return workspace;
+            };
+            return disk;
+        };
+        if (!lost) {
+            const first = await remote().volume(w, null);
+            expect(await remote().volume(w, null)).toEqual(first);
+            expect(sent).toBe(1);
+            return;
+        }
+        await binding((await start()).turn.id);
+        await expect(remote().volume(w, null)).rejects.toThrow("Timeout");
+        const restarted = remote();
+        await expect(restarted.volume(w, null)).rejects.toThrow("Unconfirmed");
+        expect(sent).toBe(1);
+        await sql("UPDATE pma_platform.workspaces SET deleted_at=now() WHERE workspace_id=$1", w);
+        service.options.storage = restarted;
+        await service.sweep();
+        expect(await ownership()).toEqual({ storage_pool_id: storage.poolId, storage_receipt: null });
+        const intent = await readFile(join(dir, ".pma-creating-" + w), "utf8");
+        expect(JSON.parse(intent)).toEqual([storage.poolId, ceph.filesystem, ceph.group, w]);
     });
 
     const failSettlement = (event: string) => sql(`
@@ -386,6 +513,13 @@ describe.skipIf(!db)("workspace ownership", () => {
             expect(await markers()).toEqual([]);
             expect((await current()).phase).toBe("retiring");
             code = 204;
+            await service.sweep();
+            expect((await current()).phase).toBe("retiring");
+            expect(await markers()).toEqual([]);
+            expect(await cube.find(target)).toBe(instance);
+            const attestation = join(config.receipts, target + ".destroyed");
+            const confirm = () => writeFile(attestation, JSON.stringify({ allocation: target, instance }), { mode: 0o600 });
+            await confirm();
             await failSettlement("DELETE ON pma_platform.workspace_allocations");
             await service.sweep();
             expect((await current()).phase).toBe("retiring");
@@ -397,6 +531,11 @@ describe.skipIf(!db)("workspace ownership", () => {
             await sql("DROP TRIGGER fail_settlement ON pma_platform.workspace_allocations");
             const restarted = new ResourceManager({ ...service.options, provider: await cubeProvider(config) });
             fetch.mockClear();
+            // A marker from a release which trusted a route-only 204 cannot free the volume.
+            await rm(attestation);
+            await restarted.sweep();
+            expect((await current()).phase).toBe("retiring");
+            await confirm();
             await sql("UPDATE pma_platform.workspace_allocations SET instance_id='replacement'");
             await restarted.sweep();
             expect((await current()).phase).toBe("retiring");
@@ -405,6 +544,7 @@ describe.skipIf(!db)("workspace ownership", () => {
             expect(await current()).toBeUndefined();
             expect(await markers()).toEqual([]);
             expect(await cube.find(target)).toBeUndefined();
+            expect(await readdir(config.receipts)).toEqual([]);
             expect(fetch).not.toHaveBeenCalled();
             await restarted.close();
         } finally {
