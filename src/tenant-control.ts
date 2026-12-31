@@ -9,7 +9,7 @@ import { inTransaction } from "./postgres.ts";
 import { membersCommitted, type SessionWakeNotifier } from "./session-wake-notifier.ts";
 import type { AgentSettings } from "./turn-record.ts";
 import { sandboxStatus } from "./sandbox-metering.ts";
-import { manageSchedule } from "./schedules.ts";
+import { manageSchedule, schedules } from "./schedules.ts";
 import { changeSettings, type SessionDefaults } from "./agent-settings.ts";
 import { userInstructions } from "./agent-harness.ts";
 import { ControlError, uuid } from "./control-error.ts";
@@ -332,6 +332,21 @@ export class TenantControl {
 
     async request(actor: Actor, method: string, parts: string[], body: Body) {
         const { userId, tenantId } = actor;
+        const [resource, target, operation] = parts;
+        if (method === "GET" && resource === "sessions" && parts.length === 3 && operation === "schedules") {
+            return inTransaction(this.pool, "snapshot", async db => {
+                const id = uuid(target);
+                const { rows: [access] } = await db.query(`
+                    SELECT pma_platform.edit_pending(s.session_id) AS editing
+                    FROM pma_platform.sessions s JOIN pma_platform.session_fencing f USING(session_id)
+                    JOIN pma_platform.tenant_members m ON (m.tenant_id,m.user_id)=(s.tenant_id,s.assigned_user_id)
+                    WHERE s.session_id=$1 AND s.tenant_id=$2 AND s.assigned_user_id=$3
+                      AND m.disabled_at IS NULL AND f.retired_at IS NULL`, [id, tenantId, userId]);
+                if (!access) throw new ControlError(404);
+                if (access.editing) throw new ControlError(409);
+                return { schedules: await schedules(db, id) };
+            });
+        }
         const response = await inTransaction(this.pool, "write", async (db) => {
             const {
                 rows: [membership],
@@ -342,7 +357,6 @@ export class TenantControl {
                 [tenantId, userId],
             );
             if (!membership) throw new ControlError(404);
-            const [resource, target, operation] = parts;
             if (resource === "members" && method === "POST" && parts.length === 3) {
                 if (membership.role !== "admin" || membership.personal) throw new ControlError(403);
                 const member = uuid(target);
@@ -444,11 +458,6 @@ export class TenantControl {
                     ).rows[0];
             }
             if (resource !== "sessions") throw new ControlError(404);
-            if (parts.length === 3 && operation === "schedules") {
-                const session = uuid(target);
-                await ownSession(db, actor, session);
-                return manageSchedule(db, session, method === "GET" ? { action: "list" } : body);
-            }
             if (method === "GET" && parts.length === 1) return sessionList(db, actor);
             if (method === "GET" && parts.length === 3 && operation === "subtree") {
                 const id = uuid(target);
@@ -478,6 +487,7 @@ export class TenantControl {
             if (operation === "fork" || operation === "prune" || operation === "delete")
                 return historyAction(db, actor, sessionId, operation, body);
             await ownSession(db, actor, sessionId);
+            if (operation === "schedules") return manageSchedule(db, sessionId, body);
             if (operation === "display") {
                 if (Object.keys(body).length !== 1) throw new ControlError(400);
                 if (typeof body.title === "string") {
@@ -541,12 +551,12 @@ export class TenantControl {
             }
             throw new ControlError(404);
         });
-        if (parts[2] === "display" || (parts[2] === "compact" && response.status === "queued")) {
-            if (parts[2] === "compact") this.wake?.markDirty();
-            membersCommitted(this.pool, this.wake, [parts[1]]);
-        }
-        if (parts[2] === "mail" && body.action === "mode" && response.status === "updated")
-            this.wake?.markDirty({ sessionId: parts[1] });
+        if ((operation === "continue" || operation === "compact") && response.status === "queued")
+            this.wake?.markDirty();
+        if (operation === "display" || (operation === "compact" && response.status === "queued"))
+            membersCommitted(this.pool, this.wake, [target]);
+        if (operation === "mail" && body.action === "mode" && response.status === "updated")
+            this.wake?.markDirty({ sessionId: target });
         if (response.notify !== undefined) {
             if (response.notify) {
                 if (response.opened) {

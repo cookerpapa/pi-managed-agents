@@ -128,17 +128,35 @@ it("coalesces member hints and keeps the family payload when ordinary mail overl
     await wake.close();
 });
 
-it("preserves web destinations on Worker overflow and drains new mail behind a failed publish", async () => {
+it("keeps the independent queue bit and routes up to eight deduplicated frames in one call", async () => {
+    const query = vi.spyOn(Pool.prototype, "query").mockResolvedValue(undefined as never);
+    const wake = new SessionWakeNotifier({});
+    const ids = Array.from({ length: 768 }, () => randomUUID());
+    for (const id of ids) wake.markReply(id);
+    wake.markDirty();
+    wake.markReply(ids[0]);
+    await wake.close();
+    expect(query).toHaveBeenCalledOnce();
+    const [channel, [ready, ...frames]] = query.mock.calls[0][1] as unknown as [string, string[]];
+    expect(channel).toBe("pma_turn_ready");
+    expect(ready).toBe("");
+    expect(frames).toHaveLength(8);
+    expect(frames.every(frame => Buffer.byteLength(frame) < 8000)).toBe(true);
+    expect(frames.flatMap(frame => JSON.parse(frame))).toEqual(ids.map(id => [id, "reply"]));
+});
+
+it("preserves queue and web destinations on Worker overflow and drains new mail behind a failed publish", async () => {
     const query = vi.spyOn(Pool.prototype, "query").mockResolvedValue(undefined as never);
     const errors: unknown[] = [];
     const wake = new SessionWakeNotifier({}, e => errors.push(e));
-    const ids = Array.from({ length: 384 }, () => randomUUID());
+    const ids = Array.from({ length: 769 }, () => randomUUID());
     let fail!: (e: Error) => void;
     const blocked = new Promise<never>((_, reject) => { fail = reject; });
     query.mockResolvedValueOnce(undefined as never).mockReturnValueOnce(blocked as never);
+    wake.markDirty();
     for (const id of ids) wake.markUserMail(id);
     await vi.advanceTimersByTimeAsync(1);
-    expect(query.mock.calls[0][1]).toEqual(["pma_turn_ready", "mail-refresh"]);
+    expect(query.mock.calls[0][1]).toEqual(["pma_turn_ready", ["", "mail-refresh"]]);
     expect(query.mock.calls[1][1]).toEqual([ids]);
     wake.markUserMail(ids[0]);
     const close = wake.close();

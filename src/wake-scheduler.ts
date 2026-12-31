@@ -1,15 +1,12 @@
-import { commandChannel } from "./platform-command.ts";
-import { startPlatformCommands } from "./platform-executor.ts";
+import { startSchedulerServices } from "./scheduler-services.ts";
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { setTimeout as delay } from "node:timers/promises";
-import { Client, Pool } from "pg";
+import { Pool } from "pg";
 import { WebSocket, WebSocketServer } from "ws";
 import { HISTORY_TTL_MS } from "./entry-history-cache.ts";
-import { startTurnTimers } from "./turn-timers.ts";
 import { PlatformTurns } from "./platform-turns.ts";
 import { MAX_SESSION_CLAIM_BATCH } from "./session-leases.ts";
-import { SESSION_WAKE_CHANNEL, MAIL_REFRESH_FRAME } from "./session-wake-notifier.ts";
+import { MAIL_REFRESH_FRAME } from "./session-wake-notifier.ts";
 import { LivePublisher } from "./live-transport.ts";
 
 const sessionIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -49,8 +46,9 @@ export async function startWakeScheduler(options: {
     let polling: Promise<void> | undefined;
     let scheduled: ReturnType<typeof setImmediate> | undefined;
     let checkRequested = false;
+    let retryEmpty = false;
+    let retryTimer: NodeJS.Timeout | undefined;
     let moreClaimable = false;
-    let listening = false;
     const abort = new AbortController();
     pool.on("error", (error) => {
         if (!abort.signal.aborted) options.onError?.(error);
@@ -122,7 +120,12 @@ export async function startWakeScheduler(options: {
         socket.send(frame, (error) => { if (error) socket.terminate(); });
     }
 
-    function routeMail(payload?: string): void {
+    function routeOwnerHint(payload: string): void {
+        if (payload.startsWith("stop:") || payload.startsWith("session:")) {
+            const owner = owners.get(payload.split(":")[1]);
+            for (const socket of owner?.sockets ?? []) if (socket.readyState === WebSocket.OPEN) send(socket, payload);
+            return;
+        }
         if (payload === MAIL_REFRESH_FRAME) {
             const sockets = new Set([...owners.values()].flatMap((owner) => [...owner.sockets]));
             for (const socket of sockets) {
@@ -130,7 +133,7 @@ export async function startWakeScheduler(options: {
             }
             return;
         }
-        if (!payload?.startsWith("[")) return;
+        if (!payload.startsWith("[")) return;
         let targets: unknown;
         try { targets = JSON.parse(payload); }
         catch { return; }
@@ -179,6 +182,7 @@ export async function startWakeScheduler(options: {
 
     sockets.on("connection", (socket, request) => {
         const owned = new Set<string>();
+        const skipped = new Set<string>();
         const advertised = new Set<string>();
         function dropRoute(id: string) {
             advertised.delete(id);
@@ -202,6 +206,7 @@ export async function startWakeScheduler(options: {
             const owner = owners.get(id);
             if (owner?.sockets.delete(socket) && !owner.sockets.size) owners.delete(id);
             owned.delete(id);
+            if (skipped.delete(id)) requestCheck();
         }
         socket.on("pong", () => awaitingPong.delete(socket));
         socket.on("message", (message) => {
@@ -249,6 +254,21 @@ export async function startWakeScheduler(options: {
                 if (members.length > MAX_SESSION_CLAIM_BATCH) return socket.terminate();
                 const ids = members.map(remember).filter(id => id !== undefined);
                 if (kind === "claimed" && clearClaim(socket) && ids.length === 0) {
+                    // A successor can already be queued while the previous Harness
+                    // closes. Its owner excluded this ID from the empty claim.
+                    let missed = false;
+                    for (const id of readySessions) {
+                        if (owned.has(id)) skipped.add(id);
+                        else missed = true;
+                    }
+                    // SKIP LOCKED can miss a Turn while a duplicate request holds its Session.
+                    if (missed && retryEmpty && !abort.signal.aborted) {
+                        retryEmpty = false;
+                        retryTimer ??= setTimeout(() => {
+                            retryTimer = undefined;
+                            requestCheck();
+                        }, 25);
+                    }
                     readySessions.clear();
                     moreClaimable = false;
                 }
@@ -284,53 +304,6 @@ export async function startWakeScheduler(options: {
         socket.on("error", () => socket.terminate());
     });
 
-    async function listen(): Promise<void> {
-        while (!abort.signal.aborted) {
-            const client = new Client({ connectionString: options.databaseUrl, connectionTimeoutMillis: 2_000 });
-            const disconnected = new Promise<void>((resolve) => {
-                client.once("end", resolve);
-                client.on("error", (error) => {
-                    if (!abort.signal.aborted) options.onError?.(error);
-                    resolve();
-                });
-            });
-            const stop = () => { void client.end().catch(() => {}); };
-            abort.signal.addEventListener("abort", stop, { once: true });
-            client.on("notification", ({ channel, payload }) => {
-                if (channel === commandChannel) return commands.wake();
-                if (channel !== SESSION_WAKE_CHANNEL) return;
-                if (payload?.startsWith("stop:")) {
-                    const owner = owners.get(payload.split(":")[1]);
-                    for (const socket of owner?.sockets ?? []) if (socket.readyState === WebSocket.OPEN) send(socket, payload);
-                } else if (payload?.startsWith("session:")) {
-                    const owner = owners.get(payload.slice("session:".length));
-                    for (const socket of owner?.sockets ?? []) {
-                        if (socket.readyState === WebSocket.OPEN) send(socket, payload);
-                    }
-                } else {
-                    routeMail(payload);
-                }
-                requestCheck();
-            });
-            try {
-                await client.connect();
-                await client.query("LISTEN " + SESSION_WAKE_CHANNEL);
-                await client.query("LISTEN " + commandChannel);
-                commands.wake();
-                listening = true;
-                requestCheck();
-                if (!abort.signal.aborted) await disconnected;
-            } catch (error) {
-                if (!abort.signal.aborted) options.onError?.(error);
-            } finally {
-                listening = false;
-                abort.signal.removeEventListener("abort", stop);
-                await client.end().catch(() => {});
-            }
-            await delay(500, undefined, { signal: abort.signal }).catch(() => {});
-        }
-    }
-
     await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
         server.listen(options.port ?? 0, options.host ?? "127.0.0.1", () => {
@@ -339,9 +312,15 @@ export async function startWakeScheduler(options: {
         });
     });
     const port = (server.address() as { port: number }).port;
-    const commands = startPlatformCommands(options.databaseUrl, options.onError);
-    const listener = listen();
-    const stopTimers = options.kafkaTopic ? undefined : startTurnTimers(pool, defaultPollMs, options.onError);
+    const services = startSchedulerServices({
+        databaseUrl: options.databaseUrl, pool, signal: abort.signal,
+        directTimerMs: options.kafkaTopic ? undefined : defaultPollMs,
+        queueReady() {
+            retryEmpty = true;
+            requestCheck();
+        },
+        ownerHint: routeOwnerHint, onError: options.onError,
+    });
     requestCheck();
     const heartbeat = setInterval(() => {
         for (const socket of sockets.clients) {
@@ -361,19 +340,18 @@ export async function startWakeScheduler(options: {
 
     return {
         port,
-        get listening() { return listening; },
+        get listening() { return services.listening; },
         get waitingWorkers() { return waiting.size; },
         async close(): Promise<void> {
             clearInterval(heartbeat);
             for (const socket of claiming.keys()) clearClaim(socket);
             clearInterval(timer);
+            clearTimeout(retryTimer);
             clearImmediate(scheduled);
             abort.abort();
             routes?.close();
             for (const socket of sockets.clients) socket.terminate();
-            await Promise.all([listener, polling, new Promise<void>((resolve) => server.close(() => resolve()))]);
-            await commands.close();
-            await stopTimers?.();
+            await Promise.all([services.close(), polling, new Promise<void>((resolve) => server.close(() => resolve()))]);
             await pool.end();
         },
     };

@@ -68,6 +68,11 @@ BEGIN
         IF TG_OP='INSERT' AND NEW.id::text=current_setting('pma.user_mail_turn',true) THEN RETURN NULL; END IF;
         IF TG_OP='UPDATE' AND OLD.state='queued' AND NEW.state='running' THEN RETURN NULL; END IF;
         PERFORM pma_platform.notify_member(s);
+        -- Explicit Continue and manual compaction, like initial user mail above,
+        -- have a post-commit sender. Requeues always need a queue hint of their own.
+        IF NEW.state='queued' AND (TG_OP='UPDATE' OR (NEW.continued_from IS NULL AND NOT NEW.manual_compaction)) THEN
+            PERFORM pg_notify('pma_turn_ready','');
+        END IF;
         IF NEW.state <> 'sleeping' THEN RETURN NULL; END IF;
     END IF;
     IF NOT EXISTS (SELECT FROM pma_platform.turns WHERE session_id=s AND state='sleeping') THEN RETURN NULL; END IF;
@@ -89,7 +94,6 @@ BEGIN
               )
         )
     );
-    IF FOUND AND TG_TABLE_NAME='turns' THEN PERFORM pg_notify('pma_turn_ready',''); END IF;
     RETURN NULL;
 END
 $$;

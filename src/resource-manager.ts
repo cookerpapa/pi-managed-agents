@@ -34,6 +34,7 @@ const allocationSql =
 
 type Budget = { free: number; waiting: Set<(admit: boolean) => void> };
 const budget = (free: number): Budget => ({ free, waiting: new Set() });
+type BackgroundScan = "full" | "changes";
 
 export class ResourceManager {
     readonly options: ManagerOptions;
@@ -46,7 +47,10 @@ export class ResourceManager {
     private cleanupFirst = false;
     private listener?: PoolClient;
     private timer?: NodeJS.Timeout;
+    private discovery?: NodeJS.Timeout;
+    private pending?: BackgroundScan;
     private sweeping?: Promise<void>;
+    private readonly attempted = new Set<string>();
     private stopping = false;
     private readonly changes = new EventEmitter().setMaxListeners(0);
     private cleanupCursor: string | null = null;
@@ -84,8 +88,12 @@ export class ResourceManager {
         const client = await this.options.pool.connect();
         this.listener = client;
         client.on("notification", (msg) => {
-            if (msg.payload) this.changes.emit(msg.payload);
-            this.wake();
+            if (msg.payload) {
+                this.attempted.delete(msg.payload);
+                this.changes.emit(msg.payload);
+            }
+            // Keep the first deadline even if changes arrive continuously.
+            if (!this.stopping) this.discovery ??= setTimeout(() => this.wake("changes"), 50);
         });
         client.on("error", () => {
             if (this.listener === client) {
@@ -105,18 +113,29 @@ export class ResourceManager {
         }
     }
 
-    private wake() {
-        if (!this.stopping && !this.sweeping)
-            this.sweeping = this.scan(true)
-                .catch(() => this.options.onError?.("Resource reconciliation failed"))
-                .finally(() => {
-                    this.sweeping = undefined;
-                });
+    private wake(mode: BackgroundScan = "full") {
+        if (this.stopping) return;
+        if (this.sweeping) {
+            // A hint can arrive after its query's snapshot. A clock tick also covers those hints.
+            if (this.pending !== "full") this.pending = mode;
+            return;
+        }
+        clearTimeout(this.discovery);
+        this.discovery = undefined;
+        this.sweeping = this.scan(mode)
+            .catch(() => this.options.onError?.("Resource reconciliation failed"))
+            .finally(() => {
+                this.sweeping = undefined;
+                const next = this.pending;
+                this.pending = undefined;
+                if (next) this.wake(next);
+            });
     }
 
     async close() {
         this.stopping = true;
         clearInterval(this.timer);
+        clearTimeout(this.discovery);
         for (const limit of [this.slow, this.preparation]) {
             for (const resume of limit.waiting) resume(false);
         }
@@ -129,15 +148,21 @@ export class ResourceManager {
     }
 
     sweep() {
-        return this.scan(false);
+        return this.scan("explicit");
     }
 
-    private async scan(background: boolean) {
-        if (background && this.notifications && !this.listener && !this.stopping) await this.listen();
-        for (let i = 0; i < 8 && !this.stopping; i++) {
-            const batch = await this.options.pool.query("SELECT * FROM pma_platform.expire_sandbox_uses()");
-            if (!batch.rowCount) break;
+    private async scan(mode: BackgroundScan | "explicit") {
+        if (mode === "full") {
+            this.attempted.clear();
+            if (this.notifications && !this.listener && !this.stopping) await this.listen();
         }
+        if (mode !== "changes") {
+            for (let i = 0; i < 8 && !this.stopping; i++) {
+                const batch = await this.options.pool.query("SELECT * FROM pma_platform.expire_sandbox_uses()");
+                if (!batch.rowCount) break;
+            }
+        }
+        const background = mode !== "explicit";
         // Alternate first choice so even a single free slot can serve both kinds of work.
         if (background && !this.slow.free) return;
         if (background) this.cleanupFirst = !this.cleanupFirst;
@@ -148,6 +173,13 @@ export class ResourceManager {
             await this.scanAllocations(background);
             await this.scanDeleted(background);
         }
+    }
+
+    // An unrelated hint shouldn't retry a failed job before the next clock tick.
+    private firstAttempt(id: string) {
+        if (this.attempted.has(id)) return false;
+        this.attempted.add(id);
+        return true;
     }
 
     private async scanAllocations(background: boolean) {
@@ -163,7 +195,7 @@ export class ResourceManager {
             for (const row of rows) {
                 if (!this.slow.free || this.stopping) return;
                 this.cursor = row.allocation_id;
-                void this.reconcile(row.allocation_id);
+                if (this.firstAttempt(row.allocation_id)) void this.reconcile(row.allocation_id);
             }
         } else {
             for (let i = 0; i < rows.length && !this.stopping; i += 4)
@@ -183,7 +215,10 @@ export class ResourceManager {
         );
         for (const { workspace_id: id } of rows) {
             if (this.stopping || (background && !this.slow.free)) return;
-            if (background) this.cleanupCursor = id;
+            if (background) {
+                this.cleanupCursor = id;
+                if (!this.firstAttempt(id)) continue;
+            }
             let job = this.cleaning.get(id);
             if (!job) {
                 job = this.limited(this.slow, 8000, () => this.cleanup(id))
@@ -444,10 +479,13 @@ export class ResourceManager {
         if (evidence.confirmed) await provider.verifyDeletion?.(target);
         else {
             if (!inspected && await provider.inspect(target) === "unknown") return;
+            // Recheck the exact target without publishing another hint on every failed deletion.
+            const match = " WHERE allocation_id=$1 AND instance_id=$2 AND backend_id=$3 " +
+                "AND recheck_id IS NOT DISTINCT FROM $4 AND workspace_id=$5";
             const closing = await db.query(
-                "UPDATE pma_platform.workspace_allocations SET phase='retiring',recheck_id=NULL " +
-                    "WHERE allocation_id=$1 AND instance_id=$2 AND backend_id=$3 AND recheck_id IS NOT DISTINCT FROM $4 " +
-                    "AND workspace_id=$5",
+                row.phase === "retiring" && !row.recheck_id
+                    ? "SELECT FROM pma_platform.workspace_allocations" + match + " AND phase='retiring' FOR UPDATE"
+                    : "UPDATE pma_platform.workspace_allocations SET phase='retiring',recheck_id=NULL" + match,
                 [target.allocation, target.instance, backend, row.recheck_id, row.workspace_id],
             );
             if (!closing.rowCount) return;

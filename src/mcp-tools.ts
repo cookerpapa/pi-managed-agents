@@ -11,13 +11,13 @@ import {
     type TaskId,
 } from "@earendil-works/pi-durable";
 import { createToolSearchTool } from "@earendil-works/pi-durable/tool-search";
+import { readCatalog, type Catalog } from "./catalog-client.ts";
 import type { McpTool } from "./mcp-remote.ts";
 import type { SessionLease } from "./session-leases.ts";
 import type { Admission, ToolRequest } from "./tool-executor.ts";
 import type { SessionJobs } from "./tool-replies.ts";
 
-export type McpAccess = {
-    catalog(lease: SessionLease): Promise<McpTool[]>;
+export type McpAccess = Catalog<McpTool> & {
     submit(request: ToolRequest): Promise<Admission>;
 };
 
@@ -29,8 +29,9 @@ export async function installMcp(
     jobs: SessionJobs,
     lease: SessionLease,
     access: McpAccess,
+    signal?: AbortSignal,
 ) {
-    const items = await access.catalog(lease).catch(() => []);
+    const items = await readCatalog(access, lease, signal).catch(() => []);
     const tools = items.map((item) =>
         defineTool({
             ...item,

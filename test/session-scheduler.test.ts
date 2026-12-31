@@ -246,6 +246,174 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         }
     });
 
+    it.each([false, true])("rechecks a skipped lock once per queue hint (held through retry %s)", async held => {
+        const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000 });
+        const socket = new WebSocket(`ws://127.0.0.1:${scheduler.port}/worker`, {
+            headers: { Authorization: "Bearer test" },
+        });
+        const messages: string[] = [];
+        socket.on("message", payload => messages.push(String(payload)));
+        const blocker = await pool.connect();
+        try {
+            await expect.poll(() => socket.readyState).toBe(WebSocket.OPEN);
+            await expect.poll(() => scheduler.listening).toBe(true);
+            socket.send("ready:1");
+            await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+            const address = target();
+            await admit(address);
+            await expect.poll(() => messages).toEqual(["wake"]);
+            await blocker.query("BEGIN");
+            await blocker.query("SELECT FROM pma_platform.session_fencing WHERE session_id=$1 FOR UPDATE", [address.sessionId]);
+            const leases = new SessionLeases(pool, 30_000);
+            expect(await leases.claimNext()).toBeUndefined();
+            if (!held) await blocker.query("COMMIT");
+            socket.send("claimed:1:");
+            socket.send("ready:1");
+            await expect.poll(() => messages).toEqual(["wake", "wake"]);
+            if (held) {
+                expect(await leases.claimNext()).toBeUndefined();
+                socket.send("claimed:2:");
+                socket.send("ready:1");
+                await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+                await delay(100);
+                expect(messages).toHaveLength(2);
+                await blocker.query("COMMIT");
+                wake.markDirty();
+                await expect.poll(() => messages).toHaveLength(3);
+            }
+            expect((await leases.claimNext())?.sessionId).toBe(address.sessionId);
+        } finally {
+            await blocker.query("ROLLBACK");
+            blocker.release();
+            socket.terminate();
+            await scheduler.close();
+        }
+    });
+
+    it("rechecks a skipped successor only when its previous local owner releases it", async () => {
+        const address = target(), other = target();
+        await admit(address);
+        await wake.close();
+        const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000 });
+        const socket = new WebSocket(`ws://127.0.0.1:${scheduler.port}/worker`, {
+            headers: { Authorization: "Bearer test" },
+        });
+        const messages: string[] = [];
+        socket.on("message", payload => messages.push(String(payload)));
+        try {
+            await once(socket, "open");
+            await expect.poll(() => scheduler.listening).toBe(true);
+            socket.send("owned:1:" + address.sessionId + "@1," + other.sessionId + "@1");
+            socket.send("ready:1");
+            await expect.poll(() => messages).toEqual(["registered:1", "wake"]);
+            // claimBatch excludes both locally owned Sessions. The empty offer
+            // arrives before the old Harness closes, so no second ready will follow.
+            const leases = new SessionLeases(pool, 30000);
+            expect(await leases.claimNext([address.sessionId, other.sessionId])).toBeUndefined();
+            socket.send("claimed:2:");
+            socket.send("ready:1");
+            await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+            socket.send("released:" + other.sessionId);
+            await delay(50);
+            expect(messages).toHaveLength(2);
+            socket.send("released:" + address.sessionId);
+            await expect.poll(() => messages).toEqual(["registered:1", "wake", "wake"]);
+            expect((await leases.claimNext())?.sessionId).toBe(address.sessionId);
+        } finally {
+            socket.terminate();
+            await scheduler.close();
+        }
+    });
+
+    it("routes split owner batches without scanning and preserves a simultaneous queue wake", async () => {
+        const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000 });
+        const scan = vi.spyOn(PlatformTurns.prototype, "pollSessions");
+        const connect = () => new WebSocket(`ws://127.0.0.1:${scheduler.port}/worker`, {
+            headers: { Authorization: "Bearer test" },
+        });
+        const owner = connect(), spare = connect();
+        const ids = Array.from({length: 97}, () => randomUUID());
+        const frames: string[] = [], unrelated: string[] = [];
+        try {
+            await Promise.all([once(owner, "open"), once(spare, "open")]);
+            await expect.poll(() => scheduler.listening).toBe(true);
+            const registered = Promise.all([once(owner, "message"), once(spare, "message")]);
+            owner.send("owned:1:" + ids.map(id => id + "@1").join(","));
+            spare.send("owned:1:" + randomUUID() + "@1");
+            await registered;
+            owner.on("message", frame => frames.push(String(frame)));
+            spare.on("message", frame => unrelated.push(String(frame)));
+            spare.send("ready:1");
+            await expect.poll(() => scan.mock.calls.some(([, find]) => find)).toBe(true);
+            scan.mockClear();
+            for (const id of ids) wake.markReply(id);
+            await expect.poll(() => frames.length).toBe(ids.length);
+            expect(new Set(frames)).toEqual(new Set(ids.map(id => "reply:" + id + ":1")));
+            expect(unrelated).toEqual([]);
+            expect(scan).not.toHaveBeenCalled();
+
+            // Store the Turn without a sender. The mixed batch below is the only prompt.
+            const queued = target();
+            await turns.configure(queued, defaultConfiguration);
+            await new PlatformMailbox(pool).accept(queued, input);
+            wake.markUserMail(ids[0]);
+            wake.markDirty();
+            await expect.poll(() => unrelated).toEqual(["wake"]);
+            await expect.poll(() => frames.at(-1)).toBe("mail:" + ids[0] + ":1:1");
+            expect(scan).toHaveBeenCalledOnce();
+        } finally {
+            owner.terminate();
+            spare.terminate();
+            await scheduler.close();
+            scan.mockRestore();
+        }
+    });
+
+    it.each(["mail", "reply", "stop", "settlement"] as const)(
+        "wakes an available Worker on %s requeue without repair polling",
+        async cause => {
+            const a = target();
+            const id = randomUUID(), op = randomUUID();
+            await turns.configure(a, defaultConfiguration);
+            if (cause === "settlement") {
+                await new PlatformMailbox(pool).accept(a, input);
+                expect(await new SessionLeases(pool, 30000).claimNext()).toBeDefined();
+            } else {
+                await pool.query("INSERT INTO pma_platform.turns (session_id,id,state) VALUES ($1,$2,'sleeping')", [a.sessionId,id]);
+            }
+            const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000 });
+            const socket = new WebSocket(`ws://127.0.0.1:${scheduler.port}/worker`, {
+                headers: { Authorization: "Bearer test" },
+            });
+            try {
+                await once(socket,"open");
+                await expect.poll(() => scheduler.listening).toBe(true);
+                socket.send("ready:1");
+                await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+                await delay(50);
+                const signal = once(socket, "message", { signal: AbortSignal.timeout(2000) });
+                if (cause === "mail") {
+                    await new PlatformMailbox(pool).accept(a, input);
+                } else if (cause === "reply") {
+                    await pool.query(`INSERT INTO pi_durable.tasks(session_id,id,conversation_id,kind,status,abort_requested,background,record)
+                        VALUES ($1,42,1,'"pi.tool"','sleeping',false,false,$2)`,
+                        [a.sessionId, JSON.stringify({ memos: { "pma.operation": { id: op } } })]);
+                    await pool.query(`INSERT INTO pma_platform.tool_operations(session_id,task_id,operation_id,state,content)
+                        VALUES($1,42,$2,'completed','{"kind":"sandbox","result":"ok"}')`, [a.sessionId,op]);
+                } else if (cause === "stop") {
+                    expect(await turns.requestStop(a.sessionId, id)).toBe("requested");
+                } else {
+                    await pool.query("SELECT pma_platform.settle_session_turn($1,false)",[a.sessionId]);
+                }
+                expect(String((await signal)[0])).toBe("wake");
+                expect((await turns.active(a.sessionId))?.state).toBe("queued");
+            } finally {
+                socket.terminate();
+                await scheduler.close();
+            }
+        },
+    );
+
     it("consolidates incoming notifications while a scheduler check is in flight", async () => {
         const listener = new Client({ connectionString: databaseUrl });
         let began = false;
@@ -272,7 +440,8 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
             pause = true;
             await pool.query("SELECT pg_notify($1, '')", [SESSION_WAKE_CHANNEL]);
             await expect.poll(() => began).toBe(true);
-            await pool.query("SELECT pg_notify($1, i::text) FROM generate_series(1,100) i", [SESSION_WAKE_CHANNEL]);
+            // PG coalesces identical payloads in a transaction. Commit each queue hint separately.
+            for (let i = 0; i < 100; i++) await pool.query("SELECT pg_notify($1, '')", [SESSION_WAKE_CHANNEL]);
             await expect.poll(() => received).toBe(101);
             await delay(50);
             expect(scan).toHaveBeenCalledTimes(1);

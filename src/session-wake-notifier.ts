@@ -7,7 +7,8 @@ const notificationWindowMs = 25;
 const webWindowMs = 10;
 const notifyMembers = "SELECT pma_platform.notify_member(id) FROM unnest($1::uuid[]) AS batch(id)";
 // UUID and safe-integer pairs stay well below the PostgreSQL payload limit.
-const maxMailTargets = 96;
+const targetsPerFrame = 96;
+const maxMailTargets = 8 * targetsPerFrame;
 
 class HintBatch {
     private readonly windowMs: number;
@@ -56,6 +57,7 @@ export class SessionWakeNotifier {
     private readonly members = new Set<string>();
     private readonly wakes: HintBatch;
     private readonly web: HintBatch;
+    private queueDirty = false;
     private mailOverflow = false;
     private closing?: Promise<void>;
 
@@ -67,11 +69,19 @@ export class SessionWakeNotifier {
         });
         this.pool.on("error", (error) => this.onError?.(error));
         this.wakes = new HintBatch(windowMs, () => {
-            const payload = this.mailOverflow ? MAIL_REFRESH_FRAME
-                : this.targets.size === 0 ? "" : JSON.stringify([...this.targets.values()]);
+            const payloads: string[] = this.queueDirty ? [""] : [];
+            if (this.mailOverflow) payloads.push(MAIL_REFRESH_FRAME);
+            else if (this.targets.size) {
+                const targets = [...this.targets.values()];
+                for (let i = 0; i < targets.length; i += targetsPerFrame)
+                    payloads.push(JSON.stringify(targets.slice(i, i + targetsPerFrame)));
+            }
             this.targets.clear();
+            this.queueDirty = false;
             this.mailOverflow = false;
-            return this.publish("SELECT pg_notify($1, $2)", [SESSION_WAKE_CHANNEL, payload]);
+            return payloads.length === 1
+                ? this.publish("SELECT pg_notify($1, $2)", [SESSION_WAKE_CHANNEL, payloads[0]])
+                : this.publish("SELECT pg_notify($1, hint) FROM unnest($2::text[]) AS batch(hint)", [SESSION_WAKE_CHANNEL, payloads]);
         });
         this.web = new HintBatch(webWindowMs, async () => {
             const members = [...this.members];
@@ -106,7 +116,8 @@ export class SessionWakeNotifier {
 
     private mark(target?: [string, number | "reply"]): void {
         if (this.closing) return;
-        if (target && !this.mailOverflow) {
+        if (!target) this.queueDirty = true;
+        else if (!this.mailOverflow) {
             this.targets.set(target.join(":"), target);
             if (this.targets.size > maxMailTargets) {
                 this.targets.clear();

@@ -623,7 +623,74 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         expect((await call(path + "/events", a.cookie)).status).toBe(404);
     }, 12_000);
 
-    it.each([false, true])("resumes only the current idle membership pause (previous Stop %s)", async stopped => {
+    it("reads committed schedules without waiting for a Session or membership writer", async () => {
+        await listen();
+        const { tenant, userId, cookie } = await account("reader");
+        const sessions = "tenants/" + tenant + "/sessions";
+        const { sessionId } = await (await call(sessions, cookie, letter("first"))).json();
+        const path = sessions + "/" + sessionId + "/schedules";
+        const plan = { action: "create", name: "check", message: "ready?", after: "1h" };
+        const { schedule } = await (await call(path, cookie, plan)).json();
+        expect(schedule.name).toBe("check");
+        const writer = await pool.connect();
+        try {
+            await writer.query("BEGIN");
+            await writer.query("SELECT FROM pma_platform.tenant_members WHERE user_id=$1 FOR UPDATE", [userId]);
+            await writer.query("SELECT FROM pma_platform.session_fencing WHERE session_id=$1 FOR UPDATE", [sessionId]);
+            await writer.query("DELETE FROM pma_platform.schedules WHERE session_id=$1", [sessionId]);
+            const read = await fetch(url + "/v1/" + path, { headers: { cookie }, signal: AbortSignal.timeout(2000) });
+            expect(await read.json()).toEqual({ schedules: [schedule] });
+        } finally {
+            await writer.query("ROLLBACK");
+            writer.release();
+        }
+        await pool.query(`INSERT INTO pma_platform.history_edits
+            (request_id,root_session_id,session_id,epoch,next_seq) VALUES(gen_random_uuid(),$1,$1,1,1)`, [sessionId]);
+        expect((await call(path, cookie)).status).toBe(409);
+        expect((await call(path, cookie, { action: "delete", id: schedule.id })).status).toBe(409);
+        await pool.query("UPDATE pma_platform.session_fencing SET retired_at=now() WHERE session_id=$1", [sessionId]);
+        expect((await call(path, cookie)).status).toBe(404);
+    });
+
+    it.each(["mcp", "skills"])("settles Stop even if the %s catalog ignores cancellation", async kind => {
+        await listen();
+        const { tenant, cookie } = await account("stopping");
+        const { sessionId } = await (await call("tenants/" + tenant + "/sessions", cookie, letter("first"))).json();
+        const turns = new PlatformTurns(pool), models = createModels();
+        const faux = fauxProvider({ api: "pma-test-model", provider: "pma-test" });
+        models.setProvider(faux.provider);
+        const errors: unknown[] = [];
+        let discovery: AbortSignal | undefined;
+        const blocked = {
+            catalog(_lease: unknown, signal?: AbortSignal) {
+                discovery = signal;
+                return new Promise<never>(() => {});
+            },
+            async submit(): Promise<never> { throw Error("unexpected dispatch"); },
+        };
+        const scheduler = await startWakeScheduler({ databaseUrl, secret, pollMs: 60_000 });
+        const worker = startSessionWorker({
+            pool, models, secret, agent: defaults.agent, maxSessions: 1, leaseMs: 30000,
+            schedulerUrl: "ws://127.0.0.1:" + scheduler.port + "/worker", onError: error => errors.push(error),
+            mcp: kind === "mcp" ? blocked : undefined, skills: kind === "skills" ? blocked : undefined,
+        });
+        try {
+            await expect.poll(() => discovery?.aborted).toBe(false);
+            expect(await turns.requestStop(sessionId, (await turns.active(sessionId))!.id)).toBe("requested");
+            await expect.poll(() => turns.active(sessionId), { timeout: 2000 }).toBeUndefined();
+            expect(discovery?.aborted).toBe(true);
+            expect(faux.state.callCount).toBe(0);
+            expect(errors).toEqual([]);
+        } finally {
+            await worker.stop(1500);
+            await scheduler.close();
+        }
+    });
+
+    it.each([
+        { stopped: false, loseHint: false },
+        { stopped: true, loseHint: true },
+    ])("resumes only the current idle membership pause (previous Stop $stopped, lost hint $loseHint)", async ({ stopped, loseHint }) => {
         await listen();
         const owner = await account("teamowner"), member = await account("teamreader");
         const { tenantId } = await createOrganization(pool, owner.userId, "team");
@@ -643,7 +710,8 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
             await schedule();
             expect(await resume(previous)).toBe("queued");
         }
-        const scheduler = await startWakeScheduler({ databaseUrl, secret }), models = createModels();
+        const scheduler = await startWakeScheduler({ databaseUrl, secret, pollMs: loseHint ? 250 : 60_000 });
+        const models = createModels();
         const faux = fauxProvider({ api: "pma-test-model", provider: "pma-test", tokensPerSecond: 1_000_000 });
         models.setProvider(faux.provider);
         faux.setResponses([message("first"), message("second"), message("third")]);
@@ -652,11 +720,16 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
             pool, models, secret, agent: defaults.agent, maxSessions: 1, leaseMs: 30000,
             schedulerUrl: "ws://127.0.0.1:" + scheduler.port + "/worker", onError: error => errors.push(error),
         });
+        const wake = vi.spyOn(SessionWakeNotifier.prototype, "markDirty");
         try {
             await expect.poll(() => turns.active(sessionId)).toBeUndefined();
             for (let i = 0; i < 2; i++) {
                 expect((await call(membership + "disable", owner.cookie, {})).ok).toBe(true);
                 expect((await call(path + "continue", member.cookie, { turnId: previous })).status).toBe(404);
+                for (const read of ["schedules", "progress", "messages"]) {
+                    expect((await call(path + read, member.cookie)).status).toBe(404);
+                    expect((await call(path + read, owner.cookie)).status).toBe(404);
+                }
                 expect((await call(membership + "enable", owner.cookie, {})).ok).toBe(true);
                 expect(await turns.continuationOffer(sessionId)).toBeUndefined();
                 const scheduled = await schedule();
@@ -667,16 +740,21 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
                     control: { action: "mail", target: expect.any(String) }, state: "idle", paused: true,
                 });
                 expect(control.target).not.toBe(previous);
+                await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+                wake.mockClear();
                 expect(await resume(previous)).toBe(stopped || i ? "already_requested" : "stale");
                 expect(await turns.active(sessionId)).toBeUndefined();
+                if (loseHint) wake.mockImplementationOnce(() => {});
                 expect((await Promise.all([resume(control.target), resume(control.target)])).sort())
                     .toEqual(["already_requested", "queued"]);
-                await expect.poll(() => turns.active(sessionId)).toBeUndefined();
+                expect(wake).toHaveBeenCalledExactlyOnceWith();
+                await expect.poll(() => turns.active(sessionId), { timeout: 3000 }).toBeUndefined();
                 expect(await mail.status({ sessionId }, scheduled.id)).toMatchObject({ submissionStatus: "done" });
                 previous = control.target;
             }
             expect(errors).toEqual([]);
         } finally {
+            wake.mockRestore();
             await worker.stop(1500);
             await scheduler.close();
         }

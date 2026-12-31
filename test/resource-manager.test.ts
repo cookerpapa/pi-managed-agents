@@ -188,6 +188,116 @@ describe.skipIf(!db)("workspace ownership", () => {
         await admin.end();
         await rm(dir, { recursive: true, force: true });
     });
+    it("wakes only exact waiters and merges allocation hints even during a blocked scan", async () => {
+        const sender = await pool.connect(), lock = await pool.connect();
+        const reads = vi.spyOn(pool, "query");
+        const notify = (target: string) => sender.query("SELECT pg_notify('pma_allocation',$1)", [target]);
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+        try {
+            await service.start();
+            await expect.poll(() => reads.mock.calls.length).toBe(3);
+            expect(reads.mock.calls[0][0]).toContain("expire_sandbox_uses");
+            await lock.query("BEGIN; LOCK TABLE pma_platform.workspace_allocations IN ACCESS EXCLUSIVE MODE");
+            reads.mockClear();
+
+            const first = id(), second = id(), woke = vi.fn();
+            const a = service.waitForChange(first, 10000);
+            const b = service.waitForChange(second, 10000).then(woke);
+            await notify(first);
+            await a;
+            expect(woke).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(35);
+            await notify(second);
+            await b;
+            expect(reads).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(15);
+            expect(reads).toHaveBeenCalledTimes(1);
+
+            // The next two windows expire while the first discovery query is blocked.
+            for (let i = 0; i < 2; i++) {
+                const seen = service.waitForChange(first, 10000);
+                await notify(first);
+                await seen;
+                await vi.advanceTimersByTimeAsync(50);
+            }
+            expect(reads).toHaveBeenCalledTimes(1);
+            await lock.query("ROLLBACK");
+            await expect.poll(() => reads.mock.calls.length).toBe(4);
+            const queries = reads.mock.calls.map(([text]) => String(text));
+            expect(queries.filter(q => q.startsWith("SELECT allocation_id"))).toHaveLength(2);
+            expect(queries.filter(q => q.startsWith("SELECT workspace_id"))).toHaveLength(2);
+
+            const seen = service.waitForChange(first, 10000);
+            await notify(first);
+            await seen;
+            await service.close();
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(reads).toHaveBeenCalledTimes(4);
+        } finally {
+            lock.release(true);
+            sender.release();
+            reads.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it("recovers missed reservations on reconnect and cleans deleted volumes from hints alone", async () => {
+        const errors = vi.fn();
+        service.options.onError = errors;
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        try {
+            await service.start();
+            await expect.poll(() => pool.totalCount - pool.idleCount).toBe(1);
+            expect(await sql("SELECT pg_terminate_backend(pid,1000) AS closed FROM pg_stat_activity " +
+                "WHERE datname=current_database() AND query='LISTEN pma_allocation'")).toEqual([{ closed: true }]);
+            await expect.poll(() => errors.mock.calls.length).toBe(1);
+            const lease = await start();
+            await binding(lease.turn.id);
+            expect((await current()).phase).toBe("reserved");
+            await vi.advanceTimersByTimeAsync(1000);
+            await expect.poll(async () => (await current()).phase).toBe("ready");
+            await finish(lease);
+            await sql("UPDATE pma_platform.workspaces SET deleted_at=now() WHERE workspace_id=$1", w);
+            await expect.poll(ownership).toEqual({ storage_pool_id: null, storage_receipt: null });
+            expect(deleted).toBe(1);
+            expect(errors).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("retries a failed retirement only on a relevant change or a clock tick", async () => {
+        const lease = await start();
+        const { target } = await binding(lease.turn.id);
+        await service.reconcile(target);
+        await finish(lease);
+        await stop(target);
+        const destroy = vi.fn(async () => { throw Error("lost"); });
+        provider.destroy = destroy;
+        const hint = async (key: string) => {
+            const seen = service.waitForChange(key, 10000);
+            await sql("SELECT pg_notify('pma_allocation',$1)", key);
+            await seen;
+            await vi.advanceTimersByTimeAsync(50);
+            await expect.poll(() => pool.totalCount - pool.idleCount).toBe(1);
+        };
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+        try {
+            await service.start();
+            await expect.poll(() => destroy.mock.calls.length).toBe(1);
+            // A same-value UPDATE would also send a hint for this allocation.
+            await hint(id());
+            expect(destroy).toHaveBeenCalledTimes(1);
+            await hint(target);
+            await expect.poll(() => destroy.mock.calls.length).toBe(2);
+            await vi.advanceTimersByTimeAsync(900);
+            await expect.poll(() => destroy.mock.calls.length).toBe(3);
+            expect((await current()).phase).toBe("retiring");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it.each([[10, 4], [3, 1], [2, 1]])("keeps a ready command admissible with %i pool connections", async (max, slots) => {
         const hot = await start(), cold: TurnClaim[] = [];
         for (let i = 0; i < 9; i++) {

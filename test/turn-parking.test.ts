@@ -132,7 +132,7 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         return { a, workspace, claim, leases, request, address };
     }
 
-    it("keeps both accepted results on reopen after an MCP grant disappears without offering the tool again", async () => {
+    it.each(["revoked", "cancelled"])("receives both parked MCP results without reoffering the tool (%s)", async mode => {
         const a = target();
         await turns.configure(a, { model: { provider: "pma-test", modelId: "faux-1" } });
         const letter = await mail.accept(a, user("test"));
@@ -149,19 +149,14 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         const open = async (recover: boolean) => {
             const db = await PostgresStorage.open(pool, a.sessionId, lease);
             const owner = await openHarness(db, { extensions: [jobs.extension()] });
+            const cancelled = recover && mode === "cancelled";
+            const catalog = vi.fn(async () => recover ? [] : [
+                { name, description: "Create a ticket", parameters: { type: "object", properties: {} } },
+            ]);
             await installMcp(owner.registry, owner.harness, context, recover, jobs, lease, {
-                catalog: async () =>
-                    recover
-                        ? []
-                        : [
-                              {
-                                  name,
-                                  description: "Create a ticket",
-                                  parameters: { type: "object", properties: {} },
-                              },
-                          ],
-                submit: (request) => executor.submit(request),
-            });
+                catalog, submit: (request) => executor.submit(request),
+            }, cancelled ? AbortSignal.abort() : undefined);
+            expect(catalog).toHaveBeenCalledTimes(cancelled ? 0 : 1);
             return owner;
         };
         const first = await open(false);

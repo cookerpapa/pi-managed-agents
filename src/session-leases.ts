@@ -89,16 +89,10 @@ export async function pendingKafkaFences(pool: Pool, limit: number, topic: strin
     return rows.map(({ session_id, epoch }) => ({ kind: "fence", sessionId: session_id, epoch }));
 }
 
-type Renewal = { stop: boolean; busy: boolean; projection?: RenewedProjection };
-type PendingRenewal = {
-    lease: TurnClaim;
-    refresh: boolean;
-    resolve: (result?: Renewal) => void;
-    reject: (error: unknown) => void;
-};
+export type Renewal = { stop: boolean; busy: boolean; projection?: RenewedProjection };
+export type RenewalRequest = { lease: TurnClaim; refresh: boolean };
 
 export class SessionLeases {
-    private renewals: PendingRenewal[] = [];
     private readonly pool: Pool;
     private readonly wake?: SessionWakeNotifier;
     private readonly kafkaTopic?: string;
@@ -141,38 +135,31 @@ export class SessionLeases {
         });
     }
 
-    renewWorker(lease: TurnClaim, refresh: boolean): Promise<Renewal | undefined> {
-        return new Promise((resolve, reject) => {
-            const group = this.renewals;
-            group.push({ lease, refresh, resolve, reject });
-            if (group.length === 1) queueMicrotask(() => {
-                if (this.renewals === group) this.renewals = [];
-                void this.renewGroup(group).catch(error => group.forEach(job => job.reject(error)));
-            });
-            if (group.length === MAX_RENEWAL_BATCH) this.renewals = [];
-        });
+    async renewWorker(lease: TurnClaim, refresh: boolean): Promise<Renewal | undefined> {
+        const [result] = await this.renewWorkerBatch([{ lease, refresh }]);
+        if (result instanceof Error) throw result;
+        return result;
     }
 
-    private async renewGroup(group: PendingRenewal[]) {
+    async renewWorkerBatch(group: readonly RenewalRequest[]): Promise<(Renewal | Error | undefined)[]> {
+        if (!group.length || group.length > MAX_RENEWAL_BATCH) throw new Error("Invalid Worker renewal batch size");
         const deadline = performance.now() + this.durationMs;
         const { rows } = await this.pool.query<{
-            slot: string; must_stop: boolean; next_seq: string; busy: boolean;
+            slot: string; must_stop: boolean; next_seq: string | null; busy: boolean;
         }>("SELECT * FROM pma_platform.renew_worker_leases($1,$2,$3,$4,$5,$6,$7)", [
             group.map(j => j.lease.sessionId), group.map(j => j.lease.leaseId),
             group.map(j => j.lease.epoch), group.map(j => j.refresh), group.map(j => !!j.lease.managed),
             storageBinding(this.kafkaTopic), this.durationMs,
         ]);
         const results = new Map(rows.map(row => [Number(row.slot) - 1, row]));
-        for (const [index, job] of group.entries()) {
+        return group.map(({ lease, refresh }, index) => {
             const row = results.get(index);
-            if (!row) { job.resolve(); continue; }
-            try {
-                const projection = job.refresh && !row.busy ? this.projection(job.lease, deadline, row.next_seq) : undefined;
-                job.resolve({ stop: row.must_stop, busy: row.busy, projection });
-            } catch (error) {
-                job.reject(error);
-            }
-        }
+            if (!row) return;
+            // A corrupt snapshot proof invalidates only this owner, even when its siblings renewed.
+            const projection = refresh && !row.busy ? this.projection(lease, deadline, row.next_seq) : undefined;
+            if (projection instanceof Error) return projection;
+            return { stop: row.must_stop, busy: row.busy, projection };
+        });
     }
 
     async renew(lease: SessionLease): Promise<boolean> {
@@ -183,11 +170,13 @@ export class SessionLeases {
         const deadline = performance.now() + this.durationMs;
         const row = await this.updateDeadline(lease, this.durationMs, true);
         if (!row) return;
-        return this.projection(lease, deadline, row.next_seq);
+        const projection = this.projection(lease, deadline, row.next_seq);
+        if (projection instanceof Error) throw projection;
+        return projection;
     }
 
-    private projection(lease: SessionLease, deadline: number, nextSeq?: string): RenewedProjection {
-        if (nextSeq == null) throw new Error("Kafka Session metadata missing at renewal");
+    private projection(lease: SessionLease, deadline: number, nextSeq?: string | null): RenewedProjection | Error {
+        if (nextSeq == null) return new Error("Kafka Session metadata missing at renewal");
         return { lease, nextSeq, deadline };
     }
 

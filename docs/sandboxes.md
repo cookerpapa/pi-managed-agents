@@ -63,6 +63,8 @@ Prepare can return `preparing` under contention, including a 150 ms lock timeout
 
 Keep private [deletion evidence](adr/0030-sandbox-recovery.md) in the storage pool root across restarts. After a confirmed deletion, a retry can use the exact allocation or volume identity to finish the database change. If confirmation was lost before the evidence reached disk, preserve ownership and reconcile with the provider. A missing instance or directory alone cannot release it.
 
+[Allocation notifications](adr/0039-allocation-wakes.md) wake matching waiters immediately. The first hint starts a fixed 50 ms window for backend and volume discovery. The next clock pass also checks expiry, retries incomplete work and repairs a missed notice. A stream of hints cannot postpone expiry.
+
 Each expiry query searches up to 4,096 due uses in deadline order and skips locked allocations before counting the batch (128 uses by default). Every other use of the same allocation must expire before retirement. A completely locked search window defers the next attempt to a later sweep.
 
 ## Workspace command delivery

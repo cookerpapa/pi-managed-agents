@@ -43,11 +43,14 @@ export type KafkaWriter = Awaited<ReturnType<typeof connectKafkaWriter>>;
 export async function waitForProjection(
     pool: Pool, topic: string, position: LogPosition, signal: AbortSignal,
     pause: (ms: number) => Promise<void> = ms => delay(ms, undefined, { signal }),
+    read: (partition: number) => Promise<bigint> = partition => projectionOffset(pool, topic, partition),
 ): Promise<void> {
     let interval = 100;
     for (;;) {
         signal.throwIfAborted();
-        if (await projectionOffset(pool, topic, position.partition) > position.offset) return;
+        const next = await read(position.partition);
+        signal.throwIfAborted();
+        if (next > position.offset) return;
         await pause(interval);
         interval = Math.min(interval * 2, 2000);
     }

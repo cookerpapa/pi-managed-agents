@@ -3,8 +3,20 @@ import type { LogPosition } from "./session-log.ts";
 type Advance = (delayMs: number) => void;
 type Read = (partitions: number[]) => Promise<Map<number, bigint>>;
 
-/** One Worker-local check for stalled views. Only a fresh renewal can authorize a refresh. */
+/** Share one topic's reads within an event loop turn. Never reuse an in-flight snapshot. */
 export function projectionWaits(read: Read, onError?: (error: unknown) => void) {
+    const partitions = new Set<number>();
+    let batch: Promise<Map<number, bigint>> | undefined;
+    function positions(ids: number[]) {
+        for (const id of ids) partitions.add(id);
+        return batch ??= new Promise<void>(resolve => setImmediate(resolve)).then(() => {
+            const requested = [...partitions];
+            partitions.clear();
+            batch = undefined;
+            return read(requested);
+        });
+    }
+
     const pending = new Map<Advance, LogPosition>();
     let timer: NodeJS.Timeout | undefined;
     let checking: Promise<void> | undefined;
@@ -19,7 +31,7 @@ export function projectionWaits(read: Read, onError?: (error: unknown) => void) 
 
     async function check() {
         const snapshot = [...pending];
-        const offsets = await read([...new Set(snapshot.map(([, p]) => p.partition))]);
+        const offsets = await positions(snapshot.map(([, p]) => p.partition));
         let ready = 0;
         for (const [advance, p] of snapshot) {
             if (pending.get(advance) !== p || (offsets.get(p.partition) ?? 0n) <= p.offset) continue;
@@ -30,6 +42,10 @@ export function projectionWaits(read: Read, onError?: (error: unknown) => void) 
     }
 
     return {
+        // Settlement can still need a position while the Worker drains its active Sessions.
+        async offset(partition: number) {
+            return (await positions([partition])).get(partition) ?? 0n;
+        },
         wait(advance: Advance, position: LogPosition) {
             if (closed) return;
             pending.set(advance, position);

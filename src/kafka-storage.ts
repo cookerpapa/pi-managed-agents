@@ -320,9 +320,11 @@ export class KafkaSessionStorage implements Storage {
         }
     }
 
-    async waitUntilProjected(signal: AbortSignal, pause?: (ms: number) => Promise<void>): Promise<void> {
+    async waitUntilProjected(
+        signal: AbortSignal, pause?: (ms: number) => Promise<void>, read?: (partition: number) => Promise<bigint>,
+    ): Promise<void> {
         signal.throwIfAborted();
-        if (this.lastPosition) await waitForProjection(this.pool, this.writer.topic, this.lastPosition, signal, pause);
+        if (this.lastPosition) await waitForProjection(this.pool, this.writer.topic, this.lastPosition, signal, pause, read);
     }
 
     close(context: Context): Promise<void> {

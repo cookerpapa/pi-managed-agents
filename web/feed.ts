@@ -124,7 +124,7 @@ export function useFeed(path: string | null, unavailable: () => void, family: ()
                 source.close();
                 setOffline(true);
                 try {
-                    await api(path + "/messages", undefined, abort.signal);
+                    await api(path + "/progress", undefined, abort.signal);
                 } catch (error) {
                     if (closed) return;
                     if (error instanceof Refusal && [401, 403, 404].includes(error.code)) {

@@ -340,9 +340,11 @@ try {
     await button("保存").click();
     await send("修复重连后的重复消息");
     await visible(".writing");
+    const accessProbe = p.waitForResponse(r => r.request().method() === "GET" && /\/(messages|progress)$/.test(r.url()));
     await pool.query(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND application_name='pma-session-events'",
     );
+    assert.ok((await accessProbe).url().endsWith("/progress"));
     await visible(".ans strong");
     await p.locator(".status").filter({ hasText: "空闲" }).waitFor();
     assert.equal(await p.locator(".receipt").innerText(), "已读");

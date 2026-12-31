@@ -35,3 +35,7 @@
 - [Serialize workspace publication and deletion at the storage pool](0033-storage-coordination.md)
 - [Reserve database capacity for ready sandbox commands](0034-sandbox-budget.md)
 - [Verify physical Cube deletion before releasing a workspace](0035-cube-deletion.md)
+- [Keep control requests independent of unrelated work](0036-control-reads.md)
+- [Separate queue discovery from owner hints](0037-bounded-wakes.md)
+- [Make Worker renewal batches explicit and share projection reads](0038-worker-batches.md)
+- [Separate allocation hints from sandbox expiry](0039-allocation-wakes.md)

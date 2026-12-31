@@ -265,7 +265,8 @@ describe.skipIf(!connectionString)("scheduling progress", () => {
             await pool.query("UPDATE pma_platform.turns SET lease_until=now() WHERE id=$1", [d.turn.id]);
             await new PlatformTurns(pool).requestStop(e.sessionId, e.turn.id);
             const spy = vi.spyOn(pool, "query");
-            const results = await Promise.all([a,b,c,d,e,{ ...f, leaseId: randomUUID() },{ ...b, epoch: "19" }].map(l => leases.renewWorker(l, true)));
+            const claims = [a, b, c, d, e, { ...f, leaseId: randomUUID() }, { ...b, epoch: "19" }];
+            const results = await leases.renewWorkerBatch(claims.map(lease => ({ lease, refresh: true })));
             expect(spy.mock.calls.filter(([q]) => String(q).includes("renew_worker_leases"))).toHaveLength(1);
             spy.mockRestore();
             expect(results).toMatchObject([
@@ -375,8 +376,7 @@ describe.skipIf(!connectionString)("scheduling progress", () => {
             CREATE CONSTRAINT TRIGGER reject_renewal AFTER UPDATE OF lease_until ON pma_platform.turns
                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION test_reject()
         `);
-        const results = await Promise.allSettled(claims.map(claim => leases.renewWorker(claim, false)));
-        expect(results.map(result => result.status)).toEqual(["rejected", "rejected"]);
+        await expect(leases.renewWorkerBatch(claims.map(lease => ({ lease, refresh: false })))).rejects.toThrow("renewal failed");
         expect(await times()).toEqual(before);
     });
 

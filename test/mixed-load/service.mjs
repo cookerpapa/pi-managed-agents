@@ -168,12 +168,14 @@ if (role === "control") {
         for (const r of rows) write("claim", { from, sid: r.sessionId, epoch: r.epoch, turn: r.turn.id });
         return rows;
     };
-    const renew = SessionLeases.prototype.renewWorker;
-    SessionLeases.prototype.renewWorker = async function (...args) {
+    const renew = SessionLeases.prototype.renewWorkerBatch;
+    SessionLeases.prototype.renewWorkerBatch = async function (batch) {
         const from = now(),
-            r = await renew.apply(this, args);
-        write("renew", { from, sid: args[0].sessionId, busy: !!r?.busy, valid: !!r });
-        return r;
+            results = await renew.call(this, batch);
+        for (const [i, r] of results.entries()) {
+            if (!(r instanceof Error)) write("renew", { from, sid: batch[i].lease.sessionId, busy: !!r?.busy, valid: !!r });
+        }
+        return results;
     };
     const sandbox = sandboxClient(executor, secret);
     worker = startSessionWorker({

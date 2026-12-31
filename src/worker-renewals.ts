@@ -1,11 +1,17 @@
-import { MAX_RENEWAL_BATCH } from "./session-leases.ts";
+import { MAX_RENEWAL_BATCH, type Renewal, type RenewalRequest, type SessionLeases } from "./session-leases.ts";
+
+type Owner = {
+    prepare: (began: number) => RenewalRequest | void;
+    renewed: (result: Renewal | undefined, began: number) => number | void;
+    failed: (error: unknown) => void;
+};
 
 type Heartbeat = {
     regular: number;
     early: number;
-    running: boolean;
+    running?: Promise<void>;
     phase: number;
-    renew: () => Promise<number | void> | void;
+    owner: Owner;
 };
 
 function dueAt(job: Heartbeat) {
@@ -13,6 +19,7 @@ function dueAt(job: Heartbeat) {
 }
 
 export class WorkerRenewals {
+    private readonly leases: Pick<SessionLeases, "renewWorkerBatch">;
     private readonly groups: Set<Heartbeat>[] = [];
     private readonly period: number;
     private readonly spacing: number;
@@ -22,7 +29,8 @@ export class WorkerRenewals {
     private active = 0;
     private closed = false;
 
-    constructor(maxSessions: number, period: number) {
+    constructor(maxSessions: number, period: number, leases: Pick<SessionLeases, "renewWorkerBatch">) {
+        this.leases = leases;
         this.period = period;
         this.spacing = period / Math.ceil(maxSessions / MAX_RENEWAL_BATCH);
         this.start = performance.now() + Math.random() * period;
@@ -33,15 +41,16 @@ export class WorkerRenewals {
         return phase + Math.ceil((earliest - phase) / this.period) * this.period;
     }
 
-    track(claimedAt: number, renew: Heartbeat["renew"]) {
+    track(claimedAt: number, owner: Owner) {
         let slot = this.groups.findIndex(group => group.size < MAX_RENEWAL_BATCH);
         if (slot < 0) slot = this.groups.push(new Set()) - 1;
         const group = this.groups[slot];
         const phase = this.start + slot * this.spacing;
-        const job = { phase, regular: this.next(phase, claimedAt), early: Infinity, running: false, renew };
+        const job: Heartbeat = { phase, regular: this.next(phase, claimedAt), early: Infinity, owner };
         group.add(job);
         this.schedule(job.regular);
         return {
+            get pending() { return job.running; },
             advance: (delayMs: number) => {
                 if (this.closed || !group.has(job)) return;
                 // Nearby requests share the same batch, including those made during a renewal.
@@ -79,20 +88,29 @@ export class WorkerRenewals {
         }
         if (!due.length) return this.schedule(next);
         due.sort((a, b) => dueAt(a) - dueAt(b));
-        const batch = due.splice(0, MAX_RENEWAL_BATCH);
-        this.active++;
-        // Start the whole batch in one turn so SessionLeases sends a single SQL call.
-        void Promise.all(batch.map(async job => {
-            job.running = true;
+        const batch: (RenewalRequest & { job: Heartbeat })[] = [];
+        for (const job of due.splice(0, MAX_RENEWAL_BATCH)) {
             job.early = Infinity;
             if (job.regular <= now) job.regular = this.next(job.phase, now);
-            const retryMs = await job.renew();
-            if (retryMs !== undefined) job.early = performance.now() + retryMs;
-            job.running = false;
-        })).finally(() => {
-            this.active--;
-            this.flush();
-        });
+            const request = job.owner.prepare(now);
+            if (request) batch.push({ ...request, job });
+        }
+        if (batch.length) {
+            this.active++;
+            const results = this.leases.renewWorkerBatch(batch);
+            void Promise.all(batch.map(({ job }, index) => {
+                job.running = results.then(rows => {
+                    const result = rows[index];
+                    if (result instanceof Error) throw result;
+                    const retryMs = job.owner.renewed(result, now);
+                    if (retryMs !== undefined) job.early = performance.now() + retryMs;
+                }).catch(job.owner.failed).finally(() => { job.running = undefined; });
+                return job.running;
+            })).finally(() => {
+                this.active--;
+                this.flush();
+            });
+        }
         this.schedule(due.length ? dueAt(due[0]) : next);
     }
 

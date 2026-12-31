@@ -75,7 +75,7 @@ type OwnedSession = PressureSlot & {
     settlementHint?: boolean;
     deferProgress?: boolean;
     short?: ShortToolWaits;
-    freezeMail?: () => void;
+    closeInputs?: () => void;
     epoch: string;
     mailHints: MailHints;
     abort: AbortController;
@@ -131,9 +131,9 @@ export function startSessionWorker(options: WorkerOptions) {
     const stats = { claims: 0, warmHarnessHits: 0, harnessOpens: 0, storageRefreshes: 0, parks: 0, trimmed: 0,
         storagePauses: 0, storageWaiting: 0, refreshSkips: 0, refreshFailures: 0, projectionChecks: 0 };
     const cadenceMs = Math.max(1, Math.floor(options.leaseMs / 3));
-    const renewals = new WorkerRenewals(options.maxSessions, cadenceMs);
+    const renewals = new WorkerRenewals(options.maxSessions, cadenceMs, leases);
     const topic = options.kafka?.topic;
-    const stalled = topic ? projectionWaits(partitions => {
+    const projection = topic ? projectionWaits(partitions => {
         stats.projectionChecks++;
         return projectionOffsets(options.pool, topic, partitions);
     }, options.onError) : undefined;
@@ -208,7 +208,7 @@ export function startSessionWorker(options: WorkerOptions) {
         interruptible.delete(owner);
         reportWaits();
         owner.stop = true;
-        owner.freezeMail?.();
+        owner.closeInputs?.();
         owner.events.emit("progress");
     }
 
@@ -297,7 +297,6 @@ export function startSessionWorker(options: WorkerOptions) {
         let parked = false;
         let closingLease = false;
         let stopSettled = false;
-        let renewal: Promise<number | void> | undefined;
         let cleanupDeadline: NodeJS.Timeout | undefined;
         function watchCleanup() {
             if (retiring) checkDrain();
@@ -319,12 +318,13 @@ export function startSessionWorker(options: WorkerOptions) {
             if (!viewWaiters || closingLease || owner.stop || abort.signal.aborted) return;
             heartbeat.advance(delay);
         }
-        const heartbeat = renewals.track(owner.expires - options.leaseMs, () => {
-            if (closingLease || abort.signal.aborted || renewal) return;
-            const began = performance.now();
-            const storage = kafkaStorage?.refreshDue ? kafkaStorage : undefined;
-            if (began >= owner.expires) return loseLease();
-            return renewal = leases.renewWorker(lease, !!storage).then((renewed) => {
+        const heartbeat = renewals.track(owner.expires - options.leaseMs, {
+            prepare(began) {
+                if (closingLease || abort.signal.aborted) return;
+                if (began >= owner.expires) return loseLease();
+                return { lease, refresh: !!kafkaStorage?.refreshDue };
+            },
+            renewed(renewed, began) {
                 if (closingLease || abort.signal.aborted) return;
                 if (!renewed || performance.now() >= owner.expires) return loseLease();
                 if (renewed.busy) {
@@ -337,6 +337,7 @@ export function startSessionWorker(options: WorkerOptions) {
                 clearTimeout(deadlineTimer);
                 owner.expires = began + options.leaseMs;
                 deadlineTimer = setTimeout(loseLease, Math.max(0, owner.expires - performance.now()));
+                const storage = kafkaStorage;
                 if (storage && renewed.projection) {
                     const proof = renewed.projection;
                     void storage.refresh(proof).then(changed => {
@@ -347,7 +348,7 @@ export function startSessionWorker(options: WorkerOptions) {
                             if (refreshAttempt < refreshDelaysMs.length) advanceRefresh(refreshDelaysMs[refreshAttempt++]);
                             else {
                                 const lag = storage.laggingPosition(proof);
-                                if (lag) stalled?.wait(advanceRefresh, lag);
+                                if (lag) projection?.wait(advanceRefresh, lag);
                             }
                         }
                     }).catch(error => {
@@ -355,10 +356,11 @@ export function startSessionWorker(options: WorkerOptions) {
                         options.onError?.(error);
                     });
                 }
-            }).catch((error) => {
+            },
+            failed(error) {
                 options.onError?.(error);
                 loseLease();
-            }).finally(() => { renewal = undefined; });
+            },
         });
         abort.signal.addEventListener("abort", heartbeat.cancel, { once: true });
         const pause = (ms: number) => waitForProgress(events, abort.signal, ms);
@@ -408,7 +410,7 @@ export function startSessionWorker(options: WorkerOptions) {
                                 }
                                 await ready;
                             } finally {
-                                if (!--viewWaiters) stalled?.cancel(advanceRefresh);
+                                if (!--viewWaiters) projection?.cancel(advanceRefresh);
                                 stats.storageWaiting--;
                             }
                         },
@@ -430,7 +432,10 @@ export function startSessionWorker(options: WorkerOptions) {
             }
             const jobs = new SessionJobs(options.pool, lease, refuse, () => canSend(lease.sessionId, owner), owner.short);
             registry.install(jobs.extension());
-            if (lease.managed && options.skills) registry.install(skillExtension(options.skills,lease,jobs));
+            // Stop still needs the lease context to settle Pi and any outstanding operations.
+            const discovery = lease.managed && (options.skills || options.mcp) ? new AbortController() : undefined;
+            const catalogSignal = discovery && AbortSignal.any([discovery.signal, abort.signal]);
+            if (lease.managed && options.skills) registry.install(skillExtension(options.skills, lease, jobs, catalogSignal));
             for (const extension of options.sessionExtensions?.(jobs, lease) ?? []) registry.install(extension);
             for (const extension of options.extensions ?? []) registry.install(extension);
             const delivery = createPlatformMailDelivery(mailbox, lease.sessionId, () => harness!, lease, mailHints,
@@ -438,8 +443,11 @@ export function startSessionWorker(options: WorkerOptions) {
                     ...await turns.settings({ sessionId: lease.sessionId, conversationId }),
                     cwd: lease.turn.workspace?.cwd ?? null,
                 }));
-            owner.freezeMail = delivery.close;
-            if (owner.stop) delivery.close();
+            owner.closeInputs = () => {
+                delivery.close();
+                discovery?.abort();
+            };
+            if (owner.stop) owner.closeInputs();
             registry.install(delivery.extension);
             if (!harness) {
                 const sessionId = lease.sessionId;
@@ -468,7 +476,7 @@ export function startSessionWorker(options: WorkerOptions) {
             if (!busy && !owner.stop && await cancelIdleSummaries(current, initial.submissions, context)) {
                 // The cancellation itself can settle a recovered Turn. Do not start
                 // another delivery on the lease until its projection has committed.
-                await kafkaStorage?.waitUntilProjected(abort.signal, pause);
+                await kafkaStorage?.waitUntilProjected(abort.signal, pause, projection?.offset);
                 const state = await turns.leaseState(lease, lease.turn.id);
                 if (state !== "running") {
                     settled = state === "completed";
@@ -476,7 +484,7 @@ export function startSessionWorker(options: WorkerOptions) {
                 }
             }
             if (lease.managed && options.mcp)
-                await installMcp(registry,current,context,busy,jobs,lease,options.mcp);
+                await installMcp(registry, current, context, busy, jobs, lease, options.mcp, catalogSignal);
             const preview = previews?.attach(lease.sessionId, lease.leaseId, abort.signal,
                 () => !owner.closing && performance.now() < owner.expires && sessions.get(lease.sessionId) === owner,
                 busy ? await current.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context) : undefined);
@@ -525,7 +533,7 @@ export function startSessionWorker(options: WorkerOptions) {
                     // A consumed mailbox pause is a retry key only. It cannot resume an older failed run.
                     if (lease.turn.continuedFrom && await turns.interruptedTurn(lease.sessionId, lease.turn.continuedFrom)
                         && await delivery.continueRun(lease.turn.id, context)) break;
-                    await kafkaStorage?.waitUntilProjected(abort.signal, pause);
+                    await kafkaStorage?.waitUntilProjected(abort.signal, pause, projection?.offset);
                     if (await turns.finishEmpty(lease, lease.turn.id)) {
                         settled = true;
                         break;
@@ -557,7 +565,7 @@ export function startSessionWorker(options: WorkerOptions) {
                     if (await cancelIdleSummaries(current, drained.submissions, context)) continue;
                     clearTimeout(cleanupDeadline);
                     cleanupDeadline = undefined;
-                    await kafkaStorage?.waitUntilProjected(abort.signal, pause);
+                    await kafkaStorage?.waitUntilProjected(abort.signal, pause, projection?.offset);
                     abort.signal.throwIfAborted();
                     stopSettled = await turns.finishStopped(lease, lease.turn.id, drained.submissions.map(s => s.id));
                     break;
@@ -672,7 +680,7 @@ export function startSessionWorker(options: WorkerOptions) {
                 }
             } finally {
                 try {
-                    await renewal;
+                    await heartbeat.pending;
                     if (completed && released) {
                         if (!kafkaStorage) history.keep(lease.sessionId);
                     } else {
@@ -883,7 +891,7 @@ export function startSessionWorker(options: WorkerOptions) {
             }
             socket?.terminate();
             previews?.close();
-            const drained = Promise.all([idleHarnesses.close(), claiming, repairing, stalled?.close(),
+            const drained = Promise.all([idleHarnesses.close(), claiming, repairing, projection?.close(),
                 ...[...sessions.values()].map((session) => session.finished)]);
             try {
                 if (await within(drained, graceMs)) return true;

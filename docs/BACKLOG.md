@@ -1,5 +1,7 @@
 # Open work
 
+During multi-host acceptance, record the number of empty candidate reads per successful claim, owner refresh frequency above 768 targets, background checks per allocation change and Stop time to actual settlement. Keep a long-reconciliation control for healthy paths and a separate lost-hint recovery test. Measure repeated delivery of the same pending fence during sustained projection lag before adding another retry policy.
+
 Check [Cube retirement](adr/0035-cube-deletion.md) with an actual Cubelet losing its node registration. Verify that a lost route cannot release the allocation. Work with upstream on an explicit physical outcome. Run the optional two-mount CephFS lock test and inject a delayed remote create before production use.
 
 Measure the [preparation budget](adr/0034-sandbox-budget.md) under sustained cold bursts across hosts. Track slot saturation, time from expiry to physical deletion and reply latency separately. Verify the [pause migration](adr/0032-pause-cleanup.md) on the source deployment before cutover.
