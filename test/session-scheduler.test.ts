@@ -1140,7 +1140,7 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         let projected = false, chain = Promise.resolve();
         const errors: unknown[] = [];
         const worker = startSessionWorker({
-            pool, models, agent: defaultConfiguration, secret: "test", maxSessions: 1, leaseMs: 1500,
+            pool, models, agent: defaultConfiguration, secret: "test", maxSessions: 1, leaseMs: 30_000,
             viewGrowthLimitBytes: 8 * 1024 * 1024,
             schedulerUrl: `ws://127.0.0.1:${scheduler.port}/worker`, onError: e => errors.push(e),
             kafka: {

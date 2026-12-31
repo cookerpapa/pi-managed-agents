@@ -1,10 +1,16 @@
 import { MAX_RENEWAL_BATCH } from "./session-leases.ts";
 
 type Heartbeat = {
-    due: number;
+    regular: number;
+    early: number;
+    running: boolean;
     phase: number;
     renew: () => Promise<number | void> | void;
 };
+
+function dueAt(job: Heartbeat) {
+    return job.running ? Infinity : Math.min(job.regular, job.early);
+}
 
 export class WorkerRenewals {
     private readonly groups: Set<Heartbeat>[] = [];
@@ -32,14 +38,23 @@ export class WorkerRenewals {
         if (slot < 0) slot = this.groups.push(new Set()) - 1;
         const group = this.groups[slot];
         const phase = this.start + slot * this.spacing;
-        const job = { phase, due: this.next(phase, claimedAt), renew };
+        const job = { phase, regular: this.next(phase, claimedAt), early: Infinity, running: false, renew };
         group.add(job);
-        this.schedule(job.due);
-        return () => {
-            if (group.delete(job) && this.groups.every(g => !g.size)) {
-                clearTimeout(this.timer);
-                this.scheduled = Infinity;
-            }
+        this.schedule(job.regular);
+        return {
+            advance: (delayMs: number) => {
+                if (this.closed || !group.has(job)) return;
+                // Nearby requests share the same batch, including those made during a renewal.
+                const at = Math.ceil((performance.now() + delayMs) / 25) * 25;
+                job.early = Math.min(job.early, at);
+                this.schedule(dueAt(job));
+            },
+            cancel: () => {
+                if (group.delete(job) && this.groups.every(g => !g.size)) {
+                    clearTimeout(this.timer);
+                    this.scheduled = Infinity;
+                }
+            },
         };
     }
 
@@ -58,23 +73,27 @@ export class WorkerRenewals {
         const due: Heartbeat[] = [];
         let next = Infinity;
         for (const group of this.groups) for (const job of group) {
-            if (job.due <= now) due.push(job);
-            else next = Math.min(next, job.due);
+            const at = dueAt(job);
+            if (at <= now) due.push(job);
+            else next = Math.min(next, at);
         }
         if (!due.length) return this.schedule(next);
-        due.sort((a, b) => a.due - b.due);
+        due.sort((a, b) => dueAt(a) - dueAt(b));
         const batch = due.splice(0, MAX_RENEWAL_BATCH);
         this.active++;
         // Start the whole batch in one turn so SessionLeases sends a single SQL call.
         void Promise.all(batch.map(async job => {
-            job.due = Infinity;
+            job.running = true;
+            job.early = Infinity;
+            if (job.regular <= now) job.regular = this.next(job.phase, now);
             const retryMs = await job.renew();
-            job.due = retryMs === undefined ? this.next(job.phase, now) : performance.now() + retryMs;
+            if (retryMs !== undefined) job.early = performance.now() + retryMs;
+            job.running = false;
         })).finally(() => {
             this.active--;
             this.flush();
         });
-        this.schedule(due[0]?.due ?? next);
+        this.schedule(due.length ? dueAt(due[0]) : next);
     }
 
     close() {

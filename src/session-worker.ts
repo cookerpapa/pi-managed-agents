@@ -60,6 +60,8 @@ type WorkerOptions = {
     onError?: (error: unknown) => void;
 };
 
+const refreshDelaysMs = [100, 400, 1_200, 2_500];
+
 type OwnedSession = PressureSlot & {
     turnId: string;
     leaseId: string;
@@ -303,7 +305,13 @@ export function startSessionWorker(options: WorkerOptions) {
         let deadlineTimer = setTimeout(loseLease, Math.max(0, owner.expires - performance.now()));
         let kafkaStorage: KafkaSessionStorage | undefined;
         let retryMs = 25;
-        const untrack = renewals.track(owner.expires - options.leaseMs, () => {
+        let viewWaiters = 0;
+        let refreshAttempt = 0;
+        function requestRefresh() {
+            if (!viewWaiters || closingLease || owner.stop || abort.signal.aborted) return;
+            if (refreshAttempt < refreshDelaysMs.length) heartbeat.advance(refreshDelaysMs[refreshAttempt++]);
+        }
+        const heartbeat = renewals.track(owner.expires - options.leaseMs, () => {
             if (closingLease || abort.signal.aborted || renewal) return;
             const began = performance.now();
             const storage = kafkaStorage?.refreshDue ? kafkaStorage : undefined;
@@ -326,6 +334,7 @@ export function startSessionWorker(options: WorkerOptions) {
                         if (changed) stats.storageRefreshes++;
                         else stats.refreshSkips++;
                         if (changed || storage.pendingAllocation) events.emit("view");
+                        else requestRefresh();
                     }).catch(error => {
                         stats.refreshFailures++;
                         options.onError?.(error);
@@ -336,7 +345,7 @@ export function startSessionWorker(options: WorkerOptions) {
                 loseLease();
             }).finally(() => { renewal = undefined; });
         });
-        abort.signal.addEventListener("abort", untrack, { once: true });
+        abort.signal.addEventListener("abort", heartbeat.cancel, { once: true });
         const pause = (ms: number) => waitForProgress(events, abort.signal, ms);
 
         try {
@@ -375,9 +384,16 @@ export function startSessionWorker(options: WorkerOptions) {
                             const signal = ctx.abortSignal ? AbortSignal.any([ctx.abortSignal, abort.signal]) : abort.signal;
                             stats.storagePauses++;
                             stats.storageWaiting++;
+                            viewWaiters++;
                             try {
-                                await once(events, "view", { signal });
+                                const ready = once(events, "view", { signal });
+                                if (viewWaiters === 1) {
+                                    refreshAttempt = 0;
+                                    requestRefresh();
+                                }
+                                await ready;
                             } finally {
+                                viewWaiters--;
                                 stats.storageWaiting--;
                             }
                         },
@@ -604,8 +620,8 @@ export function startSessionWorker(options: WorkerOptions) {
             reportWaits();
             const completed = settled && !abort.signal.aborted;
             closingLease = true;
-            untrack();
-            abort.signal.removeEventListener("abort", untrack);
+            heartbeat.cancel();
+            abort.signal.removeEventListener("abort", heartbeat.cancel);
             clearTimeout(deadlineTimer);
             watchCleanup();
             if (!completed) abort.abort();
