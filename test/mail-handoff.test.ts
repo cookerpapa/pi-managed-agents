@@ -10,6 +10,7 @@ import {
 } from "../src/index.ts";
 import { KafkaSessionStorage } from "../src/kafka-storage.ts";
 import type { KafkaWriter } from "../src/kafka-writer.ts";
+import { encodeSessionRecord, maxSessionRecordBytes } from "../src/session-log.ts";
 import { PartitionProjection, type ProjectionRecord } from "../src/postgres-projector.ts";
 import { SessionQueries } from "../src/postgres.ts";
 import { platformMailRequestId } from "../src/platform-mailbox.ts";
@@ -408,6 +409,67 @@ describe.skipIf(!connectionString)("mail across Kafka ACK and PG projection", ()
             await initial.harness.close(context);
         }
     }, 12_000);
+
+    it("reserves the first 128 eligible inputs and lets Stop withdraw the unreserved suffix", async () => {
+        const { sessionId, initial, start, send, status, turn } = await scenario();
+        try {
+            const first = await send("F1");
+            const later = await send("F2");
+            const steers = [];
+            for (let i = 0; i < 128; ++i) steers.push(await send("s" + i, "steer"));
+            initial.faux.setResponses([fauxAssistantMessage("done")]);
+            await start(initial);
+            expect(await status(first)).toMatchObject({ state: "sending" });
+            expect(await status(steers[126])).toMatchObject({ state: "sending" });
+            expect(await status(steers[127])).toMatchObject({ state: "pending" });
+            expect(await status(later)).toMatchObject({ state: "pending" });
+            expect(await new PlatformTurns(pool).requestStop(sessionId, turn)).toBe("requested");
+            expect(await status(steers[127])).toMatchObject({ state: "withdrawn" });
+            expect(await status(later)).toMatchObject({ state: "withdrawn" });
+        } finally {
+            await initial.harness.close(context);
+        }
+    });
+
+    it.each(["yield", "tools", "legacy"])("keeps large %s batches deliverable across handoff", async (boundary) => {
+        const { sessionId, initial, start, first, status, records, takeover, flush, claims, turn } = await scenario();
+        const mailbox = new PlatformMailbox(pool);
+        const batch = [];
+        for (let i = 0; i < 9; i++) {
+            batch.push(await mailbox.accept({ sessionId }, {
+                source: "user", senderId: "alice", requestKey: randomUUID(), mode: "steer",
+                content: String(i) + "x".repeat(768 * 1024),
+            }));
+        }
+        initial.faux.setResponses([...(boundary === "tools" ? [tool()] : []), fauxAssistantMessage("answer")]);
+        await start(initial);
+        const states = await Promise.all(batch.map(status));
+        expect(states.some(m => m?.state === "pending")).toBe(true);
+        expect(states.some(m => m?.state === "sending")).toBe(true);
+        if (boundary === "legacy") {
+            // An older Worker reserved all eligible mail before the new byte limit.
+            await pool.query("UPDATE pma_platform.user_or_agent_messages SET state='sending' WHERE session_id=$1", [sessionId]);
+        }
+        const next = await takeover(records.length);
+        try {
+            next.faux.setResponses(batch.map(() => fauxAssistantMessage("more")));
+            await start(next);
+            for (let i = 0; i < batch.length && next.delivery.hasReservations; i++) {
+                await next.delivery.deliverReserved(context);
+                await next.harness.waitForIdle(context);
+            }
+            expect(next.delivery.hasReservations).toBe(false);
+            expect(records.every(({ record }) => encodeSessionRecord(record).length < maxSessionRecordBytes)).toBe(true);
+            await flush();
+            const receipts = await Promise.all([first, ...batch].map(status));
+            expect(receipts.every(m => m?.submissionStatus === "done")).toBe(true);
+            const ids = receipts.map(m => m!.entryId!);
+            expect(ids).toEqual([...new Set(ids)].sort((a,b) => a-b));
+            expect(await claims()).toEqual([{ id: turn, state: "completed" }]);
+        } finally {
+            await next.harness.close(context);
+        }
+    }, 30_000);
 
     it("adopts all steers after tools and one follow-up at yield while PG is behind", async () => {
         const { initial, start, first, send, status, claims, turn, flush } = await scenario();

@@ -4,6 +4,8 @@ The [December runtime study](performance/runtime-study.md) measured five open qu
 
 The [Turn lease upgrade](adr/0026-turn-lease-invariant.md) was checked against a fresh installation and a populated database from 8c51b145. Repeat the claim, history, projection and failed-upgrade checks on future schema changes.
 
+Exercise bursts of [large mixed inputs](adr/0028-bounded-mail.md) with production model context limits. Track local size refusals separately from uncertain publications.
+
 The history fence and GC tests cover opaque model errors and tool output. Keep the same-partition follow-on and cold replay checks when changing native field extraction.
 
 History trimming can use the stopped Turn index. Measure whole-Session retirement separately before indexing all completed Turns. Worker settlement, Stop, continue and manual compaction retries still read completed records.

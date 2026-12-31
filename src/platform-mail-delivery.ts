@@ -7,6 +7,7 @@ import { platformMailRequestId, requireRoot, type PlatformMailbox, type Schedule
 import type { SessionLease } from "./session-leases.ts";
 import { endWorkspaceRound, unavailableDirectory } from "./workspace-context.ts";
 import type { MailHints } from "./mail-hints.ts";
+import { maxSessionRecordBytes } from "./session-log.ts";
 
 type Reservation = Awaited<ReturnType<PlatformMailbox["reserveBatch"]>>[number];
 type MailData =
@@ -160,8 +161,15 @@ export function createPlatformMailDelivery(
         const harness = getHarness();
         if (!steer && (await harness.snapshot(LiveDoc, rootId, context))?.run) return;
         const selected: Selected[] = [];
+        let bytes = 0;
         for (const mail of reserved.values()) {
-            if (!steer || mail.mode === "steer") selected.push(input(mail));
+            if (steer && mail.mode !== "steer") break;
+            const item = input(mail);
+            // Old reservations may predate the PG limits. Count the rendered headers too.
+            if (reserved.size > 1) bytes += Buffer.byteLength(JSON.stringify(item));
+            if (selected.length && bytes > maxSessionRecordBytes / 2) break;
+            selected.push(item);
+            if (selected.length === 128) break;
         }
         if (!selected.length) return;
         const recipient = await harness.conversation(rootId, context);

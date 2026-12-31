@@ -1,5 +1,9 @@
 CREATE OR REPLACE FUNCTION pma_platform.reserve_mail(s uuid, boundary text, owner uuid)
 RETURNS SETOF pma_platform.user_or_agent_messages LANGUAGE plpgsql AS $$
+DECLARE
+    candidate record;
+    selected uuid[] := '{}';
+    bytes integer := 0;
 BEGIN
     PERFORM set_config('synchronous_commit','on',true);
     IF NOT pma_platform.turn_writer_is_live(s,owner) THEN
@@ -12,15 +16,26 @@ BEGIN
         IF FOUND OR boundary='recover' THEN RETURN; END IF;
         boundary:='idle';
     END IF;
-    RETURN QUERY WITH selected AS MATERIALIZED (
-        SELECT id FROM pma_platform.user_or_agent_messages
+    FOR candidate IN
+        SELECT id,octet_length(content) AS size FROM pma_platform.user_or_agent_messages
         WHERE session_id=s AND state='pending' AND (
             boundary='idle' OR mode='steer' OR (boundary='yield' AND id=(
                 SELECT id FROM pma_platform.user_or_agent_messages
                 WHERE session_id=s AND state='pending' AND mode='followUp' ORDER BY position LIMIT 1)))
-        ORDER BY position LIMIT CASE WHEN boundary='idle' THEN 1 END
-    ) UPDATE pma_platform.user_or_agent_messages SET state='sending'
-      WHERE session_id=s AND id IN (SELECT id FROM selected) RETURNING *;
+        ORDER BY position LIMIT CASE WHEN boundary='idle' THEN 1 ELSE 129 END
+    LOOP
+        IF cardinality(selected)=128 OR (bytes>0 AND bytes+candidate.size>3*1024*1024) THEN
+            -- Preserve a steer hint for the unreserved suffix at the next tool boundary.
+            PERFORM pg_notify('pma_turn_ready',json_build_array(json_build_array(s,1))::text);
+            EXIT;
+        END IF;
+        selected := array_append(selected,candidate.id);
+        bytes := bytes+candidate.size;
+    END LOOP;
+    IF cardinality(selected)>0 THEN
+        RETURN QUERY UPDATE pma_platform.user_or_agent_messages SET state='sending'
+            WHERE session_id=s AND id=ANY(selected) RETURNING *;
+    END IF;
 END $$;
 
 CREATE OR REPLACE FUNCTION pma_platform.renew_worker_leases(

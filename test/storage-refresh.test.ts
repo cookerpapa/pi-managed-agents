@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { migratePostgres, SessionLeases } from "../src/index.ts";
 import { KafkaSessionStorage } from "../src/kafka-storage.ts";
 import { KafkaStorageView } from "../src/kafka-storage-view.ts";
-import type { KafkaWriter } from "../src/kafka-writer.ts";
+import { SessionRecordTooLarge, type KafkaWriter } from "../src/kafka-writer.ts";
 import { PartitionProjection, type ProjectionRecord } from "../src/postgres-projector.ts";
 import { context, openHarness } from "./fixtures/harness.ts";
 
@@ -62,6 +62,27 @@ describe.skipIf(!connectionString)("Kafka storage refresh", () => {
         }
         return { ...opened, store, writer, records, controller, leases, lease, confirm, flush, close };
     }
+
+    it("keeps the acknowledged prefix and accepts later writes after a local size refusal", async () => {
+        const { store, writer, root, records, close } = await setup();
+        const entry = (id: number): StorageWrite => ({
+            type: "entry", value: { id: id as EntryId, conversationId: root.id, kind: "test.note" },
+        });
+        const publish = writer.publish;
+        const acknowledged: number[] = [];
+        try {
+            vi.spyOn(writer, "publish").mockImplementationOnce(publish).mockRejectedValueOnce(new SessionRecordTooLarge());
+            const result = await store.commit([[entry(100)], [entry(101)]], i => acknowledged.push(i), context);
+            expect(result).toMatchObject({ kind: "refused", stored: 1 });
+            expect(acknowledged).toEqual([0]);
+            expect(await store.entry(101 as EntryId, context)).toBeUndefined();
+            expect(await commitWrites(store, [entry(102)], context)).toBe(3);
+            expect(records.at(-1)?.record).toMatchObject({ seq: 3 });
+        } finally {
+            vi.restoreAllMocks();
+            await close();
+        }
+    });
 
     it("keeps Pi's transaction IDs and deferred document changes across refreshes", async () => {
         const { store, root, harness, lease, leases, records, confirm, close } = await setup();

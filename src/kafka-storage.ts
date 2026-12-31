@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { Pool } from "pg";
 import { KafkaStorageView } from "./kafka-storage-view.ts";
-import { waitForProjection, type KafkaWriter } from "./kafka-writer.ts";
+import { SessionRecordTooLarge, waitForProjection, type KafkaWriter } from "./kafka-writer.ts";
 import type { SessionLease, TurnClaim, RenewedProjection } from "./session-leases.ts";
 import { nativeNextId } from "./storage.ts";
 import type { LogPosition } from "./session-log.ts";
@@ -290,6 +290,7 @@ export class KafkaSessionStorage implements Storage {
                 }
                 return { kind: "stored", stored: seqs.length };
             } catch (error) {
+                if (error instanceof SessionRecordTooLarge) return { kind: "refused", stored: seqs.length, refused: error };
                 this.failed = error || new Error("Unknown Kafka commit outcome", { cause: error });
                 throw this.failed;
             } finally {

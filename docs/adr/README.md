@@ -27,3 +27,4 @@
 - [Pack new claims and drain a Worker](0025-worker-drain.md)
 - [Only a running Turn may hold a lease](0026-turn-lease-invariant.md)
 - [Collect automatic summaries with their receipts](0027-compaction-collection.md)
+- [Bound platform inputs before publishing](0028-bounded-mail.md)

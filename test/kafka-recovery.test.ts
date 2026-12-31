@@ -13,7 +13,7 @@ import { expect, it, vi } from "vitest";
 import { KafkaSessionStorage } from "../src/kafka-storage.ts";
 import { retainSessionLog } from "../src/kafka-retention.ts";
 import { IdleHarnessCache, type IdleHarness } from "../src/idle-harness-cache.ts";
-import { connectKafkaWriter, waitForProjection } from "../src/kafka-writer.ts";
+import { connectKafkaWriter, SessionRecordTooLarge, waitForProjection } from "../src/kafka-writer.ts";
 import { PartitionProjection, projectionOffset } from "../src/postgres-projector.ts";
 import { migratePostgres } from "../src/postgres.ts";
 import { PlatformMailbox } from "../src/platform-mailbox.ts";
@@ -37,12 +37,20 @@ it("sends without a batching delay and waits for Kafka's delivery report", async
     let confirm!: (records: KafkaJS.RecordMetadata[]) => void;
     const send = vi.spyOn(producer, "send").mockReturnValue(new Promise(resolve => { confirm = resolve; }));
     try {
-        const writer = await connectKafkaWriter("localhost:9092", "sessions");
+        const failed = vi.fn();
+        const writer = await connectKafkaWriter("localhost:9092", "sessions", failed);
         expect(create).toHaveBeenCalledWith(expect.objectContaining({
             "linger.ms": 0,
             kafkaJS: expect.objectContaining({ idempotent: true, acks: -1 }),
         }));
         const sessionId = randomUUID();
+        await expect(writer.publish({
+            kind: "commit", sessionId, epoch: "1", seq: 1 as Seq, nextId: 3,
+            writes: [{ type: "entry", value: { id: 2 as EntryId, conversationId: ROOT_CONVERSATION_ID,
+                kind: "oversize", data: "界".repeat(2 * 1024 * 1024) } }],
+        })).rejects.toBeInstanceOf(SessionRecordTooLarge);
+        expect(send).not.toHaveBeenCalled();
+        expect(failed).not.toHaveBeenCalled();
         const published = writer.publish({ kind: "fence", sessionId, epoch: "2" });
         expect(send).toHaveBeenCalledWith(expect.objectContaining({
             messages: [expect.objectContaining({ key: sessionId })],
