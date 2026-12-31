@@ -35,7 +35,15 @@ export function population(n, seed, only, order = "mixed") {
     return rows.map((r, i) => ({ ...r, history: depths[i] }));
 }
 
-export function plan(profile, seed) {
+export function parseReadWidths(value) {
+    if (value === undefined) return;
+    const widths = value.split(",").map(Number);
+    if (!widths.every((n) => Number.isInteger(n) && n >= 1 && n <= 32))
+        throw Error("--read-widths expects comma-separated integers from 1 to 32");
+    return widths;
+}
+
+export function plan(profile, seed, readWidth) {
     const rng = random(seed);
     const count = { chat: [0, 2], inspect: [5, 30], change: [10, 60], build: [10, 100], team: [3, 8], child: [2, 6] }[
         profile
@@ -51,10 +59,10 @@ export function plan(profile, seed) {
             ]);
         }
     }
-    let remaining = profile === "chat" && rng() < 0.72 ? 0 : between(rng, ...count);
+    let remaining = readWidth ?? (profile === "chat" && rng() < 0.72 ? 0 : between(rng, ...count));
     while (remaining > 0) {
-        const parallel = profile === "inspect" && rng() < 0.54;
-        const width = parallel ? Math.min(between(rng, 2, rng() < 0.9 ? 4 : 8), remaining) : 1;
+        const parallel = readWidth !== undefined || (profile === "inspect" && rng() < 0.54);
+        const width = readWidth ?? (parallel ? Math.min(between(rng, 2, rng() < 0.9 ? 4 : 8), remaining) : 1);
         const batch = [];
         for (let i = 0; i < width; i++) {
             const r = rng();

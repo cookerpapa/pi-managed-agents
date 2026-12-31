@@ -266,7 +266,7 @@ export function startSessionWorker(options: WorkerOptions) {
                 if (item.stop_id === owner.turnId) stopWork(owner);
                 continue;
             }
-            if (item.conversation_id !== null) owner.mailHints.mark();
+            if (item.conversation_id !== null) owner.mailHints.mark(item.only_mail);
             else owner.reply = true;
             owner.events.emit("progress");
         }

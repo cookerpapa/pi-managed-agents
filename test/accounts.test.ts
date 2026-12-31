@@ -623,7 +623,7 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         expect((await call(path + "/events", a.cookie)).status).toBe(404);
     }, 12_000);
 
-    it("reads committed schedules without waiting for a Session or membership writer", async () => {
+    it("reads committed control views without waiting for a Session or membership writer", async () => {
         await listen();
         const { tenant, userId, cookie } = await account("reader");
         const sessions = "tenants/" + tenant + "/sessions";
@@ -638,7 +638,11 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
             await writer.query("SELECT FROM pma_platform.tenant_members WHERE user_id=$1 FOR UPDATE", [userId]);
             await writer.query("SELECT FROM pma_platform.session_fencing WHERE session_id=$1 FOR UPDATE", [sessionId]);
             await writer.query("DELETE FROM pma_platform.schedules WHERE session_id=$1", [sessionId]);
-            const read = await fetch(url + "/v1/" + path, { headers: { cookie }, signal: AbortSignal.timeout(2000) });
+            const views = [path, sessions, sessions + "/" + sessionId + "/agent", sessions + "/" + sessionId + "/family",
+                sessions + "/" + sessionId + "/subtree", "tenants/" + tenant + "/workspaces"];
+            const [read, ...others] = await Promise.all(views.map(view =>
+                fetch(url + "/v1/" + view, { headers: { cookie }, signal: AbortSignal.timeout(2000) })));
+            expect(others.map(r => r.status)).toEqual(others.map(() => 200));
             expect(await read.json()).toEqual({ schedules: [schedule] });
         } finally {
             await writer.query("ROLLBACK");

@@ -8,6 +8,8 @@ const dir = process.argv[2];
 const json = (name) => JSON.parse(readFileSync(join(dir, name + ".json"), "utf8"));
 const {
     roots,
+    initialNextSeq,
+    readWidths,
     toolTrace,
     rate = 0,
     lateReplies,
@@ -75,8 +77,13 @@ const cost = (e) => e.t - e.from;
 const metric = (a, f = cost) => dist(a.filter(timed).map(f));
 const rates = (a, key) => round(total(a.map((r) => (key ? r[key] : 1))) / seconds);
 const sessions = new Map(roots.map((x) => [x.id, x.profile]));
+// The Projector can consume an obsolete record without applying its commits.
+// Unseeded Sessions, including delegated children, start at sequence 1.
+const projected = initialNextSeq && new Map(final.map(({ sid, nextSeq }) =>
+    [sid, Number(nextSeq) - Number(initialNextSeq[sid] ?? 1)]));
 const assignments = new Map();
-for (const r of model) for (const call of r.calls) assignments.set(call.key, { ...call, sid: r.sid, done: r.done });
+for (const r of model) for (const call of r.calls)
+    assignments.set(call.key, { ...call, sid: r.sid, done: r.done, width: r.calls.length, round: r.calls[0].key });
 for (const g of guest) {
     const call = assignments.get(g.key);
     assert.ok(call, "Guest call without model origin");
@@ -118,6 +125,17 @@ const starts = post.filter((x) => x.kind === "start");
 const offered = starts.filter((e) => e.due >= start);
 const originLag = starts.filter((x) => claimed.has(x.sid)).map((x) => claimed.get(x.sid) - x.from);
 const toModel = starts.filter((x) => body.has(x.sid)).map((x) => body.get(x.sid) - x.from);
+function toolStartsByWidth(guests) {
+    const groups = Object.groupBy(guests, (g) => assignments.get(g.key).width);
+    return Object.fromEntries(Object.entries(groups).map(([width, rows]) => {
+        const rounds = Object.values(Object.groupBy(rows, (g) => assignments.get(g.key).round));
+        const full = rounds.filter((round) => round.length === Number(width));
+        return [width, {
+            ...dist(rows.map((g) => g.dispatched)),
+            last: dist(full.map((round) => Math.max(...round.map((g) => g.dispatched)))),
+        }];
+    }));
+}
 function occupied(rows) {
     let sum = 0;
     const through = new Map();
@@ -177,6 +195,7 @@ function profileStats(name) {
         guestPerSec: rates(g),
         images: g.filter((e) => e.image).length,
         toolStart: dist(g.map((e) => e.dispatched)),
+        toolStartByWidth: toolStartsByWidth(g),
         toolDuration: dist(g.filter(timed).map(cost)),
         unfinished: g.filter((e) => !timed(e)).length,
         results: toolResults.length,
@@ -282,6 +301,7 @@ const burstKeys = new Set(wakeBatch.flatMap((r) => r.calls.map((c) => c.key)));
 const withinBurst = (e) => e.from >= burstAt && e.from < burstAt + 2000;
 const reclaimed = [...resumes].filter(([e, t]) => timed(e) && t < end);
 const summary = {
+    readWidths,
     initial,
     holdMs,
     memoryMiB,
@@ -424,7 +444,8 @@ const summary = {
         publish: publish.length,
         project: total(project.map((r) => r.n)),
         logicalCommits: total(publish.map((e) => e.logical)),
-        projectedCommits: project.every((r) => r.logical !== undefined) ? total(project.map((r) => r.logical)) : undefined,
+        projectorInputCommits: project.every((r) => r.logical !== undefined) ? total(project.map((r) => r.logical)) : undefined,
+        projectedCommits: projected && total([...projected.values()]),
         toolGroups: publish.filter((e) => e.kind === "tool_group").length,
         projectionLockRetries: (events.lockRetry ?? []).length,
         runtimeErrors: (events.error ?? []).length,
@@ -453,9 +474,19 @@ try {
     assert.equal(summary.totals.unsent, 0);
     assert.equal(summary.totals.refused, 0);
     assert.equal(summary.totals.publish, summary.totals.project);
-    if (summary.totals.toolGroups || summary.totals.projectedCommits !== undefined) {
-        assert.equal(summary.totals.logicalCommits, summary.totals.projectedCommits, "Projected Pi commit count");
+    if (projected || summary.totals.toolGroups || summary.totals.projectorInputCommits !== undefined) {
+        assert.equal(summary.totals.logicalCommits, summary.totals.projectorInputCommits, "Projector input count");
         assert.equal(summary.totals.logicalCommits, total(commit.map((e) => e.n)), "Stored Pi commit count");
+    }
+    if (projected) {
+        const published = new Map(), stored = new Map();
+        for (const { sid, logical } of publish) published.set(sid, (published.get(sid) ?? 0) + logical);
+        for (const { sid, n } of commit) stored.set(sid, (stored.get(sid) ?? 0) + n);
+        for (const sid of new Set([...projected.keys(), ...published.keys(), ...stored.keys()])) {
+            const expected = published.get(sid) ?? 0;
+            assert.equal(stored.get(sid) ?? 0, expected, "Stored Pi commit count for " + sid);
+            assert.equal(projected.get(sid), expected, "Projected Pi commit count for " + sid);
+        }
     }
     assert.equal(summary.totals.firstClaimed, roots.length);
     assert.equal(summary.db.drainedLag, 0);
@@ -480,6 +511,7 @@ console.log(
             rates: [summary.all.publishedPerSec, summary.all.MBPerSec],
             commitP95: summary.all.commitMs.p95,
             toolP95: summary.all.toolStart.p95,
+            toolStartByWidth: summary.all.toolStartByWidth,
             visibleP95: summary.all.visibleMs.p95,
             totals: summary.totals,
             toolAudit: summary.toolAudit,

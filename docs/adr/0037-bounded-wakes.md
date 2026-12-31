@@ -6,7 +6,7 @@ Keep the existing PG channel. The empty payload means there may be claimable wor
 
 Deduplicate owner targets across the sender's 25 ms window. Send up to eight chunks of 96 pairs in a single round trip. Above 768 distinct pairs, prompt all owners to repair their own mail and replies. Keep any queue hint even on overflow. A lost publish is covered by the existing periodic checks, registration and reconnect.
 
-If a claim returns empty, the router remembers only those candidate IDs still owned by that socket. A previous Harness can still be closing when its successor is queued. Recheck eligibility when an excluded ID is released or its socket closes. Other releases do not cause this check.
+Under [local progress](0041-local-progress.md), compare the candidate page with the Sessions a Worker already owns. Keep a queued successor available to other Workers while the previous Harness closes. A reconnect advertises ownership without consuming queued work.
 
 A second Continue request can hold the Session lock while the first request's queue hint reaches a Worker. If an empty claim leaves candidates outside the Worker's own Sessions, allow one shared check after 25 ms for the latest queue hint or listener startup. SKIP LOCKED stays in place. A retry cannot rearm itself. Prolonged contention uses the normal reconciliation clock.
 

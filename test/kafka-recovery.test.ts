@@ -183,12 +183,13 @@ it.skipIf(!databaseUrl || !brokers)("replays a Kafka partition after loss of Pro
             await waitForProjection(pool, topic, stale, deadline);
             expect(await snapshot()).toEqual(fenced);
 
+            // Always exercise lost group ACK and takeover. With crash injection, flush both
+            // Session prefixes before either asynchronous tail and recover them together.
+            const group = await prepareGroupReplay(pool, writer, deadline);
+            const tailStart = await projectionOffset(pool, topic, stale.partition);
+            if (crashPostgres) await reserveTestFence(pool, sessionId);
+            await group.publish();
             if (crashPostgres) {
-                const group = await prepareGroupReplay(pool, writer, deadline);
-                const tailStart = await projectionOffset(pool, topic, stale.partition);
-                // Flush both Session prefixes before either asynchronous tail.
-                await reserveTestFence(pool, sessionId);
-                await group.publish();
                 const tailId = Number(fenced.next_id) as EntryId;
                 const taskId = (tailId + 1) as TaskId<null>;
                 const receiptId = (tailId + 2) as SubmissionId;
@@ -223,7 +224,6 @@ it.skipIf(!databaseUrl || !brokers)("replays a Kafka partition after loss of Pro
                 await waitForProjection(pool, topic, boundary, deadline);
                 expect(child.exitCode).toBeNull();
                 expect(await snapshot()).toEqual(afterFence);
-                await group.verifyRecovery();
                 await writer.publish(fence);
                 const late = await writer.publish({
                     kind: "commit", ...b, seq: Number(afterFence.next_seq) as Seq, nextId: Number(afterFence.next_id), writes: [],
@@ -251,6 +251,7 @@ it.skipIf(!databaseUrl || !brokers)("replays a Kafka partition after loss of Pro
                 }
                 expect(await new PlatformTurns(pool).finishEmpty(recovered, recovered.turn.id)).toBe(true);
             }
+            await group.verifyRecovery();
             await reopened.harness.close(context);
             expect(executions).toBe(1);
             await runDraftHandoff(pool, writer, topic, deadline, admin);

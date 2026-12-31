@@ -14,7 +14,7 @@ import { migratePostgres } from "../../src/postgres.ts";
 import { actors, traffic } from "./traffic.mjs";
 import { meter, now } from "./meter.mjs";
 import { seedHistory } from "./seed.mjs";
-import { population, profiles } from "./workload.mjs";
+import { parseReadWidths, population, profiles } from "./workload.mjs";
 
 const { values: v } = parseArgs({
     options: {
@@ -35,6 +35,7 @@ const { values: v } = parseArgs({
                 "rate",
                 "pace",
                 "profile",
+                "read-widths",
                 "history",
                 "ramp",
                 "viewers",
@@ -79,6 +80,8 @@ assert(
 );
 assert(Number.isFinite(warmup + ramp) && rate >= 0 && Number.isFinite(rate) && n + Math.floor(rate * seconds) <= 4096);
 assert(!v.profile || profiles.includes(v.profile));
+const readWidths = parseReadWidths(v["read-widths"]);
+if (readWidths) assert(v.profile === "inspect", "Use --read-widths with --profile inspect");
 const url = new URL(process.env.PMA_TEST_DATABASE_URL);
 const brokers = process.env.PMA_TEST_KAFKA_BROKERS;
 assert(
@@ -104,6 +107,7 @@ const roots = [...population(n, seed, v.profile, order), ...more.map((r) => ({ .
 const admission = { initial, holdMs, memoryMiB, burst: !!v.burst };
 const cfg = {
     ...admission,
+    readWidths,
     n,
     rate,
     lateReplies,
@@ -239,6 +243,11 @@ try {
     });
     created = true;
     await seedHistory(pool, roots);
+    // Exclude direct PostgreSQL fixture writes and the template Sessions used for cloning.
+    const initialNextSeq = Object.fromEntries((await q(
+        "SELECT session_id,next_seq FROM pi_durable.sessions WHERE session_id=ANY($1::uuid[])",
+        [roots.map((r) => r.id)],
+    )).map((r) => [r.session_id, r.next_seq]));
     const reserve = createServer().listen(0, "127.0.0.1");
     await once(reserve, "listening");
     cfg.origin = "http://127.0.0.1:" + reserve.address().port;
@@ -260,6 +269,8 @@ try {
     if (burstAt) children.get("model").send({ burstAt });
     save("run", {
         toolTrace: 1,
+        initialNextSeq,
+        readWidths,
         ...admission,
         burstAt,
         node: process.version,
@@ -322,12 +333,13 @@ try {
     const counts = await q(
         "select source,state,mode,count(*)::int as n from pma_platform.user_or_agent_messages group by source,state,mode",
     );
-    const final = await q(`SELECT s.session_id AS sid,f.epoch,
+    const final = await q(`SELECT s.session_id AS sid,f.epoch,n.next_seq AS "nextSeq",
         (select count(*)::int from pma_platform.turns t where t.session_id=s.session_id) turns,
         (select count(*)::int from pma_platform.user_or_agent_messages m where m.session_id=s.session_id and m.state in ('pending','sending')) pending,
         (select count(*)::int from pi_durable.tasks t where t.session_id=s.session_id and t.status<>'terminal') tasks,
         (select count(*)::int from pi_durable.submissions r where r.session_id=s.session_id and r.status in ('placed','queued')) receipts
         FROM pma_platform.sessions s JOIN pma_platform.session_fencing f USING(session_id)
+        LEFT JOIN pi_durable.sessions n USING(session_id)
         WHERE EXISTS (SELECT FROM pma_platform.turns t WHERE t.session_id=s.session_id)`);
     save("final", { drained: now(), counts, final });
     const settled = new Set(final.map((row) => row.sid));

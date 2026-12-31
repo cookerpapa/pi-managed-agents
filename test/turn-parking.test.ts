@@ -828,6 +828,91 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         expect(errors).toEqual([]);
     });
 
+    it.each(["direct", "projected", ...(process.env.PMA_TEST_KAFKA_BROKERS ? ["R3"] : [])])(
+        "settles Stop before a workspace response arrives (%s)", async path => {
+            const saved = path !== "direct";
+            const { addWorker, errors } = await lab(path !== "direct", path === "R3");
+            const a = target(), b = target(), release = latch();
+            const workspace = { workspaceId: randomUUID(), cwd: "/workspace" };
+            const route = { backend: "test", allocation: randomUUID(), boot: randomUUID() };
+            const sends: ToolRequest[] = [];
+            const { faux, worker } = addWorker(1, 1_000_000, {
+                async prepare() { return { decision: "ready", numbers: [randomUUID()], route }; },
+                async execute(_, request) {
+                    sends.push(request);
+                    if (request.address.sessionId === a.sessionId) {
+                        await release.promise;
+                        if (saved) throw Error("Late transport failure");
+                        return { decision: "inline", reply: { text: "late success", isError: false } };
+                    }
+                    return { decision: "inline", reply: { text: "other Session", isError: false } };
+                },
+            });
+            const bash = () => msg(call("bash", { command: "pwd" }), { stopReason: "toolUse" });
+            faux.setResponses([bash(), bash(), msg("done")]);
+            try {
+                await turns.configure(a, { ...agent, workspace });
+                await mail.accept(a, user("first"));
+                await expect.poll(() => sends.length).toBe(1);
+                const { address, leaseId } = sends[0];
+                if (saved) expect(await replies.saveSandbox(address, leaseId, "saved reply")).toBe("saved");
+                const turn = (await turns.active(a.sessionId))!;
+                expect(await turns.requestStop(a.sessionId, turn.id)).toBe("requested");
+                await expect.poll(() => turns.active(a.sessionId), { timeout: 15000 }).toBeUndefined();
+                await expect.poll(() => worker.activeSessions).toBe(0);
+                expect(await replies.saveSandbox(address, leaseId, "too late")).toBe("closed");
+
+                // The first transport is still outstanding. The next lease can use the same allocation.
+                await turns.configure(b, { ...agent, workspace });
+                const next = await mail.accept(b, user("second"));
+                await expect.poll(() => mail.status(b, next.id)).toMatchObject({ submissionStatus: "done" });
+            } finally {
+                release.resolve();
+            }
+            await delay(0);
+            expect(sends.map(s => s.address.sessionId)).toEqual([a.sessionId, b.sessionId]);
+            const results = await pool.query(
+                "SELECT record FROM pi_durable.entries WHERE session_id=$1 AND record::json->>'kind'='pi.tool-result'",
+                [a.sessionId],
+            );
+            expect(results.rows).toEqual([{ record: expect.stringContaining(saved ? "saved reply" : "Outcome unknown") }]);
+            expect((await pool.query("SELECT FROM pma_platform.tool_operations")).rowCount).toBe(0);
+            expect(errors).toEqual([]);
+        }, 30000,
+    );
+
+    it.each(["before admission", "before acknowledgement"])("stops an outstanding hosted request %s", async phase => {
+        const { addWorker, executor, hooks, addresses, requests, errors } = await lab();
+        const a = target(), release = latch();
+        const submit = executor.submit.bind(executor);
+        const submissions = vi.spyOn(executor, "submit").mockImplementation(async request => {
+            if (phase === "before admission") await release.promise;
+            return submit(request);
+        });
+        hooks.beforeAck = () => release.promise;
+        const { faux } = addWorker();
+        faux.setResponses([runJob()]);
+        const admitted = phase === "before acknowledgement";
+        try {
+            await start(a);
+            await expect.poll(() => admitted ? addresses.length : requests.length).toBe(1);
+            if (admitted) await saveSilently(addresses[0]);
+            const turn = (await turns.active(a.sessionId))!;
+            expect(await turns.requestStop(a.sessionId, turn.id)).toBe("requested");
+            await expect.poll(() => turns.active(a.sessionId)).toBeUndefined();
+        } finally {
+            release.resolve();
+        }
+        expect(await submissions.mock.results[0].value).toBe(admitted ? "accepted" : "fenced");
+        expect(requests).toHaveLength(1);
+        expect(addresses).toHaveLength(admitted ? 1 : 0);
+        expect(await replies.accept(requests[0].address, "too late")).toBe("closed");
+        const results = await pool.query("SELECT record FROM pi_durable.entries WHERE record::json->>'kind'='pi.tool-result'");
+        expect(results.rows).toEqual([{ record: expect.stringContaining(admitted ? "silent result" : "Outcome unknown") }]);
+        expect((await pool.query("SELECT FROM pma_platform.tool_operations")).rowCount).toBe(0);
+        expect(errors).toEqual([]);
+    });
+
     it("keeps the end of Bash and the beginning of read through Pi's line limit", async () => {
         const { addWorker, errors } = await lab();
         const output = "first-row\n" + "log\n".repeat(2400) + "last-row";

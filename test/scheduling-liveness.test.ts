@@ -354,7 +354,7 @@ describe.skipIf(!connectionString)("scheduling progress", () => {
             await writer.query("BEGIN");
             expect(await count()).toBe(1);
             expect(await new PlatformMailbox(pool).pendingWork([sessionId])).not.toContainEqual(
-                {session_id:sessionId,conversation_id:null,stop_id:null});
+                expect.objectContaining({session_id:sessionId,conversation_id:null,stop_id:null}));
             await writer.query("SELECT pma_platform.settle_session_turn($1,false)",[sessionId]);
             expect(await count()).toBe(0);
             await writer.query(outcome);

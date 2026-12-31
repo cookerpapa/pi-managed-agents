@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { population, plan, generation } from "./workload.mjs";
+import { population, plan, generation, parseReadWidths } from "./workload.mjs";
 
 describe("mixed load", () => {
     it("stratifies arrivals and initial context independently of response speed", () => {
@@ -25,6 +25,18 @@ describe("mixed load", () => {
         expect(tools.some((t) => t.ms >= 60000)).toBe(true);
         expect(tools.some((t) => t.name === "read" && !t.bytes)).toBe(true);
         expect(tools.every((t) => t.ms >= 10 && t.ms <= 600000 && t.bytes >= 0 && t.bytes <= 32768)).toBe(true);
+    });
+    it("opts into exact read widths without changing the default plan", () => {
+        expect(parseReadWidths(undefined)).toBeUndefined();
+        const widths = parseReadWidths("1,9,10,17");
+        expect(widths).toEqual([1, 9, 10, 17]);
+        for (const width of widths) {
+            const rounds = plan("inspect", "fixed", width);
+            expect(rounds.map((batch) => batch.length)).toEqual([width]);
+            expect(rounds[0].every((call) => call.name === "read" && call.ms > 0)).toBe(true);
+        }
+        expect(plan("inspect", "fixed").every((batch) => batch.length <= 8)).toBe(true);
+        for (const invalid of ["", "0", "9,", "1.5", "-1", "33"]) expect(() => parseReadWidths(invalid)).toThrow();
     });
     it("only delegates from a team parent, then replies explicitly from the child", () => {
         const parent = plan("team", "sample").flat();

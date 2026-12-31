@@ -40,3 +40,4 @@
 - [Make Worker renewal batches explicit and share projection reads](0038-worker-batches.md)
 - [Separate allocation hints from sandbox expiry](0039-allocation-wakes.md)
 - [Publish independent tool checkpoints together](0040-parallel-tool-commits.md)
+- [Use available capacity and stop local waits](0041-local-progress.md)

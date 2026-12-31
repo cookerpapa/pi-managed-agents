@@ -1,7 +1,7 @@
 import { platformResult } from "./platform-command.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { readImage } from "./read-image.ts";
-import type { Context } from "@earendil-works/chord/context";
+import { awaitWithContext, type Context } from "@earendil-works/chord/context";
 import {
     defineSignal,
     defineExtension,
@@ -310,7 +310,9 @@ export class SessionJobs {
         signal?.throwIfAborted();
         if (!this.canSend()) return notSent();
         const address = { ...op, sessionId, taskId: api.taskId };
-        const result = await channel.send(ticket.route, { address, epoch, leaseId, command }).catch(() => undefined);
+        // Stop abandons only this wait. Pi's abort hook checks for a saved reply under the Session lock.
+        const sent = channel.send(ticket.route, { address, epoch, leaseId, command }).catch(() => undefined);
+        const result = await awaitWithContext(sent, context);
         if (!result || result.decision === "unconfirmed") return interrupted(op);
         if (result.decision === "inline") return toolResult(result.reply, "");
         if (result.decision === "pending") return { kind: "sleep", signals: [ready.key(op.id)], until: op.deadline };
@@ -351,9 +353,12 @@ export class SessionJobs {
         }
         const { sessionId, epoch, leaseId } = this.lease;
         let status: Admission;
+        context.abortSignal?.throwIfAborted();
         try {
-            status = await submit({ address: { ...op, sessionId, taskId: api.taskId }, epoch, leaseId, command });
+            const sent = submit({ address: { ...op, sessionId, taskId: api.taskId }, epoch, leaseId, command });
+            status = await awaitWithContext(sent, context);
         } catch {
+            context.abortSignal?.throwIfAborted();
             const { text } = await this.result(api.taskId, op);
             return toolResult(text, "Tool delivery was not confirmed. Outcome unknown.");
         }

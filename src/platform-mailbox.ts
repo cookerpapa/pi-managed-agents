@@ -197,14 +197,18 @@ export class PlatformMailbox {
     }
 
     async pendingWork(ids: readonly string[]) {
-        return (await this.pool.query<{ session_id: string; conversation_id: string | null; stop_id: string | null }>(`
-            SELECT DISTINCT session_id,1::bigint AS conversation_id,NULL::uuid AS stop_id
+        return (await this.pool.query<{
+            session_id: string; conversation_id: string | null; stop_id: string | null; only_mail: string | null;
+        }>(`
+            SELECT session_id,1::bigint AS conversation_id,NULL::uuid AS stop_id,
+                CASE WHEN count(*)=1 THEN min(id::text) END AS only_mail
             FROM pma_platform.user_or_agent_messages WHERE session_id=ANY($1::uuid[]) AND state='pending'
+            GROUP BY session_id
             UNION ALL
-            SELECT session_id,NULL::bigint,id FROM pma_platform.turns
+            SELECT session_id,NULL::bigint,id,NULL FROM pma_platform.turns
               WHERE session_id=ANY($1::uuid[]) AND state='running' AND stop_requested
             UNION ALL
-            SELECT DISTINCT o.session_id,NULL::bigint,NULL::uuid FROM pma_platform.tool_operations o
+            SELECT DISTINCT o.session_id,NULL::bigint,NULL::uuid,NULL FROM pma_platform.tool_operations o
               WHERE o.state='completed' AND o.session_id=ANY($1::uuid[])
                 AND NOT EXISTS (SELECT FROM pi_durable.tasks t WHERE t.session_id=o.session_id
                     AND t.id=o.task_id AND t.status='terminal')

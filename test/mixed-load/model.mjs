@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { config, meter, now } from "./meter.mjs";
 import { generation, plan } from "./workload.mjs";
 
-const { dir, seed, roots, pace, model, lateReplies } = config();
+const { dir, seed, roots, pace, model, lateReplies, readWidths } = config();
 const owners = new Map(roots.map((row) => [row.id, row]));
 let burstAt;
 let draining = false,
@@ -53,7 +53,10 @@ async function respond(req, res) {
     }
     const compact = purpose === "compaction";
     const batchKey = `${seed}-${job.token}-${job.task}`;
-    if (!job.plan) job.plan = plan(profile, batchKey);
+    if (!job.plan) {
+        const width = profile === "inspect" && readWidths ? readWidths[(owner.index + job.task) % readWidths.length] : undefined;
+        job.plan = plan(profile, batchKey, width);
+    }
     const specs =
         draining || compact || ((profile === "team" || profile === "child") && job.task > 0)
             ? []

@@ -11,6 +11,13 @@ node test/mixed-load/run.mjs --sessions 20 --pace 0.1 --seconds 15 --ramp 1 --wa
 node test/mixed-load/report.mjs /tmp/pi-smoke
 ```
 
+For a comparison around the [group size limit](../../docs/adr/0040-parallel-tool-commits.md), use one round of parallel reads per simulated task. Include a single read as the baseline.
+
+```sh
+node test/mixed-load/run.mjs --profile inspect --read-widths 1,9,10,17 --sessions 32 --seconds 60 --out /tmp/pi-widths
+node test/mixed-load/report.mjs /tmp/pi-widths
+```
+
 Choose a new output directory per run. The driver writes synthetic Session IDs, aggregate resource observations and timing metadata. It keeps credentials and simulated message bodies out of the event files. Allow room for event files, PG and three copies of each Kafka partition. Report generation reads the traces into memory after the load stops. Running it on the same host during another test can interfere with CPU and disk measurements.
 
 ### Sustained continuations
@@ -37,6 +44,7 @@ The report reads individual lines so that one Worker trace can exceed the Node s
 | `--ramp`, `--warmup`, `--seconds` | Initial admission spread, extra time before measurement, and measurement length in seconds. Defaults are 6, 15 and 180. |
 | `--rate` | With zero, poll every 250 ms to continue idle parents in their existing Sessions. Team parents run one delegation task and can be woken by child mail. A positive rate disables the refills and schedules that many new parent Sessions per second independently of completions. |
 | `--profile` | Isolate chat, inspect, change, build or team. Default population shares are 20%, 30%, 30%, 15% and 5% of initial parents and separately of scheduled arrivals. Child Sessions are additional. |
+| `--read-widths` | With `--profile inspect`, rotate a comma-separated list of widths from 1 to 32 across Sessions and successive tasks. Without this option the original mixed round sizes and delays apply. |
 | `--history` | `mixed` shuffles the depths independently. `growing` introduces longer histories later to exercise cold opens. The isolated single-profile runs default to growing. |
 | `--seed` | Reproduce profile, generation and command plans. Scheduling, UUIDs, interruption, timing and the number of warm refills vary. |
 | `--viewers` | Fraction of initial parents selected for live SSE, default 0.25. A subset reconnects. |
@@ -52,9 +60,11 @@ The model issues short and long responses, parallel reads, edits, writes, builds
 At the end the simulator finishes pending operations early and answers new requests immediately so the test can verify settlement. The accelerated drain cannot establish a natural recovery time. Tool duration uses completed samples. Unfinished tool calls are counted separately. Model wait, streaming, Guest execution and Storage time are Session-seconds clipped to the window. Parallel calls within one Session are unioned in each category. Categories can overlap, particularly storage and streaming.
 
 - `postToClaim` runs from the initial HTTP call through Worker claim. `matureToClaim` covers independent arrivals scheduled at least 30 seconds before the end, from planned arrival to first claim. Inspect `maturePending` and `unclaimedAtEnd` alongside the percentiles. Claims made during drain can bias whole-run figures.
-- `commits` counts Storage calls. `logicalCommits` and `logicalCommitsPerSec` count individual Pi commits. `records` and `publishedPerSec` count physical Kafka records. Each [tool group](../../docs/adr/0040-parallel-tool-commits.md) contributes one Kafka position and two to eight Pi commits. A parking marker contributes one position and zero commits. Over the whole run the report checks `totals.publish` against `totals.project` and compares `totals.logicalCommits` with both the stored and projected Pi commit counts.
+- `commits` counts Storage calls. `logicalCommits` and `logicalCommitsPerSec` count individual Pi commits. `records` and `publishedPerSec` count physical Kafka records. Each [tool group](../../docs/adr/0040-parallel-tool-commits.md) contributes one Kafka position and two to eight Pi commits. A parking marker contributes one position and zero commits.
+- Across the whole run, `totals.projectorInputCommits` counts logical commits in consumed records. `totals.projectedCommits` measures PostgreSQL's actual `next_seq` increase per Session, summed after drain. Seeded roots start at their sequence after direct fixture writes. Other Sessions, including children, start at 1. The report checks each Session against both Storage receipts and publications. An ignored obsolete group contributes only to input. An unexpected handoff or extra direct write fails the normal run. Archived runs without sequence snapshots omit the PostgreSQL count.
 - `commitMs` measures Pi's entire storage call. `publishMs` measures one physical publication through the JS delivery callback. `visibleMs` measures from the same publication start until PG returns the partition transaction. `ackToProjected` subtracts Worker-observed publication time and can be negative if the JS callback was delayed.
 - `toolStart` measures from completion of the simulated model stream to entry into the simulated Guest. This includes routing, storage commits, binding, queueing and parallel tool dispatch. `stop` ends at the HTTP response. Neither measure includes the full time until user-visible completion.
+- `all.toolStartByWidth` groups those Guest starts by the number of calls proposed in one response. Each width's `last` distribution includes one maximum per response where all calls entered the Guest in the measurement window.
 - The driver verifies every scheduled primary Session is claimed, no lease generation unexpectedly changes, and outstanding work, mail, operations and projection lag drain. The report checks published positions, tool-result counts, duplicate Guest keys, refusals and runtime errors. Inspect `diagnostic` for tool error timing. Temporal correlation alone does not prove the cause of a tool failure.
 
 Use the [measured baselines](../../docs/performance/mixed-load.md) for the parameters behind the examples.
@@ -73,4 +83,4 @@ Runs with `toolTrace: 1` in `run.json` collect an identity trace in the benchmar
 - The report retains the raw proposal, result, error and Guest counts. In `toolAudit`, `proposed = beforeTask + accepted`, `accepted = platform + beforeGuest + guest` and `accepted = results`. These totals accompany per-call validation. A Guest key proves entry into the simulated provider and cannot prove an external side effect.
 - Earlier archives lack these identities. Their original count checks remain strict. Recreate a trace with the new driver to validate individual calls.
 
-Run `npm test -- test/mixed-load` for the positive, interrupted, cross-Session, duplicate, missing and crossed-result cases.
+Run `npm test -- test/mixed-load` for trace and workload checks. With the disposable PG and Kafka settings above, `npm test -- test/kafka-recovery.test.ts` exercises a lost group acknowledgement, takeover and an ignored old-epoch group. The optional PostgreSQL crash injection also checks replay of that group after losing the asynchronous tail.

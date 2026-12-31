@@ -290,37 +290,134 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         }
     });
 
-    it("rechecks a skipped successor only when its previous local owner releases it", async () => {
-        const address = target(), other = target();
-        await admit(address);
-        await wake.close();
-        const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000 });
-        const socket = new WebSocket(`ws://127.0.0.1:${scheduler.port}/worker`, {
+    function workerSocket(port: number) {
+        const socket = new WebSocket(`ws://127.0.0.1:${port}/worker`, {
             headers: { Authorization: "Bearer test" },
         });
         const messages: string[] = [];
         socket.on("message", payload => messages.push(String(payload)));
+        return { socket, messages };
+    }
+
+    it.each([false, true])("uses the latest queue page when an in-flight claim returns (empty %s)", async empty => {
+        const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000, claimTimeoutMs: 60_000 });
+        const scan = vi.spyOn(PlatformTurns.prototype, "pollSessions");
+        const a = workerSocket(scheduler.port), b = workerSocket(scheduler.port);
+        const first = target(), next = target();
         try {
-            await once(socket, "open");
+            await Promise.all([once(a.socket, "open"), once(b.socket, "open")]);
             await expect.poll(() => scheduler.listening).toBe(true);
-            socket.send("owned:1:" + address.sessionId + "@1," + other.sessionId + "@1");
-            socket.send("ready:1");
-            await expect.poll(() => messages).toEqual(["registered:1", "wake"]);
-            // claimBatch excludes both locally owned Sessions. The empty offer
-            // arrives before the old Harness closes, so no second ready will follow.
+            if (empty) a.socket.send("owned:1:" + next.sessionId + "@1");
+            a.socket.send("ready:1");
+            await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+            b.socket.send("ready:1");
+            await expect.poll(() => scheduler.waitingWorkers).toBe(2);
+            await admit(first);
+            await expect.poll(() => a.messages.at(-1)).toBe("wake");
+            const leases = new SessionLeases(pool, 30000);
+            // Either A wins the first grant or a competing claimant beats it.
+            const claimed = (await leases.claimNext())!;
+            expect(claimed.sessionId).toBe(first.sessionId);
+            if (empty) expect(await leases.claimNext([next.sessionId])).toBeUndefined();
+            // The next Turn arrives while A's report is still in transit.
+            await admit(next);
+            await expect.poll(() => scan.mock.settledResults.some(result =>
+                result.type === "fulfilled" && result.value.claimable.includes(next.sessionId))).toBe(true);
+            expect(b.messages).toEqual([]);
+            scan.mockClear();
+            a.socket.send(empty ? "claimed:2:" : "claimed:1:" + claimed.sessionId + "@" + claimed.epoch);
+            await expect.poll(() => b.messages).toEqual(["wake"]);
+            expect(scan).not.toHaveBeenCalled();
+            expect((await leases.claimNext())?.sessionId).toBe(next.sessionId);
+        } finally {
+            a.socket.terminate();
+            b.socket.terminate();
+            scan.mockRestore();
+            await scheduler.close();
+        }
+    });
+
+    it("checks for more work after a full page is claimed with a spare Worker waiting", async () => {
+        for (let i = 0; i < 129; i++) await admit(target());
+        await wake.close();
+        const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000, claimTimeoutMs: 60_000 });
+        const a = workerSocket(scheduler.port), b = workerSocket(scheduler.port);
+        try {
+            await Promise.all([once(a.socket, "open"), once(b.socket, "open")]);
+            await expect.poll(() => scheduler.listening).toBe(true);
+            a.socket.send("ready:128");
+            await expect.poll(() => a.messages).toEqual(["wake"]);
+            b.socket.send("ready:1");
+            await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+            const leases = new SessionLeases(pool, 30000);
+            const claims = await leases.claimBatch(128);
+            expect(claims).toHaveLength(128);
+            a.socket.send("claimed:1:" + claims.map(c => c.sessionId + "@" + c.epoch).join(","));
+            await expect.poll(() => b.messages).toEqual(["wake"]);
+            expect(await leases.claimBatch(2)).toHaveLength(1);
+        } finally {
+            a.socket.terminate();
+            b.socket.terminate();
+            await scheduler.close();
+        }
+    });
+
+    it("keeps a stale reconnect excluded locally without routing owner hints to it", async () => {
+        const address = target(), id = address.sessionId;
+        const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000, claimTimeoutMs: 60_000 });
+        const a = workerSocket(scheduler.port), b = workerSocket(scheduler.port);
+        try {
+            await Promise.all([once(a.socket, "open"), once(b.socket, "open")]);
+            await expect.poll(() => scheduler.listening).toBe(true);
+            b.socket.send("owned:1:" + id + "@2");
+            await expect.poll(() => b.messages).toEqual(["registered:1"]);
+            a.socket.send("owned:1:" + id + "@1");
+            a.socket.send("ready:1");
+            await expect.poll(() => scheduler.waitingWorkers).toBe(1);
+            wake.markReply(id);
+            await expect.poll(() => b.messages.at(-1)).toBe("reply:" + id + ":2");
+            b.socket.send("released:" + id);
+            b.socket.send("ready:1");
+            await expect.poll(() => scheduler.waitingWorkers).toBe(2);
+            await admit(address);
+            await expect.poll(() => b.messages.at(-1)).toBe("wake");
+            expect(a.messages).toEqual(["registered:1"]);
+        } finally {
+            a.socket.terminate();
+            b.socket.terminate();
+            await scheduler.close();
+        }
+    });
+
+    it.each([false, true])("excludes a queued successor only on its previous Worker (spare %s)", async spare => {
+        const address = target(), other = target();
+        const scheduler = await startWakeScheduler({ databaseUrl, secret: "test", pollMs: 600_000, claimTimeoutMs: 60_000 });
+        const a = workerSocket(scheduler.port), b = workerSocket(scheduler.port);
+        try {
+            await Promise.all([once(a.socket, "open"), once(b.socket, "open")]);
+            await expect.poll(() => scheduler.listening).toBe(true);
+            a.socket.send("owned:1:" + address.sessionId + "@1," + other.sessionId + "@1");
+            a.socket.send("warm:" + address.sessionId + ":60000");
+            a.socket.send("ready:1");
+            if (spare) b.socket.send("ready:1");
+            await expect.poll(() => scheduler.waitingWorkers).toBe(spare ? 2 : 1);
+            await admit(address);
             const leases = new SessionLeases(pool, 30000);
             expect(await leases.claimNext([address.sessionId, other.sessionId])).toBeUndefined();
-            socket.send("claimed:2:");
-            socket.send("ready:1");
-            await expect.poll(() => scheduler.waitingWorkers).toBe(1);
-            socket.send("released:" + other.sessionId);
-            await delay(50);
-            expect(messages).toHaveLength(2);
-            socket.send("released:" + address.sessionId);
-            await expect.poll(() => messages).toEqual(["registered:1", "wake", "wake"]);
+            if (spare) {
+                await expect.poll(() => b.messages).toEqual(["wake"]);
+                expect(a.messages).toEqual(["registered:1"]);
+            } else {
+                a.socket.send("released:" + other.sessionId);
+                await delay(100);
+                expect(a.messages).toEqual(["registered:1"]);
+                a.socket.send("released:" + address.sessionId);
+                await expect.poll(() => a.messages).toEqual(["registered:1", "wake:" + address.sessionId]);
+            }
             expect((await leases.claimNext())?.sessionId).toBe(address.sessionId);
         } finally {
-            socket.terminate();
+            a.socket.terminate();
+            b.socket.terminate();
             await scheduler.close();
         }
     });
@@ -1126,7 +1223,7 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         }
     }, 24_000);
 
-    it.each(["promoted mail", "lost notice", "planned drain"] as const)("adopts a steer on a full Worker after %s", async (scenario) => {
+    it.each(["promoted mail", "lost notice", "planned drain", "lost until yield"] as const)("adopts a steer on a full Worker after %s", async (scenario) => {
         const address = target();
         const scheduler = await startWakeScheduler({ databaseUrl, secret: "test" });
         const faux = fauxProvider({ tokensPerSecond: 1_000_000 });
@@ -1135,9 +1232,14 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         let answer!: (message: AssistantMessage) => void;
         const pendingModel = new Promise<AssistantMessage>((resolve) => { answer = resolve; });
         let generating = false;
+        const sawSteer: boolean[] = [];
+        const respond: FauxResponseFactory = ({ messages }) => {
+            sawSteer.push(JSON.stringify(messages).includes("TAKE_STEER"));
+            return fauxAssistantMessage("Done");
+        };
         faux.setResponses([
             () => { generating = true; return pendingModel; },
-            fauxAssistantMessage("Done"),
+            respond, respond,
         ]);
         const marks = vi.spyOn(MailHints.prototype, "mark");
         const errors: unknown[] = [];
@@ -1159,7 +1261,8 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
             await expect.poll(() => generating).toBe(true);
             expect(worker.activeSessions).toBe(1);
             if (scenario === "planned drain") expect(worker.changeAdmission("drain", worker.admission.revision)).toBe(true);
-            const sender = scenario === "lost notice" ? new PlatformMailbox(pool) : mailbox;
+            marks.mockClear();
+            const sender = scenario === "lost notice" || scenario === "lost until yield" ? new PlatformMailbox(pool) : mailbox;
             const steer = await sender.accept(address, {
                 ...input, requestKey: "interrupt", content: "TAKE_STEER",
                 mode: scenario === "promoted mail" ? "followUp" : "steer",
@@ -1167,9 +1270,12 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
             if (scenario === "promoted mail") {
                 expect(await mailbox.changeUserMode(address, input.senderId, steer.id, "steer")).toBe("updated");
             }
-            await expect.poll(() => marks.mock.calls.length, { timeout: 5_000 }).toBeGreaterThan(0);
+            if (scenario !== "lost until yield") {
+                await expect.poll(() => marks.mock.calls.length, { timeout: 5_000 }).toBeGreaterThan(0);
+            }
             answer(fauxAssistantMessage(fauxToolCall("echo", {}), { stopReason: "toolUse" }));
             await expect.poll(async () => (await mailbox.status(address, steer.id))?.submissionStatus).toBe("done");
+            expect(sawSteer).toEqual(scenario === "lost until yield" ? [false, true] : [true]);
             if (scenario === "planned drain") await expect.poll(() => worker.admission.phase).toBe("drained");
             expect((await pool.query("SELECT 1 FROM pma_platform.turns")).rowCount).toBe(1);
             expect(errors).toEqual([]);

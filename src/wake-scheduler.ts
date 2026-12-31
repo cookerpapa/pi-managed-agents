@@ -75,12 +75,25 @@ export async function startWakeScheduler(options: {
         return claiming.delete(socket);
     }
 
+    // The Worker excludes its own Sessions until the old Harness closes.
+    // A full page may hide more work that its claim can reach.
+    function canClaim(owned: Set<string>): boolean {
+        if (moreClaimable || owned.size < readySessions.size) return true;
+        for (const id of readySessions) if (!owned.has(id)) return true;
+        return false;
+    }
+
     function wakeWorkers(): void {
+        if (!readySessions.size) {
+            if (moreClaimable && (waiting.size || reclaimable.size)) requestCheck();
+            return;
+        }
         let available = readySessions.size;
         for (const claim of claiming.values()) available -= claim.capacity;
         function wake(socket: WebSocket, sessionId?: string): void {
-            const capacity = waiting.get(socket)?.capacity;
-            if (capacity === undefined) return;
+            const offer = waiting.get(socket);
+            if (!offer || (sessionId ? offer.owned.has(sessionId) : !canClaim(offer.owned))) return;
+            const { capacity } = offer;
             waiting.delete(socket);
             if (socket.readyState !== WebSocket.OPEN) return;
             const timeout = setTimeout(() => {
@@ -182,7 +195,6 @@ export async function startWakeScheduler(options: {
 
     sockets.on("connection", (socket, request) => {
         const owned = new Set<string>();
-        const skipped = new Set<string>();
         const advertised = new Set<string>();
         function dropRoute(id: string) {
             advertised.delete(id);
@@ -194,19 +206,19 @@ export async function startWakeScheduler(options: {
         function remember(reference: string): string | undefined {
             const [id, epoch, trailing] = reference.split("@");
             if (!sessionIdPattern.test(id) || !epoch || !/^[1-9][0-9]{0,18}$/.test(epoch) || trailing !== undefined) return;
+            // Even a superseded Harness excludes this Session locally until it closes.
+            owned.add(id);
             const previous = owners.get(id);
             if (previous && BigInt(previous.epoch) > BigInt(epoch)) return;
             // Normal successor Turns reuse the epoch. A reconnect cannot displace the new owner.
             if (previous?.epoch === epoch) previous.sockets.add(socket);
             else owners.set(id, { sockets: new Set([socket]), epoch });
-            owned.add(id);
             return id;
         }
         function forget(id: string): void {
             const owner = owners.get(id);
             if (owner?.sockets.delete(socket) && !owner.sockets.size) owners.delete(id);
-            owned.delete(id);
-            if (skipped.delete(id)) requestCheck();
+            if (owned.delete(id) && waiting.has(socket) && readySessions.has(id)) wakeWorkers();
         }
         socket.on("pong", () => awaitingPong.delete(socket));
         socket.on("message", (message) => {
@@ -226,8 +238,8 @@ export async function startWakeScheduler(options: {
                 if (Number.isInteger(capacity) && capacity > 0 && capacity <= MAX_SESSION_CLAIM_BATCH && !claiming.has(socket)) {
                     reclaimable.delete(socket);
                     waiting.set(socket, { capacity, owned });
-                    wakeWorkers();
-                    if (readySessions.size === 0 && (!offered || moreClaimable)) requestCheck();
+                    if (readySessions.size === 0 && !offered) requestCheck();
+                    else wakeWorkers();
                     offered = true;
                 }
             } else if (frame.startsWith("reclaimable:")) {
@@ -253,30 +265,29 @@ export async function startWakeScheduler(options: {
                 const members = references ? references.split(",") : [];
                 if (members.length > MAX_SESSION_CLAIM_BATCH) return socket.terminate();
                 const ids = members.map(remember).filter(id => id !== undefined);
-                if (kind === "claimed" && clearClaim(socket) && ids.length === 0) {
-                    // A successor can already be queued while the previous Harness
-                    // closes. Its owner excluded this ID from the empty claim.
-                    let missed = false;
-                    for (const id of readySessions) {
-                        if (owned.has(id)) skipped.add(id);
-                        else missed = true;
-                    }
+                if (members.length) send(socket, "registered:" + batch);
+                // Reconnecting a previous owner does not claim its queued successor.
+                if (kind === "owned") return;
+                if (clearClaim(socket) && ids.length === 0) {
+                    // Locally excluded candidates remain available to other Workers.
+                    const before = readySessions.size;
+                    for (const id of readySessions) if (!owned.has(id)) readySessions.delete(id);
                     // SKIP LOCKED can miss a Turn while a duplicate request holds its Session.
-                    if (missed && retryEmpty && !abort.signal.aborted) {
+                    if (readySessions.size < before && retryEmpty && !abort.signal.aborted) {
                         retryEmpty = false;
                         retryTimer ??= setTimeout(() => {
                             retryTimer = undefined;
                             requestCheck();
                         }, 25);
                     }
-                    readySessions.clear();
                     moreClaimable = false;
                 }
                 for (const id of ids) {
                     readySessions.delete(id);
                     claimedDuringPoll.add(id);
                 }
-                if (members.length) send(socket, "registered:" + batch);
+                // A newer queue page may have arrived while this capacity was reserved.
+                wakeWorkers();
             } else if (frame.startsWith("released:")) {
                 forget(frame.slice("released:".length));
                 offered = false;

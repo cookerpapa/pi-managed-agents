@@ -1,16 +1,19 @@
+type Hint = { only?: string };
+
 /** One platform mailbox per Session lease. A notice during a reservation must survive its completion. */
 export class MailHints {
-    private pending?: symbol;
+    private pending?: Hint;
     private idle = false;
 
-    mark() {
-        this.pending = Symbol();
+    mark(only?: string | null) {
+        // A snapshot racing another notice cannot narrow what that notice covered.
+        this.pending = !this.pending && only ? { only } : {};
         this.idle = true;
     }
 
     get current() { return this.pending; }
 
-    clear(observed: symbol) {
+    clear(observed: Hint) {
         if (this.pending === observed) {
             this.pending = undefined;
             this.idle = false;

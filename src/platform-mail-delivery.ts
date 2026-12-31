@@ -263,8 +263,10 @@ export function createPlatformMailDelivery(
         }),
         async start(context: Context, busy: boolean, prepare?: () => Promise<void>) {
             signal?.throwIfAborted();
+            const hint = hints?.current;
             const initial = await mailbox.reserveSession(sessionId, lease, busy);
             if (!initial.length) return false;
+            if (!busy && initial.length === 1 && hint?.only === initial[0].id) hints?.clear(hint);
             remember(initial);
             await prepare?.();
             await deliverReserved(context);

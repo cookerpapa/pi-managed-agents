@@ -1,5 +1,7 @@
 # Open work
 
+During multi-host acceptance, measure time from claim acknowledgement to the next eligible offer, Stop settlement during delayed HTTP responses, and how often schedule delivery reaches the eight-page scan budget. Use the [wide read workload](../test/mixed-load/README.md) and production-like width distributions before changing the eight-part wire limit. Verify [local progress](adr/0041-local-progress.md) under sustained contention.
+
 In the multi-host trial, compare single tools with parallel calls grouped by the number of tools per response. Record [shared Kafka publications](adr/0040-parallel-tool-commits.md), native commits, time to Guest dispatch and acknowledgement latency separately. Verify takeover after an uncertain group acknowledgement under sustained load.
 
 During multi-host acceptance, record the number of empty candidate reads per successful claim, owner refresh frequency above 768 targets, background checks per allocation change and Stop time to actual settlement. Keep a long-reconciliation control for healthy paths and a separate lost-hint recovery test. Measure repeated delivery of the same pending fence during sustained projection lag before adding another retry policy.

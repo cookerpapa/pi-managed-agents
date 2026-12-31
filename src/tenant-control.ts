@@ -347,13 +347,14 @@ export class TenantControl {
                 return { schedules: await schedules(db, id) };
             });
         }
-        const response = await inTransaction(this.pool, "write", async (db) => {
+        const readOnly = method === "GET";
+        const response = await inTransaction(this.pool, readOnly ? "snapshot" : "write", async (db) => {
             const {
                 rows: [membership],
             } = await db.query<{ role: string; personal: boolean }>(
                 `
                 SELECT m.role,t.personal FROM pma_platform.tenant_members m JOIN pma_platform.tenants t USING(tenant_id)
-                WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.disabled_at IS NULL FOR SHARE OF m`,
+                WHERE m.tenant_id=$1 AND m.user_id=$2 AND m.disabled_at IS NULL ${readOnly ? "" : "FOR SHARE OF m"}`,
                 [tenantId, userId],
             );
             if (!membership) throw new ControlError(404);

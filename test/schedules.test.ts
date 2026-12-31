@@ -166,6 +166,32 @@ describe.skipIf(!url)("schedule delivery", () => {
         await expect(change({ ...daily, name: "X", after: "30m" })).rejects.toThrow();
     });
 
+    it("passes a locked page with tied deadlines and retries it after release", async () => {
+        const other = uuid();
+        await turns.configure({ sessionId: other }, { model: { provider: "pma-test", modelId: "faux-1" } });
+        await pool.query(`
+            INSERT INTO pma_platform.schedules (id,session_id,name,message,mode,timezone,next_fire_at)
+            SELECT ('00000000-0000-4000-8000-' || lpad(i::text,12,'0'))::uuid,
+                CASE WHEN i < 3 THEN $1::uuid ELSE $2::uuid END,
+                's'||i, 'hello', 'followUp', 'UTC', now()-interval '1 minute'
+            FROM generate_series(1,3) i`, [s, other]);
+        const held = await pool.connect();
+        try {
+            await held.query("BEGIN");
+            await held.query("SELECT FROM pma_platform.session_fencing WHERE session_id=$1 FOR UPDATE", [s]);
+            expect(await fireSchedules(pool, 2)).toBe(1);
+            expect(await fireSchedules(pool, 2)).toBe(0);
+            expect(await turns.active(other)).toMatchObject({ state: "queued" });
+            expect(await inbox()).toHaveLength(0);
+        } finally {
+            await held.query("ROLLBACK");
+            held.release();
+        }
+        expect(await fireSchedules(pool, 2)).toBe(2);
+        expect(await inbox()).toHaveLength(2);
+        expect(await fireSchedules(pool, 2)).toBe(0);
+    });
+
     it("rolls back the letter and Turn if advancing the schedule fails", async () => {
         await change({ action: "create", name: "once", message: "one", after: "1m" }, ago());
         await pool.query(`CREATE FUNCTION fail_plan() RETURNS trigger LANGUAGE plpgsql AS $$

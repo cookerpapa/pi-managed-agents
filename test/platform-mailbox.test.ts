@@ -233,6 +233,48 @@ describe.skipIf(!connectionString)("platform mail admission", () => {
         }
     });
 
+    it.each(["alone", "already queued", "during reservation"] as const)(
+        "consumes only a covered startup hint (%s)", async scenario => {
+            const address = target();
+            const hints = new MailHints();
+            const { harness, faux, delivery } = await openWorker(address, hints);
+            await mailbox.accept(address, user("first", "begin"));
+            const steer = () => mailbox.accept(address, user("later", "at the first boundary", "steer"));
+            if (scenario === "already queued") await steer();
+            const [work] = await mailbox.pendingWork([address.sessionId]);
+            hints.mark(work.only_mail);
+            const reserve = vi.spyOn(mailbox, "reserveBatch");
+            const initial = mailbox.reserveSession.bind(mailbox);
+            const start = vi.spyOn(mailbox, "reserveSession").mockImplementationOnce(async (...args) => {
+                const batch = await initial(...args);
+                if (scenario === "during reservation") {
+                    await steer();
+                    hints.mark();
+                }
+                return batch;
+            });
+            let observed = false;
+            try {
+                faux.setResponses([
+                    fauxAssistantMessage(fauxToolCall("echo", { text: "hello" }), { stopReason: "toolUse" }),
+                    ({ messages }) => {
+                        observed = JSON.stringify(messages).includes("at the first boundary");
+                        return fauxAssistantMessage("done");
+                    },
+                ]);
+                expect(await delivery.start(context, false)).toBe(true);
+                harness.resume();
+                await harness.waitForIdle(context);
+                expect(observed).toBe(scenario !== "alone");
+                expect(reserve.mock.calls.map(args => args[1])).toEqual(scenario === "alone" ? ["yield"] : ["steer", "yield"]);
+            } finally {
+                start.mockRestore();
+                reserve.mockRestore();
+                await harness.close(context);
+            }
+        },
+    );
+
     it("skips 100 empty tool boundaries and preserves a steer arriving during selection", async () => {
         const address = target();
         const hints = new MailHints();

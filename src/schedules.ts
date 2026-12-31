@@ -36,7 +36,7 @@ function keys(input: Args, allowed: string) {
         throw new ScheduleError("Unexpected schedule argument. Only this Session can be targeted.");
 }
 
-// Both entry points take the Session lock before reading or changing its plans.
+// Mutations take the Session lock. A listing can also use an authorized read snapshot.
 export async function manageSchedule(
     db: PoolClient,
     session: string,
@@ -106,25 +106,32 @@ export async function manageSchedule(
     return { schedule };
 }
 
+type Due = Pick<Schedule, "id" | "cron" | "timezone"> & { next_fire_at: Date; now: Date };
+
 export async function fireSchedules(pool: Pool, limit = 128) {
-    const { rows } = await pool.query<{
-        id: string;
-        cron: string | null;
-        timezone: string;
-        next_fire_at: Date;
-        now: Date;
-    }>(
-        `
-        SELECT p.id,p.cron,p.timezone,p.next_fire_at,statement_timestamp() AS now
-        FROM pma_platform.schedules p JOIN pma_platform.sessions s USING(session_id)
-        WHERE NOT p.paused AND p.next_fire_at IS NOT NULL AND p.next_fire_at<=statement_timestamp()
-            AND NOT pma_platform.edit_pending(p.session_id) AND pma_platform.available(s)
-            AND (p.cron IS NOT NULL OR NOT pma_platform.schedule_busy(p.session_id,p.id))
-        ORDER BY p.next_fire_at,p.id LIMIT $1
-    `,
-        [limit],
-    );
-    if (!rows.length) return 0;
+    let after: Due | undefined;
+    let advanced = 0;
+    // The write can skip a whole page of locked Sessions. Bound each pass even when none advance.
+    for (let page = 0; page < 8 && advanced < limit; page++) {
+        const remaining = limit - advanced;
+        const { rows }: { rows: Due[] } = await pool.query(`
+            SELECT p.id,p.cron,p.timezone,p.next_fire_at,statement_timestamp() AS now
+            FROM pma_platform.schedules p JOIN pma_platform.sessions s USING(session_id)
+            WHERE NOT p.paused AND p.next_fire_at IS NOT NULL AND p.next_fire_at<=statement_timestamp()
+                ${after ? "AND (p.next_fire_at,p.id)>($2,$3)" : ""}
+                AND NOT pma_platform.edit_pending(p.session_id) AND pma_platform.available(s)
+                AND (p.cron IS NOT NULL OR NOT pma_platform.schedule_busy(p.session_id,p.id))
+            ORDER BY p.next_fire_at,p.id LIMIT $1
+        `, after ? [remaining, after.next_fire_at, after.id] : [remaining]);
+        if (!rows.length) break;
+        advanced += await sendOccurrences(pool, rows);
+        if (rows.length < remaining) break;
+        after = rows.at(-1);
+    }
+    return advanced;
+}
+
+async function sendOccurrences(pool: Pool, rows: Due[]) {
     // Calculate dates before taking Session locks. PG matches the original rule and instant under lock.
     const timings = new Map<string, { next: Date; latest?: Date; previous: () => Date }>();
     const batch = rows.map(({ id, cron, timezone, next_fire_at: expected, now }) => {
