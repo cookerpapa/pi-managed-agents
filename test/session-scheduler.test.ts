@@ -1125,7 +1125,7 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
         }
     });
 
-    it.each(["catch up", "stop"])("pauses before a model request on unprojected growth and can %s", async action => {
+    it.each(["catch up", "stop", "recover after a stall"])("pauses before a model request on unprojected growth and can %s", async action => {
         const address = target();
         const mail = await admit(address);
         const topic = randomUUID();
@@ -1159,6 +1159,9 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
             const identity = async () => (await pool.query("SELECT id,lease_id FROM pma_platform.turns WHERE state='running'")).rows[0];
             const original = await identity();
             await expect.poll(() => worker.stats.refreshSkips, {timeout:4000}).toBeGreaterThan(0);
+            if (action === "recover after a stall") {
+                await expect.poll(() => worker.stats.projectionChecks, { timeout: 8000 }).toBeGreaterThan(0);
+            } else expect(worker.stats.projectionChecks).toBe(0);
             expect(respond).not.toHaveBeenCalled();
             expect(await identity()).toEqual(original);
             if (action === "stop") {
@@ -1179,7 +1182,7 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
             await worker.stop(500);
             await scheduler.close();
         }
-    }, 12_000);
+    }, 16_000);
 
     it("keeps renewing the same Turn through a failed refresh and switches views on the next renewal", async () => {
         const address = target();

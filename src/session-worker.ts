@@ -22,6 +22,8 @@ import { chooseWaits, durableWait, loadSampler, waitResidency, WorkerCapacity, t
 import { deliverReplies, SessionJobs, ShortToolWaits } from "./tool-replies.ts";
 import { SessionWakeNotifier, MAIL_REFRESH_FRAME } from "./session-wake-notifier.ts";
 import { WorkerRenewals } from "./worker-renewals.ts";
+import { projectionWaits } from "./worker-projection.ts";
+import { projectionOffsets } from "./postgres-projector.ts";
 import { WorkerRegistration } from "./worker-registration.ts";
 import { MailHints } from "./mail-hints.ts";
 import { PostgresStorage } from "./storage.ts";
@@ -126,9 +128,14 @@ export function startSessionWorker(options: WorkerOptions) {
     const leases = new SessionLeases(options.pool, options.leaseMs, wake, options.kafka?.topic);
     const sessions = new Map<string, OwnedSession>();
     const stats = { claims: 0, warmHarnessHits: 0, harnessOpens: 0, storageRefreshes: 0, parks: 0, trimmed: 0,
-        storagePauses: 0, storageWaiting: 0, refreshSkips: 0, refreshFailures: 0 };
+        storagePauses: 0, storageWaiting: 0, refreshSkips: 0, refreshFailures: 0, projectionChecks: 0 };
     const cadenceMs = Math.max(1, Math.floor(options.leaseMs / 3));
     const renewals = new WorkerRenewals(options.maxSessions, cadenceMs);
+    const topic = options.kafka?.topic;
+    const stalled = topic ? projectionWaits(partitions => {
+        stats.projectionChecks++;
+        return projectionOffsets(options.pool, topic, partitions);
+    }, options.onError) : undefined;
     let socket: WebSocket | undefined;
     let registration: WorkerRegistration | undefined;
     const previews = options.live && new WorkerPreviews(options.live, (lease, port) => {
@@ -307,9 +314,9 @@ export function startSessionWorker(options: WorkerOptions) {
         let retryMs = 25;
         let viewWaiters = 0;
         let refreshAttempt = 0;
-        function requestRefresh() {
+        function advanceRefresh(delay: number) {
             if (!viewWaiters || closingLease || owner.stop || abort.signal.aborted) return;
-            if (refreshAttempt < refreshDelaysMs.length) heartbeat.advance(refreshDelaysMs[refreshAttempt++]);
+            heartbeat.advance(delay);
         }
         const heartbeat = renewals.track(owner.expires - options.leaseMs, () => {
             if (closingLease || abort.signal.aborted || renewal) return;
@@ -330,11 +337,18 @@ export function startSessionWorker(options: WorkerOptions) {
                 owner.expires = began + options.leaseMs;
                 deadlineTimer = setTimeout(loseLease, Math.max(0, owner.expires - performance.now()));
                 if (storage && renewed.projection) {
-                    void storage.refresh(renewed.projection).then(changed => {
+                    const proof = renewed.projection;
+                    void storage.refresh(proof).then(changed => {
                         if (changed) stats.storageRefreshes++;
                         else stats.refreshSkips++;
                         if (changed || storage.pendingAllocation) events.emit("view");
-                        else requestRefresh();
+                        else if (viewWaiters && !owner.stop && !closingLease && !abort.signal.aborted) {
+                            if (refreshAttempt < refreshDelaysMs.length) advanceRefresh(refreshDelaysMs[refreshAttempt++]);
+                            else {
+                                const lag = storage.laggingPosition(proof);
+                                if (lag) stalled?.wait(advanceRefresh, lag);
+                            }
+                        }
                     }).catch(error => {
                         stats.refreshFailures++;
                         options.onError?.(error);
@@ -388,12 +402,12 @@ export function startSessionWorker(options: WorkerOptions) {
                             try {
                                 const ready = once(events, "view", { signal });
                                 if (viewWaiters === 1) {
-                                    refreshAttempt = 0;
-                                    requestRefresh();
+                                    refreshAttempt = 1;
+                                    advanceRefresh(refreshDelaysMs[0]);
                                 }
                                 await ready;
                             } finally {
-                                viewWaiters--;
+                                if (!--viewWaiters) stalled?.cancel(advanceRefresh);
                                 stats.storageWaiting--;
                             }
                         },
@@ -854,7 +868,7 @@ export function startSessionWorker(options: WorkerOptions) {
             }
             socket?.terminate();
             previews?.close();
-            const drained = Promise.all([idleHarnesses.close(), claiming, repairing,
+            const drained = Promise.all([idleHarnesses.close(), claiming, repairing, stalled?.close(),
                 ...[...sessions.values()].map((session) => session.finished)]);
             try {
                 if (await within(drained, graceMs)) return true;

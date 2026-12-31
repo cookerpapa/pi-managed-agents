@@ -183,6 +183,12 @@ export class KafkaSessionStorage implements Storage {
         return this.committedNextId !== this.nextObjectId;
     }
 
+    laggingPosition(proof: RenewedProjection): LogPosition | undefined {
+        if (proof.lease === this.owner?.lease && proof.nextSeq !== undefined && BigInt(proof.nextSeq) < BigInt(this.nextSequence)) {
+            return this.lastPosition;
+        }
+    }
+
     async refresh(proof: RenewedProjection): Promise<boolean> {
         const owner = this.owner;
         const original = this.view;

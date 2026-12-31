@@ -18,7 +18,7 @@ The [search reader](performance/history-search.md#shared-history-2026-12-31) now
 
 [Model metering](model-gateway.md#metering-and-reports) and [sandbox usage](sandboxes.md#sandbox-service-periods) cover internal cost estimates. Track unpriced attempts, disputes, delivery failures and consumer lag. Define retention beyond the replay horizon and validate evidence of accepted work before any customer billing. Storage usage and detection of silent host outages remain open.
 
-Measure concurrent storage pauses across Workers when a partition stalls. Track the time between projection catch-up and view replacement, batch sizes and renewal load before adding more early retries.
+Run the shared progress check across multiple Workers with real long histories on several partitions. Track the time between projection catch-up and view replacement, pool queue depth and renewal load.
 
 Exercise the [resident Guest](adr/0021-resident-guest.md) on a live Cube template under concurrent image and Bash requests. Measure connection recovery through the ingress, per-VM steady memory and the slowest command at sustained load. BoxLite integration covers live process loss, overlapping edits and replacement. The Cube test exercises the streamed protocol against a simulated envd. Validate the [mount check](adr/0022-guest-mount-check.md) through live Cube ingress with CephFS under load, including the two-second reply budget and recovery of service periods after a stalled Guest.
 

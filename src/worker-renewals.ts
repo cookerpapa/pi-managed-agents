@@ -62,7 +62,7 @@ export class WorkerRenewals {
         if (this.closed || this.active >= 2 || at >= this.scheduled) return;
         clearTimeout(this.timer);
         this.scheduled = at;
-        this.timer = setTimeout(() => this.flush(), Math.ceil(at - performance.now()));
+        this.timer = setTimeout(() => this.flush(), Math.max(0, Math.ceil(at - performance.now())));
     }
 
     private flush() {
