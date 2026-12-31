@@ -1105,6 +1105,20 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         expect(await letters(added)).toMatchObject([{ id: fresh }]);
     });
 
+    it("clears all interrupted receipts on edit without losing Stop retries or touching another Session", async () => {
+        const s = randomUUID(), other = randomUUID();
+        await turns.configure(address(s), config);
+        await turns.configure(address(other), config);
+        const { rows } = await pool.query(`
+            INSERT INTO pma_platform.turns(id,session_id,state,finished_at,stop_requested,interrupted_submission_id)
+            SELECT gen_random_uuid(),session,'completed',now(),true,n
+            FROM unnest($1::uuid[]) WITH ORDINALITY x(session,n) RETURNING id,session_id`, [[s, s, other]]);
+        expect(await change(s, "clear")).toMatchObject({ state: "completed" });
+        const remaining = await pool.query("SELECT session_id FROM pma_platform.turns WHERE interrupted_submission_id IS NOT NULL");
+        expect(remaining.rows).toEqual([{ session_id: other }]);
+        for (const row of rows) expect(await turns.requestStop(row.session_id, row.id)).toBe("already_requested");
+    });
+
     it("drains a shared source immediately and expires each edit receipt on its own clock", async () => {
         const id = randomUUID();
         await pool.query("INSERT INTO pma_platform.session_fencing(session_id,retired_at) VALUES($1,now())", [id]);

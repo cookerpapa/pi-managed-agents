@@ -23,7 +23,8 @@ BEGIN
             THEN int8multirange(int8range(resume,NULL)) ELSE '{}'::int8multirange END
         WHERE session_id=s;
     UPDATE pma_platform.turns SET interrupted_submission_id=NULL
-        WHERE session_id=s AND interrupted_submission_id IS NOT NULL;
+        WHERE session_id=s AND stop_requested AND state='completed'
+          AND interrupted_submission_id IS NOT NULL;
     UPDATE pma_platform.user_or_agent_messages m SET content=NULL
         FROM pi_durable.submissions r
         WHERE m.session_id=s AND r.session_id=s AND r.conversation_id=1 AND m.state='handed_off'

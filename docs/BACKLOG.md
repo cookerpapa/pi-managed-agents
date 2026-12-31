@@ -4,6 +4,8 @@ The [December runtime study](performance/runtime-study.md) measured five open qu
 
 The [Turn lease upgrade](adr/0026-turn-lease-invariant.md) was checked against a fresh installation and a populated database from 8c51b145. Repeat the claim, history, projection and failed-upgrade checks on future schema changes.
 
+History trimming can use the stopped Turn index. Measure whole-Session retirement separately before indexing all completed Turns. Worker settlement, Stop, continue and manual compaction retries still read completed records.
+
 [Collection jobs](maintenance.md) cover the local systemd deployment. [Decision 18](adr/0018-history-collection-and-receipts.md) separates immediate eligibility of released history from receipt expiry. For the multi-host test, record retained bytes, projection lag, collection duration and whether history cleanup drains its backlog under sustained load. The [history job](adr/0024-history-sweep.md) now rotates sources within a run and checks gaps by ID. Track how often the job uses its full budget and how long small releases wait when the eligible population consistently exceeds the hourly batch count. Measure before adding cross-run cursor storage.
 
 The [search reader](performance/history-search.md#shared-history-2026-12-31) now checks shared Entries once per page. Measure temporary disk use and latency with many different cut points and larger unshared account histories before adding indexes.
