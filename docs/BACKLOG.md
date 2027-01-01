@@ -2,6 +2,8 @@
 
 In the multi-host trial, [separate idle Harness eviction from placement misses](performance/idle-harness.md). Measure time from the previous Turn's release to the next message, remote PG bytes, claim transactions and user-visible latency before changing cache limits or warm routing.
 
+Repeat the [oldest-lockable claim experiment](performance/claim-affinity.md) with sustained cold arrivals and uneven Worker occupancy. Include handoff after grant, cache churn and locked rows. Check migration of the preferred ID parameter and draining with older Workers before any rollout.
+
 Repeat the [WAL placement replay](performance/wal-placement.md) with a third device dedicated to WAL. Alternate placement order, equalize prior device load and check both per-partition queue time and publisher ACK latency. Keep periodic checkpoints enabled for operational trials.
 
 Repeat the [sandbox handoff and projection measurements](performance/wait-and-replay.md) across hosts. Check preparation calls per replacement and how often a waiter misses the matching notification. Keep the physical record threshold until earlier logical readiness has a measurable effect on end-to-end latency.
