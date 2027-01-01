@@ -22,6 +22,8 @@ When a Kafka Worker loses its lease, the fence publisher orders a newer epoch in
 
 [Sandbox commands](adr/0009-sandbox-delivery.md) have a separate delivery path. The execution service consumes a one-use number and checks admission for each command. The resource manager [checks the mounts](adr/0022-guest-mount-check.md) through the [resident Guest process](adr/0021-resident-guest.md) before activating or restoring service in PostgreSQL. The same connection handles all four workspace tools. It serializes managed mutations of the same file across Sessions. Stop can end the local wait for an in-flight request. A command already sent may still execute and leave an unknown result. Recovery cannot infer that a shell command never ran. Persistent workspace files live outside disposable compute.
 
+An [opt-in Debian trial](../test/device-link/README.md) uses the existing remote tool admission and reply path to read a second device without changing the workspace. It runs entirely in the test harness.
+
 [Application previews](adr/0013-application-preview.md) open from a confirmed tool result on an isolated origin. Browser requests use the authenticated sandbox channel to reach the original allocation. They never renew compute or enter Pi history.
 
 [Session management](adr/0014-session-management.md) reads the retained history ranges for search, export and usage. [Search](performance/history-search.md#shared-history-2026-12-31) checks each shared Entry once per page, then restores the individual visible Session hits in the same snapshot. Manual compaction uses an ordinary leased Turn. The Worker calls Pi's compact API once or resumes an active native Task after handoff. A terminal Task triggers settlement and pending mail can start the next Turn.

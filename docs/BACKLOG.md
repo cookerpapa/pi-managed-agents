@@ -1,5 +1,7 @@
 # Open work
 
+Before extending the [Debian device trial](../test/device-link/README.md) beyond loopback, test authenticated enrollment, revocation across receiver restarts and two independent hosts. Preserve the explicit target, unchanged workspace and no resend after uncertain execution.
+
 In the multi-host trial, [separate idle Harness eviction from placement misses](performance/idle-harness.md). Measure time from the previous Turn's release to the next message, remote PG bytes, claim transactions and user-visible latency before changing cache limits or warm routing.
 
 Repeat the [oldest-lockable claim experiment](performance/claim-affinity.md) with sustained cold arrivals and uneven Worker occupancy. Include handoff after grant, cache churn and locked rows. Check migration of the preferred ID parameter and draining with older Workers before any rollout.
