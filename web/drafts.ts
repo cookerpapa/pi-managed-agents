@@ -27,11 +27,13 @@ export class Drafts {
             const { text, mode, retry } = value;
             const destination = !id && typeof value.workspace?.workspaceId === "string" && typeof value.workspace.cwd === "string"
                 ? { workspaceId: value.workspace.workspaceId, cwd: value.workspace.cwd } : undefined;
-            const d: Draft = { text, mode, workspace: destination };
+            const personal = !id && value.personal === true;
+            const d: Draft = { text, mode, workspace: destination, personal };
             if (typeof retry?.requestKey === "string" && typeof retry.sessionId === "string" &&
-                (!id || retry.sessionId === id) && typeof retry.cwd === "string" && typeof retry.workspaceId === "string") {
-                d.retry = { sessionId: retry.sessionId, requestKey: retry.requestKey, workspaceId: retry.workspaceId,
-                    cwd: retry.cwd, content: text, mode };
+                (!id || retry.sessionId === id) && (personal ? retry.personal === true :
+                    typeof retry.cwd === "string" && typeof retry.workspaceId === "string")) {
+                d.retry = { sessionId: retry.sessionId, requestKey: retry.requestKey, content: text, mode,
+                    ...(personal ? { personal } : { workspaceId: retry.workspaceId, cwd: retry.cwd }) };
             }
             this.drafts.set(id, d);
             return d;
@@ -57,8 +59,8 @@ export class Drafts {
             if (!d?.text) return localStorage.removeItem(key);
             const attempt = !d.attachments && d.retry;
             const retry = attempt && { sessionId: attempt.sessionId, requestKey: attempt.requestKey,
-                workspaceId: attempt.workspaceId, cwd: attempt.cwd };
-            localStorage.setItem(key, JSON.stringify({ text: d.text, mode: d.mode, workspace: d.workspace, retry: retry || undefined }));
+                workspaceId: attempt.workspaceId, cwd: attempt.cwd, personal: attempt.personal };
+            localStorage.setItem(key, JSON.stringify({ text: d.text, mode: d.mode, personal: d.personal, workspace: d.workspace, retry: retry || undefined }));
         } catch { /* The in-memory draft stays usable. */ }
     }
 

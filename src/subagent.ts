@@ -150,7 +150,7 @@ export function createSubagentExtension(storage: Storage, control: AgentControl)
                 },
             }),
             createSendMessageTool(storage, control),
-            scheduleTool(storage, control),
+            ...(control.scheduleEnabled === false ? [] : [scheduleTool(storage, control)]),
         ],
     });
 }

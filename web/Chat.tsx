@@ -6,6 +6,8 @@ import {
     BookOpen,
     Plug,
     CalendarClock,
+    CodeXml,
+    UserRound,
     ChevronDown,
     CornerRightUp,
     Folder,
@@ -31,25 +33,28 @@ import { WorkspaceFiles } from "./WorkspaceFiles.tsx";
 import { Sandbox } from "./Sandbox.tsx";
 import { Logo, Thread } from "./Thread.tsx";
 
+const Devices = lazy(() => import("./Devices.tsx"));
 const Connections = lazy(() => import("./Connections.tsx"));
 const Skills = lazy(() => import("./Skills.tsx"));
 const Schedules = lazy(() => import("./Schedules.tsx"));
 
 type Settings = { workspaceId: string; cwd: string };
-type Attempt = Settings & {
+type Attempt = Partial<Settings> & {
+    personal?: boolean;
     sessionId: string;
     requestKey: string;
     content: string;
     mode: Mode;
     agent?: AgentSettings;
 };
-export type Draft = { text: string; mode: Mode; attachments?: Attachments; retry?: Attempt; workspace?: Settings; agent?: AgentSettings };
+export type Draft = { personal?: boolean; text: string; mode: Mode; attachments?: Attachments; retry?: Attempt; workspace?: Settings; agent?: AgentSettings };
 type Props = {
     base: string;
     session?: Session;
     title: string;
     filesEnabled: boolean;
     mcpEnabled: boolean;
+    deviceUrl?: string | null;
     tree: SessionTree;
     family: () => Promise<void>;
     models: ModelChoice[];
@@ -517,6 +522,7 @@ export function Chat({
     workspaces,
     filesEnabled,
     mcpEnabled,
+    deviceUrl,
     tree,
     family,
     drafts,
@@ -560,7 +566,8 @@ export function Chat({
         session ??
         draft.workspace ?? { workspaceId: workspaces[0]?.workspaceId, cwd: "/workspace" };
     const known = workspaces.find((w) => w.workspaceId === workspaceId)?.name;
-    const name = status ? status.workspace.name : known;
+    const newPersonal = !id && !!draft.personal;
+    const name = newPersonal ? undefined : status ? status.workspace.name : known;
     const unavailableDirectory = feed && missingDirectory(feed, workspaceId, cwd);
     useEffect(() => {
         if (
@@ -576,7 +583,16 @@ export function Chat({
     const control = status?.control;
     const batch = draft.attachments;
     const changed = !!batch && (batch.workspaceId !== workspaceId || batch.cwd !== cwd);
-    const sendable = !!name && !changed && (!!draft.text.trim() || !!batch);
+    const sendable = newPersonal ? !!draft.text.trim() && !batch : !!name && !changed && (!!draft.text.trim() || !!batch);
+    function selectPreset(personal: boolean) {
+        if (batch && personal) {
+            fail("请先移除附件。个人助手创建后可在新工作区上传文件。");
+            return;
+        }
+        fail("");
+        setDraft(old => ({ ...old, personal, retry: undefined }));
+        input.current?.focus();
+    }
     const stop = control?.action === "stop" && !draft.text && !batch;
     useLayoutEffect(() => () => upload.current?.abort(), [workspaceId, cwd]);
     const frozen = busy || offline || !!status?.stopRequested || (!!id && (!status || !feed || !feed.revision));
@@ -652,7 +668,9 @@ export function Chat({
         input.current?.focus();
     }
     function addFiles(files: FileList | null, pasted = false) {
-        if (!files?.length || !filesEnabled || !name || changed || busy) return;
+        if (!files?.length || !filesEnabled || changed || busy) return;
+        if (newPersonal) return fail("请先发送一条消息。创建个人工作区后即可上传附件。");
+        if (!name) return;
         try {
             const added = Array.from(files, (file) => stage(file, pasted));
             changeAttachments({ workspaceId, cwd, items: [...(batch?.items ?? []), ...added] });
@@ -699,8 +717,8 @@ export function Chat({
             const attempt =
                 next.retry?.content === content &&
                 next.retry.mode === delivery &&
-                next.retry.workspaceId === workspaceId &&
-                next.retry.cwd === cwd
+                !!next.retry.personal === newPersonal &&
+                (newPersonal || (next.retry.workspaceId === workspaceId && next.retry.cwd === cwd))
                     ? next.retry
                     : {
                           sessionId: id || crypto.randomUUID(),
@@ -708,8 +726,7 @@ export function Chat({
                           content,
                           agent: id ? undefined : next.agent,
                           mode: delivery,
-                          workspaceId,
-                          cwd,
+                          ...(newPersonal ? { personal: true } : { workspaceId, cwd }),
                       };
             const sending = { ...next, mode: delivery, retry: attempt };
             drafts.set(id, sending);
@@ -790,8 +807,8 @@ export function Chat({
                     </button>
                 )}
                 <h1 title={parent ? tree.addresses.get(id) : title}>{parent && !session?.renamed ? tree.addresses.get(id) : title}</h1>
-                <span className="divider" />
-                <button
+                {!newPersonal && <span className="divider" />}
+                {!newPersonal && <button
                     className="location"
                     title={active ? "查看开发机" : "选择工作区"}
                     disabled={frozen}
@@ -800,8 +817,13 @@ export function Chat({
                     <Folder />
                     <span>{name ?? "重新选择工作区"}</span>
                     <ChevronDown />
-                </button>
+                </button>}
                 <span className="fill" />
+                {deviceUrl !== undefined && (
+                    <Suspense fallback={null}>
+                        <Devices base={base} url={deviceUrl} session={session} tree={tree} version={live.approvalsVersion} />
+                    </Suspense>
+                )}
                 {mcpEnabled && name && (
                     <button className="browse" aria-label="管理 MCP" title="管理 MCP" onClick={()=>manageConnections(workspaceId)}>
                         <Plug/><span>MCP</span>
@@ -820,11 +842,11 @@ export function Chat({
                 {filesEnabled && name && (
                     <button
                         className="browse"
-                        title="工作区文件"
+                        title="工作区文件" aria-label="工作区文件"
                         onClick={() => browse(workspaceId)}
                         disabled={busy}
                     >
-                        <FolderOpen /> 文件
+                        <FolderOpen /><span>文件</span>
                     </button>
                 )}
                 <button className="icon mobile" title="新会话" onClick={() => open("")}>
@@ -844,7 +866,22 @@ export function Chat({
             )}
             <div className="bottom">
                 <div className="column">
-                    {(!name || unavailableDirectory) && !active && (
+                    {!id && (
+                        <div className="preset">
+                            <div role="group" aria-label="会话类型">
+                                <button disabled={busy} aria-pressed={!newPersonal} onClick={() => selectPreset(false)}>
+                                    <CodeXml /> 编程助手
+                                </button>
+                                <button disabled={busy} aria-pressed={newPersonal} onClick={() => selectPreset(true)}>
+                                    <UserRound /> 个人助手
+                                </button>
+                            </div>
+                            <span>{newPersonal
+                                ? "自动创建私有工作区，可管理定时任务。首条消息仅支持文字。"
+                                : "使用选定的项目工作区和目录。"}</span>
+                        </div>
+                    )}
+                    {!newPersonal && (!name || unavailableDirectory) && !active && (
                         <div className="row workspace-issue" role="alert">
                             <span>
                                 {!name
@@ -933,7 +970,7 @@ export function Chat({
                         <textarea
                             aria-label="消息"
                             placeholder={
-                                filesEnabled ? "输入消息，粘贴截图或拖入文件…" : "输入消息，或继续追问…"
+                                filesEnabled && !newPersonal ? "输入消息，粘贴截图或拖入文件…" : "输入消息，或继续追问…"
                             }
                             ref={input}
                             autoFocus
@@ -963,7 +1000,7 @@ export function Chat({
                             }}
                         />
                         <div className="row controls">
-                            {filesEnabled && (
+                            {filesEnabled && !newPersonal && (
                                 <>
                                     <input
                                         type="file"
@@ -991,14 +1028,14 @@ export function Chat({
                                 <i className="dot" />
                                 {hint}
                             </button>
-                            <button
+                            {!newPersonal && <button
                                 className="cwd"
                                 title={cwd}
                                 disabled={active || frozen}
                                 onClick={() => choose(true)}
                             >
                                 {cwd}
-                            </button>
+                            </button>}
                             <AgentControls
                                 models={models}
                                 selection={selection}
@@ -1052,7 +1089,8 @@ export function Chat({
             {path && showPlans && (
                 <Dialog title="定时任务" close={()=>plans(false)}>
                     <Suspense fallback={<p className="muted">正在读取计划…</p>}>
-                        <Schedules path={path+"/schedules"} version={live.plansVersion} paused={!!status?.paused} />
+                        <Schedules path={path} version={live.plansVersion} paused={!!status?.paused}
+                            enabled={status?.scheduleEnabled ?? session!.scheduleEnabled} />
                     </Suspense>
                 </Dialog>
             )}

@@ -1,5 +1,9 @@
-import { defineTool, ROOT_CONVERSATION_ID, type Storage } from "@earendil-works/pi-durable";
+import {
+    defineExtension, defineTool, GenerationTask, hook, ROOT_CONVERSATION_ID,
+    type HarnessInspection, type Registry, type Storage,
+} from "@earendil-works/pi-durable";
 import { Type } from "typebox";
+import type { PlatformOperation } from "./platform-command.ts";
 import { originalCall, waitForEarlierCalls } from "./agent-call.ts";
 import { executeAgentTool, type AgentControl } from "./agent-control.ts";
 
@@ -46,6 +50,8 @@ export function scheduleTool(storage: Storage, control: AgentControl) {
         async execute(args, api, context) {
             if (api.conversationId !== ROOT_CONVERSATION_ID)
                 throw Error("Scheduling requires the Session root");
+            if (control.scheduleEnabled === false && !(await api.memo("pma.operation", context)))
+                throw Error("Schedules unavailable.");
             const hasEarlier = await waitForEarlierCalls(api, context);
             if (args.action === "list") {
                 if (Object.keys(args).length !== 1) throw Error("list only accepts action");
@@ -71,4 +77,19 @@ export function scheduleTool(storage: Storage, control: AgentControl) {
             return executeAgentTool(control, api, context, { name: "schedule", arguments: args });
         },
     });
+}
+
+// Pi resolves a parked tool by name before it can consume a previously accepted command's receipt.
+export function installScheduleReceipts(registry: Registry, storage: Storage, control: AgentControl,
+    tasks: HarnessInspection["tasks"]) {
+    if (!tasks.some(({ record }) => record.kind === "pi.tool" &&
+        (record.memos?.["pma.operation"] as PlatformOperation | undefined)?.tool === "schedule")) return;
+    const receipts = defineExtension({
+        name: "pma-schedule-receipts",
+        tools: [scheduleTool(storage, control)],
+        hooks: [hook(GenerationTask, {
+            afterTools: () => { registry.uninstall(receipts); return undefined; },
+        })],
+    });
+    registry.install(receipts);
 }

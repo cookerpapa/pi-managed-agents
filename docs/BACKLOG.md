@@ -1,6 +1,6 @@
 # Open work
 
-Before extending the [Debian device trial](../test/device-link/README.md) beyond loopback, test authenticated enrollment, revocation across receiver restarts and two independent hosts. Preserve the explicit target, unchanged workspace and no resend after uncertain execution.
+[Personal devices](devices.md) have an opt-in Debian client. Repeat the WSS test on two physical hosts behind a production TLS ingress. Measure reconnection bursts, per-connection memory and active commands together. Evaluate additional device operations against a hostile filesystem and arbitrary code isolation before expanding beyond the dedicated share and two fixed inspections. Independent enrollment and device revocation stay separate from chat Stop.
 
 In the multi-host trial, [separate idle Harness eviction from placement misses](performance/idle-harness.md). Measure time from the previous Turn's release to the next message, remote PG bytes, claim transactions and user-visible latency before changing cache limits or warm routing.
 

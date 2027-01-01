@@ -1,19 +1,15 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { WebSocket } from "ws";
 import { fauxAssistantMessage as msg, fauxToolCall as call } from "@earendil-works/pi-ai/providers/faux";
 import type { Message } from "@earendil-works/pi-ai";
 import { createModels, hasApi } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openaiDefaults } from "../../src/agent-settings.ts";
 import { expect, it, vi } from "vitest";
-import { deviceTrial } from "./extension.ts";
+import { setup } from "./fixture.ts";
 import { SessionLeaseLost } from "../../src/session-leases.ts";
-import { openLab } from "./lab.ts";
 
 const base = process.env.PMA_TEST_DATABASE_URL;
 const guest = process.env.PMA_TEST_DEVICE_GUEST;
@@ -27,59 +23,46 @@ function output(messages: Message[], name: string) {
         .map(m => m.content.map(c => c.type === "text" ? c.text : "").join(""));
 }
 
-async function connect(trial: Awaited<ReturnType<typeof deviceTrial>>, clean: AsyncDisposableStack) {
-    const root = await mkdtemp(join(tmpdir(), "device-report-"));
-    clean.defer(() => rm(root, { recursive: true }));
-    const report = join(root, "report.txt");
-    const marker = randomUUID().slice(0, 12);
-    await writeFile(report, marker);
-    const ticket = trial.link.invite();
-    const child = spawn(process.execPath, [fileURLToPath(new URL("./client.ts", import.meta.url)), report, guest!],
-        { stdio: ["pipe", "ignore", "inherit"], env: {} });
-    const exited = once(child, "exit");
-    clean.defer(async () => {
-        child.kill("SIGKILL");
-        await exited;
-    });
-    child.stdin.on("error", () => child.kill());
-    child.stdin.end(JSON.stringify(ticket));
-    await expect.poll(() => !!trial.link.current, poll).toBe(true);
-    return { child, marker, send: vi.spyOn(trial.link.current!, "send") };
+// Observe actual gateway frames, without changing the device or the delivery decision.
+function observe(clean: AsyncDisposableStack) {
+    const sends = vi.spyOn(WebSocket.prototype, "send");
+    clean.defer(() => sends.mockRestore());
+    return () => sends.mock.calls.flatMap(([data]) =>
+        typeof data === "string" && data.startsWith('{"type":"run"')
+            ? [JSON.parse(data) as { action: string; id: string; connectionId: string }] : []);
 }
 
 it.skipIf(!base || !guest).each(["drain", "expiry"])("preserves Debian results and the cloud workspace through %s", async mode => {
     const clean = new AsyncDisposableStack();
     try {
-        const lab = await openLab(base!);
-        clean.defer(lab.close);
+        const { lab, child, marker, state, enable, id, client } = await setup(clean, undefined, false);
         const { pool, grant, errors } = lab;
-        const trial = await deviceTrial(pool, grant, e => errors.push(e));
-        clean.defer(trial.close);
-        const { link } = trial;
-        const { child, send, marker } = await connect(trial, clean);
+        const sent = observe(clean);
         const completed = async () =>
             (await pool.query("SELECT FROM pma_platform.turns WHERE state='completed'")).rowCount;
-        const first = lab.worker(trial.extensions);
-        const inspect = (action: string) => call("device_inspect", { deviceId: link.deviceId, action });
+        await lab.send("List environments, verify working directories, then read the Debian report");
+        await enable("read");
+        const first = client();
+        const read = () => call("device_read", { deviceId: id, path: "report.txt" });
+        const pwd = () => call("device_bash", { deviceId: id, command: "pwd" });
         let discovery = "", paths: Message[] = [], resumed: Message[] = [];
         first.faux.setResponses([
             msg(call("list_environments", {}), tools),
             ({ messages }) => {
                 discovery = output(messages, "list_environments")[0];
-                return msg([inspect("pwd"), ...(vm ? [call("bash", { command: "pwd" })] : [])], tools);
+                return msg([pwd(), ...(vm ? [call("bash", { command: "pwd" })] : [])], tools);
             },
             ({ messages }) => {
                 paths = messages;
                 // Hold only the disposable device process. The Worker can park with a real request in flight.
                 child.kill("SIGSTOP");
-                return msg(inspect("read"), tools);
+                return msg(read(), tools);
             },
         ]);
-        await lab.send("List environments, verify working directories, then read the Debian report");
-        await expect.poll(() => send.mock.calls.map(args => args[1]), poll).toEqual(["pwd", "read"]);
+        await expect.poll(() => sent().map(frame => frame.action), poll).toEqual(["bash", "read"]);
         expect(discovery).toContain(grant.workspaceId);
-        expect(discovery).toContain(link.deviceId);
-        expect(output(paths, "device_inspect")).toEqual(["/device"]);
+        expect(discovery).toContain(id);
+        expect(output(paths, "device_bash")[0].trim()).toBe("/device");
         if (vm) expect(output(paths, "bash")[0]).toMatch(/^\/workspace\n/);
         await expect.poll(() => first.worker.reclaimableSlots, poll).toBe(1);
         if (mode === "expiry") {
@@ -88,12 +71,11 @@ it.skipIf(!base || !guest).each(["drain", "expiry"])("preserves Debian results a
                 .rowCount).toBe(1);
         }
         expect(await first.worker.stop(3000)).toBe(true);
-        const state = async () => (await pool.query("SELECT state FROM pma_platform.turns")).rows[0].state;
         if (mode === "drain") await expect.poll(state, poll).toBe("sleeping");
         if (mode === "drain") child.kill("SIGCONT");
         if (mode === "drain" || process.env.PMA_TEST_KAFKA_BROKERS)
             await expect.poll(state, poll).toBe("queued");
-        const second = lab.worker(trial.extensions);
+        const second = client();
         second.faux.setResponses([
             ...(vm ? [msg(call("bash", { command: "pwd" }), tools)] : []),
             ({ messages }) => {
@@ -107,7 +89,7 @@ it.skipIf(!base || !guest).each(["drain", "expiry"])("preserves Debian results a
             child.kill("SIGCONT");
         }
         await expect.poll(completed, poll).toBe(1);
-        expect(output(resumed, "device_inspect")).toEqual(["/device", marker]);
+        expect(output(resumed, "device_read")).toEqual([marker]);
         if (vm) {
             const directories = output(resumed, "bash").map(text => text.split("\n")[0]);
             expect(directories).toEqual(["/workspace", "/workspace"]);
@@ -118,7 +100,7 @@ it.skipIf(!base || !guest).each(["drain", "expiry"])("preserves Debian results a
         // Even another Session owned by the same member in the same workspace cannot use the grant.
         let denied: Message[] = [];
         second.faux.setResponses([
-            msg([call("list_environments", {}), inspect("read")], tools),
+            msg([call("list_environments", {}), read()], tools),
             ({ messages }) => {
                 denied = messages;
                 return msg("Denied");
@@ -127,9 +109,10 @@ it.skipIf(!base || !guest).each(["drain", "expiry"])("preserves Debian results a
         await lab.send("Try the other Session's device", randomUUID());
         await expect.poll(completed, poll).toBe(2);
         const refused = denied.filter(m => m.role === "toolResult");
-        expect(refused.map(m => m.isError)).toEqual([true, true]);
+        expect(refused.map(m => m.isError)).toEqual([false, true]);
+        expect(output(denied, "list_environments")[0]).not.toContain(id);
         expect(JSON.stringify(refused)).not.toContain(marker);
-        expect(send).toHaveBeenCalledTimes(2);
+        expect(sent().map(frame => frame.action)).toEqual(["bash", "read"]);
         // In direct storage the old Worker can report its rejected final write.
         if (mode === "expiry" && !process.env.PMA_TEST_KAFKA_BROKERS && errors.length)
             expect(errors).toEqual([new SessionLeaseLost(grant.sessionId)]);
@@ -139,27 +122,28 @@ it.skipIf(!base || !guest).each(["drain", "expiry"])("preserves Debian results a
     }
 }, 90_000);
 
-it.skipIf(!base || !guest)("reports a lost device result, pairs anew and blocks revoked access", async () => {
+it.skipIf(!base || !guest)("reports a lost device result, reconnects and blocks revoked access", async () => {
     const clean = new AsyncDisposableStack();
     try {
-        const lab = await openLab(base!);
-        clean.defer(lab.close);
-        const trial = await deviceTrial(lab.pool, lab.grant, error => lab.errors.push(error));
-        clean.defer(trial.close);
-        const { link } = trial;
-        const original = await connect(trial, clean);
-        const { faux } = lab.worker(trial.extensions);
-        const read = () => msg(call("device_inspect", { deviceId: link.deviceId, action: "read" }), tools);
-        let replacement: Awaited<ReturnType<typeof connect>>;
+        const { lab, child, state, enable, client, action, list, id, dir, reconnect } = await setup(clean, undefined, false);
+        const sent = observe(clean);
+        const marker = randomUUID();
+        await lab.send("Check the report, then request another after reconnecting");
+        await enable("read");
+        child.kill("SIGSTOP");
+        const { faux } = client();
+        const read = () => msg(call("device_read", { deviceId: id, path: "report.txt" }), tools);
         let results: Message[] = [];
         faux.setResponses([
             read(),
             async () => {
-                replacement = await connect(trial, clean);
+                await writeFile(join(dir, "report.txt"), marker);
+                await reconnect();
                 return read();
             },
-            () => {
-                link.revoke();
+            async () => {
+                const { revision } = (await list(true)).devices[0];
+                await action({ action: "ungrant", id, sessionId: lab.grant.sessionId, revision });
                 return read();
             },
             ({ messages }) => {
@@ -167,19 +151,17 @@ it.skipIf(!base || !guest)("reports a lost device result, pairs anew and blocks 
                 return msg("Done");
             },
         ]);
-        original.child.kill("SIGSTOP");
-        await lab.send("Check the report, then request another after re-pairing");
-        await expect.poll(() => original.send.mock.calls.length, poll).toBe(1);
-        original.child.kill("SIGKILL");
-        await expect.poll(async () => (await lab.pool.query("SELECT state FROM pma_platform.turns")).rows[0].state, poll)
-            .toBe("completed");
+        await expect.poll(() => sent().length, poll).toBe(1);
+        child.kill("SIGKILL");
+        await expect.poll(state, poll).toBe("completed");
         const calls = results.filter(m => m.role === "toolResult");
         expect(calls.map(c => c.isError)).toEqual([true, false, true]);
-        expect(JSON.stringify(calls[0].content)).toContain("Outcome unknown");
-        expect(JSON.stringify(calls[2].content)).toContain("No request sent");
-        expect(output(results, "device_inspect")).toEqual([replacement!.marker]);
-        expect(replacement!.send).toHaveBeenCalledTimes(1);
-        expect(original.send.mock.calls[0][0]).not.toBe(replacement!.send.mock.calls[0][0]);
+        expect(JSON.stringify(calls[0].content)).toContain("result unknown");
+        expect(JSON.stringify(calls[2].content)).toContain("No command sent");
+        expect(output(results, "device_read")).toEqual([marker]);
+        expect(sent()).toHaveLength(2);
+        expect(sent()[0].id).not.toBe(sent()[1].id);
+        expect(sent()[0].connectionId).not.toBe(sent()[1].connectionId);
         expect(lab.errors).toEqual([]);
     } finally {
         await clean.disposeAsync();
@@ -209,21 +191,18 @@ it.skipIf(!base || !guest || !modelId)("discovers the device from a natural-lang
                 return { auth: { apiKey }, source: "local proxy key file" };
             } } },
         });
-        const lab = await openLab(base!, { agent, models });
-        clean.defer(lab.close);
-        const trial = await deviceTrial(lab.pool, lab.grant, error => lab.errors.push(error));
-        clean.defer(trial.close);
-        const { marker, send } = await connect(trial, clean);
-        lab.worker(trial.extensions);
-        await lab.send("List available environments, find my online Debian computer, and return its working directory and the exact contents of its shared test report. Read only.");
-        await expect.poll(async () => (await lab.pool.query("SELECT state FROM pma_platform.turns")).rows[0].state,
-            { timeout: 90_000 }).toBe("completed");
+        const { lab, marker, client, id, state, enable } = await setup(clean, { agent, models }, false);
+        const sent = observe(clean);
+        await lab.send("List available environments, find my online Debian computer, and report pwd and the exact contents of report.txt from its shared directory. Run pwd and read report.txt each once. Read only.");
+        await enable("read");
+        client();
+        await expect.poll(state, { timeout: 90_000 }).toBe("completed");
         const entries = await lab.pool.query("SELECT record FROM pi_durable.entries WHERE session_id=$1 ORDER BY id", [lab.grant.sessionId]);
         const messages: Message[] = entries.rows.flatMap(row => JSON.parse(row.record).model ?? []);
         const final = messages.filter(m => m.role === "assistant").at(-1);
         const answer = final?.content.flatMap(c => c.type === "text" ? [c.text] : []).join("") ?? "";
-        expect(output(messages, "list_environments").some(s => s.includes(trial.link.deviceId))).toBe(true);
-        expect(send.mock.calls.map(c => c[1]).sort()).toEqual(["pwd", "read"]);
+        expect(output(messages, "list_environments").some(s => s.includes(id))).toBe(true);
+        expect(sent().map(c => c.action).sort()).toEqual(["bash", "read"]);
         expect(answer.includes(marker) && answer.includes("/device")).toBe(true);
         expect(lab.errors.length).toBe(0);
     } finally {

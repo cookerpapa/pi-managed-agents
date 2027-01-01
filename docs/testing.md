@@ -1,6 +1,6 @@
 # Testing Pi Managed Agents
 
-The [Debian device trial](../test/device-link/README.md) covers outbound pairing, explicit Session grants, client replacement, lease expiry and optional live model discovery.
+The [Debian device tests](../test/device-link/README.md) cover outbound pairing, family grants, approval, gateway replacement, lease expiry and optional live model discovery.
 
 The [history search comparison](performance/history-search.md) covers frequent hits, misses and matches confined to native metadata.
 

@@ -236,7 +236,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                 DROP FUNCTION IF EXISTS pma_platform.claim_turns(integer,uuid[],uuid,text,bigint);
             `);
         }
-        await install("claim-turns", "worker-queries");
+        await install("personal", "claim-turns", "worker-queries");
         if (!schema.mcp) await install("mcp");
         if (!schema.sandboxes) await install("sandbox");
         if (!schema.sandbox_periods) await install("sandbox-periods");
@@ -277,7 +277,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             DROP FUNCTION IF EXISTS pma_platform.route_agent_result();
             DROP FUNCTION IF EXISTS pma_platform.run_agent_tool(uuid,bigint,jsonb,bigint,uuid,json);
         `);
-        await install("agent-routing");
+        await install("agent-routing", "devices");
         if (schema.fresh) await install("native-projection");
     });
 }

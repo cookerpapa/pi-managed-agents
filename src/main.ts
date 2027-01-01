@@ -39,6 +39,27 @@ async function workspaceStorage() {
     return { storage, kind };
 }
 
+async function gatewaySecret() {
+    const secret = (await readFile(required("PMA_DEVICE_SECRET_FILE"), "utf8")).trim();
+    if (secret.length < 32) throw Error("Use an independent secret for device service RPC");
+    return secret;
+}
+
+async function deviceNetwork() {
+    if (!process.env.PMA_DEVICE_ROUTES) return;
+    const routes = JSON.parse(process.env.PMA_DEVICE_ROUTES);
+    if (!routes || Array.isArray(routes) || !Object.keys(routes).length) throw Error("Expected device routes");
+    for (const [name,endpoint] of Object.entries(routes)) {
+        if (typeof endpoint !== "string" || !/^[a-z0-9_-]{1,64}$/.test(name))
+            throw Error("Invalid device route");
+        const url = new URL(endpoint);
+        if (url.origin !== endpoint || (url.protocol !== "https:" &&
+            !(url.protocol === "http:" && ["127.0.0.1","[::1]"].includes(url.hostname))))
+            throw Error("Use HTTPS or loopback for private device routes");
+    }
+    return { routes, secret: await gatewaySecret() };
+}
+
 const mode = process.argv[2] ?? "worker";
 if (mode === "init-storage") {
     const { storage } = await workspaceStorage();
@@ -93,7 +114,9 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         const { openaiDefaults } = await import("./agent-settings.ts");
         const secret = await liveSecret();
         const files = await fileSecret();
+        const network = await deviceNetwork();
         const api=createAccountServer({
+            devices: network ? {...network,url:required("PMA_DEVICE_URL")} : undefined,
             previewOrigin: process.env.PMA_PREVIEW_ORIGIN,
             mcpEnabled: process.env.PMA_MCP_ENABLED==="true",
             files: files ? { url: required("PMA_FILES_URL"), secret: files } : undefined,
@@ -287,6 +310,17 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         await pool.end();
         clearTimeout(deadline);
     });
+} else if (mode === "devices") {
+    const { startDeviceGateway } = await import("./device-gateway.ts");
+    await migratePostgres(pool);
+    const gateway = await startDeviceGateway({
+        pool, secret:await gatewaySecret(), gateway:required("PMA_DEVICE_GATEWAY"),
+        host:process.env.PMA_DEVICE_HOST, port:positiveInteger("PMA_DEVICE_PORT",8326),
+        onError:()=>console.error("Device connection or delivery interrupted"),
+    });
+    let stopping = false;
+    gateway.server.once("close",()=>{ if (!stopping) process.exit(1); });
+    onShutdown(async()=>{stopping=true; await gateway.close(); await pool.end();});
 } else if (mode === "worker") {
     const baseUrl = required("PMA_PROXY_BASE_URL");
     const apiKey = (await readFile(required("PMA_PROXY_API_KEY_FILE"), "utf8")).trim();
@@ -333,6 +367,8 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
               }
             : undefined;
     const { sandboxTools }=await import("./sandbox-tools.ts");
+    const network = await deviceNetwork();
+    const { deviceTools } = await import("./device-tools.ts");
     const { previewExtension }=await import("./app-preview.ts");
     const secret = await liveSecret();
     const management = await workerSecret();
@@ -341,9 +377,10 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         skills,
         mcp: process.env.PMA_MCP_ENABLED==="true" && endpoint && token && sandbox
             ? { submit: sandbox.submit, catalog: (await import("./catalog-client.ts")).mcpCatalog(endpoint, token) } : undefined,
-        sessionExtensions:sandbox ? (jobs, lease)=>[
-            sandboxTools(jobs,sandbox),
-            ...(process.env.PMA_PREVIEW_ENABLED === "true" && lease.managed ? [previewExtension(lease,sandbox)] : []),
+        sessionExtensions:sandbox || network ? (jobs, lease)=>[
+            ...(sandbox ? [sandboxTools(jobs,sandbox)] : []),
+            ...(network && lease.managed ? [deviceTools(pool, network, jobs, lease)] : []),
+            ...(sandbox && process.env.PMA_PREVIEW_ENABLED === "true" && lease.managed ? [previewExtension(lease,sandbox)] : []),
         ] : undefined,
         pool,
         models,

@@ -6,6 +6,7 @@ Our goal is to run **[10K concurrent agent loops across multiple hosts](https://
 
 - **Steer a running agent** or queue a follow-up. Fork a conversation from an earlier answer to try another approach.
 - **Delegate work** to independently scheduled subagents. They can start fresh or inherit history, then exchange messages.
+- **Connect a [Debian device](docs/devices.md).** Keep a project in the cloud and grant an agent family access to one shared folder.
 - **Run tools in a sandbox.** BoxLite and CubeSandbox run shell commands and file operations. Workspace files persist when compute is replaced.
 
 ## Get started

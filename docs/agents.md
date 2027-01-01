@@ -88,7 +88,7 @@ On surviving Sessions, the collector also checks [automatic compaction pairs](ad
 
 Open **定时任务** in an existing Session. Choose a one-time reminder, daily, Monday through Friday or a custom cron rule. The browser uses local time for the one-time picker. The API returns UTC instants. In a live stream `schedules.changed` signals the open schedule list to refresh. A reconnect reloads it too.
 
-The Pi tool `schedule` and the authenticated Session endpoint use the same actions. The target is always the current agent. A child manages its own plans. Neither delegation nor a manual fork copies them. A history cut preserves the surviving Session's plans. Session retirement removes its plans.
+New Personal roots can manage plans with the `schedule` tool. Coding roots, existing managed sessions on upgrade, children and independent forks start with the tool disabled. The owner may toggle this capability under **定时任务**. Workers install the current tool set on claim and check authority again when listing or applying a change. Disabling the tool leaves existing plans intact. Owners can still manage plans through the Session endpoint. The tool and the endpoint use the same actions. The target is always the current agent. A child manages its own plans. Neither delegation nor a manual fork copies them. A history cut preserves the surviving Session's plans. Session retirement removes its plans.
 
 ```json
 {"action":"create","name":"review","cron":"0 9 * * 1-5","timezone":"Asia/Shanghai","message":"Review yesterday's changes.","mode":"followUp"}

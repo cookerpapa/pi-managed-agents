@@ -1,0 +1,113 @@
+.device-button { position: relative; }
+.device-button b {
+    font-size: 11px;
+    min-width: 18px;
+    line-height: 18px;
+    border-radius: 9px;
+    background: var(--accent);
+    color: white;
+    padding: 0 5px;
+}
+dialog:has(.devices) {
+    width: min(552px, 94vw);
+    padding: 24px;
+    max-height: 90dvh;
+    overflow-y: auto;
+}
+.devices {
+    margin-top: 18px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+.devices p { margin: 6px 0 12px; }
+.devices strong { font-size: 14px; }
+.devices small, .device-pair p, .device-scope p {
+    display: block;
+    font-size: 12.5px;
+    color: #646a77;
+    line-height: 1.65;
+}
+.devices .primary, .devices .secondary {
+    font-size: 13px;
+    min-height: 34px;
+    padding: 7px 13px;
+}
+.device-tools { margin: 14px 0; }
+.device-tools > button[title], .device-actions button[title] {
+    min-width: 24px;
+    min-height: 28px;
+    color: #6b7384;
+}
+.device-tools > button[title]:hover { color: var(--accent); }
+.device-actions button[title]:hover { color: #b12840; }
+.device-actions {
+    border-top: 1px solid var(--edge);
+    gap: 15px;
+    margin-top: 10px;
+    padding-top: 8px;
+}
+.device-actions button { flex: none; }
+.device-item {
+    border: 1px solid var(--edge);
+    padding: 13px 15px 10px;
+    border-radius: 13px;
+    margin-top: 10px;
+}
+.device-item .online { color: #177654; }
+.device-item .pairing { color: #805915; }
+.device-item.review {
+    background: #fffaf1;
+    border-color: #eee5d5;
+    padding-bottom: 14px;
+}
+.device-item pre, .device-field {
+    background: var(--paper);
+    border-radius: 10px;
+    padding: 10px;
+    font-size: 12px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    user-select: text;
+}
+.device-item pre { background: white; max-height: 33dvh; overflow: auto; margin: 4px 0 12px; }
+.proposal code {
+    display: block;
+    font-weight: 600;
+    white-space: pre-wrap;
+    margin: 11px 0 4px;
+}
+.device-field {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 18px;
+}
+.device-field code { flex: 1; min-width: 0; }
+.device-field button { color: var(--accent); padding: 3px; }
+.device-scope { border-top: 1px solid var(--edge); padding-top: 15px; }
+.device-scope label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 4px;
+    cursor: pointer;
+}
+.device-scope input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.no-devices {
+    display: grid;
+    justify-items: center;
+    gap: 7px;
+    padding: 32px 15px;
+    background: var(--paper);
+    border-radius: 12px;
+    text-align: center;
+}
+.no-devices svg { width: 26px; height: 26px; color: var(--accent); }
+@media (max-width: 1090px) {
+    .device-button b { position: absolute; right: -5px; top: -7px; }
+}
+@media (max-width: 460px) {
+    dialog:has(.devices) { padding: 17px; }
+    .device-actions { flex-wrap: wrap; }
+    .device-actions small.fill { flex-basis: 100%; }
+}

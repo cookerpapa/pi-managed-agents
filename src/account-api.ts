@@ -1,3 +1,5 @@
+import { devices } from "./device-control.ts";
+import type { DeviceNetwork } from "./device-protocol.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { accountAuthentication, type AccountOptions } from "./authentication.ts";
 import { sessionDirectory } from "./session-directory.ts";
@@ -35,7 +37,7 @@ async function parseBody(req: IncomingMessage) {
 }
 
 export function createAccountServer(
-    options: AccountOptions & { defaults: SessionDefaults; live?: LiveAccess; files?: FileService; mcpEnabled?: boolean; previewOrigin?: string },
+    options: AccountOptions & { defaults: SessionDefaults; live?: LiveAccess; files?: FileService; mcpEnabled?: boolean; previewOrigin?: string; devices?: DeviceNetwork & { url: string } },
 ) {
     const auth = accountAuthentication(options);
     const files = options.files && fileClient(options.files);
@@ -71,11 +73,17 @@ export function createAccountServer(
                 username: identity.username,
                 spaces: await control.spaces(identity.userId),
                 models: choices(options.defaults),
+                ...(options.devices ? { devicesEnabled: true, deviceUrl: options.devices.url } : {}),
                 workspaceFiles: !!files,
                 mcpEnabled: !!files && !!options.mcpEnabled,
             });
         if (path[1] !== "tenants" || path.length < 4) throw new ControlError(404);
         const actor = { tenantId: uuid(path[2]), userId: identity.userId };
+        if (path.length === 4 && path[3] === "devices" && options.devices) {
+            const sessionId = new URLSearchParams(req.url?.split("?")[1]).get("sessionId");
+            return Response.json(await devices(options.pool, options.devices, actor,
+                method === "GET" ? {action:"list", sessionId} : await parseBody(req)));
+        }
         if (method === "POST" && path.length === 4 && path[3] === "directory")
             return Response.json(await sessionDirectory(options.pool, actor, await parseBody(req)));
         if (method === "POST" && path.length === 4 && path[3] === "search") {

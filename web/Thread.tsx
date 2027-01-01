@@ -77,6 +77,10 @@ function CopyText({ text }: { text: string }) {
     );
 }
 
+const deviceVerbs = new Map([
+    ["device_edit", "编辑设备文件"], ["device_read", "读取设备文件"],
+    ["device_write", "写入设备文件"], ["device_bash", "查看设备目录"],
+]);
 type ToolPart = Extract<Extract<Row, { type: "assistant" }>["parts"][number], { type: "toolCall" }>;
 function Tool({ call, running, nav, hit }: { call: ToolPart; running: boolean; nav: Navigation; hit: boolean }) {
     const [show, setShow] = useState(false);
@@ -95,7 +99,9 @@ function Tool({ call, running, nav, hit }: { call: ToolPart; running: boolean; n
             </a>
         );
     }
-    const label = name === "tool_search" ? "搜索工具" :
+    const deviceVerb = deviceVerbs.get(name);
+    const label = deviceVerb && typeof args?.deviceId === "string" ? deviceVerb + " · " + args.deviceId.slice(0, 8) :
+        name === "list_environments" ? "查看可用环境" : name === "tool_search" ? "搜索工具" :
         name.replace(/^mcp__([a-z][a-z0-9_]{0,19})_[a-f0-9]{20}__(\w+)$/, "$1 · $2");
     const created = name === "subagent";
     const mail = name === "send_message";

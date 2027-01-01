@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID as uuid } from "node:crypto";
+import { randomBytes, randomUUID as uuid } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { Pool } from "pg";
+import { WebSocket } from "ws";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
     fauxAssistantMessage as answer,
@@ -14,6 +15,8 @@ import {
     fauxProvider,
 } from "@earendil-works/pi-ai/providers/faux";
 import { createAccountServer } from "../src/account-api.ts";
+import { deviceTools } from "../src/device-tools.ts";
+import { startDeviceGateway } from "../src/device-gateway.ts";
 import { startWakeScheduler, startSessionWorker, migratePostgres } from "../src/index.ts";
 import { startFencePublisher } from "../src/fence-publisher.ts";
 import { connectKafkaWriter } from "../src/kafka-writer.ts";
@@ -146,10 +149,19 @@ try {
     const previewPort = transport && createServer().listen(0, "127.0.0.1");
     if (previewPort) await once(previewPort, "listening");
     const preview = previewPort && (previewPort.address() as AddressInfo).port;
+    const deviceKey = uuid();
+    const gateway = await startDeviceGateway({ pool, gateway: "browser", secret: deviceKey, onError });
+    cleanup.push(() => gateway.close());
+    const devices = {
+        url: "ws://127.0.0.1:" + gateway.port + "/v1/device-link",
+        routes: { browser: "http://127.0.0.1:" + gateway.port },
+        secret: deviceKey,
+    };
     const api = createAccountServer({
         previewOrigin: preview ? "http://localhost:" + preview : undefined,
         files: transport?.files,
         mcpEnabled: !!transport,
+        devices,
         pool,
         origin,
         allowRegistration: true,
@@ -321,7 +333,10 @@ try {
         kafka,
         skills: transport,
         mcp:transport && {catalog:transport.mcp,submit:transport.submit},
-        sessionExtensions: transport ? (jobs, claim) => [sandboxTools(jobs, transport), previewExtension(claim, transport)] : undefined,
+        sessionExtensions: (jobs, claim) => [
+            ...(transport ? [sandboxTools(jobs, transport), previewExtension(claim, transport)] : []),
+            deviceTools(pool, devices, jobs, claim),
+        ],
         agent: { model },
         maxSessions: 2,
         leaseMs: 30000,
@@ -1112,6 +1127,15 @@ try {
 
     await p.locator(".new").click();
     await visible(".welcome");
+    await button("个人助手").click();
+    assert.equal(await p.getByTitle("选择工作区").count(), 0);
+    assert.equal(await button("添加附件").count(), 0);
+    await input.fill("半小时后复查部署");
+    await p.reload();
+    await visible(".welcome");
+    assert.equal(await button("个人助手").getAttribute("aria-pressed"), "true");
+    assert.equal(await input.inputValue(), "半小时后复查部署");
+    await shot("personal");
     faux.setResponses([
         answer(
             tool("schedule", { action: "create", after: "30m", name: "部署复查", message: "检查服务状态" }),
@@ -1120,9 +1144,19 @@ try {
         answer("已经安排复查。"),
         answer("服务状态正常。"),
     ]);
-    await send("半小时后复查部署");
+    const firstPersonal = p.waitForRequest(req => req.url().endsWith("/sessions") && req.method() === "POST");
+    await input.press("Enter");
+    const personal = (await firstPersonal).postDataJSON();
+    assert.equal(personal.personal, true);
+    assert.ok(!("cwd" in personal) && !("workspaceId" in personal));
     await p.getByText("已经安排复查。", { exact: true }).waitFor();
+    await p.locator("header .location").filter({ hasText: "Personal" }).waitFor();
     await button("定时任务").click();
+    const access = p.getByRole("switch", { name: "允许助手管理定时任务" });
+    assert.equal(await access.isChecked(), true);
+    await access.click();
+    await p.locator(".plan-access input:not(:checked)").waitFor();
+    assert.equal(await access.isChecked(), false);
     await p.locator(".plan-item").filter({ hasText: "部署复查" }).waitFor();
     await button("暂停").click();
     await button("恢复").click();
@@ -1172,6 +1206,59 @@ try {
         .filter({ hasText: "检查服务状态" })
         .waitFor();
     await shot("schedule-mail");
+    await button("设备与审批").click();
+    await button("配对设备").click();
+    await p.getByLabel("设备名称").fill("Debian 测试机");
+    const pairing = p.waitForResponse(r => r.url().endsWith("/devices") && r.request().method() === "POST");
+    await button("生成配对码").click();
+    const { token, id: device } = await (await pairing).json();
+    await button("复制配对码").waitFor();
+    const command = await p.locator(".device-field code").first().innerText();
+    assert.ok(command.includes(device) && !command.includes(token));
+    assert.equal(await p.evaluate(token => [sessionStorage, localStorage].some(s => JSON.stringify(s).includes(token)),token), false);
+    await button("返回设备列表").click();
+    await p.getByText("待配对").waitFor();
+    const peer = new WebSocket(devices.url + "/" + device, { headers: {
+        authorization: "Bearer " + randomBytes(32).toString("base64url"),
+        "X-PMA-Pairing": token, "X-PMA-Writable": "true",
+    } });
+    peer.on("error", onError);
+    cleanup.push(async () => peer.terminate());
+    assert.equal(JSON.parse((await once(peer, "message"))[0].toString()).type, "ready");
+    peer.on("message", () => onError(Error("Unapproved request reached the device")));
+    await p.getByTitle("刷新设备").click();
+    await p.locator(".device-item .online").waitFor();
+    await button("授权此助手").click();
+    assert.equal(await p.getByLabel("设备权限").inputValue(),"full");
+    const cross = p.getByLabel("允许这组助手跨工作区使用设备");
+    assert.equal(await cross.isChecked(), false);
+    await p.setViewportSize({ width: 390, height: 845 });
+    await shot("device-permission");
+    assert.ok(await p.locator("dialog").evaluate(el => el.scrollWidth <= el.clientWidth));
+    await button("确认授权").click();
+    await button("修改权限").click();
+    await p.getByLabel("设备权限").selectOption("ask");
+    await cross.check();
+    await button("保存权限").click();
+    await p.getByText("共享目录可写 · 逐次询问 · 跨工作区", { exact: true }).waitFor();
+    await p.locator("dialog button[title=关闭]").click();
+    faux.setResponses([
+        answer(tool("device_write", { deviceId:device, path:"report.txt", content:"新报告" }), { stopReason: "toolUse" }),
+        answer("此次写入已取消。"),
+    ]);
+    await send("更新测试报告");
+    await p.getByLabel("1 项待审批").waitFor();
+    await button("设备与审批").click();
+    await p.locator(".review code").filter({ hasText: "report.txt" }).waitFor();
+    await p.locator(".review pre").filter({ hasText: "新报告" }).waitFor();
+    await shot("device-approval");
+    await button("拒绝").click();
+    await button("仅允许这一次").waitFor({ state: "detached" });
+    await p.getByText("此次写入已取消。", { exact: true }).waitFor();
+    await button("撤销授权").click();
+    await button("授权此助手").waitFor();
+    await p.locator("dialog button[title=关闭]").click();
+    await p.setViewportSize({ width: 1440, height: 940 });
     console.log(
         "Agent reminder, browser create, edit, pause, resume, delete, timer wake and retained metadata passed",
     );
@@ -1202,6 +1289,20 @@ try {
     await input.press("Enter");
     assert.deepEqual((await retried).postDataJSON(), lost);
     await p.getByText("欢迎使用会话管理。", { exact: true }).waitFor();
+    await button("设备与审批").click();
+    await button("授权此助手").click();
+    assert.equal(await p.getByLabel("设备权限").inputValue(),"read");
+    await button("取消").click();
+    await p.getByTitle("移除设备").click();
+    await button("确认移除").click();
+    await p.getByText("尚未配对设备").waitFor();
+    await p.locator("dialog button[title=关闭]").click();
+    console.log("Personal workspace, device pairing, explicit grants, revocation and coding preset passed");
+    await button("定时任务").click();
+    assert.equal(await access.isChecked(), false);
+    await access.click();
+    await p.locator(".plan-access input:checked").waitFor();
+    await p.locator("dialog button[title=关闭]").click();
     await p.locator(".status").filter({ hasText:"空闲" }).waitFor();
     const more = p.locator(".tree-row:has(.sess.active) .session-more");
     await more.click();

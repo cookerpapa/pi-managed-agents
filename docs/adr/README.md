@@ -42,3 +42,4 @@
 - [Publish independent tool checkpoints together](0040-parallel-tool-commits.md)
 - [Use available capacity and stop local waits](0041-local-progress.md)
 - [Trial a read-only Debian device alongside a workspace](0042-device-trial.md)
+- [Personal workspaces and explicitly granted devices](0043-personal-devices.md)

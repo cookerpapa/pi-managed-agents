@@ -4,9 +4,11 @@ import type { TranscriptEntry } from "../src/transcript.ts";
 import { LiveSessions } from "../src/live-session.ts";
 import { SessionWakeNotifier } from "../src/session-wake-notifier.ts";
 import { executeNextCommand } from "../src/platform-executor.ts";
+import { readPlans } from "../src/schedule-control.ts";
 import { commandHash, ToolExecutor } from "../src/tool-executor.ts";
 import { defineExtension, defineTool, ROOT_CONVERSATION_ID, type EntryId, type Seq, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
 import { createModels } from "@earendil-works/pi-ai/models";
+import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import {
     fauxProvider,
     fauxAssistantMessage as message,
@@ -26,6 +28,8 @@ import { PartitionProjection, type ProjectionRecord } from "../src/postgres-proj
 import { KafkaSessionStorage } from "../src/kafka-storage.ts";
 import { context, openHarness } from "./fixtures/harness.ts";
 import {
+    agentControl,
+    PostgresStorage,
     createPlatformMailDelivery,
     startWakeScheduler,
     startSessionWorker,
@@ -406,10 +410,127 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         }
     }, 12_000);
 
+    it("allocates a fresh Personal workspace atomically with first mail and reuses it on retries", async () => {
+        await listen();
+        const { cookie, tenant } = await account("personal_guest");
+        const prefix = "tenants/" + tenant + "/";
+        const send = (body: object) => call(prefix + "sessions", cookie, body);
+        const [home] = await (await call(prefix + "workspaces", cookie)).json();
+        const personal = { ...letter("personal"), personal: true };
+        for (const invalid of [{ workspaceId: home.workspaceId }, { cwd: "/workspace" }, { personal: 1 }])
+            expect((await send({ ...personal, ...invalid })).status).toBe(400);
+        const replies = await Promise.all([send(personal), send(personal)]);
+        expect(await replies[0].json()).toEqual(await replies[1].json());
+        expect((await send({ ...personal, personal: false })).status).toBe(409);
+        const again = { ...letter("another"), personal: true };
+        const coding = letter("coding");
+        expect((await send(again)).status).toBe(200);
+        expect((await send(coding)).status).toBe(200);
+        const dir = await (await call(prefix + "directory", cookie, { roots: true })).json();
+        const find = (id: string) => dir.members.find((m: { sessionId: string }) => m.sessionId === id);
+        expect(find(coding.sessionId)).toMatchObject({ personal: false, scheduleEnabled: false, workspaceId: home.workspaceId });
+        for (const initial of [personal, again])
+            expect(find(initial.sessionId)).toMatchObject({ personal: true, scheduleEnabled: true, cwd: "/workspace" });
+        expect(new Set(dir.members.map((m: { workspaceId: string }) => m.workspaceId)).size).toBe(3);
+        expect(await (await call(prefix + "workspaces", cookie)).json()).toHaveLength(3);
+        expect((await pool.query("SELECT FROM pma_platform.workspace_allocations")).rowCount).toBe(0);
+        expect((await pool.query("SELECT FROM pma_platform.user_or_agent_messages")).rowCount).toBe(3);
+    });
+
+    it("gates agent scheduling on the owner setting even after claim and command acceptance", async () => {
+        await listen();
+        const { cookie, tenant } = await account("plan_owner");
+        const other = await account("another_owner");
+        const sessions = "tenants/" + tenant + "/sessions";
+        const { sessionId } = await (await call(sessions, cookie, letter("coding"))).json();
+        const path = sessions + "/" + sessionId;
+        const set = (enabled: boolean) => call(path + "/schedule-access", cookie, { enabled });
+        expect((await call(path + "/schedule-access", other.cookie, {enabled: true})).status).toBe(404);
+        expect((await call(path + "/schedule-access", cookie, {enabled: "true"})).status).toBe(400);
+        const manual = { action: "create", name: "manual", message: "report", after: "1h" };
+        expect((await call(path + "/schedules", cookie, manual)).status).toBe(200);
+        const view = await stream(path + "/events?live=1", cookie);
+        try {
+            expect((await view.next())?.data).toMatchObject({ personal: false, scheduleEnabled: false });
+            expect(await (await set(true)).json()).toEqual({ scheduleEnabled: true });
+            let event;
+            while ((event = await view.next()) && event.event !== "session.state") { /* skip transcript frames */ }
+            expect(event?.data.scheduleEnabled).toBe(true);
+        } finally {
+            await view.close();
+        }
+        const claim = (await new SessionLeases(pool, 30000).claimNext())!;
+        expect(claim.scheduleEnabled).toBe(true);
+        expect(await readPlans(pool, claim)).toHaveLength(1);
+        const command = { name: "schedule", arguments: { ...manual, name: "agent" } };
+        const id = randomUUID();
+        await pool.query("INSERT INTO pma_platform.tool_operations VALUES ($1,7,$2,'pending',$3)", [
+            sessionId, id, { kind: "platform", id, tool: command.name, arguments: command.arguments, commandHash: commandHash(command) },
+        ]);
+        expect(await (await set(false)).json()).toEqual({ scheduleEnabled: false });
+        await expect(readPlans(pool, claim)).rejects.toThrow("Schedules unavailable");
+        expect(await executeNextCommand(pool)).toBe(true);
+        const { rows: [reply] } = await pool.query("SELECT content FROM pma_platform.tool_operations WHERE operation_id=$1", [id]);
+        expect(JSON.parse(reply.content.result)).toMatchObject({ isError: true });
+        expect(await (await call(path + "/schedules", cookie)).json()).toMatchObject({ schedules: [{ name: "manual" }] });
+    }, 10000);
+
+    it("recovers a committed schedule receipt without offering schedule again after revocation", async () => {
+        await listen();
+        const { cookie, tenant } = await account("recover_plan");
+        const path = "tenants/" + tenant + "/sessions";
+        const { sessionId, messageId } = await (await call(path, cookie, { ...letter("arrange"), personal: true })).json();
+        const leases = new SessionLeases(pool, 30000);
+        const claim = (await leases.claimNext())!;
+        const first = await openHarness(await PostgresStorage.open(pool, sessionId, claim), {
+            subagents: agentControl(pool, claim),
+        });
+        try {
+            await new PlatformMailbox(pool).reserveSession(sessionId, claim, false);
+            first.faux.setResponses([
+                message(tool("schedule", { action: "create", name: "existing", after: "1h", message: "later" }),
+                    { stopReason: "toolUse" }),
+            ]);
+            await first.root.submit({ type: "input", content: "arrange", requestId: "platform-mail:" + messageId }, context);
+            await expect.poll(async () => !first.harness.wake().active &&
+                (await pool.query("SELECT FROM pma_platform.tool_operations WHERE state='pending'")).rowCount).toBe(1);
+        } finally {
+            await first.harness.close(context);
+        }
+        expect(await executeNextCommand(pool)).toBe(true);
+        expect((await call(path + "/" + sessionId + "/schedule-access", cookie, { enabled: false })).ok).toBe(true);
+        expect(await leases.expire(claim)).toBe(true);
+        const models = createModels();
+        const faux = fauxProvider({ api: "pma-test-model", provider: "pma-test", tokensPerSecond: 1_000_000 });
+        models.setProvider(faux.provider);
+        let tools: string[] = [], received = "";
+        faux.setResponses([({ messages }) => {
+            tools = getCurrentTools(messages).map(t => t.name);
+            received = JSON.stringify(messages.filter(m => m.role === "toolResult"));
+            return message("done");
+        }]);
+        const scheduler = await startWakeScheduler({ databaseUrl, secret });
+        const worker = startSessionWorker({
+            pool, models, agent: defaults.agent, secret, maxSessions: 1, leaseMs: 30000,
+            schedulerUrl: "ws://127.0.0.1:" + scheduler.port + "/worker",
+        });
+        try {
+            await expect.poll(() => new PlatformTurns(pool).active(sessionId), { timeout: 6000 }).toBeUndefined();
+            expect(received).toContain("existing");
+            expect(tools).toContain("subagent");
+            expect(tools).not.toContain("schedule");
+            expect((await pool.query("SELECT FROM pma_platform.schedules")).rowCount).toBe(1);
+        } finally {
+            await worker.stop(2000);
+            await scheduler.close();
+        }
+    }, 12000);
+
     it("rechecks membership when an accepted platform command runs", async () => {
         await listen();
         const member = await account("revoke_schedule");
-        const { sessionId } = await (await call("tenants/" + member.tenant + "/sessions", member.cookie, letter("start"))).json();
+        const { sessionId } = await (await call("tenants/" + member.tenant + "/sessions", member.cookie,
+            { ...letter("start"), personal: true })).json();
         const command = { name: "schedule", arguments: { action: "create", name: "test", message: "report", after: "1h" } };
         const id = randomUUID();
         await pool.query("INSERT INTO pma_platform.tool_operations VALUES ($1,7,$2,'pending',$3)", [
@@ -1281,14 +1402,14 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
             expect(errors).toEqual([]);
         } finally { release(); await worker.stop(1500); await scheduler.close(); }
     }, 30000);
-    it("runs the initial message and keeps delegated agents and forks with their assigned member", async () => {
+    it.each([false, true])("keeps delegated agents and forks with their member, personal=%s", async personal => {
         await listen();
         const a = await account("one"),
             b = await account("two");
         const prefix = "tenants/" + a.tenant + "/";
         const [own] = await (await call(prefix + "workspaces", a.cookie)).json();
         const [other] = await (await call("tenants/" + b.tenant + "/workspaces", b.cookie)).json();
-        const source = { ...letter("review"), agent: { instructions: "Family preference" } };
+        const source = { ...letter("review"), personal, agent: { instructions: "Family preference" } };
         const errors: unknown[] = [];
         const scheduler = await startWakeScheduler({ databaseUrl, secret });
         const models = createModels();
@@ -1413,7 +1534,14 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
                 (await transcript(child.sessionId)).find((e: { source: string }) => e.source === "agent"),
             ).toMatchObject({ senderSessionId: source.sessionId, senderName: "main" });
             const rows = await (await call(prefix + "sessions", a.cookie)).json();
-            expect(rows.map((s: { workspaceId: string }) => s.workspaceId)).toEqual(Array(3).fill(own.workspaceId));
+            const project = rows.find((s: { sessionId: string }) => s.sessionId === source.sessionId);
+            expect(project.workspaceId === own.workspaceId).toBe(!personal);
+            expect(rows.map((s: { workspaceId: string }) => s.workspaceId)).toEqual(Array(3).fill(project.workspaceId));
+            for (const session of rows) {
+                const inherited = session.sessionId !== source.sessionId;
+                expect(session.personal).toBe(personal && !inherited);
+                expect(session.scheduleEnabled).toBe(personal && !inherited);
+            }
             await expect(
                 forkSession(
                     pool,

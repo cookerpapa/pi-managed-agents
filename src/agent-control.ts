@@ -26,6 +26,7 @@ type Reply = { text: string; isError: boolean; details?: JsonValue };
 export type AgentControl = {
     workspace: TurnClaim["turn"]["workspace"];
     address: string;
+    scheduleEnabled?: boolean;
     plans(): Promise<Schedule[]>;
     list(options?: { parent?: string; after?: string; limit?: number }): Promise<{
         members: { address: string; state: string }[];
@@ -41,6 +42,7 @@ export function agentControl(
     return {
         workspace: lease.turn.workspace,
         address: lease.agentPath,
+        scheduleEnabled: !lease.managed || lease.scheduleEnabled === true,
         plans: () => readPlans(pool, lease),
         async list({ parent, after = "", limit = childPageSize } = {}) {
             if (!Number.isSafeInteger(limit) || limit < 1 || limit > childPageSize ||

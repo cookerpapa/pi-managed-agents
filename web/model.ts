@@ -7,6 +7,8 @@ export type ModelChoice = { id: string; name: string; thinkingLevels: string[] }
 export type AgentSelection = { modelId: string; thinkingLevel: string };
 export type AgentSettings = AgentSelection & { instructions: string };
 export type Status = {
+    personal: boolean;
+    scheduleEnabled: boolean;
     agent: AgentSelection;
     workspace: { workspaceId: string; name: string | null; cwd: string };
     state: "queued" | "running" | "sleeping" | "idle";
@@ -25,6 +27,8 @@ export type Snapshot = Page & { preview: Entry[]; draft: string | null; gap: boo
 export type Update = { entries: Entry[]; draft?: { op: "clear" } | { op: "append" | "replace"; text: string } };
 export type Feed = Snapshot & { read: Set<string>; previewBytes?: number; draftBatch?: { from: number; received: number } };
 export type Session = {
+    personal: boolean;
+    scheduleEnabled: boolean;
     sessionId: string;
     workspaceId: string;
     cwd: string;
@@ -42,7 +46,16 @@ export type Session = {
 };
 export type Workspace = { workspaceId: string; name: string };
 export type Space = { tenantId: string; personal: boolean; name: string };
-export type Account = { mcpEnabled: boolean; workspaceFiles: boolean; userId: string; username: string; spaces: Space[]; models: ModelChoice[] };
+export type Account = {
+    mcpEnabled: boolean;
+    workspaceFiles: boolean;
+    devicesEnabled: boolean;
+    deviceUrl: string | null;
+    userId: string;
+    username: string;
+    spaces: Space[];
+    models: ModelChoice[];
+};
 
 const encoder = new TextEncoder();
 const sizes = new WeakMap<Entry, number>();

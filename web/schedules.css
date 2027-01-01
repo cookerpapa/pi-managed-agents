@@ -108,3 +108,37 @@ dialog:has(.plans) {
         padding: 7px 12px;
     }
 }
+.plans .plan-access {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 0 0 15px;
+    border-bottom: 1px solid var(--edge);
+    cursor: pointer;
+}
+.plan-access span { flex: 1; }
+.plan-access small {
+    display: block;
+    color: #696e7a;
+    margin-top: 4px;
+}
+.plans .plan-access input {
+    width: 34px;
+    height: 20px;
+    margin: 0;
+    appearance: none;
+    border-radius: 12px;
+    background: #adb2bd;
+    cursor: pointer;
+}
+.plan-access input::before {
+    content: "";
+    display: block;
+    margin: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: white;
+}
+.plan-access input:checked { background: var(--accent); }
+.plan-access input:checked::before { transform: translateX(14px); }

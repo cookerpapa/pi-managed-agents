@@ -22,6 +22,7 @@ async function execute(db: PoolClient, row: Pending): Promise<Result> {
     const access = await db.query(`
         SELECT FROM pma_platform.sessions s JOIN pma_platform.session_fencing f USING (session_id)
         WHERE s.session_id=$1 AND f.retired_at IS NULL AND pma_platform.available(s)
+            AND (s.tenant_id IS NULL OR s.schedule_enabled)
             AND NOT pma_platform.edit_pending(s.session_id)
     `, [session]);
     if (!access.rowCount) return { text: "Schedules unavailable.", isError: true };

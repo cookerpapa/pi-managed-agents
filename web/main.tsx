@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { lookup, sessionTree, type Directory, type Branches, type SessionTree } from "./agents.ts";
-import { Archive, ChevronRight, CornerDownRight, Ellipsis, LogOut, PanelLeftClose, Plus, Search, X } from "lucide-react";
+import { Archive, ChevronRight, CornerDownRight, Ellipsis, LogOut, PanelLeftClose, Plus, Search, UserRound, X } from "lucide-react";
 import { api, explain, Refusal } from "./feed.ts";
 import type { Account, Session, Space, Workspace } from "./model.ts";
 import { Logo } from "./Thread.tsx";
@@ -394,6 +394,7 @@ function Client({
                                             onClick={() => open(id)}
                                         >
                                             {sub && !branch && <CornerDownRight />}
+                                            {!sub && s.personal && <UserRound aria-label="个人助手" />}
                                             <span>{query.trim() && sub ? title : label(s)}</span>
                                             {(sub || branch || status !== "idle") && (
                                                 <i
@@ -478,6 +479,7 @@ function Client({
                         family={family}
                         filesEnabled={user.workspaceFiles}
                         mcpEnabled={user.mcpEnabled}
+                        deviceUrl={user.devicesEnabled ? user.deviceUrl : undefined}
                         models={user.models}
                         drafts={drafts}
                         target={jump?.sessionId === selected ? jump : undefined}

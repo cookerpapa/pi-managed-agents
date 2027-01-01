@@ -171,10 +171,12 @@ export default function Schedules({
     path,
     version,
     paused,
+    enabled,
 }: {
     path: string;
     version: number;
     paused: boolean;
+    enabled: boolean;
 }) {
     const [items, set] = useState<Schedule[]>();
     const [editing, edit] = useState<Schedule | "new">();
@@ -184,7 +186,7 @@ export default function Schedules({
     const [error, fail] = useState("");
     useEffect(() => {
         const abort = new AbortController();
-        api<{ schedules: Schedule[] }>(path, undefined, abort.signal)
+        api<{ schedules: Schedule[] }>(path + "/schedules", undefined, abort.signal)
             .then((r) => {
                 if (!abort.signal.aborted) set(r.schedules);
             })
@@ -198,7 +200,7 @@ export default function Schedules({
         wait(true);
         fail("");
         try {
-            await api(path, body);
+            await api(path + "/schedules", body);
             edit(undefined);
             remove(undefined);
             refresh((n) => n + 1);
@@ -229,6 +231,26 @@ export default function Schedules({
                 />
             ) : (
                 <>
+                    <label className="plan-access">
+                        <span>
+                            <strong>允许助手管理定时任务</strong>
+                            <small>下次启动时启用。关闭后已有计划照常运行，你仍可手动管理。</small>
+                        </span>
+                        <input type="checkbox" role="switch" checked={enabled} disabled={busy}
+                            aria-label="允许助手管理定时任务"
+                            onChange={async e => {
+                                wait(true);
+                                fail("");
+                                try {
+                                    await api(path + "/schedule-access", { enabled: e.target.checked });
+                                } catch (err) {
+                                    fail(explain(err));
+                                } finally {
+                                    wait(false);
+                                }
+                            }}
+                        />
+                    </label>
                     <div className="row plan-toolbar">
                         <span className="fill tiny">仅此会话 · {items?.length ?? 0} / 32</span>
                         <button

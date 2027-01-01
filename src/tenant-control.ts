@@ -66,6 +66,15 @@ async function workspace(db: PoolClient, actor: Actor, input: Body) {
     return { id: row.workspace_id, cwd: posix.normalize(cwd) };
 }
 
+async function personalWorkspace(db: PoolClient, actor: Actor) {
+    const { rows: [row] } = await db.query<{ id: string }>(
+        `INSERT INTO pma_platform.workspaces(tenant_id,assigned_user_id,name)
+         VALUES($1,$2,$3) RETURNING workspace_id AS id`,
+        [actor.tenantId, actor.userId, "Personal " + randomUUID().slice(0, 12)],
+    );
+    return { id: row.id, cwd: "/workspace" };
+}
+
 async function ownSession(db: PoolClient, actor: Actor, sessionId: string) {
     const locked = await db.query(
         `
@@ -77,8 +86,8 @@ async function ownSession(db: PoolClient, actor: Actor, sessionId: string) {
     );
     if (!locked.rowCount) throw new ControlError(404);
     // Read the choice after obtaining the Session lock, including when another tab just changed it.
-    const { rows: [choice] } = await db.query<{ workspaceId: string; cwd: string; editing: boolean }>(
-        'SELECT workspace_id AS "workspaceId",cwd,pma_platform.edit_pending($1) AS editing FROM pma_platform.sessions WHERE session_id=$1',
+    const { rows: [choice] } = await db.query<{ workspaceId: string; cwd: string; personal: boolean; editing: boolean }>(
+        'SELECT workspace_id AS "workspaceId",cwd,personal,pma_platform.edit_pending($1) AS editing FROM pma_platform.sessions WHERE session_id=$1',
         [sessionId],
     );
     if (!choice) throw new ControlError(404);
@@ -96,6 +105,9 @@ async function send(
     const { mode, content } = body;
     if ((mode !== "steer" && mode !== "followUp") || typeof content !== "string" || !content.trim())
         throw new ControlError(400);
+    const personal = body.personal === true;
+    if ((body.personal !== undefined && (!initial || typeof body.personal !== "boolean")) ||
+        (personal && (body.workspaceId !== undefined || body.cwd !== undefined))) throw new ControlError(400);
     const key = uuid(body.requestKey);
     const { tenantId, userId } = actor;
     const created =
@@ -111,15 +123,16 @@ async function send(
         const agent =
             body.agent === undefined ? initial.agent : changeSettings(initial.agent, body.agent, initial);
         if (!agent) throw new ControlError(400);
-        const w = await workspace(db, actor, body);
+        const w = personal ? await personalWorkspace(db, actor) : await workspace(db, actor, body);
         await db.query(
             `INSERT INTO pma_platform.sessions
-            (session_id,tenant_id,assigned_user_id,desired_agent,workspace_id,cwd)
-            VALUES ($1,$2,$3,$4,$5,$6)`,
-            [sessionId, tenantId, userId, agent, w.id, w.cwd],
+            (session_id,tenant_id,assigned_user_id,desired_agent,workspace_id,cwd,personal,schedule_enabled)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$7)`,
+            [sessionId, tenantId, userId, agent, w.id, w.cwd, personal],
         );
     } else {
         const current = await ownSession(db, actor, sessionId);
+        if (initial && current.personal !== personal) throw new ControlError(409);
         const stale = (body.workspaceId !== undefined && body.workspaceId !== current.workspaceId) ||
             (body.cwd !== undefined && body.cwd !== current.cwd);
         if (initial || stale) {
@@ -170,7 +183,7 @@ export async function sessionList(db: PoolClient, actor: Actor, member?: string,
     const { rows } = await db.query(
         `
         SELECT s.session_id AS "sessionId",s.workspace_id AS "workspaceId",s.cwd,s.pause_id IS NOT NULL AS paused,
-            t.id AS "turnId",t.state, a.name AS "agentName",a.parent_session_id AS "parentSessionId",
+            s.personal,s.schedule_enabled AS "scheduleEnabled",t.id AS "turnId",t.state, a.name AS "agentName",a.parent_session_id AS "parentSessionId",
             coalesce(a.root_session_id,s.session_id) AS "rootSessionId", s.display_title, s.sidebar,
             ${selection ? `CASE WHEN a.child_session_id IS NOT NULL THEN pma_platform.agent_path(s.session_id)
                               ELSE 'main' END AS address,
@@ -489,6 +502,15 @@ export class TenantControl {
                 return historyAction(db, actor, sessionId, operation, body);
             await ownSession(db, actor, sessionId);
             if (operation === "schedules") return manageSchedule(db, sessionId, body);
+            if (operation === "schedule-access") {
+                if (typeof body.enabled !== "boolean" || Object.keys(body).length !== 1) throw new ControlError(400);
+                const changed = await db.query(
+                    "UPDATE pma_platform.sessions SET schedule_enabled=$2 WHERE session_id=$1 AND schedule_enabled<>$2",
+                    [sessionId, body.enabled],
+                );
+                if (changed.rowCount) await db.query("SELECT pma_platform.notify_member($1)", [sessionId]);
+                return { scheduleEnabled: body.enabled };
+            }
             if (operation === "display") {
                 if (Object.keys(body).length !== 1) throw new ControlError(400);
                 if (typeof body.title === "string") {

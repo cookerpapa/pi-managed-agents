@@ -16,6 +16,7 @@ export type RenewedProjection = Readonly<{ lease: SessionLease; nextSeq: string;
 export type TurnClaim = SessionLease & {
     turn: PlatformTurn;
     agentPath: string;
+    scheduleEnabled?: boolean;
     managed?: { tenant_id: string; assigned_user_id: string };
     projectedNextSeq?: string;
 };
@@ -116,7 +117,7 @@ export class SessionLeases {
         }
         return this.pool.query<TurnRow & {
             epoch: string; lease_id: string; projected_next_seq: string | null; agent_path: string;
-            tenant_id: string | null; assigned_user_id: string | null;
+            tenant_id: string | null; assigned_user_id: string | null; schedule_enabled: boolean | null;
         }>("SELECT * FROM pma_platform.claim_turns($1,$2,$3,$4,$5)", [
             limit, excludedSessions, preferredSession ?? null, storageBinding(this.kafkaTopic), this.durationMs,
         ]).then(({ rows }) => {
@@ -125,6 +126,7 @@ export class SessionLeases {
                 sessionId: row.session_id,
                 agentPath: row.agent_path,
                 ...(row.tenant_id && row.assigned_user_id ? {
+                    scheduleEnabled: row.schedule_enabled === true,
                     managed: { tenant_id: row.tenant_id, assigned_user_id: row.assigned_user_id },
                 } : {}),
                 epoch: row.epoch,

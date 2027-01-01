@@ -1,0 +1,307 @@
+import { useEffect, useRef, useState } from "react";
+import { Copy, Eye, EyeOff, Laptop, MonitorSmartphone, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Dialog } from "./Chat.tsx";
+import { api, explain, Refusal } from "./feed.ts";
+import type { Session } from "./model.ts";
+import type { SessionTree } from "./agents.ts";
+import "./devices.css";
+
+const access = {
+    read: ["只读", "允许读取共享目录内的文件。"],
+    ask: ["逐次询问", "允许读取。写入和编辑文件前需要你批准。"],
+    auto: ["自动审批", "允许读取和按原文精确编辑。写入整个文件仍需你批准。"],
+    full: ["完全访问", "在设备开放的范围内允许读写，不逐次询问。"],
+};
+type Mode = keyof typeof access;
+const states = { pairing: "待配对", offline: "离线", online: "在线" };
+type Device = {
+    id: string;
+    name: string;
+    status: keyof typeof states;
+    writable: boolean;
+    mode: Mode | null;
+    crossWorkspace: boolean;
+    revision: string | null;
+    grantedWorkspaceName?: string | null;
+};
+type Request = { id: string; deviceId: string; sessionId: string; action: string; summary: string; expiresAt: string };
+type Catalog = {
+    devices: Device[];
+    approvals: Request[];
+    rootSessionId: string | null;
+    workspaceId: string | null;
+    workspaceName: string | null;
+    personal: boolean;
+};
+type Invitation = { id: string; token: string; expiresAt: string };
+
+function CopyField({ value, secret = false }: { value: string; secret?: boolean }) {
+    const [visible, reveal] = useState(!secret);
+    const [copied, result] = useState("");
+    const label = secret ? "配对码" : "命令";
+    return (
+        <div className="device-field">
+            <code>{visible ? value : "•••• •••• ••••"}</code>
+            {secret && <button title={(visible ? "隐藏" : "显示") + label} onClick={() => reveal(!visible)}>
+                {visible ? <EyeOff /> : <Eye />}
+            </button>}
+            <button aria-label={"复制" + label} title={"复制" + label} onClick={async () => {
+                try {
+                    await navigator.clipboard.writeText(value);
+                    result("已复制");
+                } catch {
+                    reveal(true);
+                    result("请手动复制");
+                }
+            }}><Copy /></button>
+            {copied && <small role="status">{copied}</small>}
+        </div>
+    );
+}
+
+const format = (date: string) => new Date(date).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+
+const label = (name: string | undefined, id: string) => <><bdi>{name || "设备"}</bdi> · {id.slice(0, 8)}</>;
+
+function Proposal({ request }: { request: Request }) {
+    const summary = request.summary.replace(/[\u202A-\u202E\u2066-\u2069]/g, c => "\\u" + c.charCodeAt(0).toString(16));
+    let args;
+    try { args = JSON.parse(summary); } catch { return <pre>{summary}</pre>; }
+    if (typeof args?.path !== "string") return <pre>{summary}</pre>;
+    return (
+        <div className="proposal">
+            <code>{args.path}</code>
+            {request.action === "edit" && typeof args.oldText === "string" && typeof args.newText === "string" ?
+                <>
+                    <small>精确匹配原文</small><pre>{args.oldText}</pre>
+                    <small>替换为</small><pre>{args.newText || "（删除匹配内容）"}</pre>
+                </> : request.action === "write" && typeof args.content === "string" ?
+                    <><small>将覆盖同名文件</small><pre>{args.content || "（空文件）"}</pre></> :
+                    <pre>{summary}</pre>}
+        </div>
+    );
+}
+
+function Pair({ url, ticket, back }: { url: string; ticket: Invitation; back: () => void }) {
+    return (
+        <div className="device-pair">
+            <strong>1 · 在 Debian 上运行配对命令</strong>
+            <p>在已安装客户端的电脑上执行。示例创建独立的共享目录，默认只读。需要允许写入时在末尾加上 <code>--writable</code>。</p>
+            {url.startsWith("ws:") && <p>此地址仅适用于与平台在同一台电脑上配对。</p>}
+            <CopyField value={"mkdir -m 700 ~/pma-share && pma-device pair --url " + quote(url) + " --id " + quote(ticket.id) +
+                " --directory ~/pma-share"}/>
+            <strong>2 · 在终端提示时粘贴一次性配对码</strong>
+            <p>配对码在 {format(ticket.expiresAt)} 失效。请勿发给助手或他人，关闭后无法再次查看。</p>
+            <CopyField value={ticket.token} secret />
+            <div className="row"><small className="fill">等待设备连接…</small>
+                <button className="secondary" onClick={back}>返回设备列表</button>
+            </div>
+        </div>
+    );
+}
+
+function Grant({ device, catalog, tree, busy, save, cancel }: {
+    device: Device; catalog: Catalog; tree: SessionTree; busy: boolean;
+    save: (mode: Mode, crossWorkspace: boolean) => void; cancel: () => void;
+}) {
+    const [mode, select] = useState<Mode>(device.mode ?? (catalog.personal ? "full" : "read"));
+    const [all, choose] = useState(device.crossWorkspace);
+    const root = tree.nodes.get(catalog.rootSessionId!);
+    return (
+        <form onSubmit={event => { event.preventDefault(); save(mode, all); }}>
+            <strong>{label(device.name, device.id)} · {device.writable ? "共享目录可写" : "设备仅开放读取"}</strong>
+            <label>设备权限
+                <select disabled={busy} value={mode} onChange={event => select(event.target.value as Mode)}>
+                    {Object.entries(access).map(([id, [label]]) => <option value={id} key={id}>{label}</option>)}
+                </select>
+            </label>
+            <small>{access[mode][1]}{!device.writable && mode !== "read" && " 当前设备只读，授权不会解除本地限制。"}</small>
+            <div className="device-scope">
+                <strong>授权给「<bdi>{root?.title || "会话 " + catalog.rootSessionId!.slice(0, 8)}</bdi>」及全部子助手</strong>
+                <p>已有和未来的子助手都将共享此权限，包括委派和定时任务。读取结果会进入云端会话记录。</p>
+                <label>
+                    <input type="checkbox" checked={all} disabled={busy} onChange={e => choose(e.target.checked)} />
+                    允许这组助手跨工作区使用设备
+                </label>
+                <small>{all ? "切换到其他工作区后，授权仍然有效。" :
+                    "仅在根会话的当前工作区「" + (catalog.workspaceName ?? "不可用") + "」生效。"}</small>
+            </div>
+            <div className="row">
+                <button className="secondary" disabled={busy} type="button" onClick={cancel}>取消</button>
+                <button className="primary" disabled={busy || (!all && !catalog.workspaceName)}>
+                    {device.mode ? "保存权限" : "确认授权"}
+                </button>
+            </div>
+        </form>
+    );
+}
+
+export default function Devices({ base, url, session, tree, version }: {
+    base: string; url: string | null; session?: Session; tree: SessionTree; version: number;
+}) {
+    const [open, show] = useState(false);
+    const [catalog, set] = useState<Catalog>();
+    const [ticket, invite] = useState<Invitation>();
+    const [adding, add] = useState(false);
+    const [editing, edit] = useState<{ device: Device; context: Catalog }>();
+    const [removing, remove] = useState<string>();
+    const [error, fail] = useState("");
+    const [busy, wait] = useState(false);
+    const pending = useRef<AbortController | null>(null);
+    useEffect(() => () => pending.current?.abort(), []);
+    const [refresh, reload] = useState(0);
+    const path = base + "devices";
+    const id = session?.sessionId;
+    const count = catalog?.approvals.length ?? 0;
+    const seen = useRef(0);
+    const reset = () => { add(false); invite(undefined); edit(undefined); remove(undefined); fail(""); };
+    const read = () => reload(n => n + 1);
+    const close = () => {
+        pending.current?.abort();
+        pending.current = null;
+        wait(false);
+        reset();
+        show(false);
+    };
+    useEffect(() => {
+        if (!open && (!id || seen.current === version)) return;
+        const controller = new AbortController();
+        const signal = controller.signal;
+        let timer: number;
+        const load = async () => {
+            try {
+                const data = await api<Catalog>(path + (id ? "?sessionId=" + id : ""), undefined, signal);
+                if (signal.aborted) return;
+                seen.current = version;
+                set(data);
+                if (ticket && data.devices.some(d => d.id === ticket.id && d.status !== "pairing")) invite(undefined);
+            } catch (error) {
+                if (!signal.aborted) fail(explain(error));
+            }
+            if (!signal.aborted && open && ticket) timer = window.setTimeout(load, 3000);
+        };
+        void load();
+        return () => { controller.abort(); clearTimeout(timer); };
+    }, [id, open, path, refresh, version, ticket]);
+    useEffect(() => {
+        if (!ticket) return;
+        const timer = window.setTimeout(() => {
+            invite(undefined);
+            fail("配对码已失效，请重新配对。");
+        }, Date.parse(ticket.expiresAt) - Date.now());
+        return () => clearTimeout(timer);
+    }, [ticket]);
+
+    async function change(body: Record<string, unknown>) {
+        if (pending.current) return;
+        const job = new AbortController();
+        pending.current = job;
+        wait(true);
+        fail("");
+        try {
+            const response = await api<Invitation>(path, body, job.signal);
+            if (job.signal.aborted) return;
+            reset();
+            if (body.action === "pair") invite(response);
+        } catch (error) {
+            if (job.signal.aborted) return;
+            if (error instanceof Refusal && error.code === 409) {
+                reset();
+                fail(body.action === "pair" ? "设备数量已达上限，请先移除不用的设备。" : "授权或申请已变化，请检查最新内容。");
+            } else fail(explain(error));
+        } finally {
+            if (pending.current === job) {
+                pending.current = null;
+                wait(false);
+                read();
+            }
+        }
+    }
+
+    return (
+        <>
+            <button className="browse device-button" title="设备与审批" aria-label="设备与审批" onClick={() => show(true)}>
+                <MonitorSmartphone /><span>设备</span>
+                {count > 0 && <b role="status" aria-label={count + " 项待审批"}>{count}</b>}
+            </button>
+            {open && <Dialog title="设备与审批" close={close}>
+                <div className="devices">
+                    {error && <div className="error" role="alert">{error}</div>}
+                    {ticket && url ? <Pair url={url} ticket={ticket} back={reset}/> :
+                        adding ? <form autoComplete="off" onSubmit={event => {
+                            event.preventDefault();
+                            const name = String(new FormData(event.currentTarget).get("name")).trim();
+                            void change({ action: "pair", name });
+                        }}>
+                            <label>设备名称
+                                <input required autoFocus pattern=".*[^ ].*" name="name" maxLength={64} placeholder="我的 Debian" />
+                            </label>
+                            <small>配对只建立连接。配对成功后，再选择允许访问的助手。</small>
+                            <div className="row">
+                                <button disabled={busy} type="button" className="secondary" onClick={reset}>取消</button>
+                                <button disabled={busy} className="primary">生成配对码</button>
+                            </div>
+                        </form> : editing ? <Grant device={editing.device} catalog={editing.context} tree={tree} busy={busy} cancel={reset}
+                            save={(mode, crossWorkspace) => void change({ action: "grant", id: editing.device.id, sessionId: id,
+                                mode, crossWorkspace, workspaceId: editing.context.workspaceId, revision: editing.device.revision })}/> :
+                        <>
+                            {catalog?.approvals.map(request => (
+                                <div className="device-item review" key={request.id}>
+                                    <strong>{label(catalog.devices.find(d => d.id === request.deviceId)?.name, request.deviceId)}
+                                        {request.action === "edit" ? " · 编辑文件" : " · 写入文件"}</strong>
+                                    <small>来自 {tree.addresses.get(request.sessionId) || request.sessionId} · {format(request.expiresAt)} 截止</small>
+                                    <Proposal request={request} />
+                                    <div className="row">
+                                        <button className="secondary" disabled={busy} onClick={() => void change({ action: "decide", id: request.id, allow: false })}>拒绝</button>
+                                        <button className="primary" disabled={busy} onClick={() => void change({ action: "decide", id: request.id, allow: true })}>仅允许这一次</button>
+                                    </div>
+                                </div>
+                            ))}
+                            <div className="row device-tools">
+                                <small className="fill">{id ? "配对与授权分开管理" : "先配对，创建会话后再授权。"}</small>
+                                <button title="刷新设备" disabled={busy} onClick={() => { fail(""); read(); }}><RefreshCw /></button>
+                                <button disabled={busy || !url} className="primary" onClick={() => { reset(); add(true); }}><Plus /> 配对设备</button>
+                            </div>
+                            {!catalog && !error && <small>正在读取设备…</small>}
+                            {catalog?.devices.length === 0 && <div className="no-devices">
+                                <Laptop />
+                                <strong>尚未配对设备</strong>
+                                <small>让助手在云端工作时，也能使用你共享的 Debian 目录。</small>
+                            </div>}
+                            {catalog?.devices.map(device => (
+                                <div className="device-item" key={device.id}>
+                                    <div className="row">
+                                        <strong className="fill">{label(device.name, device.id)}</strong>
+                                        <small className={device.status}>{states[device.status]}</small>
+                                    </div>
+                                    <small>{device.status === "pairing" ? "等待终端连接" :
+                                        (device.writable ? "共享目录可写" : "只读目录") + (id ? device.mode ?
+                                            " · " + access[device.mode][0] + " · " + (device.crossWorkspace ?
+                                                "跨工作区" : device.grantedWorkspaceName ?? "仅限原工作区") : " · 未授权" : "")}</small>
+                                    <div className="row device-actions">
+                                        {removing === device.id ? (
+                                            <>
+                                                <small className="fill">将断开设备并撤销所有助手的授权。</small>
+                                                <button disabled={busy} onClick={reset}>取消</button>
+                                                <button className="error" disabled={busy} onClick={() => void change({ action: "remove", id: device.id })}>确认移除</button>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <button title="移除设备" disabled={busy} onClick={() => remove(device.id)}><Trash2 /></button>
+                                                <span className="fill"/>
+                                                {device.mode && <button className="error" disabled={busy} onClick={() =>
+                                                    void change({ action: "ungrant", id: device.id, sessionId: id, revision: device.revision })}>撤销授权</button>}
+                                                {id && catalog.rootSessionId && device.status !== "pairing" &&
+                                                    <button className="link" disabled={busy} onClick={() => edit({ device, context: catalog })}>{device.mode ? "修改权限" : "授权此助手"}</button>}
+                                            </>
+                                        )}
+                                    </div>
+                                </div>
+                            ))}
+                        </>}
+                </div>
+            </Dialog>}
+        </>
+    );
+}

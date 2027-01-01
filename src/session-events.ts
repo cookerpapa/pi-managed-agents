@@ -12,6 +12,8 @@ type State = {
     state: "idle" | "queued" | "running" | "sleeping";
     paused: boolean;
     stopRequested: boolean;
+    personal: boolean;
+    scheduleEnabled: boolean;
     control: { action: "stop" | "continue" | "mail"; target: string } | null;
 };
 type Read = { sessionId: string; messageId: string; entryId: number };
@@ -29,6 +31,7 @@ type Viewer = {
 
 const stateQuery = `
     SELECT s.session_id AS "sessionId", coalesce(t.state,'idle') AS state,
+           s.personal,s.schedule_enabled AS "scheduleEnabled",
            CASE WHEN t.lease_until>clock_timestamp() THEN t.lease_id END AS "leaseId",
            json_build_object('workspaceId',s.workspace_id,'name',w.name,'cwd',s.cwd) AS workspace,
            json_build_object('modelId',s.desired_agent#>>'{model,modelId}',
@@ -53,7 +56,7 @@ function write(viewer: Viewer, frame: string) {
     res.write(frame);
 }
 
-function state(viewer: Viewer, { sessionId, state, paused, stopRequested, agent, workspace, control, leaseId }: State) {
+function state(viewer: Viewer, { sessionId, state, paused, stopRequested, agent, workspace, control, leaseId, personal, scheduleEnabled }: State) {
     const rebind = viewer.lease !== leaseId;
     viewer.lease = leaseId;
     viewer.watchMail = viewer.transcript && state !== "idle";
@@ -62,6 +65,8 @@ function state(viewer: Viewer, { sessionId, state, paused, stopRequested, agent,
         state,
         paused,
         stopRequested,
+        personal: viewer.transcript ? personal : undefined,
+        scheduleEnabled: viewer.transcript ? scheduleEnabled : undefined,
         control: viewer.transcript ? control : undefined,
         agent: viewer.transcript ? agent : undefined,
         workspace: viewer.transcript ? workspace : undefined,
@@ -141,6 +146,12 @@ export class SessionEvents {
         client.once("end", lost);
         client.on("notification", ({ channel, payload }) => {
             if (!payload || this.listener?.client !== client) return;
+            if (channel === "pma_approval_changed") {
+                for (const viewer of this.families.get(payload) ?? []) {
+                    if (viewer.transcript && !viewer.initial) write(viewer, "event: approvals.changed\ndata: {}\n\n");
+                }
+                return;
+            }
             if (channel === "pma_schedule_changed") {
                 for (const viewer of this.viewers.get(payload) ?? []) {
                     if (viewer.transcript && !viewer.initial)
@@ -171,7 +182,7 @@ export class SessionEvents {
         const ready = client
             .connect()
             .then(() =>
-                client.query("LISTEN pma_mail_read; LISTEN pma_session_changed; LISTEN pma_schedule_changed; LISTEN pma_stream_revoked"),
+                client.query("LISTEN pma_mail_read; LISTEN pma_session_changed; LISTEN pma_schedule_changed; LISTEN pma_approval_changed; LISTEN pma_stream_revoked"),
             )
             .catch((error) => {
                 lost();

@@ -1268,7 +1268,7 @@ form textarea.instructions:focus {
 .browse:hover {
     background: var(--paper);
 }
-@media (max-width: 780px) {
+@media (max-width: 1090px) {
     header .browse span {
         display: none;
     }
@@ -1456,4 +1456,39 @@ dialog:has(.files) {
     border-top: 1px solid var(--edge);
     margin-top: 4px;
     padding-top: 9px;
+}
+
+.preset {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px 13px;
+    margin: 0 3px 10px;
+    color: #696e7a;
+    font-size: 12px;
+}
+.preset [role="group"] {
+    display: flex;
+    background: var(--paper);
+    padding: 3px;
+    border-radius: 12px;
+}
+.preset button {
+    font-size: 13px;
+    padding: 6px 12px;
+    border-radius: 9px;
+    gap: 6px;
+}
+.preset button[aria-pressed="true"] {
+    color: var(--accent);
+    box-shadow: 0 1px 3px #1410381a;
+    background: white;
+    font-weight: 550;
+}
+.preset button svg, .sess svg[aria-label="个人助手"] { width: 15px; height: 15px; }
+@media (max-width: 420px) {
+    header .browse { padding: 5px; }
+}
+@media (max-width: 365px) {
+    header { padding: 0 7px; gap: 4px; }
 }

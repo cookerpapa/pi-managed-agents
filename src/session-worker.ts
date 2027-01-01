@@ -32,6 +32,7 @@ import { installMcp, type McpAccess } from "./mcp-tools.ts";
 import { skillExtension, type SkillAccess } from "./skill-tool.ts";
 import { agentControl } from "./agent-control.ts";
 import { createSubagentExtension } from "./subagent.ts";
+import { installScheduleReceipts } from "./schedule-tool.ts";
 import { WorkerPreviews, type WorkerPreviewOptions } from "./worker-preview.ts";
 
 type WorkerOptions = {
@@ -390,7 +391,8 @@ export function startSessionWorker(options: WorkerOptions) {
                 if (reason === "fenced") loseLease();
                 else stopWork(owner);
             };
-            registry.install(createSubagentExtension(storage, agentControl(options.pool, lease)));
+            const agent = agentControl(options.pool, lease);
+            registry.install(createSubagentExtension(storage, agent));
             if (kafkaStorage) {
                 const live = kafkaStorage;
                 registry.install(defineExtension({
@@ -473,6 +475,8 @@ export function startSessionWorker(options: WorkerOptions) {
             const current = harness;
             const initial = await current.inspect(context);
             const busy = initial.tasks.length > 0;
+            if (busy && agent.scheduleEnabled === false)
+                installScheduleReceipts(registry, storage, agent, initial.tasks);
             if (!busy && !owner.stop && await cancelIdleSummaries(current, initial.submissions, context)) {
                 // The cancellation itself can settle a recovered Turn. Do not start
                 // another delivery on the lease until its projection has committed.

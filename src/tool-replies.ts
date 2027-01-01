@@ -25,7 +25,7 @@ import { inTransaction } from "./postgres.ts";
 import { SessionWakeNotifier } from "./session-wake-notifier.ts";
 import { commandHash, type Admission, type ToolCommand, type ToolRequest } from "./tool-executor.ts";
 
-const ready = defineSignal({ name: "pma.reply", version: 1, schema: Type.Boolean() });
+export const ready = defineSignal({ name: "pma.reply", version: 1, schema: Type.Boolean() });
 const memo = "pma.operation";
 type Operation = { tool?: string; id: string; deadline: number | null; epoch: string; commandHash: string };
 export type ReplyAddress = Operation & { sessionId: string; taskId: TaskId };
@@ -36,7 +36,7 @@ export function isReplyWait(record: {
     memos?: Readonly<Record<string, unknown>>;
     state: { status: string; signals?: readonly { signal: string; key: string }[] };
 }) {
-    const op = record.memos?.[memo] as Operation | undefined;
+    const op = (record.memos?.[memo] ?? record.memos?.["pma.device"]) as Operation | undefined;
     const keys = record.state.signals;
     return (
         record.kind === "pi.tool" && op && keys?.length === 1 && keys[0].key === op.id
@@ -214,7 +214,7 @@ export async function deliverReplies(
         const id = Number(row.task_id) as TaskId;
         if (local?.offer(id, row.operation_id, row.body)) continue;
         const task = await harness.getTask(id, context);
-        const op = task?.memos?.[memo] as Operation | undefined;
+        const op = (task?.memos?.[memo] ?? task?.memos?.["pma.device"]) as Operation | undefined;
         if (task?.kind !== "pi.tool" || op?.id !== row.operation_id || stopping()) continue;
         if (op.tool && row.body !== null) await harness.signal(id, platformResult, op.id, row.body, context);
         else if (!op.tool) await harness.signal(id, ready, op.id, true, context);
