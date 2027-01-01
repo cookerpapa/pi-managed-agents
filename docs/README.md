@@ -15,6 +15,7 @@
 | Embed the SDK with PostgreSQL | [Storage](storage.md) |
 | Collect model usage and estimate internal costs | [Model gateway](model-gateway.md) · [Metering and reports](model-gateway.md#metering-and-reports) |
 | Compare cold handoffs and grouped writes | [Sandbox handoff and projection timing](performance/wait-and-replay.md) |
+| Investigate projection lag | [WAL placement, checkpoints and partition queues](performance/wal-placement.md) |
 | Run integration checks or reproduce benchmarks | [Testing](testing.md) · [Mixed workload](../test/mixed-load/README.md) |
 
 [Architecture decisions](adr/README.md) · [Roadmap](ROADMAP.md) · [Backlog](BACKLOG.md)

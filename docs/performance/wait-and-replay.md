@@ -38,7 +38,7 @@ The replay used a fresh cluster on Debian 13, Ryzen 9 7945HX, 32 GiB RAM, Node 2
 
 Rates count events as they happen. PG completions include the catch-up from warmup, which explains the higher return rate. Percentiles follow records due in the window, including late completions. A PG return can precede WAL flush. At the cutoff, 1,307 scheduled records were still awaiting projection. The final PG return for this cohort was 76.2 ms after the cutoff. This excludes work intentionally staggered past the cutoff. Lag peaked at 183,384 records in the one-second samples. The last sample after draining had 0 outstanding records.
 
-Across 900 samples there were 5 with SQL lock waits and 144 with WAL-related waits. Sampling can miss short waits. The Projectors logged 0 lock retries and 0 errors. Across the entire replay including warmup and drain, we matched all 35,897,320 physical positions one-to-one against producer traces. We reconciled 36,839,619 Pi commits with the per-Session changes in `next_seq`, excluding the initial seed. All 10,000 matched. PostgreSQL gained 5,670,274 Entries, including 2,968,524 tool results.
+Across 900 samples there were 5 with SQL lock waits and 144 matching the original case-sensitive `WAL%` filter for the test database. That filter included `LWLock/WALWrite` and missed `IO/WalWrite`, `IO/WalSync` and background processes with no database name. The [follow-up](wal-placement.md) separates those events. Sampling can miss short waits. The Projectors logged 0 lock retries and 0 errors. Across the entire replay including warmup and drain, we matched all 35,897,320 physical positions one-to-one against producer traces. We reconciled 36,839,619 Pi commits with the per-Session changes in `next_seq`, excluding the initial seed. All 10,000 matched. PostgreSQL gained 5,670,274 Entries, including 2,968,524 tool results.
 
 ### Averages hide the stalls
 
@@ -46,7 +46,7 @@ The PG return time had a median of 47 ms. Its per-minute p95 reached 4.10 second
 
 An exploratory split by one-second lag growth gives a clue to the long tail. The device columns average the mean write time within each interval. Device counters include other host writes.
 
-| Growth in sampled lag | Samples | PG device ms | Kafka device ms | Samples with WAL waits | Samples with SQL lock waits |
+| Growth in sampled lag | Samples | PG device ms | Kafka device ms | Samples matching `WAL%` | Samples with SQL lock waits |
 |---|---:|---:|---:|---:|---:|
 | Above 10,000 records | 38 | 29.26 | 2.13 | 26 | 0 |
 | Other intervals | 862 | 2.60 | 2.14 | 118 | 5 |
