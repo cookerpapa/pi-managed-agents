@@ -50,6 +50,8 @@ Selection activates after the batch. A Turn can include steer and follow-up mail
 
 ### Tool-only devices
 
+For a local service, use the [Debian stdio MCP client](device-client.md#local-mcp-over-stdio). The tool list comes from the server on that device. Choose a subset before enrollment. Selecting the authorized device makes those tools available at the next model step and does not change the target of an implicit file command. An MCP server shares its scratch state among all grantees until it exits. Keep independent enrollment and process boundaries for unrelated projects. Remote HTTPS connectors keep their [workspace grants](tools.md).
+
 An instrument can use the same outbound link without exposing a filesystem. See the [working simulator](../test/device-link/instrument.test.ts). Send an authenticated WebSocket upgrade to `/v1/device-link/{deviceId}` with no Origin header. Use a private, randomly generated 32-byte bearer credential encoded as unpadded base64url, the single-use `X-PMA-Pairing` invitation only on enrollment, `X-PMA-Writable: false` and no development flag. `X-PMA-Actions` contains the unpadded base64url encoding of UTF-8 JSON, up to 6 KiB decoded. Reconnect with the same credential and manifest. Re-pair and grant again to change capabilities.
 
 ~~~json
@@ -65,7 +67,7 @@ An instrument can use the same outbound link without exposing a filesystem. See 
 }]
 ~~~
 
-Use 1–8 distinct lowercase action names, starting with a letter and up to 24 letters, digits or underscores. Descriptions are one line, 1–512 characters. Each input object declares up to 16 scalar properties (string, integer, number or boolean), each optionally described. Field names start with an ASCII letter and allow up to 48 letters, digits or underscores. No additional properties, recursive schemas or executable definitions. See the [validator](../src/device-actions.ts).
+Use 1–8 distinct lowercase action names, starting with a letter and up to 25 letters, digits or underscores. Descriptions are one line, 1–512 characters. Each closed object declares up to 16 properties. Use strings, integers, numbers, booleans, nested objects or arrays with a single item schema. Scalar enums accept up to 32 values. String and array lengths and numeric bounds are supported. A field can have a one-line description. Allow up to six levels below the root, 96 schema nodes and 1,024 argument nodes per tool call. Field names start with an ASCII letter and allow up to 48 letters, digits or underscores. No additional properties, recursive schemas or executable definitions. See the [validator](../src/device-actions.ts).
 
 After `ready`, respond to Ping and accept `run` only for the same connectionId, an unused id and an unexpired deadline. The action is `invoke` with args `{tool, arguments}`. Reject unknown names and validate arguments locally before acting. Reply once with `{id, text, isError}` (at most 32 KiB UTF-8 text). The model sees the name prefixed by `dev__`, the device UUID without hyphens and `__`. Read Only denies these actions. Ask requires approval of the exact tool and arguments. Automatic and Full allow the pinned actions. The device must enforce its own policy and any physical safety interlocks. A platform refusal or missing reply cannot prove an actuator stopped.
 

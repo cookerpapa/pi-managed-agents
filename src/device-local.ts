@@ -42,7 +42,7 @@ async function allowed(root: string, path: string) {
     return true;
 }
 
-export async function openShare(share: Share, guest: string, config: string) {
+export async function openDeviceDirectory(share: Share, excluded: string[]) {
     if (process.platform !== "linux" || process.arch !== "x64" || userInfo().uid === 0 ||
         execFileSync(bwrap, ["--version"], { env: {}, encoding: "utf8" }).trim() !== "bubblewrap 0.12.0")
         throw Error("Requires unprivileged Debian amd64 and Bubblewrap 0.12.0");
@@ -50,9 +50,8 @@ export async function openShare(share: Share, guest: string, config: string) {
     const homes = [homedir(), userInfo().homedir];
     const permitted = [homes[1], "/tmp", "/var/tmp"].some(base =>
         base !== "/" && directory.startsWith(base + "/") && !directory.slice(base.length + 1).split("/").some(p => p.startsWith(".")));
-    const executable = await realpath(guest);
     const node = await realpath(process.execPath);
-    if (!permitted || [...homes, config, executable, node, import.meta.dirname].some(p => p === directory || p.startsWith(directory + "/")))
+    if (!permitted || [...homes, ...excluded, node, import.meta.dirname].some(p => p === directory || p.startsWith(directory + "/")))
         throw Error("Choose a dedicated project directory outside the client and credentials");
     const handle = await open(directory, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
     const root = "/proc/self/fd/" + handle.fd;
@@ -94,6 +93,13 @@ export async function openShare(share: Share, guest: string, config: string) {
             write && share.writable ? "--bind-fd" : "--ro-bind-fd", "3", "/device",
         ];
     }
+    return { handle, root, sandbox, verifyExport };
+}
+
+export async function openShare(share: Share, guest: string, config: string) {
+    const executable = await realpath(guest);
+    const { handle, root, sandbox, verifyExport } = await openDeviceDirectory(share, [config, executable]);
+    const directory = resolve(share.directory);
     const helper = (action: string, args: string[]) => {
         if (!share.development || (action === "download" && !share.writable)) throw Error("Device policy");
         return spawn(

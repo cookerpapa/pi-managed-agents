@@ -7,6 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { WebSocket } from "ws";
+import { DeviceMcpError, inspectMcp, launchConfig, openMcp, type McpLaunch } from "./device-mcp.ts";
 import { openShare } from "./device-local.ts";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -17,6 +18,7 @@ type Config = {
     directory: string;
     writable: boolean;
     development?: boolean;
+    mcp?: McpLaunch;
     identity: string;
     seed: string;
 };
@@ -38,31 +40,37 @@ function endpoint(url: string, id: string) {
     return base.origin + "/v1/device-link/" + id;
 }
 
-async function load(path: string): Promise<Config> {
+async function privateConfig(path: string) {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
         const stat = await file.stat();
         if (!stat.isFile() || stat.uid !== userInfo().uid || stat.mode & 0o077 || stat.size > 16384 || stat.nlink !== 1)
             throw Error("Invalid device config permissions");
-        const data = JSON.parse(await file.readFile("utf8"));
-        if (
-            (data.development !== undefined && typeof data.development !== "boolean") ||
-            typeof data.seed !== "string" ||
-            !key.test(data.seed) ||
-            typeof data.writable !== "boolean" ||
-            typeof data.identity !== "string" ||
-            resolve(data.directory) !== data.directory
-        )
-            throw Error("Invalid enrollment");
-        return data;
+        return JSON.parse(await file.readFile("utf8"));
     } finally {
         await file.close();
     }
 }
 
-async function pairToken() {
+async function load(path: string): Promise<Config> {
+    const data = await privateConfig(path);
+    if (
+        (data.development !== undefined && typeof data.development !== "boolean") ||
+        typeof data.seed !== "string" ||
+        !key.test(data.seed) ||
+        typeof data.writable !== "boolean" ||
+        typeof data.identity !== "string" ||
+        !data.identity ||
+        resolve(data.directory) !== data.directory
+    )
+        throw Error("Invalid enrollment");
+    if (data.mcp !== undefined) launchConfig(data.mcp);
+    return data;
+}
+
+async function pairToken(signal: AbortSignal) {
     if (process.stdin.isTTY) console.error("Paste the single-use pairing ticket, then press Enter.");
-    const reader = createInterface({ input: process.stdin, terminal: !!process.stdin.isTTY });
+    const reader = createInterface({ input: process.stdin, terminal: !!process.stdin.isTTY, signal });
     try {
         for await (const line of reader) {
             if (key.test(line.trim())) return line.trim();
@@ -74,7 +82,7 @@ async function pairToken() {
     throw Error("Expected pairing token on stdin");
 }
 
-type Share = Awaited<ReturnType<typeof openShare>>;
+type Share = Awaited<ReturnType<typeof openShare | typeof openMcp>>;
 type Result = { text: string; isError: boolean };
 const unknown = { text: "Device result unknown. Inspect before repeating the operation.", isError: true };
 
@@ -93,6 +101,7 @@ async function session(
     if (signal.aborted) return false;
     const scope = [url, data.directory, data.identity, data.writable];
     if (data.development) scope.push("development");
+    if (data.mcp) scope.push("mcp", JSON.stringify(data.mcp));
     const auth = createHmac("sha256", Buffer.from(data.seed, "base64url"))
         .update(JSON.stringify(scope))
         .digest("base64url");
@@ -102,6 +111,7 @@ async function session(
             "X-PMA-Writable": String(data.writable),
             "X-PMA-Boot": boot,
             "X-PMA-Development": String(!!data.development),
+            ...("header" in local ? { "X-PMA-Actions": local.header } : {}),
             ...(token ? { "X-PMA-Pairing": token } : {}),
         },
         handshakeTimeout: 10000,
@@ -160,7 +170,8 @@ async function session(
                     used.add(id);
                     report(id);
                 }
-                console.error(data.writable ? "Device connected (writable)" : "Device connected (read-only)");
+                if (data.mcp) console.error("Device connected (MCP tools)");
+                else console.error(data.writable ? "Device connected (writable)" : "Device connected (read-only)");
                 return;
             }
             if (request.type === "received" && current === connectionId && typeof id === "string" && used.has(id)) {
@@ -186,7 +197,10 @@ async function session(
             used.add(id);
             const copy = action === "upload" || action === "download";
             if (copy && (!data.development || typeof ticket !== "string" || !key.test(ticket))) return fail();
-            const until = Math.min(deadline, Date.now() + (copy ? 300000 : action.startsWith("exec") ? 22000 : 12000));
+            const until = Math.min(
+                deadline,
+                Date.now() + (copy ? 300000 : data.mcp ? 25000 : action.startsWith("exec") ? 22000 : 12000),
+            );
             const transfer = copy
                 ? {
                       token: ticket,
@@ -206,6 +220,7 @@ async function session(
     signal.removeEventListener("abort", stop);
     clearTimeout(ready);
     clearTimeout(idle);
+    if (signal.aborted) return false;
     if (forbidden || broken || (!current && token)) throw Error("Device handshake or operation failed");
     if (code === 4001 || code === 4003) return false;
     return current ? "reconnect" : "retry";
@@ -217,6 +232,10 @@ async function main() {
         console.log(
             "pma-device pair --url <wss://host/v1/device-link> --id <uuid> --directory <project> [--writable] [--development] [--config <file>]",
         );
+        console.log("pma-device inspect --directory <server> --mcp <private.json>");
+        console.log(
+            "pma-device pair --url <wss://host/v1/device-link> --id <uuid> --directory <server> --mcp <private.json> [--config <file>]",
+        );
         console.log("pma-device run [--config <file>]");
         console.log(
             "--development allows isolated project commands (including hidden files), Skill summaries and file copies.",
@@ -224,7 +243,7 @@ async function main() {
         console.log("Use a dedicated clean directory. Pairing reads a single-use ticket on stdin. Ctrl+C disconnects.");
         return;
     }
-    if (mode !== "pair" && mode !== "run") throw Error("Expected pair or run");
+    if (!["pair", "run", "inspect"].includes(mode)) throw Error("Expected pair, run or inspect");
     const { values } = parseArgs({
         args: process.argv.slice(3),
         options: {
@@ -234,11 +253,30 @@ async function main() {
             writable: { type: "boolean" },
             development: { type: "boolean" },
             config: { type: "string" },
+            mcp: { type: "string" },
             guest: { type: "string" },
         },
     });
     const config = resolve(values.config ?? join(homedir(), ".config/pi-managed-agents/device.json"));
     const guest = resolve(values.guest ?? join(import.meta.dirname, "../guest/target/release/pma-guest"));
+    const controller = new AbortController();
+    for (const event of ["SIGINT", "SIGTERM"]) process.once(event, () => controller.abort());
+    const excluded = [config, guest];
+    let mcp: McpLaunch | undefined;
+    if (values.mcp !== undefined) {
+        if (mode === "run" || !values.directory || values.writable || values.development)
+            throw new DeviceMcpError(
+                "Use a dedicated --directory for MCP. Cannot override enrollment or mix device modes.",
+            );
+        const path = resolve(values.mcp);
+        if (path !== (await realpath(path))) throw Error("Invalid MCP launch path");
+        excluded.push(path);
+        mcp = launchConfig(await privateConfig(path));
+    }
+    if (mode === "inspect") {
+        if (!mcp || !values.directory || values.url || values.id) throw Error("Inspect requires a local MCP server");
+        return inspectMcp({ directory: values.directory, writable: false, mcp }, excluded, controller);
+    }
     const parent = dirname(config);
     if (mode === "pair") await mkdir(parent, { recursive: true, mode: 0o700 });
     const owner = await lstat(parent);
@@ -262,18 +300,19 @@ async function main() {
             writable: !!values.writable,
             development: !!values.development,
             identity: "",
+            mcp,
             seed: randomBytes(32).toString("base64url"),
         };
-        token = await pairToken();
+        token = await pairToken(controller.signal);
     } else {
         if (values.url || values.id || values.directory || values.writable || values.development)
             throw Error("Cannot override enrollment");
         data = await load(config);
     }
-    const controller = new AbortController();
-    for (const event of ["SIGINT", "SIGTERM"]) process.once(event, () => controller.abort());
     endpoint(data.url, data.id);
-    const local = await openShare(data, guest, config);
+    const local = data.mcp
+        ? await openMcp({ ...data, mcp: data.mcp }, excluded, controller)
+        : await openShare(data, guest, config);
     data.identity = local.identity;
     const boot = randomBytes(32).toString("base64url");
     const jobs = new Map<string, Promise<Result>>();
@@ -290,15 +329,18 @@ async function main() {
             );
             backoff = Math.min(30000, backoff * 2);
         }
+        if (controller.signal.reason instanceof DeviceMcpError) throw controller.signal.reason;
     } finally {
         controller.abort();
         await local.close();
     }
 }
 
-main().catch(() => {
+main().catch((error) => {
     console.error(
-        "Device unavailable. Check enrollment, the private export (mode 700), Bubblewrap, Guest and gateway.",
+        error instanceof DeviceMcpError
+            ? error.message
+            : "Device unavailable. Check enrollment, the private export (700), config (600), Bubblewrap, Guest or MCP and gateway.",
     );
     process.exitCode = 1;
 });

@@ -21,6 +21,9 @@ files = {
     "device-files.py": Path("src/device-files.py").read_bytes(),
     "README.md": Path("docs/device-client.md").read_bytes(),
     "licenses/pi-env.txt": Path("guest/PI-LICENSE").read_bytes(),
+    "licenses/pi-mcp.txt": Path("guest/PI-LICENSE").read_bytes(),
+    "licenses/mcp-sdk.txt": Path("node_modules/@earendil-works/pi-mcp/THIRD_PARTY_NOTICES/modelcontextprotocol-typescript-sdk.txt").read_bytes(),
+    "licenses/typebox.txt": Path("node_modules/typebox/license").read_bytes(),
     "licenses/ws.txt": Path("node_modules/ws/LICENSE").read_bytes(),
     "pma-device": b'''#!/bin/sh
 set -eu
@@ -29,7 +32,8 @@ exec node "$dir/client.mjs" "$@" --guest "$dir/pma-guest"
 ''',
 }
 packages = json.loads(Path("package-lock.json").read_bytes())["packages"]
-for package in ["esbuild", "ws", "@earendil-works/pi-env"]:
+bundled = ["ws", "@earendil-works/pi-env", "@earendil-works/pi-mcp", "typebox"]
+for package in ["esbuild", *bundled]:
     name = "node_modules/" + package
     version = json.loads(Path(name, "package.json").read_bytes())["version"]
     if packages[name]["version"] != version:
@@ -65,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
     ], check=True)
     meta = json.loads((target / "metadata.json").read_bytes())
     for name in next(iter(meta["outputs"].values()))["inputs"]:
-        if not name.startswith(("node_modules/ws/", "node_modules/@earendil-works/pi-env/", "src/")):
+        if not name.startswith(("src/", *(f"node_modules/{p}/" for p in bundled))):
             raise SystemExit("Check bundled license for " + name)
     files["client.mjs"] = (target / "client.mjs").read_bytes()
 

@@ -11,8 +11,18 @@ npm ci
 cargo build --locked --release --manifest-path guest/Cargo.toml
 export PMA_TEST_DEVICE_GUEST="$PWD/guest/target/release/pma-guest"
 export PMA_TEST_DATABASE_URL=postgresql://localhost/pma_test
-npx vitest run test/device-link test/device-client.test.ts test/device-grants.test.ts test/personal-device.test.ts test/device-actions.test.ts test/device-relay.test.ts test/environment-routing.test.ts
+npx vitest run test/device-link test/device-mcp.test.ts test/device-client.test.ts test/device-grants.test.ts test/personal-device.test.ts test/device-actions.test.ts test/device-relay.test.ts test/environment-routing.test.ts
 ```
+
+To include the optional [reference filesystem server](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem), install it in an empty test directory before running the suite. The fixture checks the version and copies its dependencies into a temporary read-only mount. Only the isolated child sees its scratch file. The reference package is excluded from the release archive.
+
+```sh
+export PMA_TEST_MCP_ROOT="$(mktemp -d)"
+npm install --prefix "$PMA_TEST_MCP_ROOT" --ignore-scripts --no-audit --no-fund --save-exact @modelcontextprotocol/server-filesystem@3.0.0
+npx vitest run test/device-link/local-mcp.test.ts test/device-mcp.test.ts test/device-actions.test.ts
+```
+
+The live model check below uses a second, independent Session when this variable is set. It selects the local service and reads a fresh random marker through its only authorized tool. It sends only synthetic test data to the configured model.
 
 To exercise an unpacked release instead of the source companion, point `PMA_TEST_DEVICE_CLIENT` at its client.mjs and `PMA_TEST_DEVICE_GUEST` at its pma-guest. Keep the packaged device-files.py beside client.mjs.
 
@@ -21,6 +31,8 @@ To include the default cloud workspace in the same tool batch, install the BoxLi
 | Check | What it verifies |
 |---|---|
 | [Environment selection](environments.test.ts) | Two clients, ambiguous calls and mixed rounds, device and cloud copies, cross-gateway approvals and replacement |
+| [Local MCP](local-mcp.test.ts) | Real companion, approval across Worker handoff, revocation, loss before reply, optional reference file operations |
+| [MCP transport](../device-mcp.test.ts) | Concurrent calls, private scratch, malformed replies, timeout, catalog changes and single delivery under SDK retry |
 | [Tool-only device](instrument.test.ts) | Named actions, fixed manifest, grant changes, handoff, zero computers and an implicit cloud computer alongside an instrument |
 | [Development](development.test.ts) | Scoped discovery, explicit Skill reads, binary round trip, no overwrite, same-client reply recovery and revocation. Set `PMA_TEST_DEVICE_LARGE=1` to exercise the full 256 MiB transfer boundary |
 | [Worker handoff](trial.test.ts) | Hold a real read in flight during normal drain or forced lease expiry. Count command frames, recover the original report, check that another family in the same workspace cannot discover or use the device. With BoxLite, compare the cloud and device paths before and after handoff. |

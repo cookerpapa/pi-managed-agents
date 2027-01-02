@@ -121,20 +121,31 @@ function Proposal({ request, devices }: { request: Request; devices: Device[] })
 }
 
 function Pair({ url, ticket, back }: { url: string; ticket: Invitation; back: () => void }) {
+    const pair = "pma-device pair --url " + quote(url) + " --id " + quote(ticket.id);
     return (
         <div className="device-pair">
-            <strong>1 · 连接设备</strong>
-            <details className="device-info">
-                <summary>接入仅提供工具的设备</summary>
+            <strong>1 · 选择一种接入方式</strong>
+            {url.startsWith("ws:") && <p>此地址仅适用于与平台在同一台电脑上配对。</p>}
+            <details name="device-kind" open>
+                <summary>共享 Debian 电脑上的目录</summary>
+                <p>在已安装客户端的电脑上执行。示例创建独立的共享目录，默认只读。需要允许写入时在末尾加上 <code>--writable</code>。</p>
+                <CopyField value={"mkdir -m 700 ~/pma-share && " + pair + " --directory ~/pma-share"}/>
+                <small>需要开发工具时，配对命令可加 <code>--development</code>。这会开放隔离的 Bash、文件复制和 Skill 简介。请选不含密钥、套接字和敏感文件的专用目录。</small>
+            </details>
+            <details name="device-kind">
+                <summary>接入本地 MCP 服务（stdio）</summary>
+                <p>每个服务单独配对和授权，仅开放工具。程序目录 <code>~/pma-scope</code> 只读挂载到 <code>/device</code>。服务无法访问宿主网络，退出后 <code>/tmp</code> 中的文件会丢失。</p>
+                <p>在目录外创建 <code>~/scope.json</code>（权限 600），填入实际启动命令和工具名。</p>
+                <code className="device-field">{'{"command":"node","args":["/device/server.js"],"tools":["capture"]}'}</code>
+                <p>可先运行 <code>pma-device inspect --directory ~/pma-scope --mcp ~/scope.json</code> 查看工具，再执行配对命令。</p>
+                <CopyField value={pair + " --directory ~/pma-scope --mcp ~/scope.json --config ~/.config/pi-managed-agents/scope-device.json"} />
+                <small>工具清单变更后请重新配对。每次用 <code>--config</code> 指定新凭据文件。</small>
+            </details>
+            <details name="device-kind">
+                <summary>接入自定义工具设备</summary>
                 <small>将以下地址、设备 ID 和下方的一次性配对码填入设备适配器。无需创建新账号或共享目录。</small>
                 <code>{url}</code><code>{ticket.id}</code>
             </details>
-            <strong>配对 Debian 电脑</strong>
-            <p>在已安装客户端的电脑上执行。示例创建独立的共享目录，默认只读。需要允许写入时在末尾加上 <code>--writable</code>。</p>
-            {url.startsWith("ws:") && <p>此地址仅适用于与平台在同一台电脑上配对。</p>}
-            <CopyField value={"mkdir -m 700 ~/pma-share && pma-device pair --url " + quote(url) + " --id " + quote(ticket.id) +
-                " --directory ~/pma-share"}/>
-            <small>需要开发工具时，配对命令可加 <code>--development</code>。这会开放隔离的 Bash、文件复制和 Skill 简介。请选不含密钥、套接字和敏感文件的专用目录。</small>
             <strong>2 · 在设备端粘贴一次性配对码</strong>
             <p>配对码在 {format(ticket.expiresAt)} 失效。请勿发给助手或他人，关闭后无法再次查看。</p>
             <CopyField value={ticket.token} secret />

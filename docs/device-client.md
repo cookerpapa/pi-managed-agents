@@ -1,6 +1,6 @@
-# Share a Debian project with Pi Managed Agents
+# Connect a Debian project or local MCP server
 
-This foreground client connects **outbound** and shares one project folder. It never opens a listener. Pairing identifies the device. Grant the agent family access and enable environment selection for this Session in 设备与审批. Coding Sessions start with selection disabled. Selection resets to cloud on a new Turn. The Agent's normal cloud workspace stays in place.
+This foreground client connects **outbound** and shares one project folder or [a local MCP service](#local-mcp-over-stdio). It never opens a listener. Pairing identifies the device. Grant the agent family access and enable environment selection for this Session in 设备与审批. Coding Sessions start with selection disabled. Selection resets to cloud on a new Turn. The Agent's normal cloud workspace stays in place.
 
 ## Requirements
 
@@ -34,7 +34,47 @@ This mode also needs Debian system Python 3. Commands can **read every file in t
 - `transfer_file` copies between two selected targets, including directly between development devices. Specify both environment IDs and relative paths, including filenames. Parent directories must exist. No overwrite, links on the device or partial publication. A file must fit within 256 MiB and finish within five minutes. The device filesystem must support Linux anonymous temporary files for downloads. Files in use can change as they are read. Use stable sources.
 - On a brief network interruption the same running client can deliver an outstanding result to the same gateway. A restart loses that opportunity. Check an unknown outcome before acting again.
 
-## What agents can access
+## Local MCP over stdio
+
+Use a separate invitation and config for each local server. The client starts one server inside Bubblewrap, reads its tool list and shares the selected tools as a tool-only device. A Session can select that service alongside a computer. It cannot use the service as a file or Shell target.
+
+Install a trusted server and its dependencies in a dedicated private directory. Its contents are mounted read-only at `/device`. Use `node`, `python3` or an executable under `/device/`. Pass arguments as individual strings. The working directory and HOME are private `/tmp`. There is no host network, home, environment inheritance, desktop or hardware passthrough. Keep launch settings outside the directory in a file owned by you with mode 600. Never put credentials in arguments. The client does not install packages or scan other programs.
+
+For a reproducible trial the following commands install the reference filesystem server in a new directory. Only its temporary filesystem is exported. Run them from the unpacked client directory.
+
+~~~sh
+umask 077
+mkdir -m 700 "$HOME/pma-scope"
+npm install --prefix "$HOME/pma-scope" --ignore-scripts --no-audit --no-fund --save-exact @modelcontextprotocol/server-filesystem@3.0.0
+( set -C
+  cat > "$HOME/scope.json" <<'JSON'
+{
+  "command": "node",
+  "args": ["/device/node_modules/@modelcontextprotocol/server-filesystem/dist/index.js", "/tmp"],
+  "tools": ["write_file", "edit_file", "read_multiple_files"]
+}
+JSON
+)
+./pma-device inspect --directory "$HOME/pma-scope" --mcp "$HOME/scope.json"
+~~~
+
+`inspect` runs the configured program locally, prints tool names and compatibility, then exits without contacting PMA. Omit `tools` to see all names. At pairing, omission requests the whole catalog. If a requested tool is missing, unsupported or the list exceeds eight tools or 6 KiB, choose a smaller explicit set. Review descriptions in the web app before granting. Input objects, arrays, scalar enums and bounds are supported. References, arbitrary maps and unions are rejected. No resource, prompt, sampling or interactive callbacks are offered.
+
+Choose **设备与审批 → 配对设备 → 接入本地 MCP 服务（stdio）**. The web app supplies the URL and ID. Use its command or substitute the invitation values here.
+
+~~~sh
+./pma-device pair --url wss://example.org/v1/device-link --id DEVICE_UUID \
+  --directory "$HOME/pma-scope" --mcp "$HOME/scope.json" \
+  --config "$HOME/.config/pi-managed-agents/scope-device.json"
+~~~
+
+Paste the one-use ticket only at the prompt. Grant the assistant access and enable environment selection. Try asking it to select the service, write `hello` to `/tmp/demo`, then read it back through the MCP tools. Read Only denies all MCP actions. Ask reviews each call. Automatic and Full allow the entire paired set. A tool advertised as read-only gets no exemption.
+
+The server shares its memory and scratch files across calls and across all Sessions allowed to use this pairing. Use separate enrollments for separate trust boundaries. Scratch files disappear on exit. The companion saves a local copy of the launch settings with its credential. Reconnect using `./pma-device run --config "$HOME/.config/pi-managed-agents/scope-device.json"`. Changing the launch file does not update an enrollment. Review software updates locally. Pair again to change the command or published definitions. The client stops if the process exits or announces a catalog change.
+
+The client waits at most 25 seconds per call and returns up to 32 KiB of text, using structured JSON when no text is provided. A lost, invalid or late reply can mean the outcome is unknown. Check before repeating a command. Stopping a wait cannot undo an action.
+
+## What agents can access on a shared folder
 
 The folder is mounted at `/device` inside a private Bubblewrap namespace running the Rust Guest. It must be owned by your account and not writable by group or others. Choose a nonhidden subdirectory under your home directory, `/tmp` or `/var/tmp`. Symlinked roots, nested mounts, the client installation and the config file cannot be shared. No host home, host network, management socket or platform credentials are mounted. Bubblewrap shares the Linux kernel.
 

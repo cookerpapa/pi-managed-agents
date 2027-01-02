@@ -85,9 +85,13 @@ dialog:has(.devices) {
 .device-field code { flex: 1; min-width: 0; }
 .device-field button { color: var(--accent); padding: 3px; }
 .device-info { border-radius: 10px; padding: 10px 12px; background: var(--paper); }
-.device-info summary { cursor: pointer; }
-.device-info code { display: block; margin-top: 6px; user-select: text; }
-.device-pair details { margin: 10px 0 14px; }
+.device-info code, .device-pair details > code { display: block; margin-top: 6px; user-select: text; }
+.device-pair details { border-bottom: 1px solid var(--edge); }
+.device-pair details:last-of-type { margin-bottom: 12px; }
+.device-pair details[open] { padding-bottom: 10px; }
+.device-pair summary { padding: 8px 0; cursor: pointer; font-weight: 550; }
+.device-pair summary:hover, .device-pair details[open] summary { color: var(--accent); }
+.device-pair p, .device-pair details .device-field { margin: 0 0 8px; }
 .device-scope { border-top: 1px solid var(--edge); padding-top: 15px; }
 .device-scope label {
     display: flex;

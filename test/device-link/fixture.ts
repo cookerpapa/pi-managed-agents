@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
@@ -12,7 +12,23 @@ import { startDeviceGateway } from "../../src/device-gateway.ts";
 import { deviceTools } from "../../src/device-tools.ts";
 import { openLab } from "./lab.ts";
 
-export async function setup(clean: AsyncDisposableStack, live?: Parameters<typeof openLab>[1], writable = true, development = false) {
+type Service = (directory: string) => Promise<{ command: string; args: string[]; tools: string[] }>;
+
+export async function filesystemMcp(dir: string, tools: string[], path: string) {
+    const root = process.env.PMA_TEST_MCP_ROOT!;
+    const pkg = "node_modules/@modelcontextprotocol/server-filesystem";
+    expect(JSON.parse(await readFile(join(root, pkg, "package.json"), "utf8")).version).toBe("3.0.0");
+    await cp(join(root, "node_modules"), join(dir, "node_modules"), { recursive: true, verbatimSymlinks: true });
+    return { command: "node", args: ["/device/" + pkg + "/dist/index.js", path], tools };
+}
+
+export async function setup(
+    clean: AsyncDisposableStack,
+    live?: Parameters<typeof openLab>[1],
+    writable = true,
+    development = false,
+    service?: Service,
+) {
     const lab = await openLab(process.env.PMA_TEST_DATABASE_URL!, live, development);
     clean.defer(lab.close);
     const { pool, errors, grant } = lab;
@@ -31,7 +47,9 @@ export async function setup(clean: AsyncDisposableStack, live?: Parameters<typeo
     const dir = join(root, "shared");
     await mkdir(dir, { mode: 0o700 });
     const marker = writable ? "test-state" : randomUUID().slice(0, 12);
-    await writeFile(join(dir, "report.txt"), marker);
+    const mcp = join(root, "service.json");
+    if (service) await writeFile(mcp, JSON.stringify(await service(dir)), { mode: 0o600 });
+    else await writeFile(join(dir, "report.txt"), marker);
     if(development){
         await mkdir(join(dir,"skills/example"),{recursive:true});
         await writeFile(join(dir,"skills/example/SKILL.md"),"---\nname: example\ndescription: Device demo\n---\nprivate instructions");
@@ -45,7 +63,8 @@ export async function setup(clean: AsyncDisposableStack, live?: Parameters<typeo
     const connection = async () => (await pool.query("SELECT connection_id FROM pma_platform.devices WHERE id=$1", [id])).rows[0]?.connection_id;
     async function connect(pairing: boolean) {
         const old = await connection();
-        const options = pairing ? ["pair", "--id", id, "--url", url, "--directory", dir, ...(writable ? ["--writable"] : []),...(development?["--development"]:[])] : ["run"];
+        const flags = service ? ["--mcp", mcp] : [...(writable ? ["--writable"] : []), ...(development ? ["--development"] : [])];
+        const options = pairing ? ["pair", "--id", id, "--url", url, "--directory", dir, ...flags] : ["run"];
         const child = spawn(process.execPath, [process.env.PMA_TEST_DEVICE_CLIENT ?? fileURLToPath(new URL("../../src/device-client.ts", import.meta.url)),
             ...options, "--guest", process.env.PMA_TEST_DEVICE_GUEST!, "--config", config],
             { stdio: ["pipe", "ignore", "inherit"], env: {} });

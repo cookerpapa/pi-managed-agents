@@ -1209,27 +1209,38 @@ try {
     const selectionToggle = p.getByRole("switch", { name: "允许此会话自主选择执行环境" });
     await selectionToggle.waitFor();
     assert.equal(await selectionToggle.isChecked(), true);
-    await button("配对设备").click();
-    await p.getByLabel("设备名称").fill("Debian 测试机");
-    const pairing = p.waitForResponse(r => r.url().endsWith("/devices") && r.request().method() === "POST");
-    await button("生成配对码").click();
-    const { token, id: device } = await (await pairing).json();
-    await button("复制配对码").waitFor();
-    const command = await p.locator(".device-field code").first().innerText();
-    assert.ok(command.includes(device) && !command.includes(token));
-    assert.equal(await p.evaluate(token => [sessionStorage, localStorage].some(s => JSON.stringify(s).includes(token)),token), false);
-    await button("返回设备列表").click();
-    await p.getByText("待配对").waitFor();
-    const peer = new WebSocket(devices.url + "/" + device, { headers: {
-        authorization: "Bearer " + randomBytes(32).toString("base64url"),
-        "X-PMA-Pairing": token, "X-PMA-Writable": "true",
-    } });
-    peer.on("error", onError);
-    cleanup.push(async () => peer.terminate());
-    assert.equal(JSON.parse((await once(peer, "message"))[0].toString()).type, "ready");
-    peer.on("message", () => onError(Error("Unapproved request reached the device")));
-    await p.getByTitle("刷新设备").click();
-    await p.locator(".device-item .online").waitFor();
+    async function pairDevice(name: string, actions?: object[]) {
+        await button("配对设备").click();
+        await p.getByLabel("设备名称").fill(name);
+        const pairing = p.waitForResponse(r => r.url().endsWith("/devices") && r.request().method() === "POST");
+        await button("生成配对码").click();
+        const { token, id } = await (await pairing).json();
+        await button("复制配对码").waitFor();
+        if (actions) await p.getByText("接入本地 MCP 服务（stdio）").click();
+        const command = await p.locator(".device-pair details[open] .device-field code").innerText();
+        assert.ok(command.includes(id) && !command.includes(token));
+        if (actions) {
+            assert.ok(command.includes("--mcp ~/scope.json --config "));
+            await p.getByText('"/device/server.js"').waitFor();
+            assert.ok(await p.locator("dialog").evaluate(el => el.scrollWidth <= el.clientWidth));
+        } else assert.ok(command.includes("--directory ~/pma-share") && !command.includes("--mcp"));
+        assert.equal(await p.evaluate(token => [sessionStorage, localStorage].some(s => JSON.stringify(s).includes(token)),token), false);
+        await button("返回设备列表").click();
+        await p.getByText("待配对").waitFor();
+        const peer = new WebSocket(devices.url + "/" + id, { headers: {
+            authorization: "Bearer " + randomBytes(32).toString("base64url"),
+            "X-PMA-Pairing": token, "X-PMA-Writable": String(!actions),
+            ...(actions && { "X-PMA-Actions": Buffer.from(JSON.stringify(actions)).toString("base64url") }),
+        } });
+        peer.on("error", onError);
+        cleanup.push(async () => peer.terminate());
+        assert.equal(JSON.parse((await once(peer, "message"))[0].toString()).type, "ready");
+        peer.on("message", () => onError(Error("Unapproved request reached the device")));
+        await p.getByTitle("刷新设备").click();
+        await p.locator(".device-item .online").waitFor();
+        return id;
+    }
+    const device = await pairDevice("Debian 测试机");
     await button("授权此助手").click();
     assert.equal(await p.getByLabel("设备权限").inputValue(),"full");
     const cross = p.getByLabel("允许这组助手跨工作区使用设备");
@@ -1305,6 +1316,27 @@ try {
     await p.getByTitle("移除设备").click();
     await button("确认移除").click();
     await p.getByText("尚未配对设备").waitFor();
+    await p.setViewportSize({ width: 390, height: 845 });
+    await pairDevice("本地示波器", [{
+        name: "measure", description: "采集通道波形",
+        inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    }]);
+    await button("授权此助手").click();
+    await p.locator(".device-info").getByText("measure", { exact: true }).waitFor();
+    await p.getByText("采集通道波形").waitFor();
+    await p.getByText("只读模式不允许调用此设备的工具").waitFor();
+    await p.getByLabel("设备权限").selectOption("ask");
+    await p.getByText("核对工具名和参数").waitFor();
+    await p.getByLabel("设备权限").selectOption("auto");
+    await p.getByText("自动批准所有已登记的工具调用").waitFor();
+    await p.getByLabel("设备权限").selectOption("full");
+    await p.getByText("允许调用配对时登记的全部工具").waitFor();
+    await button("确认授权").click();
+    await p.getByText("工具型设备 · 1 个工具 · 完全访问").waitFor();
+    await p.getByTitle("移除设备").click();
+    await button("确认移除").click();
+    await p.getByText("尚未配对设备").waitFor();
+    await p.setViewportSize({ width: 1440, height: 940 });
     await p.locator("dialog button[title=关闭]").click();
     console.log("Personal workspace, device pairing, explicit grants, revocation and coding preset passed");
     await button("定时任务").click();

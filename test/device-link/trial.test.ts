@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { fauxAssistantMessage as msg, fauxToolCall as call } from "@earendil-works/pi-ai/providers/faux";
@@ -8,7 +8,7 @@ import { createModels, hasApi } from "@earendil-works/pi-ai/models";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openaiDefaults } from "../../src/agent-settings.ts";
 import { expect, it, vi } from "vitest";
-import { setup } from "./fixture.ts";
+import { filesystemMcp, setup } from "./fixture.ts";
 import { SessionLeaseLost } from "../../src/session-leases.ts";
 
 const base = process.env.PMA_TEST_DATABASE_URL;
@@ -174,7 +174,8 @@ it.skipIf(!base || !guest)("reports a lost device result, reconnects and blocks 
 }, 60_000);
 
 const modelId = process.env.PMA_TEST_DEVICE_MODEL;
-it.skipIf(!base || !guest || !modelId)("discovers the device from a natural-language request", async () => {
+const liveCases = process.env.PMA_TEST_MCP_ROOT ? ["directory", "MCP"] : ["directory"];
+it.skipIf(!base || !guest || !modelId).each(liveCases)("discovers the %s device from a natural-language request", async mode => {
     const clean = new AsyncDisposableStack();
     try {
         const baseUrl = process.env.PMA_PROXY_BASE_URL!;
@@ -196,10 +197,19 @@ it.skipIf(!base || !guest || !modelId)("discovers the device from a natural-lang
                 return { auth: { apiKey }, source: "local proxy key file" };
             } } },
         });
-        const { lab, marker, client, id, state, enable } = await setup(clean, { agent, models }, false);
+        const mcp = mode === "MCP";
+        const proof = randomUUID().slice(0, 12);
+        const { lab, marker, client, id, state, enable } = await setup(clean, { agent, models }, false, false,
+            mcp ? async dir => {
+                await mkdir(join(dir, "reports"));
+                await writeFile(join(dir, "reports/report.txt"), proof);
+                return filesystemMcp(dir, ["read_multiple_files"], "/device/reports");
+            } : undefined);
         const sent = observe(clean);
-        await lab.send("List available environments, select only my online Debian computer in a separate call, and report pwd and the exact contents of report.txt from its shared directory. Run pwd and read report.txt each once. Read only.", undefined, true);
-        await enable("read");
+        await lab.send(mcp
+            ? "List environments, then select only the online tool device in a separate call. Use its read_multiple_files tool once to read /device/reports/report.txt. Report the exact contents."
+            : "List environments, then select only the online Debian computer in a separate call. On that computer use bash once with just pwd and the read tool once with the relative path report.txt. Return two lines, the exact working directory and the exact file contents. Read only.", undefined, true);
+        await enable(mcp ? "full" : "read");
         client();
         await expect.poll(state, { timeout: 90_000 }).toBe("completed");
         const entries = await lab.pool.query("SELECT record FROM pi_durable.entries WHERE session_id=$1 ORDER BY id", [lab.grant.sessionId]);
@@ -207,8 +217,13 @@ it.skipIf(!base || !guest || !modelId)("discovers the device from a natural-lang
         const final = messages.filter(m => m.role === "assistant").at(-1);
         const answer = final?.content.flatMap(c => c.type === "text" ? [c.text] : []).join("") ?? "";
         expect(output(messages, "list_environments").some(s => s.includes(id))).toBe(true);
-        expect(sent().map(c => c.action).sort()).toEqual(["bash", "read"]);
-        expect(answer.includes(marker) && answer.includes("/device")).toBe(true);
+        const sequence = messages.flatMap(m => m.role === "toolResult" ? [m.toolName + (m.isError ? " failed" : " ok")] : []);
+        expect(sent().map(c => c.action).sort(), sequence.join(", ")).toEqual(mcp ? ["invoke"] : ["bash", "read"]);
+        const content = mcp ? proof : marker;
+        const read = mcp ? "dev__" + id.replaceAll("-", "") + "__read_multiple_files" : "read";
+        expect(output(messages, read).some(text => text.includes(content)), sequence.join(", ")).toBe(true);
+        expect(answer.includes(content), sequence.join(", ")).toBe(true);
+        if (!mcp) expect(answer.includes("/device"), sequence.join(", ")).toBe(true);
         expect(lab.errors.length).toBe(0);
     } finally {
         await clean.disposeAsync();

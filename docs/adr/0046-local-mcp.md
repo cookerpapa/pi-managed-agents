@@ -1,0 +1,13 @@
+# 46. Export a local stdio MCP server as a tool-only device
+
+2027-01-02. Extends [device actions](0045-execution-environments.md). Keep the existing [workspace MCP](0005-mcp.md) public HTTPS policy. One user-configured server has its own pairing, grant and tool list. A computer and a service on it can be selected together. Existing directory grants never cover new services.
+
+Run one long-lived subprocess per companion in the existing [Debian isolation boundary](0044-device-development.md), with a read-only, dedicated program directory, private scratch space, no host network, inherited credentials or host home. Use only the owner's local command and arguments. Never run a command supplied by the model or gateway. Inspect the service locally before pairing. Treat its tools, descriptions and results as untrusted. Publish only a bounded list, optionally narrowed by explicit names. Validate closed objects, arrays and scalar constraints on both ends. Reject unsupported definitions. Bind the launch configuration, directory identity and offered tools to the pairing. A changed catalog requires fresh enrollment. End the connection on a change notice or process loss.
+
+Keep existing exact approval, Read Only denial, automatic and Full Access policies, target selection, delivery and unknown-outcome handling. Guard the transport against SDK retries of an external action. A new connection can collect eligible replies but cannot inherit earlier requests. Never auto-restart a failed server to repeat an action. No new database, permission system, polling or broker.
+
+## Adoption and rollout
+
+Use [Pi MCP 1.10.0](https://github.com/earendil-works/pi/blob/v1.10.0/packages/mcp/README.md) (MIT) and its PipeTransport to carry [stdio MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) over a Bubblewrap child with pinned directory handles. Its generic StdioTransport does not pass our pinned directory descriptor. [OpenClaw node MCP](https://docs.openclaw.ai/nodes/mcp-and-skills) provides a precedent for node-local discovery. Adopting another gateway or the [standalone MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk) would duplicate an existing transport or identity authority. Use reference servers only in isolated tests.
+
+Exercise the source and packaged companion, a real reference server, revocation, interrupted calls and Worker handoff. Drain before upgrading the Worker, gateway and accounts UI together. For rollback disable new MCP calls, settle or expire outstanding operations and drain Sessions using richer schemas before restoring prior binaries. Keep device credentials, accounts and workspaces.

@@ -4,7 +4,7 @@
 
 | Goal | Guide |
 |---|---|
-| Select computers, connect a tool-only device and approve changes | [Personal assistants and devices](devices.md) · [Debian client](device-client.md) · [Connection test](performance/device-links.md) |
+| Select computers, connect a tool-only device and approve changes | [Personal assistants and devices](devices.md) · [Debian client](device-client.md) · [Local MCP](device-client.md#local-mcp-over-stdio) · [Connection test](performance/device-links.md) |
 | Set up sign-in, workspaces and live transcripts | [Web client and API](accounts.md) |
 | Organize conversations, search history and compact context | [Session management](accounts.md#manage-sessions) |
 | Connect BoxLite or CubeSandbox and persist files | [Sandbox setup](sandboxes.md) · [Stop compute and measure usage](sandboxes.md#sandbox-service-periods) |

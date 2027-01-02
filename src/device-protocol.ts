@@ -49,8 +49,8 @@ export const commands = {
 export function deviceCommand(name: string, args: Record<string, unknown>) {
     if (!Object.hasOwn(commands, name) || !Value.Check(commands[name as keyof typeof commands], args)) return;
     const { deviceId, ...rest } = args;
-    const values = "arguments" in rest ? Object.values(rest.arguments) : Object.values(rest);
-    if (values.some((v) => typeof v === "string" && (v.includes("\0") || Buffer.from(v).toString() !== v))) return;
+    if (Object.values(rest).some((v) => typeof v === "string" && (v.includes("\0") || Buffer.from(v).toString() !== v)))
+        return;
     if (
         "path" in rest &&
         String(rest.path)
