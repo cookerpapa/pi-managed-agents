@@ -1,5 +1,7 @@
 # Open work
 
+Repeat the [gateway pool comparison](performance/device-links.md#mixed-projection-and-device-admission) across several checkpoints with realistic reply sizes and a slow device reconnect wave. Measure admission, result persistence and actual Worker wake latency separately. Check the operation lookup plan after a large Turn settles.
+
 Exercise [device delivery](adr/0049-device-delivery.md) across hosts with realistic latency, slow responses, clock skew and churn. Track replay memory per gateway and fast results lost during Worker replacement separately from SDK execution counts. The local tests cover late duplicates, missed invalidation, handoff and reconnect.
 
 [Native devices](device-sdk.md) share a delivery contract. Verify a physical Android device on an externally reachable WSS endpoint over mobile data. Confirm the foreground gate across lock, network changes and app switching. The emulator test covers only the in-app calculator and window and battery information.

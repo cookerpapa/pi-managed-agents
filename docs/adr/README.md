@@ -49,3 +49,4 @@
 - [Opt in to trusted host MCP and discover larger tool catalogs](0047-host-mcp.md)
 - [Native device providers on the existing link](0048-device-providers.md)
 - [Return short device calls directly](0049-device-delivery.md)
+- [Isolate device admission from synchronous replies](0050-device-query-budget.md)

@@ -22,8 +22,7 @@ const authorizeCommand = `
         WHEN r.kind<>'"pi.tool"' OR (op.memo IS NOT NULL AND NOT (op.memo @> jsonb_build_object(
                 'id',q.operation_id,'epoch',q.epoch::text,'commandHash',q.digest,
                 'deadline',(extract(epoch FROM q.due)*1000)::bigint)))
-            OR EXISTS (SELECT FROM pma_platform.tool_operations o WHERE o.session_id=q.session_id
-                AND (o.task_id=q.task_id OR o.operation_id=q.operation_id)) THEN 'conflict'
+            OR (pma_platform.find_tool_operation(q.session_id,q.task_id,q.operation_id)).task_id IS NOT NULL THEN 'conflict'
         WHEN x.instance_id IS NULL THEN 'unavailable'
         WHEN q.due IS NULL OR q.due<=clock_timestamp() THEN 'expired'
         ELSE 'guest'

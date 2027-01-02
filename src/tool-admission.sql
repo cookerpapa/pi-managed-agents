@@ -33,9 +33,8 @@ BEGIN
        )) THEN
         RETURN QUERY SELECT 'conflict', NULL::jsonb; RETURN;
     END IF;
-    SELECT * INTO prior FROM pma_platform.tool_operations
-        WHERE session_id=s AND (task_id=t OR operation_id=op);
-    IF FOUND THEN
+    prior := pma_platform.find_tool_operation(s,t,op);
+    IF prior.task_id IS NOT NULL THEN
         RETURN QUERY SELECT CASE WHEN prior.task_id=t AND prior.operation_id=op AND prior.content->>'issuedEpoch'=issued::text
             AND (prior.content->>'deadline')::timestamptz IS NOT DISTINCT FROM due AND prior.content->>'kind'='remote' AND prior.content->>'requestHash'=encode(digest,'hex')
             THEN 'duplicate' ELSE 'conflict' END, NULL::jsonb;

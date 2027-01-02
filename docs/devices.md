@@ -103,6 +103,8 @@ For cross-gateway copies set `PMA_DEVICE_ROUTES` on the devices role to the same
 
 For a remote device use a trusted TLS reverse proxy. Forward WebSocket upgrades for `/v1/device-link/{deviceId}`, preserving authorization and pairing headers. Do not log headers. Keep `/private/` and the backend listener off the public network. Configure connection limits and timeouts above the 30-second Ping interval. Require a certificate the client validates. Scale by adding one stable private origin per gateway. A reconnect may land on another gateway. Do not put a load-balanced virtual IP in place of an individual private route.
 
+The devices role reserves three of ten PG pool connections for the ordinary admission query. The other seven serve replies, approvals, transfers and route changes. Listening and notification use separate connections. Both pools use the same primary. An embedded gateway accepts a caller-owned `admissionPool` and shares `pool` when omitted. Close the gateway before ending the pools. See the [mixed load comparison](performance/device-links.md#mixed-projection-and-device-admission).
+
 A random connection ID fences routes. A replaced connection is closed on a PG hint; dispatch still checks the current database row and exact socket. The gateway handles heartbeats in memory and conditionally clears up to 256 old routes per statement on disconnect. A stale PG route is not proof of liveness. Listing probes only the gateways of the returned devices. Use supervision to restart a gateway after loss of the database listener.
 
 ## API and upgrade

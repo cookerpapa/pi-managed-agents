@@ -46,8 +46,7 @@ export async function admitDevice(pool: Pool, request: DeviceRequest, action: st
                    WHEN r.kind<>'"pi.tool"' OR (m.memo IS NOT NULL AND NOT (m.memo @> jsonb_build_object(
                        'id',$3::uuid,'epoch',$4::bigint::text,'commandHash',$6::text,
                        'deadline',(extract(epoch FROM $5::timestamptz)*1000)::bigint))) THEN 'conflict'
-                   WHEN r.status='terminal' OR EXISTS (SELECT FROM pma_platform.tool_operations o
-                       WHERE o.session_id=$1 AND (o.task_id=$2 OR o.operation_id=$3)) THEN 'unconfirmed'
+                   WHEN r.status='terminal' OR (pma_platform.find_tool_operation($1,$2,$3)).task_id IS NOT NULL THEN 'unconfirmed'
                    WHEN least($5,$12::timestamptz)<=clock_timestamp() THEN 'expired'
                    ELSE 'allowed' END AS decision
             FROM (SELECT $1::uuid AS session_id) q

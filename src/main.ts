@@ -84,8 +84,10 @@ const liveSecret = async () => {
     if (secret.length < 32) throw new Error("Use a private live stream secret of at least 32 characters");
     return secret;
 };
+const admissionConnections = mode === "devices" ? 3 : 0;
+const database = { connectionString: databaseUrl, connectionTimeoutMillis: 3000 };
 const pool = new Pool({
-    connectionString: databaseUrl, connectionTimeoutMillis: 3000,
+    ...database, max: 10 - admissionConnections,
     idleTimeoutMillis: mode === "projector" ? 0 : 10_000,
     ...(mode === "worker" ? { statement_timeout: 10_000 } : {}),
     ...(mode === "fences" ? { statement_timeout: 10_000, query_timeout: 12_000 } : {}),
@@ -314,7 +316,10 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     const { startDeviceGateway } = await import("./device-gateway.ts");
     await migratePostgres(pool);
     const files = await fileSecret();
+    const admissionPool = new Pool({ ...database, max: admissionConnections, application_name: "pma-device-admission" });
+    admissionPool.on("error", (error) => console.error(error.message));
     const gateway = await startDeviceGateway({
+        admissionPool,
         files: files ? { url: required("PMA_FILES_URL"), secret: files } : undefined,
         pool, secret:await gatewaySecret(), gateway:required("PMA_DEVICE_GATEWAY"), routes:(await deviceNetwork())?.routes,
         host:process.env.PMA_DEVICE_HOST, port:positiveInteger("PMA_DEVICE_PORT",8326),
@@ -322,7 +327,11 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     });
     let stopping = false;
     gateway.server.once("close",()=>{ if (!stopping) process.exit(1); });
-    onShutdown(async()=>{stopping=true; await gateway.close(); await pool.end();});
+    onShutdown(async () => {
+        stopping = true;
+        await gateway.close();
+        await Promise.all([admissionPool.end(), pool.end()]);
+    });
 } else if (mode === "worker") {
     const baseUrl = required("PMA_PROXY_BASE_URL");
     const apiKey = (await readFile(required("PMA_PROXY_API_KEY_FILE"), "utf8")).trim();

@@ -174,6 +174,7 @@ function deviceReplies(pool: Pool) {
 }
 type Options = {
     pool: Pool;
+    admissionPool?: Pool;
     files?: FileService;
     routes?: Record<string, string>;
     gateway: string;
@@ -184,6 +185,7 @@ type Options = {
 };
 export async function startDeviceGateway({
     pool,
+    admissionPool = pool,
     files,
     routes = {},
     gateway,
@@ -280,7 +282,7 @@ export async function startDeviceGateway({
         )
             return "conflict";
         if (direct) {
-            const decision = await admitDevice(pool, request, tool.action);
+            const decision = await admitDevice(admissionPool, request, tool.action);
             if (decision !== "allowed") return { decision };
             if (!original?.online() || peers.get(guard.connectionId) !== original) return { decision: "unavailable" };
             if (guard.deadline <= Date.now()) return { decision: "expired" };

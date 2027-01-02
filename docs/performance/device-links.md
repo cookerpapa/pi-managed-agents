@@ -27,3 +27,20 @@ Pair and reconnect use the same conditional identity update. The driver waited f
 - The [automated suite](../../test/device-link/README.md) separately exercises the three-replica Kafka path with a deterministic model, BoxLite, two Worker instances and a real foreground client. It also covers a two-gateway replacement with a test peer and a stale approval. The browser test exercises the user interface against the real gateway and rejects a pending write before anything reaches the peer.
 
 These results give a connection baseline. A second kernel on the same physical machine does not exercise failures across physical hosts, real Internet latency or production TLS throughput. Measure active writes, slow readers and repeated failovers separately before choosing fleet limits.
+
+## Mixed projection and device admission
+
+One isolated run on 2027-01-02 used PostgreSQL 17.12 with the [32 GiB development profile](../../deploy/postgresql/32gb-dev.conf), 12 partitions on three single-replica Kafka brokers, two Projectors and four gateways. Kafka and PG used separate NVMe devices on one Ryzen 9 7945HX host. The same captured Pi timelines drove 10,000 Sessions. Synthetic device calls used distinct Task IDs on 1,992 Sessions that retained their leases. A real Node SDK returned short replies immediately or after 650 ms (10%). No live model or physical device was involved.
+
+For each gateway, ten pooled connections were either shared or [split between admission and other work](../adr/0050-device-query-budget.md). Each group had two gateways in the same run. At 2,500 calls/s overall, eight pauses of about 250 ms were introduced in a test backend observed waiting for WAL sync. Each pause ran inside the disposable database's isolated PID namespace. Start latency runs from the scheduled request time to the device callback.
+
+| p95, milliseconds | Shared 10 | Admission 3, other 7 |
+|---|---:|---:|
+| Start outside pauses and the next 250 ms | 5.35 | 5.33 |
+| Start during a pause | 130.51 | 4.68 |
+| Get a connection for admission during a pause | 125.90 | 0.02 |
+| Store a delayed result during a pause | 276.03 | 276.29 |
+
+The 120-second measurement and 20-second warmup delivered all 350,000 calls with no duplicates. All 35,000 delayed results matched. Both Projectors together applied 5,451,837 records with all 12 positions aligned, no lock retries and no projection errors. The 120-second window had 38,973 scheduled records/s. This short run did not span a checkpoint. Do not extrapolate it to replicated brokers, multiple hosts or 10,000 complete Harnesses.
+
+Splitting the pool alone performed poorly in an earlier run with 128 MiB shared buffers. The primary can still block readers on page access and WAL pressure. Earlier tests also found a plan selected on an empty operation table scanning 17,000 rows before statistics caught up. The [lookup test](../../test/scheduling-liveness.test.ts) now prepares the lookup before inserting 17,000 rows into one Session and checks both keys and the scan counters. Use the [PG monitoring views](https://www.postgresql.org/docs/17/monitoring-stats.html) to distinguish pool wait from execution time and database waits.

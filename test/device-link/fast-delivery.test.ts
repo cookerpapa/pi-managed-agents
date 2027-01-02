@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { Pool } from "pg";
 import type { Duplex } from "node:stream";
 import { expect, it, vi } from "vitest";
 import type { TaskId } from "@earendil-works/pi-durable";
@@ -50,7 +51,12 @@ it.skipIf(!base)(
             const { sessionId, workspaceId } = grant;
             const [{ leaseId, epoch, turn }] = await new SessionLeases(pool, 60000).claimBatch(1);
             const secret = randomUUID();
-            const gateway = await startDeviceGateway({ pool, gateway: "sdk", secret, onError: e => errors.push(e) });
+            const writes = new Pool({ ...pool.options, max: 1, connectionTimeoutMillis: 1000 });
+            const reads = new Pool({ ...pool.options, max: 1, connectionTimeoutMillis: 1000 });
+            clean.defer(() => Promise.all([reads.end(), writes.end()]).then(() => {}));
+            const gateway = await startDeviceGateway({
+                pool: writes, admissionPool: reads, gateway: "sdk", secret, onError: e => errors.push(e),
+            });
             clean.defer(() => gateway.close());
             let socket: Duplex;
             gateway.server.on("upgrade", (_, peer) => { socket = peer; });
@@ -113,7 +119,8 @@ it.skipIf(!base)(
             )).rows;
             const duplicate = { decision: "unconfirmed" };
             const fast = request(10);
-            await inTransaction(pool, "write", async client => {
+            // Hold the sole write connection and a Session row lock through both submissions.
+            await inTransaction(writes, "write", async client => {
                 await client.query("SELECT FROM pma_platform.session_fencing WHERE session_id=$1 FOR UPDATE", [sessionId]);
                 const replies = await Promise.all([send(fast), send(fast)]);
                 expect(replies).toContainEqual({ decision: "inline", reply: { text: "23.5 mV", isError: false } });

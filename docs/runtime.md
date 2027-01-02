@@ -1,5 +1,11 @@
 # Scheduling, tools and recovery
 
+## Local PostgreSQL sizing
+
+[32gb-dev.conf](../deploy/postgresql/32gb-dev.conf) is the profile used for the [mixed replay](performance/device-links.md#mixed-projection-and-device-admission) on a development host with 32 GiB RAM. It sets 4 GiB of shared buffers, 32 MiB of WAL buffers and a 12 GiB checkpoint target. The target is a soft limit. Check disk headroom and memory for the other roles first. Leave fsync enabled and preserve the application’s synchronous and asynchronous commit boundaries.
+
+For a dedicated PostgreSQL 17 cluster on Debian, pause ingress, drain Workers and check all partition cursors before stopping PG clients. Install the profile in the cluster's included conf.d directory and restart the cluster. Verify the settings and pg_file_settings before migrating the database and starting the matching services. Restore the preceding configuration and restart in the same drained order to roll back. The profile is optional and applies to the entire cluster. See [PG WAL settings](https://www.postgresql.org/docs/17/runtime-config-wal.html).
+
 ## Scheduler and Worker
 
 Run one wake scheduler and any number of Worker replicas. A shared notifier sends the first wake after an idle interval on the next event loop turn. Further wakes are coalesced at 25 ms intervals per sender process on a separate PostgreSQL connection. Idle senders use no periodic wake timer. Close it with `await wake.close()` on API shutdown. A committed queued Turn can wake an available Worker. Hints for both mail modes go to the current owner. The scheduler also checks PostgreSQL once a second for reconciliation. The selected Worker changes a Turn from `queued` to `running`. A PostgreSQL trigger creates a fresh lease ID and sets its deadline on that Turn in the same transaction.

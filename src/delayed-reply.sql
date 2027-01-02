@@ -25,8 +25,8 @@ BEGIN
     ELSIF NOT (native.memo @> jsonb_build_object('id',op,'epoch',issued::text,'commandHash',encode(digest,'hex'),
             'deadline',(extract(epoch FROM due)*1000)::bigint)) THEN RETURN 'unrecognized';
     END IF;
-    SELECT * INTO prior FROM pma_platform.tool_operations WHERE session_id=s AND (task_id=t OR operation_id=op);
-    IF FOUND THEN RETURN CASE WHEN prior.operation_id=op AND prior.task_id=t AND prior.content->>'kind'='delayed'
+    prior := pma_platform.find_tool_operation(s,t,op);
+    IF prior.task_id IS NOT NULL THEN RETURN CASE WHEN prior.operation_id=op AND prior.task_id=t AND prior.content->>'kind'='delayed'
         AND prior.content->>'requestHash'=encode(digest,'hex')
         AND prior.content->>'result'=body AND prior.content->>'issuedEpoch'=issued::text
         AND (prior.content->>'deadline')::timestamptz=due THEN 'duplicate' ELSE 'conflict' END;

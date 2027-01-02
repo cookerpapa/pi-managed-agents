@@ -100,6 +100,37 @@ describe.skipIf(!connectionString)("scheduling progress", () => {
         }
     });
 
+    it("checks both operation keys without scanning a growing Turn or a neighboring Session", async () => {
+        const db = await pool.connect();
+        const session = randomUUID();
+        const id = randomUUID();
+        const lookup = async (task: number, op = randomUUID(), sid = session) =>
+            (await db.query("SELECT (pma_platform.find_tool_operation($1,$2,$3)).task_id AS task",
+                [sid, task, op])).rows[0].task;
+        try {
+            await db.query("BEGIN");
+            await db.query("SET LOCAL enable_seqscan = on");
+            await db.query("ANALYZE pma_platform.tool_operations");
+            for (let i = 0; i < 10; ++i) expect(await lookup(i)).toBeNull();
+            await db.query(`INSERT INTO pma_platform.tool_operations
+                SELECT $1, i*2, CASE WHEN i=8000 THEN $2::uuid ELSE gen_random_uuid() END,
+                       'waiting', '{"kind":"remote"}' FROM generate_series(1,17000) i`, [session, id]);
+            expect(await lookup(15999)).toBeNull();
+            expect(await lookup(16000)).toBe("16000");
+            expect(await lookup(1, id)).toBe("16000");
+            expect(await lookup(2, id)).toBe("2");
+            expect(await lookup(16000, id, randomUUID())).toBeNull();
+            expect((await db.query("SHOW enable_seqscan")).rows[0].enable_seqscan).toBe("on");
+            const stats = await db.query(`SELECT seq_tup_read, idx_tup_fetch FROM pg_stat_xact_user_tables
+                WHERE relid='pma_platform.tool_operations'::regclass`);
+            expect(Number(stats.rows[0].seq_tup_read)).toBe(0);
+            expect(Number(stats.rows[0].idx_tup_fetch)).toBeLessThan(50);
+        } finally {
+            await db.query("ROLLBACK");
+            db.release();
+        }
+    });
+
     it("expires only the wake estimate even when A keeps answering pings", async () => {
         await admit(target());
         const scheduler = await startWakeScheduler({ databaseUrl, secret, pollMs: 60_000, claimTimeoutMs: 120, heartbeatMs: 40 });

@@ -100,7 +100,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         const { rows: [schema] } = await client.query<{
             fresh: boolean; managed: boolean; manual_compaction: boolean; schedules: boolean;
             mcp: boolean; tree: boolean; agentCommands: boolean; active_turn_index: boolean;
-            dispatch: boolean; delayed_reply: boolean; legacy_dispatch: boolean; sandboxes: boolean; sandbox_periods: boolean; legacy_sandbox_type: boolean;
+            dispatch: boolean; delayed_reply: boolean; tool_lookup: boolean; legacy_dispatch: boolean; sandboxes: boolean; sandbox_periods: boolean; legacy_sandbox_type: boolean;
             commandState: boolean; turn_model: boolean; queue_index: boolean; history_indexes: boolean;
             task_index: boolean; session_events: boolean; sleeping: boolean; single_reservation: boolean;
             legacy_input: boolean; legacy_draft_start: boolean; stop_settlement: boolean; pause_id: boolean; native_fields: boolean;
@@ -130,6 +130,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
                     AND pg_get_indexdef(indexrelid,1,true)='session_id'
                     AND pg_get_expr(indpred,indrelid,true)=
                         $pred$state = ANY (ARRAY['queued'::text, 'running'::text, 'sleeping'::text])$pred$) AS active_turn_index,
+                to_regprocedure('pma_platform.find_tool_operation(uuid,bigint,uuid)') IS NOT NULL AS tool_lookup,
                 to_regprocedure('pma_platform.save_delayed_reply(uuid,bigint,uuid,bigint,timestamptz,bytea,uuid,text)') IS NOT NULL AS delayed_reply,
                 to_regprocedure('pma_platform.prepare_sandbox(uuid,bigint,uuid,text,uuid)') IS NOT NULL AS dispatch,
                 to_regprocedure('pma_platform.check_sandbox_dispatch(uuid,bigint,uuid,bigint,uuid,timestamptz,bytea,text,uuid,uuid)')
@@ -242,8 +243,9 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         if (!schema.sandboxes) await install("sandbox");
         if (!schema.sandbox_periods) await install("sandbox-periods");
         await install("sandbox-expiry", "bind-workspace", "prepare-sandbox");
-        if (!schema.native_fields || !schema.commandState || !schema.dispatch || !schema.sandboxes) await install("tool-admission");
-        if (!schema.native_fields || !schema.commandState || upgradeDispatch) await install("delayed-reply");
+        if (!schema.tool_lookup || !schema.commandState) await install("tool-lookup");
+        if (!schema.native_fields || !schema.tool_lookup || !schema.commandState || upgradeDispatch)
+            await install("tool-admission", "delayed-reply");
         if (!schema.pause_id) await install("turn-continue");
         if (!schema.pause_id || schema.turn_model) await install("turn-admission");
         if (!schema.queue_index) await client.query(`
