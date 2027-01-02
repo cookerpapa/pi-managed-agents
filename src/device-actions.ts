@@ -3,12 +3,12 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
 const closed = { additionalProperties: false } as const;
-// The qualified model name includes a 39-character device prefix.
-export const actionName = Type.String({ pattern: "^(?!constructor$|prototype$)[a-z][a-z0-9_]{0,24}$" });
+// Model aliases are assigned separately. The service receives its original tool name.
+export const actionName = Type.String({ pattern: "^(?!__proto__$|constructor$|prototype$)[A-Za-z0-9_.-]{1,128}$" });
 const key = /^(?!constructor$|prototype$)[A-Za-z][A-Za-z0-9_]{0,47}$/;
 const maxDepth = 6;
 const maxFields = 16;
-const catalogBytes = 6 * 1024;
+export const catalogBytes = 256 * 1024;
 
 type Input = {
     type: "object";
@@ -148,7 +148,7 @@ const action = Type.Object(
     },
     closed,
 );
-export const actionList = Type.Array(action, { maxItems: 8 });
+export const actionList = Type.Array(action);
 export type DeviceAction = Static<typeof action>;
 
 export function mcpAction(tool: { name: string; description?: string; inputSchema: unknown }): DeviceAction {
@@ -178,17 +178,24 @@ export const actionArguments = Type.Refine(Type.Unsafe<Record<string, unknown>>(
     return record(args) && valid(args, 0) && Buffer.byteLength(JSON.stringify(args)) <= 32768;
 });
 
+export function validActions(value: unknown): value is DeviceAction[] {
+    return (
+        Value.Check(actionList, value) &&
+        value.length > 0 &&
+        new Set(value.map((t) => t.name)).size === value.length &&
+        Buffer.byteLength(JSON.stringify(value)) <= catalogBytes
+    );
+}
+
 // Omitted for a filesystem share. An invalid declaration must never downgrade to an ordinary device.
 export function decodeActions(header: string | string[] | undefined): DeviceAction[] | undefined {
     if (header === undefined) return [];
-    if (typeof header !== "string" || !header || header.length > (catalogBytes * 4) / 3) return;
+    if (typeof header !== "string" || !header || header.length > 8192) return;
     try {
         const bytes = Buffer.from(header, "base64url");
         if (bytes.toString("base64url") !== header) return;
         const items = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-        if (!Value.Check(actionList, items) || !items.length || new Set(items.map((t) => t.name)).size !== items.length)
-            return;
-        return items;
+        return validActions(items) ? items : undefined;
     } catch {
         return;
     }

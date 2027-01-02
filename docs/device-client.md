@@ -4,7 +4,7 @@ This foreground client connects **outbound** and shares one project folder or [a
 
 ## Requirements
 
-Use an unprivileged account on Debian 13 amd64, Node.js 24 on PATH and Bubblewrap 0.12.0 with unprivileged user namespaces enabled. The client uses the Debian system Bash, GNU ls and their shared libraries. If isolation is unavailable, the client exits. Use a private, dedicated project directory with no secrets, mounts or sensitive files. Its contents may be sent to the model and retained in cloud history. **Allowing writes can affect files you open or execute later.** Only share a folder where you trust those changes.
+Use an unprivileged account on Debian 13 amd64 and Node.js 24 on PATH. Folder and isolated MCP exports also need Bubblewrap 0.12.0 with unprivileged user namespaces enabled. The client uses the Debian system Bash, GNU ls and their shared libraries. If isolation is unavailable, the client exits. Use a private, dedicated project directory with no secrets, mounts or sensitive files. Its contents may be sent to the model and retained in cloud history. **Allowing writes can affect files you open or execute later.** Only share a folder where you trust those changes.
 
 ## Pair
 
@@ -38,6 +38,26 @@ This mode also needs Debian system Python 3. Commands can **read every file in t
 
 Use a separate invitation and config for each local server. The client starts one server inside Bubblewrap, reads its tool list and shares the selected tools as a tool-only device. A Session can select that service alongside a computer. It cannot use the service as a file or Shell target.
 
+### Trusted MCP on this computer
+
+Use `--host-mcp` when a server needs the signed-in user's network, files or devices. **Both inspect and pair start the program with your local user's permissions.** Only use trusted installations and launch files outside Agent-writable locations. A server can act at startup and can read what your user can read. The tool list and approval settings govern which requests PMA forwards. They cannot confine the program or prevent a powerful tool from performing other actions.
+
+Create a private JSON file (mode 600) with `command` and optional `args` and `tools`. Point it at an installed executable. Use absolute paths to avoid accidentally selecting a different installation. The companion passes the arguments directly, without a shell. It forwards PATH, HOME, USER, LANG and desktop session variables. Keep credentials out of the file and use the server's own local authentication. Run as a regular Linux user from a trusted, stable working directory.
+
+~~~json
+{"command":"/opt/example/bin/my-server","args":["--stdio"]}
+~~~
+
+~~~sh
+./pma-device inspect --host-mcp "$HOME/phone.json"
+./pma-device pair --url wss://example.org/v1/device-link --id DEVICE_UUID \
+  --host-mcp "$HOME/phone.json" --config "$HOME/.config/pi-managed-agents/phone.json"
+~~~
+
+Use the web app's **本机 MCP · 当前用户权限** option and paste the code at the prompt. Review the tool list, then grant the intended assistant access. Reconnect with `./pma-device run --config "$HOME/.config/pi-managed-agents/phone.json"`. The enrollment keeps the original working directory and launch settings. Switching between host and isolated execution needs a new pairing. Revoking a grant blocks new requests. Stop the companion locally to close the service. Data written on the host can outlive it.
+
+### Isolated MCP
+
 Install a trusted server and its dependencies in a dedicated private directory. Its contents are mounted read-only at `/device`. Use `node`, `python3` or an executable under `/device/`. Pass arguments as individual strings. The working directory and HOME are private `/tmp`. There is no host network, home, environment inheritance, desktop or hardware passthrough. Keep launch settings outside the directory in a file owned by you with mode 600. Never put credentials in arguments. The client does not install packages or scan other programs.
 
 For a reproducible trial the following commands install the reference filesystem server in a new directory. Only its temporary filesystem is exported. Run them from the unpacked client directory.
@@ -58,7 +78,7 @@ JSON
 ./pma-device inspect --directory "$HOME/pma-scope" --mcp "$HOME/scope.json"
 ~~~
 
-`inspect` runs the configured program locally, prints tool names and compatibility, then exits without contacting PMA. Omit `tools` to see all names. At pairing, omission requests the whole catalog. If a requested tool is missing, unsupported or the list exceeds eight tools or 6 KiB, choose a smaller explicit set. Review descriptions in the web app before granting. Input objects, arrays, scalar enums and bounds are supported. References, arbitrary maps and unions are rejected. No resource, prompt, sampling or interactive callbacks are offered.
+`inspect` runs the configured program locally, prints tool names and compatibility, then exits without contacting PMA. Omit `tools` to see all names. Both modes offer all compatible tools by default. The client reports how many it skipped. An explicit list must match completely. If the declaration exceeds the 256 KiB device frame, select a subset using `tools`. Large catalogs are searched on demand with Pi's `tool_search` after selecting the service. Review descriptions in the web app before granting. Input objects, arrays, scalar enums and bounds are supported. References, arbitrary maps and unions are rejected. No resource, prompt, sampling or interactive callbacks are offered.
 
 Choose **设备与审批 → 配对设备 → 接入本地 MCP 服务（stdio）**. The web app supplies the URL and ID. Use its command or substitute the invitation values here.
 
@@ -70,7 +90,7 @@ Choose **设备与审批 → 配对设备 → 接入本地 MCP 服务（stdio）
 
 Paste the one-use ticket only at the prompt. Grant the assistant access and enable environment selection. Try asking it to select the service, write `hello` to `/tmp/demo`, then read it back through the MCP tools. Read Only denies all MCP actions. Ask reviews each call. Automatic and Full allow the entire paired set. A tool advertised as read-only gets no exemption.
 
-The server shares its memory and scratch files across calls and across all Sessions allowed to use this pairing. Use separate enrollments for separate trust boundaries. Scratch files disappear on exit. The companion saves a local copy of the launch settings with its credential. Reconnect using `./pma-device run --config "$HOME/.config/pi-managed-agents/scope-device.json"`. Changing the launch file does not update an enrollment. Review software updates locally. Pair again to change the command or published definitions. The client stops if the process exits or announces a catalog change.
+The isolated server shares its memory and scratch files across calls and across all Sessions allowed to use this pairing. Use separate enrollments for separate trust boundaries. Scratch files disappear on exit. The companion saves a local copy of the launch settings with its credential. Reconnect using `./pma-device run --config "$HOME/.config/pi-managed-agents/scope-device.json"`. Changing the launch file does not update an enrollment. Review software updates locally. Pair again to change the command or published definitions. The client stops if the process exits or announces a catalog change.
 
 The client waits at most 25 seconds per call and returns up to 32 KiB of text, using structured JSON when no text is provided. A lost, invalid or late reply can mean the outcome is unknown. Check before repeating a command. Stopping a wait cannot undo an action.
 

@@ -46,3 +46,4 @@
 - [Opt in to isolated Debian project execution and file transfers](0044-device-development.md)
 - [Select execution targets independently of workspace ownership](0045-execution-environments.md)
 - [Local stdio MCP as a tool-only device](0046-local-mcp.md)
+- [Opt in to trusted host MCP and discover larger tool catalogs](0047-host-mcp.md)

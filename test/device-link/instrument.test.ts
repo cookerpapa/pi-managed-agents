@@ -7,6 +7,7 @@ import { expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { devices } from "../../src/device-control.ts";
 import { startDeviceGateway } from "../../src/device-gateway.ts";
+import { actionName } from "../../src/environment-selection.ts";
 import { deviceTools } from "../../src/device-tools.ts";
 import { openLab } from "./lab.ts";
 
@@ -29,7 +30,11 @@ const capture = {
     },
 };
 
-async function instrument(clean: AsyncDisposableStack, mode: "ask" | "read") {
+async function instrument(
+    clean: AsyncDisposableStack,
+    mode: "ask" | "read",
+    framed?: { actions: typeof capture[]; onReply: (send: () => void) => void },
+) {
     const lab = await openLab(base!);
     clean.defer(lab.close);
     const { pool, errors, grant } = lab;
@@ -55,20 +60,23 @@ async function instrument(clean: AsyncDisposableStack, mode: "ask" | "read") {
             headers: {
                 Authorization: "Bearer " + key,
                 "X-PMA-Writable": "false",
-                "X-PMA-Actions": Buffer.from(JSON.stringify(manifest)).toString("base64url"),
+                "X-PMA-Actions": framed ? "stdio" : Buffer.from(JSON.stringify(manifest)).toString("base64url"),
                 ...(ticket ? { "X-PMA-Pairing": ticket } : {}),
             },
         });
         clean.defer(() => peer.terminate());
+        if (framed) peer.once("open", () => peer.send(JSON.stringify(manifest)));
         peer.on("message", data => {
             const m = JSON.parse(data.toString());
             if (m.type !== "run") return;
             frames.push({ action: m.action, args: m.args });
-            peer.send(JSON.stringify({ id: m.id, text: "23.5 mV", isError: false }));
+            const reply = () => peer.send(JSON.stringify({ id: m.id, text: "23.5 mV", isError: false }));
+            if (framed) framed.onReply(reply);
+            else reply();
         });
         return peer;
     }
-    const first = connect([capture], token);
+    const first = connect(framed?.actions ?? [capture], token);
     expect(JSON.parse((await once(first, "message"))[0].toString()).type).toBe("ready");
     const change = async (mode?: string) => action({
         action: mode ? "grant" : "ungrant",
@@ -200,3 +208,81 @@ check("invalidates the next prompt on a directed grant notice without any device
         expect(errors).toEqual([]);
     } finally { await clean.disposeAsync(); }
 }, 60000);
+
+check("discovers a large catalog without cloud MCP and receives the sole dispatch after revocation and handoff", async () => {
+    const clean = new AsyncDisposableStack();
+    try {
+        const original = "instrument.lab.measure_calibrated_waveform";
+        const actions = Array.from({ length: 80 }, (_, i) => ({
+            ...capture, name: "scope_" + i, description: "unused_metadata_" + i + " " + "z".repeat(350),
+        }));
+        actions.push({ ...capture, name: original, description: "Sample a calibrated waveform" });
+        expect(Buffer.byteLength(JSON.stringify(actions))).toBeGreaterThan(24576);
+        let reply: (() => void) | undefined;
+        const { id, action, list, worker, frames, state, errors, change } = await instrument(clean, "ask", {
+            actions,
+            onReply: send => { reply = send; },
+        });
+        const name = actionName(id, original);
+        const first = worker();
+        let offered: string[] = [], loaded: string[] = [], before = "", batch = 0, reset = false;
+        first.faux.setResponses([
+            round(call("list_environments", {})),
+            select(id),
+            ({ messages }) => {
+                offered = getCurrentTools(messages).map(t => t.name);
+                before = JSON.stringify(messages);
+                return round(call("tool_search", { query: "scope", limit: 12 }));
+            },
+            ({ messages }) => {
+                batch = getCurrentTools(messages).filter(t => t.name.startsWith("dev__")).length;
+                return select(id);
+            },
+            ({ messages }) => {
+                reset = !getCurrentTools(messages).some(t => t.name.startsWith("dev__"));
+                return round(call("tool_search", { query: "calibrated waveform", limit: 1 }));
+            },
+            ({ messages }) => {
+                loaded = getCurrentTools(messages).map(t => t.name);
+                return round(call(name, { channel: 12 }));
+            },
+        ]);
+        const pending = async () => (await list()).approvals[0];
+        await expect.poll(pending, poll).toMatchObject({ action: "invoke", deviceId: id });
+        expect(offered).toContain("tool_search");
+        expect(offered).not.toContain(name);
+        expect(offered).not.toContain("bash");
+        expect(before).not.toContain("unused_metadata_");
+        expect(before).not.toContain(original);
+        expect(batch).toBe(12);
+        expect(reset).toBe(true);
+        expect(loaded.filter(t => t.startsWith("dev__"))).toEqual([name]);
+        const request = await pending();
+        const args = { tool: original, arguments: { channel: 12 } };
+        expect(JSON.parse(request.summary)).toEqual(args);
+        expect(frames).toEqual([]);
+        await expect.poll(() => first.worker.reclaimableSlots, poll).toBe(1);
+        expect(await first.worker.stop(3000)).toBe(true);
+        await action({ action: "decide", id: request.id, allow: true });
+
+        // The replacement must restore the original selection and searched name before Pi opens the gate.
+        const second = worker();
+        await expect.poll(() => frames, poll).toEqual([{ action: "invoke", args }]);
+        await expect.poll(() => second.worker.reclaimableSlots, poll).toBe(1);
+        expect(await second.worker.stop(3000)).toBe(true);
+        await expect.poll(state, poll).toBe("sleeping");
+        await change();
+        reply!();
+        await expect.poll(state, poll).toBe("queued");
+        let transcript: readonly Message[] = [];
+        worker().faux.setResponses([({ messages }) => { transcript = messages; return msg("Done"); }]);
+        await expect.poll(state, poll).toBe("completed");
+        expect(JSON.stringify(results(transcript, name)[0].content)).toContain("23.5 mV");
+        const final = getCurrentTools(transcript).map(t => t.name);
+        expect(final).not.toContain(name);
+        expect(final).not.toContain("bash");
+        expect(final).not.toContain("tool_search");
+        expect(frames).toHaveLength(1);
+        expect(errors).toEqual([]);
+    } finally { await clean.disposeAsync(); }
+}, 75000);

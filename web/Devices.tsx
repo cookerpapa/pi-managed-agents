@@ -30,19 +30,22 @@ const actions: Record<string,string> = {
     upload:"复制到云工作区", download:"复制到本机", copy:"设备间复制文件", invoke:"调用设备工具",
 };
 const states = { pairing: "待配对", offline: "离线", online: "在线" };
+const hostLabel = "本机 MCP · 当前用户权限";
+const hostNotice = <small className="device-host">本机 MCP 以当前用户权限运行，可访问本机文件、网络和设备。只启动你信任的服务。</small>;
 type Device = {
     id: string;
     name: string;
     status: keyof typeof states;
     writable: boolean;
     development: boolean;
+    hostMcp: boolean;
     actions: { name: string; description: string }[];
     mode: Mode | null;
     crossWorkspace: boolean;
     revision: string | null;
     grantedWorkspaceName?: string | null;
 };
-type Request = { id: string; deviceId: string; sessionId: string; action: string; summary: string; expiresAt: string };
+type Request = { id: string; deviceId: string; sessionId: string; hostMcp: boolean; action: string; summary: string; expiresAt: string };
 type Catalog = {
     devices: Device[];
     approvals: Request[];
@@ -133,13 +136,22 @@ function Pair({ url, ticket, back }: { url: string; ticket: Invitation; back: ()
                 <small>需要开发工具时，配对命令可加 <code>--development</code>。这会开放隔离的 Bash、文件复制和 Skill 简介。请选不含密钥、套接字和敏感文件的专用目录。</small>
             </details>
             <details name="device-kind">
-                <summary>接入本地 MCP 服务（stdio）</summary>
+                <summary>隔离运行本地 MCP 服务（stdio）</summary>
                 <p>每个服务单独配对和授权，仅开放工具。程序目录 <code>~/pma-scope</code> 只读挂载到 <code>/device</code>。服务无法访问宿主网络，退出后 <code>/tmp</code> 中的文件会丢失。</p>
                 <p>在目录外创建 <code>~/scope.json</code>（权限 600），填入实际启动命令和工具名。</p>
                 <code className="device-field">{'{"command":"node","args":["/device/server.js"],"tools":["capture"]}'}</code>
                 <p>可先运行 <code>pma-device inspect --directory ~/pma-scope --mcp ~/scope.json</code> 查看工具，再执行配对命令。</p>
                 <CopyField value={pair + " --directory ~/pma-scope --mcp ~/scope.json --config ~/.config/pi-managed-agents/scope-device.json"} />
-                <small>工具清单变更后请重新配对。每次用 <code>--config</code> 指定新凭据文件。</small>
+                <small>省略 <code>tools</code> 会开放全部工具。工具清单变更后请用新凭据文件重新配对。</small>
+            </details>
+            <details name="device-kind">
+                <summary>{hostLabel}</summary>
+                {hostNotice}
+                <p>检查和配对都会启动程序。请将程序和配置放在助手无法写入的位置。在 <code>~/phone.json</code>（权限 600）中填写实际路径和参数。</p>
+                <code className="device-field">{'{"command":"/usr/local/bin/my-mcp","args":[]}'}</code>
+                <p>运行 <code>pma-device inspect --host-mcp ~/phone.json</code> 核对工具。默认开放全部兼容工具，可在配置中加 <code>tools</code> 限定名称。</p>
+                <CopyField value={pair + " --host-mcp ~/phone.json --config ~/.config/pi-managed-agents/phone.json"} />
+                <small>每个服务单独配对和授权。工具清单变更后请用新凭据文件重新配对。</small>
             </details>
             <details name="device-kind">
                 <summary>接入自定义工具设备</summary>
@@ -166,13 +178,16 @@ function Grant({ device, catalog, tree, busy, save, cancel }: {
     const toolsOnly = device.actions.length > 0;
     return (
         <form onSubmit={event => { event.preventDefault(); save(mode, all); }}>
-            <strong>{label(device.name, device.id)} · {toolsOnly ? "工具型设备" : device.writable ? "共享目录可写" : "设备仅开放读取"}</strong>
+            <strong>{label(device.name, device.id)} · {device.hostMcp ? "本机 MCP" : toolsOnly ? "工具型设备" : device.writable ? "共享目录可写" : "设备仅开放读取"}</strong>
+            {device.hostMcp && hostNotice}
             {toolsOnly && <div className="device-info">
-                <small>配对时登记的工具 · 说明由设备提供，请核实后授权。</small>
-                {device.actions.map(item => <div key={item.name}>
-                    <code>{item.name}</code>
-                    <small><bdi>{visibleText(item.description)}</bdi></small>
-                </div>)}
+                <small>已登记 {device.actions.length} 个工具。说明由设备提供，请核实后授权。</small>
+                <div className="device-catalog" tabIndex={0} role="region" aria-label="配对时登记的工具">
+                    {device.actions.map(item => <div key={item.name}>
+                        <code>{item.name}</code>
+                        <small><bdi>{visibleText(item.description)}</bdi></small>
+                    </div>)}
+                </div>
             </div>}
             <label>设备权限
                 <select disabled={busy} value={mode} onChange={event => select(event.target.value as Mode)}>
@@ -310,17 +325,20 @@ export default function Devices({ base, url, session, active, tree, version }: {
                             </div>
                         </form> : editing ? <Grant device={editing.device} catalog={editing.context} tree={tree} busy={busy} cancel={reset}
                             save={(mode, crossWorkspace) => void change({ action: "grant", id: editing.device.id, sessionId: id,
-                                mode, crossWorkspace, workspaceId: editing.context.workspaceId, revision: editing.device.revision })}/> :
+                                mode, crossWorkspace, hostMcp: editing.device.hostMcp,
+                                workspaceId: editing.context.workspaceId, revision: editing.device.revision })}/> :
                         <>
                             {catalog?.approvals.map(request => (
                                 <div className="device-item review" key={request.id}>
                                     <strong>{label(catalog.devices.find(d => d.id === request.deviceId)?.name, request.deviceId)}
                                         {" · " + (actions[request.action] ?? request.action)}</strong>
                                     <small>来自 {tree.addresses.get(request.sessionId) || request.sessionId} · {format(request.expiresAt)} 截止</small>
+                                    {request.hostMcp && hostNotice}
                                     <Proposal request={request} devices={catalog.devices} />
                                     <div className="row">
                                         <button className="secondary" disabled={busy} onClick={() => void change({ action: "decide", id: request.id, allow: false })}>拒绝</button>
-                                        <button className="primary" disabled={busy} onClick={() => void change({ action: "decide", id: request.id, allow: true })}>仅允许这一次</button>
+                                        <button className="primary" disabled={busy} onClick={() =>
+                                            void change({ action: "decide", id: request.id, allow: true, hostMcp: request.hostMcp })}>仅允许这一次</button>
                                     </div>
                                 </div>
                             ))}
@@ -352,7 +370,7 @@ export default function Devices({ base, url, session, active, tree, version }: {
                                         <small className={device.status}>{states[device.status]}</small>
                                     </div>
                                     <small>{device.status === "pairing" ? "等待终端连接" :
-                                        (device.actions.length ? "工具型设备 · " + device.actions.length + " 个工具" :
+                                        (device.actions.length ? (device.hostMcp ? hostLabel : "工具型设备") + " · " + device.actions.length + " 个工具" :
                                             (device.development ? "开发模式 · " : "") + (device.writable ? "共享目录可写" : "只读目录")) + (id ? device.mode ?
                                             " · " + access[device.mode][0] + " · " + (device.crossWorkspace ?
                                                 "跨工作区" : device.grantedWorkspaceName ?? "仅限原工作区") : " · 未授权" : "")}</small>

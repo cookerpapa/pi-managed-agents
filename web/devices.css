@@ -59,6 +59,7 @@ dialog:has(.devices) {
     background: #fffaf1;
     border-color: #eee5d5;
     padding-bottom: 14px;
+    margin-bottom: 14px;
 }
 .device-item pre, .device-field {
     background: var(--paper);
@@ -85,6 +86,10 @@ dialog:has(.devices) {
 .device-field code { flex: 1; min-width: 0; }
 .device-field button { color: var(--accent); padding: 3px; }
 .device-info { border-radius: 10px; padding: 10px 12px; background: var(--paper); }
+.device-catalog { max-height: 25dvh; overflow: auto; }
+.device-catalog > div + div { border-top: 1px solid var(--edge); margin-top: 6px; }
+.devices .device-host { color: #85430d; background: #fff4dc; padding: 8px 10px; border-radius: 8px; }
+.device-pair .device-host, .review .device-host { margin: 6px 0 10px; }
 .device-info code, .device-pair details > code { display: block; margin-top: 6px; user-select: text; }
 .device-pair details { border-bottom: 1px solid var(--edge); }
 .device-pair details:last-of-type { margin-bottom: 12px; }
@@ -116,6 +121,8 @@ dialog:has(.devices) {
 }
 @media (max-width: 460px) {
     dialog:has(.devices) { padding: 17px; }
+    .devices form { gap: 12px; }
+    .device-catalog { max-height: 21dvh; }
     .device-actions { flex-wrap: wrap; }
     .device-actions small.fill { flex-basis: 100%; }
 }

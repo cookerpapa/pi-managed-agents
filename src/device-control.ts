@@ -17,6 +17,7 @@ type Device = {
     name: string;
     writable: boolean;
     development: boolean;
+    hostMcp: boolean;
     actions: { name: string; description: string }[];
     mode: string | null;
     revision: string | null;
@@ -67,7 +68,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
             const { rows } = await db.query<Device>(
                 `
                 SELECT d.id,d.name,d.connection_id AS "connectionId",d.gateway_id AS gateway,d.writable,d.development,d.actions,
-                    d.pair_until IS NOT NULL AS pairing,g.mode,g.revision,w.name AS "grantedWorkspaceName",
+                    d.host_mcp AS "hostMcp",d.pair_until IS NOT NULL AS pairing,g.mode,g.revision,w.name AS "grantedWorkspaceName",
                     (g.device_id IS NOT NULL AND g.workspace_id IS NULL) AS "crossWorkspace"
                 FROM pma_platform.devices d LEFT JOIN pma_platform.device_grants g
                   ON g.device_id=d.id AND g.root_session_id=$3
@@ -81,7 +82,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
                       await db.query(
                           `
                 SELECT o.operation_id AS id,o.content->>'deviceId' AS "deviceId",o.session_id AS "sessionId",
-                    o.content->>'action' AS action,o.content->>'summary' AS summary,
+                    v.host_mcp AS "hostMcp",o.content->>'action' AS action,o.content->>'summary' AS summary,
                     to_timestamp((o.content->>'until')::bigint / 1000.0) AS "expiresAt"
                 FROM pma_platform.tool_operations o
                 JOIN pma_platform.device_access v ON v.session_id=o.session_id AND v.device_id::text=o.content->>'deviceId'
@@ -152,12 +153,13 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
                 WHERE o.session_id=$1 AND o.operation_id=$2 AND o.state='waiting' AND o.content->>'kind'='review'
                 AND o.session_id=t.session_id AND t.state IN ('queued','running','sleeping') AND NOT t.stop_requested
                 AND v.session_id=o.session_id AND v.device_id::text=o.content->>'deviceId'
+                AND (NOT $3::boolean OR v.host_mcp=$4)
                 AND v.revision::text=o.content->>'revision' AND v.connection_id::text=o.content->>'connectionId' AND ${peerValid}
                 AND (o.content->>'until')::bigint>extract(epoch FROM clock_timestamp())*1000
                 AND NOT EXISTS(SELECT FROM pi_durable.tasks n WHERE n.session_id=o.session_id AND n.id=o.task_id AND n.status='terminal')
                 RETURNING pg_notify('pma_turn_ready',json_build_array(json_build_array(o.session_id,'reply'))::text),
                     pg_notify('pma_approval_changed',v.root_session_id::text)`,
-                [op.session_id, id, input.allow],
+                [op.session_id, id, input.allow, input.hostMcp === true],
             );
             if (!change.rowCount) throw new ControlError(409);
             return { ok: true };
@@ -177,8 +179,8 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
         }
         if (input.action !== "grant" && input.action !== "ungrant") throw new ControlError(400);
         const root = await family(db, actor, input.sessionId);
-        const owned = await db.query(
-            `SELECT FROM pma_platform.devices WHERE id=$1 AND tenant_id=$2 AND user_id=$3
+        const owned = await db.query<{ host_mcp: boolean }>(
+            `SELECT host_mcp FROM pma_platform.devices WHERE id=$1 AND tenant_id=$2 AND user_id=$3
             AND pair_until IS NULL FOR UPDATE`,
             [id, tenantId, userId],
         );
@@ -196,6 +198,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
             )
                 throw new ControlError(409);
         } else {
+            if (owned.rows[0].host_mcp !== (input.hostMcp === true)) throw new ControlError(409);
             const usable = await db.query(
                 "SELECT FROM pma_platform.workspaces WHERE workspace_id=$1 AND deleted_at IS NULL FOR SHARE",
                 [root.workspaceId],

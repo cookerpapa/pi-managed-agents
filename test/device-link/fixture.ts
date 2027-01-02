@@ -28,6 +28,7 @@ export async function setup(
     writable = true,
     development = false,
     service?: Service,
+    hostMcp = false,
 ) {
     const lab = await openLab(process.env.PMA_TEST_DATABASE_URL!, live, development);
     clean.defer(lab.close);
@@ -64,12 +65,13 @@ export async function setup(
     async function connect(pairing: boolean) {
         const old = await connection();
         const flags = service ? ["--mcp", mcp] : [...(writable ? ["--writable"] : []), ...(development ? ["--development"] : [])];
-        const options = pairing ? ["pair", "--id", id, "--url", url, "--directory", dir, ...flags] : ["run"];
+        const launch = hostMcp ? ["--host-mcp", mcp] : ["--directory", dir, ...flags];
+        const options = pairing ? ["pair", "--id", id, "--url", url, ...launch] : ["run"];
         const child = spawn(process.execPath, [process.env.PMA_TEST_DEVICE_CLIENT ?? fileURLToPath(new URL("../../src/device-client.ts", import.meta.url)),
             ...options, "--guest", process.env.PMA_TEST_DEVICE_GUEST!, "--config", config],
-            { stdio: ["pipe", "ignore", "inherit"], env: {} });
+            { stdio: ["pipe", "ignore", "inherit"], env: hostMcp ? { HOME: root } : {}, cwd: hostMcp ? dir : undefined });
         const exit = once(child, "exit");
-        clean.defer(async () => { child.kill("SIGKILL"); await exit; });
+        clean.defer(async () => { child.kill(hostMcp ? "SIGTERM" : "SIGKILL"); await exit; });
         child.stdin.on("error", () => child.kill());
         child.stdin.end(pairing ? token + "\n" : "");
         await expect.poll(async () => existsSync(config) && (await connection()) !== old &&
@@ -80,11 +82,11 @@ export async function setup(
     const client = () => lab.worker((jobs, lease) => [deviceTools(pool, network, jobs, lease, lab.transport)]);
     const enable = async (mode: string) => {
         const { devices } = await list(true);
-        await action({ action: "grant", sessionId: grant.sessionId, id, revision: devices[0].revision, mode,
+        await action({ action: "grant", sessionId: grant.sessionId, id, revision: devices[0].revision, mode, hostMcp,
             workspaceId: grant.workspaceId, crossWorkspace: false });
     };
     const state = async () => (await pool.query("SELECT state FROM pma_platform.turns WHERE session_id=$1", [grant.sessionId])).rows[0]?.state;
-    return { lab, id, dir, action, list, state, enable, client, connection, exit, child, marker,
+    return { lab, id, dir, url, action, list, state, enable, client, connection, exit, child, marker,
         reconnect: () => connect(false),
         replay: async () => {
             const socket = new WebSocket(url + "/" + id, { headers: {

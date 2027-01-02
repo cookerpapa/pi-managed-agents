@@ -1209,17 +1209,22 @@ try {
     const selectionToggle = p.getByRole("switch", { name: "允许此会话自主选择执行环境" });
     await selectionToggle.waitFor();
     assert.equal(await selectionToggle.isChecked(), true);
-    async function pairDevice(name: string, actions?: object[]) {
+    const hostCalls: string[] = [];
+    async function pairDevice(name: string, actions?: object[], host = false) {
         await button("配对设备").click();
         await p.getByLabel("设备名称").fill(name);
         const pairing = p.waitForResponse(r => r.url().endsWith("/devices") && r.request().method() === "POST");
         await button("生成配对码").click();
         const { token, id } = await (await pairing).json();
         await button("复制配对码").waitFor();
-        if (actions) await p.getByText("接入本地 MCP 服务（stdio）").click();
+        if (actions) await p.getByText(host ? "本机 MCP · 当前用户权限" : "隔离运行本地 MCP 服务（stdio）").click();
         const command = await p.locator(".device-pair details[open] .device-field code").innerText();
         assert.ok(command.includes(id) && !command.includes(token));
-        if (actions) {
+        if (host) {
+            assert.ok(command.includes("--host-mcp ~/phone.json --config ") && !command.includes("--directory"));
+            await p.getByText("pma-device inspect --host-mcp ~/phone.json").waitFor();
+            await p.getByText("检查和配对都会启动程序").waitFor();
+        } else if (actions) {
             assert.ok(command.includes("--mcp ~/scope.json --config "));
             await p.getByText('"/device/server.js"').waitFor();
             assert.ok(await p.locator("dialog").evaluate(el => el.scrollWidth <= el.clientWidth));
@@ -1230,12 +1235,21 @@ try {
         const peer = new WebSocket(devices.url + "/" + id, { headers: {
             authorization: "Bearer " + randomBytes(32).toString("base64url"),
             "X-PMA-Pairing": token, "X-PMA-Writable": String(!actions),
-            ...(actions && { "X-PMA-Actions": Buffer.from(JSON.stringify(actions)).toString("base64url") }),
+            ...(actions && { "X-PMA-Actions": host ? "host-mcp" : Buffer.from(JSON.stringify(actions)).toString("base64url") }),
         } });
         peer.on("error", onError);
         cleanup.push(async () => peer.terminate());
-        assert.equal(JSON.parse((await once(peer, "message"))[0].toString()).type, "ready");
-        peer.on("message", () => onError(Error("Unapproved request reached the device")));
+        if (host) peer.once("open", () => peer.send(JSON.stringify(actions)));
+        const ready = JSON.parse((await once(peer, "message"))[0].toString());
+        assert.equal(ready.type, "ready");
+        if (host) assert.equal(ready.hostMcp, true);
+        peer.on("message", data => {
+            if (!host) return onError(Error("Unapproved request reached the device"));
+            const request = JSON.parse(data.toString());
+            if (request.type !== "run") return;
+            hostCalls.push(request.args.tool);
+            peer.send(JSON.stringify({ id: request.id, text: "online", isError: false }));
+        });
         await p.getByTitle("刷新设备").click();
         await p.locator(".device-item .online").waitFor();
         return id;
@@ -1336,6 +1350,63 @@ try {
     await p.getByTitle("移除设备").click();
     await button("确认移除").click();
     await p.getByText("尚未配对设备").waitFor();
+    await selectionToggle.click();
+    await p.locator('.devices input[role="switch"]:checked').waitFor();
+    const phone = await pairDevice("测试手机", Array.from({ length: 6 }, (_, i) => ({
+        name: "status_" + i, description: "查询设备状态 " + i,
+        inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+    })), true);
+    await p.getByText("本机 MCP · 当前用户权限 · 6 个工具 · 未授权").waitFor();
+    await button("授权此助手").click();
+    await p.locator("form .device-host").filter({ hasText: "可访问本机文件、网络和设备" }).waitFor();
+    assert.ok(await p.locator(".device-catalog").evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth));
+    await p.getByLabel("设备权限").selectOption("ask");
+    const devicePath = "**/v1/tenants/*/devices";
+    const legacy: number[] = [];
+    await p.route(devicePath, async route => {
+        const req = route.request();
+        if (req.method() === "POST") {
+            const { hostMcp, ...body } = req.postDataJSON();
+            if (body.action === "grant") {
+                const anonymous = await fetch(req.url(), {
+                    method: "POST", headers: { origin, "content-type": "application/json" }, body: req.postData(),
+                });
+                assert.equal(anonymous.status, 401);
+                assert.equal((await route.fetch({ postData: { ...body, hostMcp, id: uuid() } })).status(), 404);
+            }
+            if (body.action === "grant" || body.allow === true) {
+                assert.equal(hostMcp, true);
+                legacy.push((await route.fetch({ postData: body })).status());
+            }
+        }
+        await route.continue();
+    });
+    await button("确认授权").click();
+    await p.getByText("本机 MCP · 当前用户权限 · 6 个工具 · 逐次询问").waitFor();
+    await p.locator("dialog button[title=关闭]").click();
+    faux.setResponses([
+        answer(tool("select_environments", {ids:[phone]}), {stopReason:"toolUse"}),
+        answer(tool("dev__" + phone.replaceAll("-", "") + "__status_0", {}), {stopReason:"toolUse"}),
+        answer("已核对手机状态。"),
+    ]);
+    await send("查询测试手机状态");
+    await p.getByLabel("1 项待审批").waitFor();
+    await button("设备与审批").click();
+    await p.locator(".review .device-host").filter({ hasText: "以当前用户权限运行" }).waitFor();
+    await p.locator(".review code").filter({ hasText: "status_0" }).waitFor();
+    assert.deepEqual(hostCalls, []);
+    await button("仅允许这一次").click();
+    await p.getByText("已核对手机状态。", { exact: true }).waitFor();
+    await p.unroute(devicePath);
+    assert.deepEqual(legacy, [409, 409]);
+    assert.deepEqual(hostCalls, ["status_0"]);
+    await button("撤销授权").click();
+    await button("授权此助手").waitFor();
+    await p.getByTitle("移除设备").click();
+    await button("确认移除").click();
+    await p.getByText("尚未配对设备").waitFor();
+    await selectionToggle.click();
+    await p.locator('.devices input[role="switch"]:not(:checked)').waitFor();
     await p.setViewportSize({ width: 1440, height: 940 });
     await p.locator("dialog button[title=关闭]").click();
     console.log("Personal workspace, device pairing, explicit grants, revocation and coding preset passed");

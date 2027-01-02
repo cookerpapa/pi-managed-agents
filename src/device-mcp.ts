@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { constants, fstatSync, readlinkSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { posix } from "node:path";
 import {
     McpClient,
@@ -9,13 +11,13 @@ import {
     type JsonRpcMessage,
     type Tool,
 } from "@earendil-works/pi-mcp";
-import { acceptsAction, decodeActions, mcpAction } from "./device-actions.ts";
+import { acceptsAction, mcpAction, validActions } from "./device-actions.ts";
 import { openDeviceDirectory, type Share } from "./device-local.ts";
 
 export type McpLaunch = { command: string; args?: string[]; tools?: string[] };
 export class DeviceMcpError extends Error {}
 
-export function launchConfig(value: unknown): McpLaunch {
+export function launchConfig(value: unknown, hostMcp = false): McpLaunch {
     const c = value as McpLaunch;
     const safe = (s: unknown) =>
         typeof s === "string" && s.length <= 2048 && !s.includes("\0") && Buffer.from(s).toString() === s;
@@ -24,7 +26,9 @@ export function launchConfig(value: unknown): McpLaunch {
         typeof c !== "object" ||
         Object.keys(c).some((k) => !["command", "args", "tools"].includes(k)) ||
         !safe(c.command) ||
+        !c.command.trim() ||
         !(
+            hostMcp === true ||
             ["node", "python3"].includes(c.command) ||
             (c.command.startsWith("/device/") && posix.normalize(c.command) === c.command)
         ) ||
@@ -32,12 +36,13 @@ export function launchConfig(value: unknown): McpLaunch {
         (c.tools !== undefined &&
             (!Array.isArray(c.tools) ||
                 !c.tools.length ||
-                c.tools.length > 8 ||
-                !c.tools.every(safe) ||
+                !c.tools.every((name) => name && safe(name)) ||
                 new Set(c.tools).size !== c.tools.length)) ||
         Buffer.byteLength(JSON.stringify(c)) > 8192
     )
-        throw new DeviceMcpError("Expected a local MCP command, optional string args and up to eight unique tools.");
+        throw new DeviceMcpError(
+            "Expected a local MCP command, optional string args and an optional list of unique tools.",
+        );
     return c;
 }
 
@@ -61,31 +66,63 @@ function catalogOf(tools: Tool[], names?: string[]) {
     const available = new Map(tools.map((t) => [t.name, t]));
     if (available.size !== tools.length) throw new DeviceMcpError("Duplicate MCP names.");
     const chosen = names ?? [...available.keys()].sort();
-    if (!chosen.length || chosen.length > 8)
-        throw new DeviceMcpError("Select 1–8 tools in the local MCP file. Use inspect to list available names.");
-    const actions = chosen.map((name) => {
+    const actions = [];
+    for (const name of chosen) {
         const tool = available.get(name);
         if (tool) {
             try {
-                return mcpAction(tool);
+                actions.push(mcpAction(tool));
+                continue;
             } catch {
                 /* Do not print server data. */
             }
         }
-        throw new DeviceMcpError("Missing or unsupported MCP tool. Check the selection with inspect.");
-    });
-    const header = Buffer.from(JSON.stringify(actions)).toString("base64url");
-    if (!decodeActions(header))
-        throw new DeviceMcpError("Invalid or oversized catalog. Select fewer tools (6 KiB total).");
-    return { actions, header };
+        if (names) throw new DeviceMcpError("Missing or unsupported MCP tool. Check the selection with inspect.");
+    }
+    if (actions.length < chosen.length)
+        console.error("Skipped unsupported MCP tools (%d). Run inspect for details.", chosen.length - actions.length);
+    if (!actions.length) throw new DeviceMcpError("No supported MCP tools available.");
+    if (!validActions(actions)) throw new DeviceMcpError("Invalid or oversized catalog. Select fewer tools.");
+    return actions;
 }
 
-type Server = Share & { mcp: McpLaunch };
+type Server = Share & { mcp: McpLaunch; hostMcp?: boolean };
+
+async function hostDirectory(share: Server) {
+    if (
+        process.platform !== "linux" ||
+        !process.getuid?.() ||
+        !process.geteuid?.() ||
+        !posix.isAbsolute(share.directory)
+    )
+        throw new DeviceMcpError("Host MCP requires an unprivileged Linux account and an absolute working directory.");
+    const handle = await open(share.directory, constants.O_DIRECTORY | constants.O_RDONLY | constants.O_NOFOLLOW);
+    // Change directory through the checked descriptor even if the path is replaced before spawn.
+    const cwd = "/proc/self/fd/" + handle.fd;
+    function verifyExport() {
+        const { dev, ino } = fstatSync(handle.fd, { bigint: true });
+        const identity = "host:" + dev + ":" + ino;
+        if (readlinkSync(cwd) !== share.directory || (share.identity && share.identity !== identity))
+            throw new DeviceMcpError("Host MCP working directory changed. Pair again.");
+        return identity;
+    }
+    return { handle, cwd, verifyExport };
+}
+
+function hostEnvironment() {
+    const env: NodeJS.ProcessEnv = {};
+    const desktop = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY"];
+    for (const name of ["PATH", "HOME", "USER", "LANG", ...desktop])
+        if (process.env[name] !== undefined) env[name] = process.env[name];
+    return env;
+}
 
 async function connectMcp(share: Server, excluded: string[], controller: AbortController) {
-    if (share.writable || share.development) throw new DeviceMcpError("MCP requires a separate tool-only pairing.");
-    const spec = launchConfig(share.mcp);
-    const { handle, sandbox, verifyExport } = await openDeviceDirectory(share, excluded);
+    if (share.writable || share.development || (share.hostMcp !== undefined && typeof share.hostMcp !== "boolean"))
+        throw new DeviceMcpError("MCP requires a separate tool-only pairing.");
+    const spec = launchConfig(share.mcp, share.hostMcp);
+    const directory = share.hostMcp ? await hostDirectory(share) : await openDeviceDirectory(share, excluded);
+    const { handle, verifyExport } = directory;
     const client = new McpClient({ name: "pma-device", version: "1.0.0", requestTimeoutMs: 10000 });
     const { signal } = controller;
     let closed = false;
@@ -106,25 +143,55 @@ async function connectMcp(share: Server, excluded: string[], controller: AbortCo
         maxMessageBytes: 1024 * 1024,
         closeTimeoutMs: 500,
         async open(handlers) {
-            const child = spawn(
-                "/usr/bin/bwrap",
-                [
-                    ...sandbox(false, true),
-                    "--proc",
-                    "/proc",
-                    "--remount-ro",
-                    "/",
-                    "--chdir",
-                    "/tmp",
-                    "--",
-                    spec.command,
-                    ...(spec.args ?? []),
-                ],
-                { env: {}, stdio: ["pipe", "pipe", "ignore", handle.fd] },
-            );
+            const host = "cwd" in directory;
+            const child = host
+                ? spawn(spec.command, spec.args ?? [], {
+                      cwd: directory.cwd,
+                      env: hostEnvironment(),
+                      detached: true,
+                      shell: false,
+                      stdio: ["pipe", "pipe", "ignore"],
+                  })
+                : spawn(
+                      "/usr/bin/bwrap",
+                      [
+                          ...directory.sandbox(false, true),
+                          "--proc",
+                          "/proc",
+                          "--remount-ro",
+                          "/",
+                          "--chdir",
+                          "/tmp",
+                          "--",
+                          spec.command,
+                          ...(spec.args ?? []),
+                      ],
+                      { env: {}, stdio: ["pipe", "pipe", "ignore", handle.fd] },
+                  );
+            // The leader can exit while its helpers still hold pipes open.
+            let group = host && child.pid;
             const kill = () => {
-                child.kill("SIGKILL");
+                if (!group) {
+                    child.kill("SIGKILL");
+                    return;
+                }
+                try {
+                    process.kill(-group, "SIGKILL");
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== "ESRCH") lost();
+                }
             };
+            if (group) {
+                process.once("exit", kill);
+                signal.addEventListener("abort", kill, { once: true });
+                child.once("exit", () => {
+                    process.off("exit", kill);
+                    signal.removeEventListener("abort", kill);
+                    kill();
+                    group = undefined;
+                    lost();
+                });
+            }
             child.stdin!.on("error", kill);
             child.stdout!.on("error", kill);
             child.stdout!.on("data", (chunk) => {
@@ -197,7 +264,7 @@ export async function openMcp(share: Server, excluded: string[], controller: Abo
     const { identity, client, tools, close, verifyExport } = await connectMcp(share, excluded, controller);
     const { signal } = controller;
     try {
-        const { actions, header } = catalogOf(tools, share.mcp.tools);
+        const actions = catalogOf(tools, share.mcp.tools);
         async function run(action: string, args: Record<string, unknown>, deadline: number) {
             const name = args.tool;
             if (
@@ -237,7 +304,7 @@ export async function openMcp(share: Server, excluded: string[], controller: Abo
         }
         return {
             identity,
-            header,
+            actions,
             run,
             close,
             async catalog() {

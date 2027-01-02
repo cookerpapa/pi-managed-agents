@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import {
+    AgentDoc,
     defineDoc,
     defineTask,
     GenerationTask,
@@ -44,7 +46,13 @@ export const selectParameters = Type.Object({ ids: Type.Array(id, { maxItems: 65
 
 // A device's name is display text. Only the originally selected export and grant can take a new call.
 const binding = Type.Object(
-    { deviceId: uuid, connectionId: uuid, revision: uuid, actions: Type.Optional(actionList) },
+    {
+        deviceId: uuid,
+        connectionId: uuid,
+        revision: uuid,
+        actions: Type.Optional(actionList),
+        deferred: Type.Optional(Type.Literal(true)),
+    },
     closed,
 );
 const selection = Type.Object(
@@ -57,6 +65,7 @@ const selection = Type.Object(
 );
 export type Selection = Static<typeof selection>;
 export type SessionExtension = Extension & {
+    prepareSelection?: (choice: Selection) => Promise<void>;
     forSelection?: (choice: Selection) => Extension;
     invalidateDevice?: (id: string, retired: string) => void;
 };
@@ -76,47 +85,61 @@ export async function selected(reader: Pick<HookApi, "snapshot">, turnId: string
     return { turnId, ids: ["cloud"], devices: [] };
 }
 
-export const applySelection = defineTask<Selection, { phase: "apply" }, AfterToolsDecision>({
-    name: "pma.select-environments",
-    version: 1,
-    initial: () => ({ phase: "apply" }),
-    phases: {
-        apply: (task, runtime, ctx) =>
-            runtime.commit(async (tx) => {
-                Object.assign(await tx.doc(EnvironmentDoc, runtime.conversationId), task.input);
-                return { status: "terminal", outcome: { status: "completed", result: {} } };
-            }, ctx),
-    },
-    abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
-});
+export function selectionHandlers(prepare: (choice: Selection) => Promise<void>) {
+    const applySelection = defineTask<Selection, { phase: "apply" }, AfterToolsDecision>({
+        name: "pma.select-environments",
+        version: 1,
+        initial: () => ({ phase: "apply" }),
+        phases: {
+            async apply(task, runtime, ctx) {
+                // A new owner can resume here after the selection result but before the document commit.
+                await prepare(task.input);
+                return runtime.commit(async (tx) => {
+                    Object.assign(await tx.doc(EnvironmentDoc, runtime.conversationId), task.input);
+                    // Search loads names into pi.agent. Drop only device discoveries on explicit reselection.
+                    const tools = (await tx.doc(AgentDoc, runtime.conversationId)).modelTools;
+                    if (tools && !Array.isArray(tools) && tools.add)
+                        tools.add = tools.add.filter((name) => !name.startsWith("dev__"));
+                    return { status: "terminal", outcome: { status: "completed", result: {} } };
+                }, ctx);
+            },
+        },
+        abort: (_task, runtime, ctx) => runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+    });
 
-// The committed result is also available when a replacement Worker finishes the batch.
-export const selectionBoundary = hook(GenerationTask, {
-    async afterTools(_assistant, ids, api, ctx) {
-        if (ids.length !== 1 || api.conversationId !== ROOT_CONVERSATION_ID) return;
-        const live = await api.snapshot(LiveDoc, api.conversationId, ctx);
-        if (live?.tools?.[0]?.name !== "select_environments") return;
-        const reply = (await api.entry(ids[0], ctx))?.model?.[0];
-        if (
-            reply?.role !== "toolResult" ||
-            reply.toolName !== "select_environments" ||
-            reply.isError ||
-            !Value.Check(selection, reply.details)
-        )
-            return;
-        return { tasks: [hookTask(applySelection, reply.details)] };
-    },
-});
+    // The committed result is also available when a replacement Worker finishes the batch.
+    const selectionBoundary = hook(GenerationTask, {
+        async afterTools(_assistant, ids, api, ctx) {
+            if (ids.length !== 1 || api.conversationId !== ROOT_CONVERSATION_ID) return;
+            const live = await api.snapshot(LiveDoc, api.conversationId, ctx);
+            if (live?.tools?.[0]?.name !== "select_environments") return;
+            const reply = (await api.entry(ids[0], ctx))?.model?.[0];
+            if (
+                reply?.role !== "toolResult" ||
+                reply.toolName !== "select_environments" ||
+                reply.isError ||
+                !Value.Check(selection, reply.details)
+            )
+                return;
+            return { tasks: [hookTask(applySelection, reply.details)] };
+        },
+    });
+    return { applySelection, selectionBoundary };
+}
 
 export type Dispatch =
     | { kind: "cloud"; name: WorkspaceTool; args: Record<string, unknown> }
     | { kind: "device"; name: keyof typeof commands; input: Record<string, unknown> };
 export function actionName(deviceId: string, name: string) {
-    return "dev__" + deviceId.replaceAll("-", "") + "__" + name;
+    if (name.length <= 25 && !name.includes("."))
+        return "dev__" + deviceId.replaceAll("-", "") + "__" + name;
+    // Keep a searchable prefix without aliasing long, punctuated or otherwise similar service names.
+    const suffix = createHash("sha256").update(JSON.stringify([deviceId, name])).digest("base64url").slice(0, 22);
+    return "dev__" + suffix + "__" + name.slice(0, 35).replaceAll(".", "_");
 }
 
 export function computerIds(choice: Selection) {
-    const instruments = new Set(choice.devices.filter((d) => d.actions?.length).map((d) => d.deviceId));
+    const instruments = new Set(choice.devices.filter((d) => d.deferred || d.actions?.length).map((d) => d.deviceId));
     return choice.ids.filter((id) => !instruments.has(id));
 }
 

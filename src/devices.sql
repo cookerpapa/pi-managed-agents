@@ -13,9 +13,20 @@ CREATE TABLE IF NOT EXISTS pma_platform.devices (
     FOREIGN KEY(tenant_id,user_id) REFERENCES pma_platform.tenant_members(tenant_id,user_id)
 );
 ALTER TABLE pma_platform.devices ADD COLUMN IF NOT EXISTS development boolean NOT NULL DEFAULT false;
-ALTER TABLE pma_platform.devices ADD COLUMN IF NOT EXISTS actions jsonb NOT NULL DEFAULT '[]'
-    CHECK (jsonb_typeof(actions)='array' AND jsonb_array_length(actions)<=8
-        AND (actions='[]'::jsonb OR (NOT writable AND NOT development)));
+ALTER TABLE pma_platform.devices ADD COLUMN IF NOT EXISTS actions jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE pma_platform.devices ADD COLUMN IF NOT EXISTS host_mcp boolean NOT NULL DEFAULT false;
+DO $$
+DECLARE previous name;
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='pma_platform.devices'::regclass AND conname='device_capabilities') THEN
+        SELECT conname INTO previous FROM pg_constraint WHERE conrelid='pma_platform.devices'::regclass
+            AND contype='c' AND pg_get_constraintdef(oid) LIKE '%jsonb_array_length(actions)%';
+        IF FOUND THEN EXECUTE format('ALTER TABLE pma_platform.devices DROP CONSTRAINT %I', previous); END IF;
+        ALTER TABLE pma_platform.devices ADD CONSTRAINT device_capabilities CHECK (
+            jsonb_typeof(actions)='array' AND
+            CASE WHEN actions='[]'::jsonb THEN NOT host_mcp ELSE NOT writable AND NOT development END);
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS devices_owner ON pma_platform.devices(tenant_id,user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS device_connections ON pma_platform.devices(connection_id) WHERE connection_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS pma_platform.device_grants (
@@ -90,7 +101,7 @@ FOR EACH ROW EXECUTE FUNCTION pma_platform.invalidate_device_reviews();
 -- One indexed root lookup, including grandchildren. Aliases and device IDs never confer access.
 CREATE OR REPLACE VIEW pma_platform.device_access AS
 SELECT s.session_id,s.workspace_id,g.root_session_id,g.revision,g.mode,
-       d.id AS device_id,d.writable,d.name,d.gateway_id,d.connection_id,d.development,d.actions
+       d.id AS device_id,d.writable,d.name,d.gateway_id,d.connection_id,d.development,d.actions,d.host_mcp
 FROM pma_platform.sessions s
 LEFT JOIN pma_platform.agent_links a ON a.child_session_id=s.session_id
 JOIN pma_platform.device_grants g ON g.root_session_id=coalesce(a.root_session_id,s.session_id)

@@ -21,6 +21,15 @@ export type McpAccess = Catalog<McpTool> & {
     submit(request: ToolRequest): Promise<Admission>;
 };
 
+const discovery = defineExtension({ name: "pma-tool-search", tools: [createToolSearchTool()] });
+
+export function updateToolSearch(registry: Registry) {
+    const snapshot = registry.snapshot();
+    if (["pma-devices", "pma-mcp"].some((name) => snapshot.extension(name)?.tools?.some((t) => t.deferred)))
+        registry.install(discovery);
+    else registry.uninstall(discovery);
+}
+
 export async function installMcp(
     registry: Registry,
     harness: Harness,
@@ -48,21 +57,27 @@ export async function installMcp(
             },
         }),
     );
-    registry.install(
-        defineExtension({ name: "pma-mcp", tools: tools.length ? [createToolSearchTool(), ...tools] : [] }),
-    );
+    registry.install(defineExtension({ name: "pma-mcp", tools }));
+    updateToolSearch(registry);
+    await installToolReceipts(registry, harness, context, jobs, busy, "mcp");
+}
 
+export async function installToolReceipts(
+    registry: Registry,
+    harness: Harness,
+    context: Context,
+    jobs: SessionJobs,
+    busy: boolean,
+    source: "mcp" | "devices",
+) {
     // Pi resolves a parked call by name before letting it consume its signal.
     const missing = new Map<string, Set<TaskId>>();
     if (busy) {
+        const items = registry.snapshot().extension("pma-" + source)?.tools ?? [];
+        const prefix = source === "mcp" ? "mcp__" : "dev__";
         const live = await harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, context);
         for (const { name, taskId, status } of live?.tools ?? []) {
-            if (
-                status === "done" ||
-                !taskId ||
-                !name.startsWith("mcp__") ||
-                items.some((t) => t.name === name)
-            )
+            if (status === "done" || !taskId || !name.startsWith(prefix) || items.some((t) => t.name === name))
                 continue;
             if (!(await harness.getTask(taskId, context))?.memos?.["pma.operation"]) continue;
             if (!missing.has(name)) missing.set(name, new Set());
@@ -70,7 +85,7 @@ export async function installMcp(
         }
     }
     const receipts = defineExtension({
-        name: "pma-mcp-replies",
+        name: "pma-" + source + "-replies",
         tools: [...missing].map(([name, ids]) =>
             defineTool({
                 name,

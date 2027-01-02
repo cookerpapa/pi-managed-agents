@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { Value } from "typebox/value";
-import { resolveAction, selected, EnvironmentDoc, selectParameters, type Selection } from "../src/environment-selection.ts";
+import { actionName, computerIds, resolveAction, selected, EnvironmentDoc, selectParameters, type Selection } from "../src/environment-selection.ts";
 import { context,openHarness,openTarget } from "./fixtures/harness.ts";
 import { fauxAssistantMessage as answer } from "@earendil-works/pi-ai/providers/faux";
 
@@ -41,4 +41,19 @@ it("retains the Turn selection across native compaction without copying it into 
         expect(await selected(harness,choice.turnId,context)).toEqual(choice);
         expect((await selected(harness,randomUUID(),context)).ids).toEqual(["cloud"]);
     }finally{await harness.close(context);}
+});
+
+
+it("keeps qualified names stable and never reinterprets a disconnected deferred catalog as a computer", () => {
+    const instrument = { ...choice, devices: [{ ...choice.devices[0], deferred: true as const }] };
+    expect(computerIds(instrument)).toEqual([]);
+    expect(() => resolveAction("read", { path: "file" }, instrument)).toThrow("Select");
+    const long = "application.ui." + "a".repeat(110);
+    const name = actionName(id, long);
+    expect(name).toMatch(/^[a-zA-Z0-9_-]{1,64}$/);
+    expect(name).toBe(actionName(id, long));
+    expect(name).not.toBe(actionName(randomUUID(), long));
+    expect(name).not.toBe(actionName(id, long + "b"));
+    expect(actionName(id, "app.id")).not.toBe(actionName(id, "app_id"));
+    expect(actionName(id, "capture")).toBe("dev__" + id.replaceAll("-", "") + "__capture");
 });

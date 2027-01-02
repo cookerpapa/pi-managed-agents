@@ -1,0 +1,11 @@
+# 47. Let the owner run a trusted MCP server on the host
+
+2027-01-02. Extends [local MCP](0046-local-mcp.md). Keep ordinary Agent commands and the existing --mcp enrollment isolated. Enable native execution only via a new local --host-mcp enrollment. Inspecting or pairing starts the owner's installed program with the current non-root user's operating system permissions. It can access files, devices and network and can act at startup. No server program, arguments or environment come from the cloud. Keep the program configuration outside any Agent-writable location. Review its provider and updates. Credentials stay local. Never run these programs on a Worker.
+
+Bind the mode into a fresh credential and immutable device declaration. Show it when granting access or reviewing an action. An older account client cannot grant or approve host access implicitly. Keep existing approval modes and one-shot delivery. The action list remains the authority for remote invocations. A program can itself expose powerful tools such as a host shell. Use a trusted server with appropriately scoped access.
+
+Keep Pi MCP 1.10.0 and [stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio). Launch directly with argv, a minimal environment and process-group cleanup. [MCP security guidance](https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices) recommends local consent and inspection. The [existing transport](0046-local-mcp.md) keeps PMA's single-send checks in either mode. Avoid a second local daemon, scheduler or policy engine.
+
+Remove the fixed tool count. A device can declare its catalog in a bounded first WebSocket frame instead of a large upgrade header. Authenticate and pin the complete declaration before admitting any work. Keep existing header clients working. Use Pi's built-in deferred tool search for large sets. Keep the original connection and grant on recovery. No per-call schema discovery.
+
+Drain before the matched upgrade. Recheck original grants and device credentials. For rollback stop host companions, revoke host grants and drain the affected Turns before restoring older services. Never reinterpret a native enrollment as an isolated share.

@@ -3,7 +3,7 @@ import type { JsonObject } from "@earendil-works/pi-ai";
 import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { Value } from "typebox/value";
 import { expect, it } from "vitest";
-import { acceptsAction, actionList, decodeActions, mcpAction } from "../src/device-actions.ts";
+import { validActions, acceptsAction, actionList, decodeActions, mcpAction } from "../src/device-actions.ts";
 import { deviceCommand, policy } from "../src/device-protocol.ts";
 
 const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
@@ -19,8 +19,18 @@ it("accepts only bounded, declarative action catalogs and distinguishes an absen
     expect(decodeActions(undefined)).toEqual([]);
     expect(decodeActions(encode([capture]))).toEqual([capture]);
     expect(decodeActions(encode([{ ...capture, name: "list_directory_with_sizes" }]))).toBeDefined();
+    expect(
+        validActions(
+            Array.from({ length: 40 }, (_, i) => ({ ...capture, name: "mobile_click_on_screen_at_coordinates_" + i })),
+        ),
+    ).toBe(true);
+    expect(
+        validActions(
+            Array.from({ length: 600 }, (_, i) => ({ ...capture, name: "tool_" + i, description: "x".repeat(512) })),
+        ),
+    ).toBe(false);
     for (const bad of [
-        [{ ...capture, name: "t".repeat(26) }],
+        [{ ...capture, name: "t".repeat(129) }],
         [],
         [null],
         [{ ...capture, inputSchema: null }],
@@ -37,7 +47,6 @@ it("accepts only bounded, declarative action catalogs and distinguishes an absen
             { ...schema, properties: { constructor: { type: "string" } }, required: [] },
             { ...schema, properties: { channel: { type: "object" } } },
         ].map((inputSchema) => [{ ...capture, inputSchema }]),
-        Array.from({ length: 9 }, (_, i) => ({ ...capture, name: "tool_" + i })),
         Array.from({ length: 8 }, (_, i) => ({ ...capture, name: "tool_" + i, description: "测".repeat(500) })),
     ])
         expect(decodeActions(encode(bad))).toBeUndefined();
@@ -152,10 +161,10 @@ it("refuses unsupported fields instead of dropping restrictions or accepting the
     const recursive: Record<string, unknown> = { type: "array" };
     recursive.items = recursive;
     expect(() => mcpAction({ ...capture, inputSchema: { ...schema, properties: { channel: recursive } } })).toThrow();
-    expect(() => mcpAction({ ...capture, name: "list_directory_with_sizes2" })).toThrow();
+    expect(() => mcpAction({ ...capture, name: "a".repeat(129) })).toThrow();
     expect(() => mcpAction({ ...capture, inputSchema: { type: "array", items: entity } })).toThrow();
     const properties = Object.fromEntries(Array.from({ length: 17 }, (_, i) => ["a" + i, { type: "string" }]));
-    const oversized = { type: "string", enum: ["测".repeat(2100)] };
+    const oversized = { type: "string", enum: ["测".repeat(90000)] };
     for (const field of [
         null,
         { type: "array", items: null },

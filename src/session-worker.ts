@@ -29,7 +29,7 @@ import { projectionOffsets } from "./postgres-projector.ts";
 import { WorkerRegistration } from "./worker-registration.ts";
 import { MailHints } from "./mail-hints.ts";
 import { PostgresStorage } from "./storage.ts";
-import { installMcp, type McpAccess } from "./mcp-tools.ts";
+import { installMcp, installToolReceipts, updateToolSearch, type McpAccess } from "./mcp-tools.ts";
 import { skillExtension, type SkillAccess } from "./skill-tool.ts";
 import { agentControl } from "./agent-control.ts";
 import { createSubagentExtension } from "./subagent.ts";
@@ -482,7 +482,13 @@ export function startSessionWorker(options: WorkerOptions) {
             const initial = await current.inspect(context);
             const busy = initial.tasks.length > 0;
             // A cached Harness can change owners. Rebuild only this Turn's view before resuming Pi.
-            if (forSelection) registry.install(forSelection(await selected(current, lease.turn.id, context)));
+            if (forSelection) {
+                const choice = await selected(current, lease.turn.id, context);
+                await targets?.prepareSelection?.(choice);
+                registry.install(forSelection(choice));
+                updateToolSearch(registry);
+                await installToolReceipts(registry, current, context, jobs, busy && choice.devices.some(d => d.deferred), "devices");
+            }
             if (busy && agent.scheduleEnabled === false)
                 installScheduleReceipts(registry, storage, agent, initial.tasks);
             if (!busy && !owner.stop && await cancelIdleSummaries(current, initial.submissions, context)) {
@@ -513,6 +519,7 @@ export function startSessionWorker(options: WorkerOptions) {
                         if (change.type !== "document" || change.conversationId !== ROOT_CONVERSATION_ID) continue;
                         if (forSelection && change.record.kind === EnvironmentDoc.definition.kind && change.kind !== "retire") {
                             registry!.install(forSelection(change.value as Selection));
+                            updateToolSearch(registry!);
                         }
                         if (change.record.kind === LiveDoc.definition.kind) {
                             owner.deferProgress = deferWorkspaceProgress(change.kind === "retire" ? undefined : change.value as LiveState);

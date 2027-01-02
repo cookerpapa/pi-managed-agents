@@ -33,10 +33,9 @@ import type { DeviceAction } from "./device-actions.ts";
 import {
     actionName,
     computerIds,
-    applySelection,
     environmentParameters,
     resolveAction,
-    selectionBoundary,
+    selectionHandlers,
     selectParameters,
     type Selection,
     type SessionExtension,
@@ -44,6 +43,7 @@ import {
 import { workspaceExecutor, sandboxTools } from "./sandbox-tools.ts";
 import type { WorkspaceTransport } from "./sandbox-protocol.ts";
 
+const inlineBytes = 6 * 1024;
 const memo = "pma.device";
 const blocked = { block: "Device unavailable, access changed or approval expired. No command sent." };
 const scope = activeAgentReader + " AND pma_platform.workspace_choice(s)=t.workspace_snapshot";
@@ -60,6 +60,7 @@ type Route = {
     name: string;
     writable: boolean;
     development: boolean;
+    hostMcp: boolean;
     gateway: string | null;
     connectionId: string | null;
     mode: Mode;
@@ -71,7 +72,7 @@ async function available(pool: Pool, lease: TurnClaim, ids?: string[]) {
     const result = await pool.query<Route>(
         `
         SELECT v.device_id AS "deviceId",v.name,v.writable,v.development,v.gateway_id AS gateway,v.connection_id AS "connectionId",
-            v.mode,v.revision,v.root_session_id AS "rootId" FROM pma_platform.device_access v
+            v.host_mcp AS "hostMcp",v.mode,v.revision,v.root_session_id AS "rootId" FROM pma_platform.device_access v
         WHERE v.session_id=$1 AND ($4::uuid[] IS NULL OR v.device_id=ANY($4)) AND EXISTS(SELECT 1 ${scope})`,
         [lease.sessionId, lease.leaseId, lease.epoch, ids],
     );
@@ -171,6 +172,14 @@ export function deviceTools(
         return entries;
     }
 
+    // Normal selection just populated the cache. Only a takeover needs to fetch the same bindings.
+    async function prepareSelection(next: Selection) {
+        const missing = next.devices
+            .filter((d) => d.deferred && !matches(cache.get(d.deviceId), next))
+            .map((d) => d.deviceId);
+        if (missing.length) await refresh(missing);
+    }
+
     const list = defineTool({
         name: "list_environments",
         replay: "safe",
@@ -180,12 +189,17 @@ export function deviceTools(
         async execute({ deviceId }) {
             const rows = await refresh(deviceId ? [deviceId] : undefined);
             let remaining = 16 * 1024;
-            const items = rows.map(({ deviceId, name, mode, writable, catalog }) => {
-                const size = catalog ? Buffer.byteLength(JSON.stringify(catalog)) : 0;
-                const capabilities =
-                    size > remaining ? "Use list_environments with this deviceId for details." : catalog;
-                if (size <= remaining) remaining -= size;
-                return { deviceId, name, online: !!catalog, mode, writable: writable && mode !== "read", capabilities };
+            const items = rows.map(({ deviceId, name, mode, writable, hostMcp, catalog }) => {
+                const capabilities = catalog?.actions && Buffer.byteLength(JSON.stringify(catalog.actions)) > inlineBytes
+                    ? { count: catalog.actions.length, discovery: "Select this device, then use tool_search." }
+                    : catalog;
+                const size = capabilities ? Buffer.byteLength(JSON.stringify(capabilities)) : 0;
+                const include = size <= remaining;
+                if (include) remaining -= size;
+                return {
+                    deviceId, name, mode, hostMcp, online: !!catalog, writable: writable && mode !== "read",
+                    capabilities: include ? capabilities : "Use list_environments with this deviceId for details.",
+                };
             });
             return {
                 output: [
@@ -237,6 +251,7 @@ export function deviceTools(
         return result;
     }
 
+    const { applySelection, selectionBoundary } = selectionHandlers(prepareSelection);
     const extension: Extension = defineExtension({
         name: "pma-devices",
         tasks: [applySelection],
@@ -248,7 +263,7 @@ export function deviceTools(
                         for (const id of missing) cache.set(id, undefined);
                     });
                 let remaining = 16 * 1024;
-                const devices = choice.devices.map(({ deviceId }) => {
+                const devices = choice.devices.map(({ deviceId, deferred }) => {
                     const row = cache.get(deviceId);
                     if (!matches(row, choice) || !row.catalog)
                         return { deviceId, status: "unavailable, reselect before use" };
@@ -257,7 +272,10 @@ export function deviceTools(
                             deviceId,
                             name: row.name,
                             mode: row.mode,
-                            actions: row.catalog.actions.map((t) => actionName(deviceId, t.name)),
+                            hostMcp: row.hostMcp,
+                            actions: deferred
+                                ? { count: row.catalog.actions.length, discovery: "Use tool_search." }
+                                : row.catalog.actions.map((t) => actionName(deviceId, t.name)),
                         };
                     const skills = row.catalog.skills?.map(({ name, path }) => ({ name, path }));
                     const size = skills ? Buffer.byteLength(JSON.stringify(skills)) : 0;
@@ -390,20 +408,20 @@ export function deviceTools(
                     const wanted = ids.filter((id) => id !== "cloud");
                     const rows = wanted.length ? await refresh(wanted) : [];
                     const devices: Selection["devices"] = [];
+                    let remaining = inlineBytes;
                     for (const deviceId of wanted) {
                         const row = rows.find((r) => r.deviceId === deviceId);
                         if (!row?.catalog || !row.connectionId || !row.gateway)
                             return failure("A requested device is unavailable or not granted. Selection unchanged.");
                         const actions = row.catalog.actions;
-                        devices.push({
-                            deviceId,
-                            connectionId: row.connectionId,
-                            revision: row.revision,
-                            ...(actions?.length ? { actions } : {}),
-                        });
+                        const target = { deviceId, connectionId: row.connectionId, revision: row.revision };
+                        const size = actions?.length ? Buffer.byteLength(JSON.stringify(actions)) : 0;
+                        if (size > remaining) devices.push({ ...target, deferred: true });
+                        else {
+                            devices.push(size ? { ...target, actions } : target);
+                            remaining -= size;
+                        }
                     }
-                    if (Buffer.byteLength(JSON.stringify(devices)) > 24576)
-                        return failure("Device catalog too large. Select fewer devices. Selection unchanged.");
                     return {
                         output: [{ type: "text", text: JSON.stringify({ selected: ids }) }],
                         details: { turnId: turn, ids, devices },
@@ -426,25 +444,35 @@ export function deviceTools(
     // Reuse trusted tool implementations. Only the advertised names change at the commit boundary.
     return {
         ...extension,
+        prepareSelection,
         invalidateDevice(id, retired) {
             const row = cache.get(id);
             if (row && (row.connectionId === retired || row.revision === retired)) cache.set(id, undefined);
         },
         forSelection(next) {
-            choice = next;
+            // Expanded declarations stay in this lease only. A missing instrument is never a computer.
+            choice = {
+                ...next,
+                devices: next.devices.map((target) => {
+                    if (!target.deferred) return target;
+                    const row = cache.get(target.deviceId);
+                    return matches(row, next) ? { ...target, actions: row.catalog?.actions } : target;
+                }),
+            };
             const computers = computerIds(choice);
             const tools = extension.tools!.filter((tool) => {
                 if (tool.name === "transfer_file") return computers.length > 1;
                 return !Object.hasOwn(environmentParameters, tool.name) || computers.length > 0;
             });
-            for (const { deviceId, actions } of choice.devices) {
+            for (const { deviceId, actions, deferred } of choice.devices) {
                 for (const spec of actions ?? []) {
                     const name = actionName(deviceId, spec.name);
                     tools.push(
                         defineTool({
                             name,
-                            description: "Device action (untrusted description): " + spec.description,
+                            description: `Device ${deviceId}, action ${spec.name} (untrusted description): ${spec.description}`,
                             parameters: spec.inputSchema,
+                            deferred,
                             callers: ["model"],
                             replay: "safe",
                             execute: (args, api, ctx) => execute(name, args as Record<string, unknown>, api, ctx),

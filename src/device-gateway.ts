@@ -8,7 +8,7 @@ import { commandHash, type Admission } from "./tool-executor.ts";
 import { fileClient, type FileService } from "./file-transfer.ts";
 import { deviceRelay, type FileHandler } from "./device-relay.ts";
 import { ToolReplies } from "./tool-replies.ts";
-import { acceptsAction, decodeActions, type DeviceAction } from "./device-actions.ts";
+import { acceptsAction, catalogBytes, decodeActions, validActions, type DeviceAction } from "./device-actions.ts";
 import { deviceCommand, keyHash, validKey, validRequest, type DeviceRequest } from "./device-protocol.ts";
 
 type Reply = { text: string; isError: boolean };
@@ -29,6 +29,7 @@ function deviceReplies(pool: Pool) {
         boot: string | undefined,
         development: boolean,
         actions: DeviceAction[],
+        hostMcp: boolean,
     ) => {
         const key = deviceId + "/" + (boot ?? connectionId);
         const pending = groups.get(key)?.pending ?? new Map<string, Pending>();
@@ -126,7 +127,7 @@ function deviceReplies(pool: Pool) {
             actions,
             catalog: (files: boolean) =>
                 actions.length
-                    ? { actions }
+                    ? { actions, ...(hostMcp ? { hostMcp } : {}) }
                     : {
                           os: "linux",
                           cwd: "/device",
@@ -431,7 +432,7 @@ export async function startDeviceGateway({
             res.writeHead(503).end();
         }
     });
-    const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 256 * 1024 });
+    const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: catalogBytes });
     let closing = false;
     // Mass disconnects must not enqueue one PG checkout per socket. Conditional
     // updates leave a newer connection alone, even if it is on this same node.
@@ -469,7 +470,10 @@ export async function startDeviceGateway({
         const match = /^\/v1\/device-link\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(req.url ?? "");
         const key = req.headers.authorization?.match(/^Bearer ([a-zA-Z0-9_-]{43})$/)?.[1];
         const development = req.headers["x-pma-development"] === "true";
-        const actions = decodeActions(req.headers["x-pma-actions"]);
+        const offer = req.headers["x-pma-actions"];
+        const hostMcp = offer === "host-mcp";
+        const framed = hostMcp || offer === "stdio";
+        let actions = framed ? [] : decodeActions(offer);
         const boot = req.headers["x-pma-boot"];
         if (boot !== undefined && (typeof boot !== "string" || !validKey.test(boot))) return reject();
         const ticket = req.headers["x-pma-pairing"],
@@ -482,7 +486,8 @@ export async function startDeviceGateway({
             !match ||
             !key ||
             !actions ||
-            (actions.length && (write !== "false" || (req.headers["x-pma-development"] ?? "false") !== "false")) ||
+            ((framed || actions.length) &&
+                (write !== "false" || (req.headers["x-pma-development"] ?? "false") !== "false")) ||
             req.headers.origin ||
             !["true", "false"].includes(String(write)) ||
             (ticket !== undefined && (typeof ticket !== "string" || !validKey.test(ticket)))
@@ -490,14 +495,52 @@ export async function startDeviceGateway({
             reject();
             return;
         }
+        // Authenticate before accepting a large declaration. Only the final conditional update consumes the ticket.
+        let upgraded: WebSocket | undefined;
+        if (framed) {
+            const preflight = await pool.query(
+                `SELECT FROM pma_platform.devices WHERE id=$1 AND credential_hash=$2 AND
+                    CASE WHEN $3 THEN pair_until>clock_timestamp()
+                         ELSE pair_until IS NULL AND host_mcp=$4 AND actions<>'[]'::jsonb END`,
+                [match[1], keyHash(ticket ?? key), !!ticket, hostMcp],
+            );
+            if (!preflight.rowCount || stream.destroyed || closing) return reject();
+            const frameOffer = await new Promise<{ socket: WebSocket; actions: DeviceAction[] } | undefined>(
+                (resolve) => {
+                    stream.once("close", () => resolve(undefined));
+                    sockets.handleUpgrade(req, stream, head, (socket) => {
+                        socket.on("error", () => socket.terminate());
+                        const timer = setTimeout(() => socket.terminate(), 10000);
+                        socket.once("close", () => clearTimeout(timer));
+                        socket.once("message", (frame, binary) => {
+                            clearTimeout(timer);
+                            try {
+                                const list = !binary && JSON.parse(frame.toString());
+                                if (validActions(list)) return resolve({ socket, actions: list });
+                            } catch {
+                                /* Invalid declarations cannot become file exports. */
+                            }
+                            socket.close(4003);
+                            resolve(undefined);
+                        });
+                    });
+                },
+            );
+            if (!frameOffer || closing || stream.destroyed) {
+                stream.destroy();
+                return;
+            }
+            upgraded = frameOffer.socket;
+            actions = frameOffer.actions;
+        }
         const connectionId = randomUUID();
         const { rowCount } = await pool.query(
             `
-            UPDATE pma_platform.devices d SET credential_hash=$2,pair_until=NULL,connection_id=$3,gateway_id=$4,writable=$5,development=$7,actions=$8::jsonb
+            UPDATE pma_platform.devices d SET credential_hash=$2,pair_until=NULL,connection_id=$3,gateway_id=$4,writable=$5,development=$7,actions=$8::jsonb,host_mcp=$9
             WHERE d.id=$1 AND EXISTS(SELECT FROM pma_platform.tenant_members m WHERE m.tenant_id=d.tenant_id
                 AND m.user_id=d.user_id AND m.disabled_at IS NULL)
             AND CASE WHEN $6::bytea IS NOT NULL THEN d.pair_until>clock_timestamp() AND d.credential_hash=$6
-                ELSE d.pair_until IS NULL AND d.credential_hash=$2 AND d.writable=$5 AND d.development=$7 AND d.actions=$8::jsonb END`,
+                ELSE d.pair_until IS NULL AND d.credential_hash=$2 AND d.writable=$5 AND d.development=$7 AND d.actions=$8::jsonb AND d.host_mcp=$9 END`,
             [
                 match[1],
                 keyHash(key),
@@ -507,20 +550,22 @@ export async function startDeviceGateway({
                 ticket ? keyHash(ticket) : null,
                 development,
                 JSON.stringify(actions),
+                hostMcp,
             ],
         );
         if (!rowCount) {
-            reject();
+            if (upgraded) upgraded.close(4003);
+            else reject();
             return;
         }
         stream.once("close", () => clear(connectionId));
-        if (stream.destroyed || closing) {
+        if (stream.destroyed || closing || (upgraded && upgraded.readyState !== WebSocket.OPEN)) {
             stream.destroy();
             clear(connectionId);
             return;
         }
-        sockets.handleUpgrade(req, stream, head, (socket) => {
-            const client = peer(socket, connectionId, match[1], boot, development, actions);
+        const attach = (socket: WebSocket) => {
+            const client = peer(socket, connectionId, match[1], boot, development, actions, hostMcp);
             peers.set(connectionId, client);
             let alive = true;
             const interval = setInterval(() => {
@@ -535,8 +580,17 @@ export async function startDeviceGateway({
                 clearInterval(interval);
                 peers.delete(connectionId);
             });
-            socket.send(JSON.stringify({ type: "ready", connectionId, collect: client.collect }));
-        });
+            socket.send(
+                JSON.stringify({
+                    type: "ready",
+                    connectionId,
+                    collect: client.collect,
+                    ...(framed ? { hostMcp } : {}),
+                }),
+            );
+        };
+        if (upgraded) attach(upgraded);
+        else sockets.handleUpgrade(req, stream, head, attach);
     }
     server.on("upgrade", (request, socket, head) => {
         socket.on("error", () => socket.destroy());
@@ -554,7 +608,7 @@ export async function startDeviceGateway({
     const disconnected = () => {
         if (closing) return;
         // Lost listener: stop accepting new devices until the supervisor restarts this process.
-        for (const { socket } of peers.values()) socket.terminate();
+        for (const socket of sockets.clients) socket.terminate();
         server.close();
         onError?.(Error("Gateway listener disconnected"));
     };
@@ -584,6 +638,7 @@ export async function startDeviceGateway({
                 socket.terminate();
                 return finished;
             });
+            for (const socket of sockets.clients) socket.terminate();
             await Promise.all([...closed, done]);
             while (jobs.size) await Promise.all(jobs);
             await replies.close();

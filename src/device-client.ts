@@ -19,6 +19,7 @@ type Config = {
     writable: boolean;
     development?: boolean;
     mcp?: McpLaunch;
+    hostMcp?: boolean;
     identity: string;
     seed: string;
 };
@@ -64,7 +65,9 @@ async function load(path: string): Promise<Config> {
         resolve(data.directory) !== data.directory
     )
         throw Error("Invalid enrollment");
-    if (data.mcp !== undefined) launchConfig(data.mcp);
+    if (data.hostMcp !== undefined && (data.hostMcp !== true || !data.mcp || !data.identity.startsWith("host:")))
+        throw Error("Invalid host enrollment");
+    if (data.mcp !== undefined) launchConfig(data.mcp, data.hostMcp);
     return data;
 }
 
@@ -101,7 +104,7 @@ async function session(
     if (signal.aborted) return false;
     const scope = [url, data.directory, data.identity, data.writable];
     if (data.development) scope.push("development");
-    if (data.mcp) scope.push("mcp", JSON.stringify(data.mcp));
+    if (data.mcp) scope.push(data.hostMcp ? "host-mcp" : "mcp", JSON.stringify(data.mcp));
     const auth = createHmac("sha256", Buffer.from(data.seed, "base64url"))
         .update(JSON.stringify(scope))
         .digest("base64url");
@@ -111,7 +114,7 @@ async function session(
             "X-PMA-Writable": String(data.writable),
             "X-PMA-Boot": boot,
             "X-PMA-Development": String(!!data.development),
-            ...("header" in local ? { "X-PMA-Actions": local.header } : {}),
+            ...(data.mcp ? { "X-PMA-Actions": data.hostMcp ? "host-mcp" : "stdio" } : {}),
             ...(token ? { "X-PMA-Pairing": token } : {}),
         },
         handshakeTimeout: 10000,
@@ -138,6 +141,7 @@ async function session(
         stop();
     });
     socket.on("error", () => {});
+    if ("actions" in local) socket.once("open", () => socket.send(JSON.stringify(local.actions)));
     const used = new Set<string>();
     function report(id: string) {
         const job = jobs.get(id);
@@ -154,7 +158,7 @@ async function session(
             const { connectionId, id, action, args, deadline, ticket } = request;
             if (binary || typeof connectionId !== "string" || !uuid.test(connectionId)) return fail();
             if (!current) {
-                if (request.type !== "ready") return fail();
+                if (request.type !== "ready" || (data.mcp && request.hostMcp !== !!data.hostMcp)) return fail();
                 const collect = request.collect ?? [];
                 if (
                     !Array.isArray(collect) ||
@@ -170,7 +174,8 @@ async function session(
                     used.add(id);
                     report(id);
                 }
-                if (data.mcp) console.error("Device connected (MCP tools)");
+                if (data.mcp)
+                    console.error(data.hostMcp ? "Device connected (host MCP)" : "Device connected (isolated MCP)");
                 else console.error(data.writable ? "Device connected (writable)" : "Device connected (read-only)");
                 return;
             }
@@ -236,6 +241,11 @@ async function main() {
         console.log(
             "pma-device pair --url <wss://host/v1/device-link> --id <uuid> --directory <server> --mcp <private.json> [--config <file>]",
         );
+        console.log("pma-device inspect --host-mcp <private.json>");
+        console.log(
+            "pma-device pair --url <wss://host/v1/device-link> --id <uuid> --host-mcp <private.json> [--config <file>]",
+        );
+        console.log("--host-mcp runs a trusted local program with your OS permissions, including during inspect.");
         console.log("pma-device run [--config <file>]");
         console.log(
             "--development allows isolated project commands (including hidden files), Skill summaries and file copies.",
@@ -254,6 +264,7 @@ async function main() {
             development: { type: "boolean" },
             config: { type: "string" },
             mcp: { type: "string" },
+            "host-mcp": { type: "string" },
             guest: { type: "string" },
         },
     });
@@ -263,19 +274,26 @@ async function main() {
     for (const event of ["SIGINT", "SIGTERM"]) process.once(event, () => controller.abort());
     const excluded = [config, guest];
     let mcp: McpLaunch | undefined;
-    if (values.mcp !== undefined) {
-        if (mode === "run" || !values.directory || values.writable || values.development)
-            throw new DeviceMcpError(
-                "Use a dedicated --directory for MCP. Cannot override enrollment or mix device modes.",
-            );
-        const path = resolve(values.mcp);
+    const hostMcp = values["host-mcp"] !== undefined;
+    const launchFile = values["host-mcp"] ?? values.mcp;
+    const directory = hostMcp ? process.cwd() : values.directory;
+    if (launchFile !== undefined) {
+        if (
+            mode === "run" ||
+            !directory ||
+            values.writable ||
+            values.development ||
+            (hostMcp && (values.directory !== undefined || values.mcp !== undefined))
+        )
+            throw new DeviceMcpError("Choose a separate enrollment for a host MCP server or an isolated --directory.");
+        const path = resolve(launchFile);
         if (path !== (await realpath(path))) throw Error("Invalid MCP launch path");
         excluded.push(path);
-        mcp = launchConfig(await privateConfig(path));
+        mcp = launchConfig(await privateConfig(path), hostMcp);
     }
     if (mode === "inspect") {
-        if (!mcp || !values.directory || values.url || values.id) throw Error("Inspect requires a local MCP server");
-        return inspectMcp({ directory: values.directory, writable: false, mcp }, excluded, controller);
+        if (!mcp || !directory || values.url || values.id) throw Error("Inspect requires a local MCP server");
+        return inspectMcp({ directory, writable: false, mcp, hostMcp }, excluded, controller);
     }
     const parent = dirname(config);
     if (mode === "pair") await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -290,13 +308,14 @@ async function main() {
     let data: Config;
     let token: string | undefined;
     if (mode === "pair") {
-        if (!values.url || !values.id || !values.directory || (await lstat(config).catch(() => undefined)))
+        if (!values.url || !values.id || !directory || (await lstat(config).catch(() => undefined)))
             throw Error("Missing options or already enrolled");
         endpoint(values.url, values.id);
         data = {
             url: values.url,
             id: values.id,
-            directory: resolve(values.directory),
+            directory: resolve(directory),
+            hostMcp: hostMcp || undefined,
             writable: !!values.writable,
             development: !!values.development,
             identity: "",
@@ -310,6 +329,7 @@ async function main() {
         data = await load(config);
     }
     endpoint(data.url, data.id);
+    if (data.hostMcp) console.error("Starting trusted MCP server with local user permissions.");
     const local = data.mcp
         ? await openMcp({ ...data, mcp: data.mcp }, excluded, controller)
         : await openShare(data, guest, config);

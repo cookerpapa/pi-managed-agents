@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto";
-import { copyFile, stat } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Message, ToolCall } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage as msg, fauxToolCall as call } from "@earendil-works/pi-ai/providers/faux";
@@ -132,19 +133,37 @@ it.skipIf(!enabled)(
     45000,
 );
 
-it.skipIf(!enabled || !root)(
-    "shares private scratch space across calls to the reference MCP filesystem server",
-    async () => {
+it.skipIf(!enabled || !root).each(["isolated", "host"])(
+    "runs the reference MCP filesystem server with the %s pairing",
+    async (mode) => {
         const clean = new AsyncDisposableStack();
         try {
             const tools = ["write_file", "read_multiple_files", "edit_file"];
-            const { lab, client, id, enable, state, list } = await setup(clean, undefined, false, false, (dir) =>
-                filesystemMcp(dir, tools, "/tmp"),
+            const host = mode === "host";
+            const { lab, client, id, enable, state, list, dir, child, exit, reconnect } = await setup(
+                clean,
+                undefined,
+                false,
+                false,
+                async (dir) => {
+                    if (!host) return filesystemMcp(dir, tools, "/tmp");
+                    const folder = join(dir, "data");
+                    await mkdir(folder);
+                    const spec = await filesystemMcp(dir, tools, folder);
+                    return { ...spec, command: process.execPath, args: [spec.args[0].replace("/device", dir), folder] };
+                },
+                host,
             );
+            expect((await list()).devices[0].hostMcp).toBe(host);
+            if (host) {
+                child.kill("SIGTERM");
+                await exit;
+                await reconnect();
+            }
             await lab.send("Write, edit and read the local test file", undefined, true);
             await enable("full");
             expect((await list(true)).devices[0].actions.map((t) => t.name).sort()).toEqual([...tools].sort());
-            const path = "/tmp/" + randomUUID() + ".txt";
+            const path = join(host ? join(dir, "data") : "/tmp", randomUUID() + ".txt");
             const marker = randomUUID();
             const [write, read, edit] = tools.map((t) => nameOf(id, t));
             let transcript: readonly Message[] = [];
@@ -162,11 +181,65 @@ it.skipIf(!enabled || !root)(
             for (const tool of [write, edit, read])
                 expect(results(transcript, tool).map((r) => r.isError)).toEqual([false]);
             expect(JSON.stringify(results(transcript, read)[0].content)).toContain(marker);
-            await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+            if (host) expect(await readFile(path, "utf8")).toBe(marker);
+            else await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
             expect(lab.errors).toEqual([]);
         } finally {
             await clean.disposeAsync();
         }
     },
     60000,
+);
+
+it.skipIf(!enabled)(
+    "preserves the ticket after an invalid offer and pins the original service mode",
+    async () => {
+        const clean = new AsyncDisposableStack();
+        try {
+            const { lab, action, list, url } = await setup(clean, undefined, false);
+            const invitation = await action({ action: "pair", name: "Second service" });
+            if (!("token" in invitation)) throw Error("Expected a pairing invitation");
+            const { id, token } = invitation;
+            const key = randomBytes(32).toString("base64url");
+            function connect(mode: string, pair: boolean) {
+                const peer = new WebSocket(url + "/" + id, {
+                    headers: {
+                        Authorization: "Bearer " + key,
+                        "X-PMA-Actions": mode,
+                        "X-PMA-Writable": "false",
+                        ...(pair && { "X-PMA-Pairing": token }),
+                    },
+                });
+                clean.defer(() => peer.terminate());
+                return peer;
+            }
+            const empty = connect("stdio", true);
+            await once(empty, "open");
+            empty.send("[]");
+            await once(empty, "close");
+            const peer = connect("stdio", true);
+            const actions = [
+                {
+                    name: "status",
+                    description: "State",
+                    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+                },
+            ];
+            await once(peer, "open");
+            peer.send(JSON.stringify(actions));
+            const ready = JSON.parse((await once(peer, "message"))[0].toString());
+            expect(ready).toMatchObject({ type: "ready", hostMcp: false });
+            await expect(once(connect("host-mcp", false), "open")).rejects.toThrow("401");
+            const changed = connect("stdio", false);
+            await once(changed, "open");
+            changed.send(JSON.stringify([{ ...actions[0], name: "changed" }]));
+            expect((await once(changed, "close"))[0]).toBe(4003);
+            const record = (await list()).devices.find((d) => d.id === id);
+            expect(record).toMatchObject({ hostMcp: false, status: "online", actions: [{ name: "status" }] });
+            expect(lab.errors).toEqual([]);
+        } finally {
+            await clean.disposeAsync();
+        }
+    },
+    45000,
 );

@@ -1,11 +1,15 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { decodeActions } from "../src/device-actions.ts";
-import { launchConfig, openMcp } from "../src/device-mcp.ts";
+import { expect, it, vi } from "vitest";
+import { DeviceMcpError, launchConfig, openMcp } from "../src/device-mcp.ts";
 
 const isolated = it.skipIf(!process.env.PMA_TEST_DEVICE_GUEST);
+const host = it.skipIf(process.platform !== "linux" || !process.geteuid?.());
 const program = `
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { existsSync, writeFileSync } from "node:fs";
 let calls = 0;
@@ -22,12 +26,27 @@ for await (const line of createInterface({input:process.stdin})) {
     } else if (method === "tools/list") {
         const tools = [tool, {...tool, name:"other"}];
         if (mode === "duplicate") tools.push(tool);
+        if (mode === "host") for (let i=0; i<10; i++) tools.push({...tool, name:"tool_"+i});
+        if (mode === "mixed") tools.push({name:"unsupported", inputSchema:{type:"object",additionalProperties:true}});
         if (mode === "many") reply({ tools:[], nextCursor:String(id) });
         else reply({tools});
     } else if (method === "tools/call") {
         ++calls;
         const test = params.arguments.test;
-        if (test === "mismatch") {
+        if (mode === "host") {
+            // Keep a helper in the server's process group after the leader exits.
+            const helper = spawn(process.execPath, ["-e",
+                'const socket=require("node:net").connect(Number(process.argv[1]),"127.0.0.1");' +
+                'socket.pipe(process.stdout);setTimeout(()=>process.exit(),10000).unref()', process.argv[3]],
+                {stdio:["ignore","pipe","ignore"]});
+            const [data] = await once(helper.stdout, "data");
+            writeFileSync("received", data);
+            helper.stdout.unref();
+            helper.unref();
+            if (test === "exit") process.exit(1);
+            reply({content:[],structuredContent:{cwd:process.cwd(),home:process.env.HOME,
+                secret:!!process.env.PMA_TEST_SECRET,argument:process.argv[4]}});
+        } else if (test === "mismatch") {
             console.log(JSON.stringify({jsonrpc:"2.0",id,error:{code:-32020,message:"retry"}}));
         } else if (test === "input") {
             reply({resultType:"input_required",requestState:"again"});
@@ -69,16 +88,26 @@ it("accepts local launch instructions only", () => {
         { command: "node", args: ["bad\0"] },
         { command: "python3", tools: [] },
         { command: "node", tools: ["a", "a"] },
-        { command: "node", tools: Array(9).fill("t") },
+        { command: "node", tools: [""] },
     ])
         expect(() => launchConfig(c)).toThrow();
+    for (const c of [
+        { command: "" },
+        { command: "a\0b" },
+        { command: "node", env: {} },
+        { command: "node", shell: true },
+    ])
+        expect(() => launchConfig(c, true)).toThrow();
+    const tools = Array.from({ length: 20 }, (_, i) => "tool_" + i);
+    for (const command of ["installed-service", "/opt/bin/installed-service"])
+        expect(launchConfig({ command, tools }, true)).toEqual({ command, tools });
 });
 
 isolated("keeps scratch private, validates the pinned subset and stops on a change notification", async () => {
     const clean = new AsyncDisposableStack();
     try {
         const { service, controller, invoke } = await fixture(clean);
-        expect(decodeActions(service.header)?.map((t) => t.name)).toEqual(["probe"]);
+        expect(service.actions.map((t) => t.name)).toEqual(["probe"]);
         const deadline = Date.now() + 5000;
         for (const args of [
             { tool: "other", arguments: {} },
@@ -123,5 +152,138 @@ isolated("rejects duplicate tools and endless catalog pages", async () => {
         for (const mode of ["duplicate", "many"]) await expect(fixture(clean, mode)).rejects.toThrow();
     } finally {
         await clean.disposeAsync();
+    }
+});
+
+host.each(["close", "abort", "exit"])(
+    "runs a trusted server with literal argv and cleans up its group on %s",
+    async (stop) => {
+        const clean = new AsyncDisposableStack();
+        try {
+            const directory = await mkdtemp("/tmp/pma-host-mcp-");
+            clean.defer(() => rm(directory, { recursive: true, force: true }));
+            await writeFile(join(directory, "service.mjs"), program);
+            vi.stubEnv("HOME", directory).stubEnv("PMA_TEST_SECRET", "test-only");
+            clean.defer(() => {
+                vi.unstubAllEnvs();
+            });
+            let disconnected = false;
+            const server = createServer((socket) => {
+                clean.defer(() => {
+                    socket.destroy();
+                });
+                socket.once("close", () => {
+                    disconnected = true;
+                });
+                socket.write("loopback");
+            });
+            server.listen(0, "127.0.0.1");
+            await once(server, "listening");
+            clean.defer(() => {
+                server.close();
+            });
+            const address = server.address();
+            if (!address || typeof address === "string") throw Error("Expected loopback port");
+            const argument = "literal $HOME *";
+            const mcp = { command: "node", args: ["./service.mjs", "host", String(address.port), argument] };
+            const share = { directory, writable: false, hostMcp: true, mcp };
+            const controller = new AbortController();
+            const service = await openMcp(share, [], controller);
+            try {
+                expect(service.actions).toHaveLength(12);
+                const call = service.run("invoke", { tool: "probe", arguments: { test: stop } }, Date.now() + 3000);
+                if (stop === "exit") {
+                    await expect(call).rejects.toThrow();
+                    expect(controller.signal.aborted).toBe(true);
+                } else {
+                    expect(JSON.parse((await call).text)).toEqual({
+                        cwd: directory,
+                        home: directory,
+                        secret: false,
+                        argument,
+                    });
+                    expect(disconnected).toBe(false);
+                }
+                expect(await readFile(join(directory, "received"), "utf8")).toBe("loopback");
+                if (stop === "abort") controller.abort();
+                if (stop !== "close") await expect.poll(() => disconnected).toBe(true);
+            } finally {
+                await service.close();
+            }
+            await expect.poll(() => disconnected).toBe(true);
+        } finally {
+            await clean.disposeAsync();
+        }
+    },
+);
+
+host("refuses root credentials and fails closed on a missing executable", async () => {
+    const directory = await mkdtemp("/tmp/pma-mcp-missing-");
+    try {
+        const share = { directory, writable: false, hostMcp: true, mcp: { command: join(directory, "absent") } };
+        for (const key of ["getuid", "geteuid"] as const) {
+            const uid = vi.spyOn(process, key).mockReturnValue(0);
+            try {
+                await expect(openMcp(share, [], new AbortController())).rejects.toThrow(/unprivileged/);
+            } finally {
+                uid.mockRestore();
+            }
+        }
+        await expect(openMcp(share, [], new AbortController())).rejects.toThrow();
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+host(
+    "rejects mixed permissions, an isolated enrollment and a replaced working directory before host launch",
+    async () => {
+        const root = await mkdtemp("/tmp/pma-host-mcp-");
+        try {
+            const directory = await mkdtemp(join(root, "cwd-"));
+            const mcp = { command: process.execPath, args: ["./service.mjs"] };
+            const share = { directory, writable: false, hostMcp: true, mcp };
+            await writeFile(join(directory, "service.mjs"), program);
+            const original = await openMcp(share, [], new AbortController());
+            const identity = original.identity;
+            await original.close();
+            for (const mixed of [
+                { writable: true },
+                { development: true },
+                { identity: identity.replace(/^host:/, "") },
+            ])
+                await expect(openMcp({ ...share, ...mixed }, [], new AbortController())).rejects.toThrow(
+                    DeviceMcpError,
+                );
+            await rename(directory, join(root, "old"));
+            await mkdir(directory);
+            await expect(openMcp({ ...share, identity }, [], new AbortController())).rejects.toThrow(
+                /working directory/,
+            );
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    },
+);
+
+host("reports omissions in automatic discovery but never silently changes an explicit selection", async () => {
+    const directory = await mkdtemp("/tmp/pma-mcp-selection-");
+    const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+        await writeFile(join(directory, "service.mjs"), program);
+        const mcp = { command: process.execPath, args: ["./service.mjs", "mixed"] };
+        const share = { directory, writable: false, hostMcp: true, mcp };
+        const service = await openMcp(share, [], new AbortController());
+        try {
+            expect(service.actions.map((t) => t.name)).toEqual(["other", "probe"]);
+            expect(warning).toHaveBeenCalledWith(expect.stringContaining("inspect"), 1);
+        } finally {
+            await service.close();
+        }
+        const explicit = { ...mcp, tools: ["probe", "unsupported"] };
+        await expect(openMcp({ ...share, mcp: explicit }, [], new AbortController())).rejects.toThrow(/unsupported/);
+    } finally {
+        warning.mockRestore();
+        await rm(directory, { recursive: true, force: true });
     }
 });
