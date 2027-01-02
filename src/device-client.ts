@@ -4,14 +4,12 @@ import { lstat, mkdir, open, realpath } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { WebSocket } from "ws";
+import { endpoint, key, runLink } from "./device-link.ts";
+import { toolAdapter } from "./device-sdk.ts";
 import { DeviceMcpError, inspectMcp, launchConfig, openMcp, type McpLaunch } from "./device-mcp.ts";
 import { openShare } from "./device-local.ts";
 
-const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const key = /^[A-Za-z0-9_-]{43}$/;
 type Config = {
     url: string;
     id: string;
@@ -23,23 +21,6 @@ type Config = {
     identity: string;
     seed: string;
 };
-
-function endpoint(url: string, id: string) {
-    const base = new URL(url);
-    const local = base.protocol === "ws:" && ["127.0.0.1", "[::1]"].includes(base.hostname);
-    if (
-        typeof id !== "string" ||
-        !uuid.test(id) ||
-        (!local && base.protocol !== "wss:") ||
-        base.username ||
-        base.password ||
-        base.pathname !== "/v1/device-link" ||
-        base.search ||
-        base.hash
-    )
-        throw Error("Invalid device endpoint");
-    return base.origin + "/v1/device-link/" + id;
-}
 
 async function privateConfig(path: string) {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -83,152 +64,6 @@ async function pairToken(signal: AbortSignal) {
         reader.close();
     }
     throw Error("Expected pairing token on stdin");
-}
-
-type Share = Awaited<ReturnType<typeof openShare | typeof openMcp>>;
-type Result = { text: string; isError: boolean };
-const unknown = { text: "Device result unknown. Inspect before repeating the operation.", isError: true };
-
-async function session(
-    data: Config,
-    config: string,
-    local: Share,
-    token: string | undefined,
-    signal: AbortSignal,
-    boot: string,
-    jobs: Map<string, Promise<Result>>,
-) {
-    const url = endpoint(data.url, data.id);
-    if (signal.aborted) return false;
-    const catalog = await local.catalog();
-    if (signal.aborted) return false;
-    const scope = [url, data.directory, data.identity, data.writable];
-    if (data.development) scope.push("development");
-    if (data.mcp) scope.push(data.hostMcp ? "host-mcp" : "mcp", JSON.stringify(data.mcp));
-    const auth = createHmac("sha256", Buffer.from(data.seed, "base64url"))
-        .update(JSON.stringify(scope))
-        .digest("base64url");
-    const socket = new WebSocket(url, {
-        headers: {
-            authorization: "Bearer " + auth,
-            "X-PMA-Writable": String(data.writable),
-            "X-PMA-Boot": boot,
-            "X-PMA-Development": String(!!data.development),
-            ...(data.mcp ? { "X-PMA-Actions": data.hostMcp ? "host-mcp" : "stdio" } : {}),
-            ...(token ? { "X-PMA-Pairing": token } : {}),
-        },
-        handshakeTimeout: 10000,
-        maxPayload: 36 * 1024,
-        perMessageDeflate: false,
-        followRedirects: false,
-        rejectUnauthorized: true,
-    });
-    let current = "",
-        forbidden = false,
-        broken = false;
-    const stop = () => socket.terminate();
-    const fail = () => {
-        broken = true;
-        stop();
-    };
-    signal.addEventListener("abort", stop, { once: true });
-    const ready = setTimeout(stop, 12000);
-    const idle = setTimeout(stop, 120000);
-    socket.on("ping", () => idle.refresh());
-    socket.on("unexpected-response", (_req, response) => {
-        forbidden = [401, 403, 404].includes(response.statusCode ?? 0);
-        response.destroy();
-        stop();
-    });
-    socket.on("error", () => {});
-    if ("actions" in local) socket.once("open", () => socket.send(JSON.stringify(local.actions)));
-    const used = new Set<string>();
-    function report(id: string) {
-        const job = jobs.get(id);
-        void Promise.resolve(job ?? unknown)
-            .then((result) => {
-                if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ id, ...result }));
-            })
-            .catch(fail);
-    }
-    socket.on("message", (frame, binary) => {
-        try {
-            idle.refresh();
-            const request = JSON.parse(frame.toString());
-            const { connectionId, id, action, args, deadline, ticket } = request;
-            if (binary || typeof connectionId !== "string" || !uuid.test(connectionId)) return fail();
-            if (!current) {
-                if (request.type !== "ready" || (data.mcp && request.hostMcp !== !!data.hostMcp)) return fail();
-                const collect = request.collect ?? [];
-                if (
-                    !Array.isArray(collect) ||
-                    collect.length > 8 ||
-                    collect.some((id) => typeof id !== "string" || !uuid.test(id))
-                )
-                    return fail();
-                clearTimeout(ready);
-                if (token) writeFileSync(config, JSON.stringify(data), { flag: "wx", mode: 0o600 });
-                current = connectionId;
-                if (data.development) socket.send(JSON.stringify({ type: "skills", ...catalog }));
-                for (const id of collect) {
-                    used.add(id);
-                    report(id);
-                }
-                if (data.mcp)
-                    console.error(data.hostMcp ? "Device connected (host MCP)" : "Device connected (isolated MCP)");
-                else console.error(data.writable ? "Device connected (writable)" : "Device connected (read-only)");
-                return;
-            }
-            if (request.type === "received" && current === connectionId && typeof id === "string" && used.has(id)) {
-                jobs.delete(id);
-                return;
-            }
-            if (
-                request.type !== "run" ||
-                current !== connectionId ||
-                typeof id !== "string" ||
-                !uuid.test(id) ||
-                typeof action !== "string" ||
-                !args ||
-                typeof args !== "object" ||
-                Array.isArray(args) ||
-                !Number.isSafeInteger(deadline) ||
-                used.has(id) ||
-                jobs.has(id) ||
-                jobs.size >= 8 ||
-                used.size >= 65536
-            )
-                return fail();
-            used.add(id);
-            const copy = action === "upload" || action === "download";
-            if (copy && (!data.development || typeof ticket !== "string" || !key.test(ticket))) return fail();
-            const until = Math.min(
-                deadline,
-                Date.now() + (copy ? 300000 : data.mcp ? 25000 : action.startsWith("exec") ? 22000 : 12000),
-            );
-            const transfer = copy
-                ? {
-                      token: ticket,
-                      url: url.replace(/^ws/, "http") + "/file",
-                      signal: AbortSignal.any([signal, AbortSignal.timeout(Math.max(0, until - Date.now()))]),
-                  }
-                : undefined;
-            const job = local.run(action, args, until, transfer).catch(() => unknown);
-            jobs.set(id, job);
-            void job.then(() => setTimeout(() => jobs.delete(id), 6000).unref());
-            report(id);
-        } catch {
-            fail();
-        }
-    });
-    const code = await new Promise<number>((done) => socket.once("close", done));
-    signal.removeEventListener("abort", stop);
-    clearTimeout(ready);
-    clearTimeout(idle);
-    if (signal.aborted) return false;
-    if (forbidden || broken || (!current && token)) throw Error("Device handshake or operation failed");
-    if (code === 4001 || code === 4003) return false;
-    return current ? "reconnect" : "retry";
 }
 
 async function main() {
@@ -328,27 +163,47 @@ async function main() {
             throw Error("Cannot override enrollment");
         data = await load(config);
     }
-    endpoint(data.url, data.id);
+    const url = endpoint(data.url, data.id);
     if (data.hostMcp) console.error("Starting trusted MCP server with local user permissions.");
     const local = data.mcp
         ? await openMcp({ ...data, mcp: data.mcp }, excluded, controller)
         : await openShare(data, guest, config);
     data.identity = local.identity;
-    const boot = randomBytes(32).toString("base64url");
-    const jobs = new Map<string, Promise<Result>>();
     try {
-        let backoff = 500;
-        while (!controller.signal.aborted) {
-            const next = await session(data, config, local, token, controller.signal, boot, jobs);
-            if (!next || controller.signal.aborted) break;
-            token = undefined;
-            console.error("Disconnected. Reconnecting without replaying commands.");
-            if (next === "reconnect") backoff = 500;
-            await delay(backoff * (0.5 + 0.5 * Math.random()), undefined, { signal: controller.signal }).catch(
-                () => {},
-            );
-            backoff = Math.min(30000, backoff * 2);
-        }
+        // Keep the original credential scope for existing CLI enrollments.
+        const scope = [url, data.directory, data.identity, data.writable];
+        if (data.development) scope.push("development");
+        if (data.mcp) scope.push(data.hostMcp ? "host-mcp" : "mcp", JSON.stringify(data.mcp));
+        const credential = createHmac("sha256", Buffer.from(data.seed, "base64url"))
+            .update(JSON.stringify(scope))
+            .digest("base64url");
+        await runLink(
+            {
+                url: data.url,
+                id: data.id,
+                credential,
+                pairingToken: token,
+                signal: controller.signal,
+                onReady() {
+                    if (token) writeFileSync(config, JSON.stringify(data), { flag: "wx", mode: 0o600 });
+                    token = undefined;
+                    if (data.mcp)
+                        console.error(data.hostMcp ? "Device connected (host MCP)" : "Device connected (isolated MCP)");
+                    else console.error(data.writable ? "Device connected (writable)" : "Device connected (read-only)");
+                },
+                onReconnect() {
+                    console.error("Disconnected. Reconnecting without replaying commands.");
+                },
+            },
+            "listTools" in local
+                ? toolAdapter(local, !!data.hostMcp)
+                : {
+                      writable: data.writable,
+                      development: data.development,
+                      catalog: local.catalog,
+                      run: (action, args, call, transfer) => local.run(action, args, call.deadline, transfer),
+                  },
+        );
         if (controller.signal.reason instanceof DeviceMcpError) throw controller.signal.reason;
     } finally {
         controller.abort();

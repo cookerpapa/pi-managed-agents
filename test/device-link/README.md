@@ -48,3 +48,14 @@ Set `PMA_TEST_DEVICE_MODEL` to a model in the pinned OpenAI Responses catalog, `
 The model must discover an online Debian device, request `pwd` and read `report.txt` in its read-only share, then report both the directory and the random marker. The prompt includes neither the device ID nor that value. No general sandbox tools are registered in the model test.
 
 These checks use separate processes on one loopback host. They do not certify Internet exposure, TLS termination or multi-host capacity. The expiry test advances a test lease deadline, and the disconnect test terminates only the fixture's own client.
+
+## Native providers
+
+The [Node provider](sdk.test.ts) test pairs the simulated instrument, checks exact approval, interrupts the connection and recovers the result without repeating the measurement. The [Kotlin test](kotlin.test.ts) launches the actual JVM link on a private loopback socket and verifies a tool invocation through the same gateway and Worker. The JVM classpath is optional. Build the SDK using the [Android build prerequisites](../../android/README.md#build), then run these commands from the repository root with a disposable PMA_TEST_DATABASE_URL.
+
+~~~sh
+export PMA_TEST_KOTLIN_CLASSPATH="$(cd android && ./gradlew -q :device-link:probeClasspath)"
+npx vitest run test/device-sdk.test.ts test/device-link/sdk.test.ts test/device-link/kotlin.test.ts
+~~~
+
+Android acceptance on 2027-01-02 used a fresh Android 15 x86_64 emulator and a separate test build trusting a temporary local TLS certificate. The app connected to a TLS ingress at the emulator host alias, with no ADB port forwarding. A disposable PG instance, the normal scheduler, Worker and Gateway, and a deterministic model drove the app's calculator, read back 42, then checked background disconnect, explicit reconnect and local stop. ADB only installed and inspected the test app and interacted with its onboarding and lifecycle controls. The signed release rejected the untrusted test certificate and no enrollment was admitted. No physical device, public cellular connection or unrelated app was used.

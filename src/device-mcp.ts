@@ -12,6 +12,7 @@ import {
     type Tool,
 } from "@earendil-works/pi-mcp";
 import { acceptsAction, mcpAction, validActions } from "./device-actions.ts";
+import type { DeviceCall } from "./device-sdk.ts";
 import { openDeviceDirectory, type Share } from "./device-local.ts";
 
 export type McpLaunch = { command: string; args?: string[]; tools?: string[] };
@@ -265,7 +266,7 @@ export async function openMcp(share: Server, excluded: string[], controller: Abo
     const { signal } = controller;
     try {
         const actions = catalogOf(tools, share.mcp.tools);
-        async function run(action: string, args: Record<string, unknown>, deadline: number) {
+        async function run(action: string, args: Record<string, unknown>, deadline: number, operation = signal) {
             const name = args.tool;
             if (
                 signal.aborted ||
@@ -280,6 +281,7 @@ export async function openMcp(share: Server, excluded: string[], controller: Abo
                 return { isError: true, text: "MCP call outside device policy." };
             const until = AbortSignal.any([
                 signal,
+                operation,
                 AbortSignal.timeout(Math.max(0, Math.min(25000, deadline - Date.now()))),
             ]);
             const result = await dispatch.run({ sent: false, deadline }, () =>
@@ -307,9 +309,12 @@ export async function openMcp(share: Server, excluded: string[], controller: Abo
             actions,
             run,
             close,
-            async catalog() {
+            listTools() {
                 verifyExport();
-                return {};
+                return actions;
+            },
+            callTool(tool: string, args: Record<string, unknown>, call: DeviceCall) {
+                return run("invoke", { tool, arguments: args }, call.deadline, call.signal);
             },
         };
     } catch (error) {

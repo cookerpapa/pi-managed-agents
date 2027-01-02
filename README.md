@@ -6,7 +6,7 @@ Our goal is to run **[10K concurrent agent loops across multiple hosts](https://
 
 - **Steer a running agent** or queue a follow-up. Fork a conversation from an earlier answer to try another approach.
 - **Delegate work** to independently scheduled subagents. They can start fresh or inherit history, then exchange messages.
-- **[Choose execution environments](docs/devices.md).** Keep your cloud project, work on paired Debian computers, copy files between them and use separately authorized [local MCP tools](docs/device-client.md#local-mcp-over-stdio).
+- **[Choose execution environments](docs/devices.md).** Keep your cloud project, work on paired Debian computers, copy files between them, use separately authorized [local MCP tools](docs/device-client.md#local-mcp-over-stdio) or add [native devices](docs/device-sdk.md) such as the [Android example](android/README.md).
 - **Run tools in a sandbox.** BoxLite and CubeSandbox run shell commands and file operations. Workspace files persist when compute is replaced.
 
 ## Get started

@@ -1,5 +1,7 @@
 # Open work
 
+[Native devices](device-sdk.md) share a delivery contract. Verify a physical Android device on an externally reachable WSS endpoint over mobile data. Confirm the foreground gate across lock, network changes and app switching. The emulator test covers only the in-app calculator and window and battery information.
+
 [Local MCP](device-client.md#local-mcp-over-stdio) supports explicit native service enrollment and Pi search across large catalogs. The reference filesystem tests cover isolated scratch and a temporary host directory. Assess search quality across overlapping device names and consider image results when a target needs visual interaction. No physical device or desktop acceptance is claimed.
 
 [Multiple execution environments](devices.md) now support selected cloud and Debian file targets, named actions on tool-only devices and direct copies between devices. Exercise calls and interrupted transfers on two physical hosts behind a TLS ingress. Measure change-notification fanout for large agent trees, upload backpressure and reconnect storms. Validate device-specific safety controls with a real instrument before using its actions. The integration suite uses a simulated instrument and independent local client processes.

@@ -1,0 +1,13 @@
+# 48. Ship device SDKs against the existing device link
+
+2027-01-02. Extends [selection](0045-execution-environments.md) and [host MCP](0047-host-mcp.md). A device provider describes tools and executes one authorized request. SDKs own the outbound connection, enrollment, pinned declarations, validation, dispatch identity and delivery of replies. Node retains its CLI, credential derivation, directory isolation and MCP launch policies. Native providers and Kotlin use the existing tool-only protocol. Neither introduces a device-specific branch in the Worker, Gateway or database.
+
+## Alternatives
+
+In the isolated reverse MCP study on 7bbc8de7, [Pi MCP 1.10.0](https://github.com/earendil-works/pi/tree/v1.10.0/packages/mcp) handled an outbound socket through PipeTransport. A fresh client reused a previous request number. With a 160 KiB synthetic read the raw response was 327,789 bytes, above the device frame budget. Keep local filtering and reply recovery. [OpenClaw](https://docs.openclaw.ai/nodes/mcp-and-skills) also publishes node-local tools. [OpenAI Tunnel](https://github.com/openai/tunnel-client/blob/v0.0.23/docs/protocol.md#L759-L784) separates reply retries from executing a command again. Neither replaces our existing admission mechanism. Use ws 8.23.1 on Node and [OkHttp 4.12.0](https://square.github.io/okhttp/changelogs/changelog_4x/) (Apache-2.0) on Kotlin. Keep the Android SDK independent of MCP and Android UI classes. TLS is required off loopback. Replacing the connection cannot move a command. Losing an accepted result can leave its outcome unknown.
+
+## Android trial
+
+A user starts a visible session with an explicit pairing ticket. Retain the enrollment in app-private storage, exclude it from backups, hide ticket input and never log secrets. Stop access on leaving the app. Allow only declared local device information and the visible test calculator inside the app. No remote shell, cross-app input, screenshot capture, ADB, unattended background startup or broad accessibility grant. Android [accessibility services](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService) confer broader access than needed to validate this link. Another provider can use the same SDK without changing the cloud. For an Internet deployment expose only the existing authenticated device WebSocket through trusted TLS ingress.
+
+Verify a native provider and a real Kotlin client against the current gateway, deny duplicate, expired or invalid deliveries, preserve existing enrollments and exercise explicit stop. Revoke the grant, stop the local client and return to the previous installer to roll back. No cloud migration.

@@ -1,0 +1,15 @@
+pluginManagement {
+    repositories {
+        google { content { includeGroupByRegex 'com[.]android.*|androidx[.].*|com[.]google[.]testing.*' } }
+        mavenCentral()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google { content { includeGroupByRegex 'com[.]android.*|androidx[.].*|com[.]google[.]testing.*' } }
+        mavenCentral()
+    }
+}
+rootProject.name = 'pma-device'
+include ':device-link', ':app'

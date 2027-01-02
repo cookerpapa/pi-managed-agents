@@ -2,6 +2,8 @@
 
 This foreground client connects **outbound** and shares one project folder or [a local MCP service](#local-mcp-over-stdio). It never opens a listener. Pairing identifies the device. Grant the agent family access and enable environment selection for this Session in 设备与审批. Coding Sessions start with selection disabled. Selection resets to cloud on a new Turn. The Agent's normal cloud workspace stays in place.
 
+For native providers that supply their own tools, see the [SDK guide](device-sdk.md) and [Android app](../android/README.md).
+
 ## Requirements
 
 Use an unprivileged account on Debian 13 amd64 and Node.js 24 on PATH. Folder and isolated MCP exports also need Bubblewrap 0.12.0 with unprivileged user namespaces enabled. The client uses the Debian system Bash, GNU ls and their shared libraries. If isolation is unavailable, the client exits. Use a private, dedicated project directory with no secrets, mounts or sensitive files. Its contents may be sent to the model and retained in cloud history. **Allowing writes can affect files you open or execute later.** Only share a folder where you trust those changes.
