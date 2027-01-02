@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const profiles = ["chat", "inspect", "change", "build", "team"];
+export const profiles = ["chat", "inspect", "change", "build", "team", "device", "reminder"];
 export function random(seed) {
     let x = createHash("sha256").update(String(seed)).digest().readUInt32LE(0) || 1;
     return () => {
@@ -20,11 +20,12 @@ function shuffle(rows, rng) {
     return rows;
 }
 
-export function population(n, seed, only, order = "mixed") {
+export function population(n, seed, only, order = "mixed", lifecycle = false) {
+    const limits = lifecycle ? [0.1, 0.3, 0.6, 0.75, 0.85, 0.95, 1] : [0.2, 0.5, 0.8, 0.95, 1];
     const rng = random(seed);
     const rows = Array.from({ length: n }, (_, i) => {
         const p = (i + 0.5) / n;
-        const profile = only || profiles[[0.2, 0.5, 0.8, 0.95, 1].findIndex((limit) => p <= limit)];
+        const profile = only || profiles[limits.findIndex((limit) => p <= limit)];
         return { profile, index: i };
     });
     shuffle(rows, rng);
@@ -43,7 +44,16 @@ export function parseReadWidths(value) {
     return widths;
 }
 
+export function devicePlan(deviceId, name) {
+    const times = [450, 490, 499, 500, 501, 510, 550, 3000, 15000];
+    return [
+        [{ name: "select_environments", args: { ids: [deviceId] } }],
+        ...times.map((ms) => [{ name, device: true, ms, bytes: 128 }]),
+    ];
+}
+
 export function plan(profile, seed, readWidth) {
+    if (profile === "reminder") return [];
     const rng = random(seed);
     const count = { chat: [0, 2], inspect: [5, 30], change: [10, 60], build: [10, 100], team: [3, 8], child: [2, 6] }[
         profile

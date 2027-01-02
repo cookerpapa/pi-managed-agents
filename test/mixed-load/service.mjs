@@ -7,6 +7,7 @@ import { KafkaSessionStorage } from "../../src/kafka-storage.ts";
 import { commitParts } from "../../src/session-log.ts";
 import { runKafkaProjector } from "../../src/kafka-projector.ts";
 import { PartitionProjection } from "../../src/postgres-projector.ts";
+import { ToolReplies } from "../../src/tool-replies.ts";
 import { SessionLeases } from "../../src/session-leases.ts";
 import { startSessionWorker } from "../../src/session-worker.ts";
 import { sandboxClient } from "../../src/sandbox-service.ts";
@@ -14,6 +15,8 @@ import { sandboxTools } from "../../src/sandbox-tools.ts";
 import { startWakeScheduler } from "../../src/wake-scheduler.ts";
 import { startFencePublisher } from "../../src/fence-publisher.ts";
 import { createAccountServer } from "../../src/account-api.ts";
+import { startDeviceGateway } from "../../src/device-gateway.ts";
+import { deviceTools } from "../../src/device-tools.ts";
 import { openaiDefaults } from "../../src/agent-settings.ts";
 import { config, meter, now } from "./meter.mjs";
 import { observeWorkspace, publicationTrace } from "./tool-trace.mjs";
@@ -34,11 +37,18 @@ const {
     initial,
     holdMs,
     memoryMiB,
+    lifecycle,
+    fault,
+    devicePort: gatewayPort,
 } = config();
-const pool = new Pool({ connectionString: databaseUrl, max: 10 });
+const admissionPool = role === "api" && lifecycle
+    ? new Pool({ connectionString: databaseUrl, max: 3, application_name: "pma-device-admission" })
+    : undefined;
+const pool = new Pool({ connectionString: databaseUrl, max: admissionPool ? 7 : 10 });
 let worker;
 const { write, close } = meter(dir, role, () => ({
     poolWait: pool.waitingCount,
+    ...(admissionPool ? { admissionWait: admissionPool.waitingCount } : {}),
     ...(worker
         ? {
               active: worker.activeSessions,
@@ -56,7 +66,10 @@ function onError(e) {
     process.exitCode = 1;
 }
 const done = [];
-let port;
+let port, devicePort;
+function deviceNetwork(port) {
+    return { secret, routes: { load: "http://127.0.0.1:" + port }, url: "ws://127.0.0.1:" + port + "/v1/device-link" };
+}
 
 if (role === "control") {
     const scheduler = await startWakeScheduler({
@@ -77,7 +90,20 @@ if (role === "control") {
         () => kafka.disconnect(),
     );
 } else if (role === "api") {
+    if (admissionPool) {
+        admissionPool.on("error", onError);
+        const deliver = ToolReplies.prototype.deliver;
+        ToolReplies.prototype.deliver = async function (address, ...args) {
+            const from = now();
+            const result = await deliver.call(this, address, ...args);
+            write("delivery", { from, sid: address.sessionId, task: address.taskId, decision: result.decision });
+            return result;
+        };
+    }
+    const gateway = admissionPool && await startDeviceGateway({ pool, admissionPool, gateway: "load", secret, onError });
+    if (gateway) devicePort = gateway.port;
     const api = createAccountServer({
+        devices: gateway ? deviceNetwork(devicePort) : undefined,
         pool,
         origin,
         secret,
@@ -88,11 +114,17 @@ if (role === "control") {
     api.server.listen(port, "127.0.0.1");
     await once(api.server, "listening");
     done.push(() => api.close());
+    if (gateway) done.push(() => gateway.close(), () => admissionPool.end());
 } else if (role.startsWith("projector")) {
+    const observed = fault === "partition-rebalance" && new WeakSet();
     const original = PartitionProjection.prototype.apply;
     PartitionProjection.prototype.apply = async function (batch) {
         const from = now();
         await original.call(this, batch);
+        if (observed && !observed.has(this)) {
+            observed.add(this);
+            process.send({ faultProjection: this.partition });
+        }
         write("project", {
             from,
             p: this.partition,
@@ -160,6 +192,8 @@ if (role === "control") {
         const from = now(),
             rows = await claim.apply(this, args);
         for (const r of rows) write("claim", { from, sid: r.sessionId, epoch: r.epoch, turn: r.turn.id });
+        if (fault === "worker" && rows.length)
+            process.send({ faultClaims: rows.map((r) => [r.sessionId, r.leaseId, r.turn.id]) });
         return rows;
     };
     const renew = SessionLeases.prototype.renewWorkerBatch;
@@ -172,6 +206,7 @@ if (role === "control") {
         return results;
     };
     const sandbox = sandboxClient(executor, secret);
+    const network = lifecycle && deviceNetwork(gatewayPort);
     worker = startSessionWorker({
         pool,
         models,
@@ -187,14 +222,16 @@ if (role === "control") {
         memoryBudgetBytes: memoryMiB * 1024 * 1024,
         onError,
         live: { secret, host: "127.0.0.1", port: 0 },
-        sessionExtensions: (jobs) => [sandboxTools(observeWorkspace(jobs, write), sandbox)],
+        sessionExtensions: (jobs, lease) => network && lease.managed && lease.environmentSelection
+            ? [deviceTools(pool, network, jobs, lease, sandbox)]
+            : [sandboxTools(observeWorkspace(jobs, write), sandbox)],
     });
     done.push(
         () => worker.stop(10000),
         () => kafka.disconnect(),
     );
 } else throw Error("Invalid role");
-process.send({ port });
+process.send({ port, devicePort });
 process.on("message", async (cmd) => {
     if (cmd !== "stop") return;
     for (const job of done) await job();

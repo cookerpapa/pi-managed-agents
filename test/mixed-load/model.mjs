@@ -3,9 +3,11 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { config, meter, now } from "./meter.mjs";
-import { generation, plan } from "./workload.mjs";
+import { actionName } from "../../src/environment-selection.ts";
+import { devicePlan, generation, plan } from "./workload.mjs";
 
 const { dir, seed, roots, pace, model, lateReplies, readWidths } = config();
+const grants = new Map(roots.filter((r) => r.deviceId).map((r) => [r.id, Promise.withResolvers()]));
 const owners = new Map(roots.map((row) => [row.id, row]));
 let burstAt;
 let draining = false,
@@ -21,7 +23,7 @@ function tool(spec, key) {
     const path = "/workspace/" + label + (bytes === 0 ? ".png" : ".ts");
     const args =
         spec.args ??
-        (name === "bash"
+        (spec.device ? { key, ms } : name === "bash"
             ? { command: "pwd #" + label, ...(ms >= 120000 && !lateReplies ? { timeout: 600 } : {}) }
             : name === "edit"
               ? { path, oldText: "initial", newText: "changed" }
@@ -46,6 +48,11 @@ async function respond(req, res) {
     for await (const b of req) size += b.length;
     const owner = owners.get(sid);
     const profile = owner?.profile ?? "child";
+    if (grants.has(sid)) {
+        await Promise.race([grants.get(sid).promise, delay(15000, null, { ref: false }).then(() => {
+            throw Error("Device grant timeout");
+        })]);
+    }
     let job = jobs.get(sid);
     if (!job) {
         job = { round: 0, task: 0, token: owner?.index ?? "child" + jobs.size };
@@ -55,7 +62,9 @@ async function respond(req, res) {
     const batchKey = `${seed}-${job.token}-${job.task}`;
     if (!job.plan) {
         const width = profile === "inspect" && readWidths ? readWidths[(owner.index + job.task) % readWidths.length] : undefined;
-        job.plan = plan(profile, batchKey, width);
+        job.plan = owner?.deviceId
+            ? devicePlan(owner.deviceId, actionName(owner.deviceId, "measure"))
+            : plan(profile, batchKey, width);
     }
     const specs =
         draining || compact || ((profile === "team" || profile === "child") && job.task > 0)
@@ -198,6 +207,10 @@ server.listen(0, "127.0.0.1");
 await once(server, "listening");
 process.send({ port: server.address().port });
 process.on("message", async (cmd) => {
+    if (cmd.granted) {
+        grants.get(cmd.granted).resolve();
+        grants.delete(cmd.granted);
+    }
     if (cmd.burstAt) burstAt = cmd.burstAt;
     if (cmd === "drain") draining = true;
     if (cmd === "stop") {

@@ -52,7 +52,7 @@ export function toolTrace(writes) {
     return events.length ? events : undefined;
 }
 
-const platformTools = new Set(["subagent", "send_message", "schedule"]);
+const platformTools = new Set(["subagent", "send_message", "schedule", "select_environments"]);
 
 // Pi can complete normally with an error result when the dispatch gate refuses
 // the command. Observe that branch directly without reading result text.
@@ -87,9 +87,11 @@ function requireMatch(ok, detail) {
     if (!ok) throw Error("Tool trace mismatch: " + detail);
 }
 
-export function auditTools({ model, guest, publish, post, claim, dispatchStopped = [] }) {
+export function auditTools({ model, guest, publish, post, claim, dispatchStopped = [], delivery, onMeasurement }) {
     const calls = new Map();
     const proposals = new Map();
+    const deliveries = new Map((delivery ?? []).map((d) => [d.sid + "/" + d.task, d]));
+    requireMatch(deliveries.size === (delivery?.length ?? 0), "repeated device delivery");
     const tasks = new Set();
     const resultIds = new Set();
     const interruptions = [];
@@ -110,7 +112,7 @@ export function auditTools({ model, guest, publish, post, claim, dispatchStopped
     for (const g of guest) {
         const record = proposals.get(g.key);
         requireMatch(record && !record.guest && record.proposal.name === g.name, "orphan or repeated Guest call");
-        record.guest = true;
+        record.guest = g;
         counts.guest++;
     }
     for (const e of dispatchStopped) {
@@ -134,7 +136,7 @@ export function auditTools({ model, guest, publish, post, claim, dispatchStopped
             const record = calls.get(id(e.sid, row.callId));
             requireMatch(["call", "pending", "terminal", "result"].includes(row.phase), "unrecognized phase");
             requireMatch(record && !record[row.phase], "orphan or repeated " + row.phase);
-            record[row.phase] = { ...row, p: e.p, o: e.o };
+            record[row.phase] = { ...row, p: e.p, o: e.o, t: e.t };
         }
     }
 
@@ -180,6 +182,12 @@ export function auditTools({ model, guest, publish, post, claim, dispatchStopped
         if (platformTools.has(name)) {
             requireMatch(!started && !refusal, "platform command reached workspace " + ref);
             counts.platform++;
+        } else if (started?.device && delivery) {
+            const observed = deliveries.get(taskKey);
+            requireMatch(observed && ["inline", "pending"].includes(observed.decision), "missing device decision " + ref);
+            requireMatch(!result.failed, "device result failed " + ref);
+            deliveries.delete(taskKey);
+            onMeasurement?.(started, observed, result.t);
         } else if (!started) {
             if (refusal) {
                 requireMatch(refusal.task === pending.task && ["local", "admission"].includes(refusal.stage), "wrong refusal " + ref);
@@ -191,5 +199,6 @@ export function auditTools({ model, guest, publish, post, claim, dispatchStopped
             counts.beforeGuest++;
         }
     }
+    requireMatch(!deliveries.size, "unmatched device delivery");
     return counts;
 }

@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 const grouped = ["group", "projection", "storage", "swapped", "stale", "direct", "archive"];
-it.each(["pass", "runtime", "counts", "width", ...grouped])("checks mixed load traces (%s)", (kind) => {
-    const failed = !["pass", "group", "width", "archive"].includes(kind);
+it.each(["pass", "runtime", "counts", "width", "reminders", "missingMail", ...grouped])("checks mixed load traces (%s)", (kind) => {
+    const failed = !["pass", "group", "width", "archive", "reminders"].includes(kind);
     const dir = mkdtempSync(join(tmpdir(), "pma-report-"));
     try {
         const path = (name) => join(dir, name);
@@ -22,6 +22,17 @@ it.each(["pass", "runtime", "counts", "width", ...grouped])("checks mixed load t
             { type: "project", p: 0, lo: 1, hi: 1, n: 1, from: 130, t: 140 },
             { type: "db", operations: 0, queued: 0, checkpoints: 0, t: 5000, wal: 1024, lag: 0, running: 0 },
         ];
+        let counts;
+        if (kind === "reminders" || kind === "missingMail") {
+            run.lifecycle = true;
+            run.toolTrace = 1;
+            counts = [{ source: "schedule", state: "handed_off", n: kind === "reminders" ? 2 : 1 }];
+            events.push(
+                { type: "post", kind: "schedule", sid: "s", from: 100, due: 100, t: 130, fire: 1000 },
+                { type: "post", kind: "schedule", sid: "s", from: 150, due: 150, t: 170, fire: 2000 },
+                { type: "claim", sid: "s", t: 2150 },
+            );
+        }
         if (kind === "counts") {
             events[3].state = ["pi.tool/pending", "pi.tool/terminal"];
             events[3].entries = ["pi.tool-result"];
@@ -58,7 +69,7 @@ it.each(["pass", "runtime", "counts", "width", ...grouped])("checks mixed load t
             }
         }
         writeFileSync(path("run.json"), JSON.stringify(run));
-        writeFileSync(path("final.json"), JSON.stringify({ drained: 5200, final }));
+        writeFileSync(path("final.json"), JSON.stringify({ drained: 5200, final, counts }));
         writeFileSync(path("trace.ndjson"), events.map((e) => JSON.stringify(e)).join("\n"));
         const script = fileURLToPath(new URL("./report.mjs", import.meta.url));
         const result = spawnSync(process.execPath, [script, dir], { encoding: "utf8" });
@@ -66,6 +77,9 @@ it.each(["pass", "runtime", "counts", "width", ...grouped])("checks mixed load t
         expect(existsSync(path("report.json"))).toBe(!failed);
         expect(existsSync(path("report.failed.json"))).toBe(failed);
         const report = JSON.parse(readFileSync(path(failed ? "report.failed.json" : "report.json"), "utf8"));
+        if (kind === "reminders")
+            expect(report.lifecycle.scheduled).toMatchObject({ handedOff: 2, dueToClaimMs: { n: 1, p95: 150 } });
+        if (kind === "missingMail") expect(report.check).toContain("scheduled delivery");
         expect(report.all.visibleMs.p95).toBe(20);
         if (kind === "group") {
             expect(report.all).toMatchObject({

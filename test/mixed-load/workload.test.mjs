@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { population, plan, generation, parseReadWidths } from "./workload.mjs";
+import { traffic } from "./traffic.mjs";
+import { describe, expect, it, vi } from "vitest";
+import { devicePlan, population, plan, generation, parseReadWidths } from "./workload.mjs";
 
 describe("mixed load", () => {
     it("stratifies arrivals and initial context independently of response speed", () => {
@@ -15,6 +16,15 @@ describe("mixed load", () => {
             expect(rows.filter((r) => r.profile === kind)).toHaveLength(n);
         for (const [depth, n] of Object.entries({ 0: 30, 4: 35, 14: 20, 30: 10, 74: 5 }))
             expect(rows.filter((r) => r.history === Number(depth))).toHaveLength(n);
+    });
+    it("adds independent timed wakes and selects a paired device before the 500 ms sweep", () => {
+        const rows = population(100, "mixed", undefined, "mixed", true);
+        const counts = { chat: 10, inspect: 20, change: 30, build: 15, team: 10, device: 10, reminder: 5 };
+        for (const [kind, n] of Object.entries(counts)) expect(rows.filter((r) => r.profile === kind)).toHaveLength(n);
+        const [first, ...calls] = devicePlan("id", "measure");
+        expect(first).toEqual([{ name: "select_environments", args: { ids: ["id"] } }]);
+        expect(calls.flat().map((r) => r.ms)).toEqual([450, 490, 499, 500, 501, 510, 550, 3000, 15000]);
+        expect(plan("reminder", "wake")).toEqual([]);
     });
     it("exercises both sides of the 500ms path, long tools, images and parallel batches", () => {
         const rounds = population(256, "distribution").flatMap((r) => plan(r.profile, r.index));
@@ -46,4 +56,25 @@ describe("mixed load", () => {
         expect(child.some((t) => t.name === "subagent")).toBe(false);
         expect(generation("chat", "abc", true)).toEqual(generation("chat", "abc", true));
     });
+});
+
+it.each([false, true])("keeps idle Fork probes separate from independently timed mail (lifecycle=%s)", async (lifecycle) => {
+    const owners = Array.from({ length: 256 }, (_, i) => ({
+        id: String(i), path: "/sessions", profile: "chat", started: true,
+    }));
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}"));
+    const posts = [];
+    try {
+        const run = traffic({ lifecycle, n: owners.length, ramp: 0, viewers: 0, seed: "collision" },
+            owners, (type, data) => { if (type === "post") posts.push(data); }, (e) => { throw e; });
+        run.schedule(-90000, -89000, -10000);
+        run.tick(new Map());
+        await run.close();
+        const busy = posts.filter((r) => ["steer", "followUp", "schedule"].includes(r.kind));
+        expect(busy.length).toBeGreaterThan(0);
+        expect(owners.some((r) => r.fork)).toBe(true);
+        expect(busy.filter((r) => owners[Number(r.sid)].fork)).toHaveLength(0);
+    } finally {
+        fetch.mockRestore();
+    }
 });

@@ -19,6 +19,9 @@ import { parseReadWidths, population, profiles } from "./workload.mjs";
 const { values: v } = parseArgs({
     options: {
         burst: { type: "boolean" },
+        lifecycle: { type: "boolean" },
+        fault: { type: "string" },
+        "fault-at": { type: "string" },
         "late-replies": { type: "boolean" },
         ...Object.fromEntries(
             [
@@ -80,6 +83,16 @@ assert(
 );
 assert(Number.isFinite(warmup + ramp) && rate >= 0 && Number.isFinite(rate) && n + Math.floor(rate * seconds) <= 4096);
 assert(!v.profile || profiles.includes(v.profile));
+const lifecycle = !!v.lifecycle || ["device", "reminder"].includes(v.profile);
+const faultAt = Number(v["fault-at"] ?? seconds / 3);
+assert(v.fault === undefined || ["worker", "partition", "projector", "partition-rebalance"].includes(v.fault));
+assert(v.fault || v["fault-at"] === undefined);
+if (v.fault) {
+    assert(faultAt > 0 && seconds - faultAt >= (v.fault === "worker" ? 45 : 12));
+    if (v.fault === "worker") assert(workers >= 2);
+    if (v.fault === "projector" || v.fault === "partition-rebalance") assert(projectors >= 2);
+}
+const injector = v.fault && await import("./faults.mjs");
 const readWidths = parseReadWidths(v["read-widths"]);
 if (readWidths) assert(v.profile === "inspect", "Use --read-widths with --profile inspect");
 const url = new URL(process.env.PMA_TEST_DATABASE_URL);
@@ -100,11 +113,11 @@ const pool = new Pool({ connectionString: url.href, max: 6 });
 const admin = new KafkaJS.Kafka({ kafkaJS: { brokers: brokers.split(",") } }).admin();
 const order = v.history ?? (v.profile ? "growing" : "mixed");
 assert(["mixed", "growing"].includes(order));
-const more = population(Math.floor(seconds * rate), seed + "/extra", v.profile, order);
-const roots = [...population(n, seed, v.profile, order), ...more.map((r) => ({ ...r, index: r.index + n }))].map(
+const more = population(Math.floor(seconds * rate), seed + "/extra", v.profile, order, lifecycle);
+const roots = [...population(n, seed, v.profile, order, lifecycle), ...more.map((r) => ({ ...r, index: r.index + n }))].map(
     (r) => ({ ...r, id: uuid() }),
 );
-const admission = { initial, holdMs, memoryMiB, burst: !!v.burst };
+const admission = { initial, holdMs, memoryMiB, burst: !!v.burst, lifecycle, fault: v.fault, faultAt: v.fault && faultAt };
 const cfg = {
     ...admission,
     readWidths,
@@ -166,8 +179,9 @@ async function launch(role, script = "service") {
         stdio: ["ignore", "ignore", "inherit", "ipc"],
     });
     children.set(role, child);
-    child.on("exit", (code) => {
-        if (children.has(role) || code !== 0) fail(Error(role + " exited " + code));
+    child.on("exit", (code, signal) => {
+        if (injector?.isInjectedExit(child, code, signal)) return;
+        if (children.get(role) === child || code !== 0) fail(Error(role + " exited " + code));
     });
     const [data] = await Promise.race([
         once(child, "message"),
@@ -178,6 +192,7 @@ async function launch(role, script = "service") {
             throw Error(role + " startup timeout");
         }),
     ]);
+    if (data.devicePort) cfg.devicePort = data.devicePort;
     return data.port;
 }
 async function stop(role) {
@@ -213,13 +228,14 @@ async function stats() {
         (select count(*)::int from pg_stat_activity where wait_event='WALWrite') walWaiting,
         (select count(*)::int from pg_stat_activity where datname=current_database() and wait_event_type='Lock') locks`);
     const back = lag.reduce((a, b) => a + b, 0);
-    write("db", { ...sys, lag: back, maxLag: Math.max(...lag) });
+    const lagByPartition = v.fault ? Object.fromEntries(ends.map((x, i) => [x.partition, lag[i]])) : undefined;
+    write("db", { ...sys, lag: back, maxLag: Math.max(...lag), lagByPartition });
     return { ...sys, lag: back };
 }
 let connected = false,
     created = false,
     dbCreated = false,
-    feed,
+    feed, devices, faults,
     timer;
 try {
     await rootDb.query("create database " + db);
@@ -252,16 +268,20 @@ try {
     await once(reserve, "listening");
     cfg.origin = "http://127.0.0.1:" + reserve.address().port;
     reserve.close();
-    cfg.proxy = "http://127.0.0.1:" + (await launch("model", "model")) + "/v1";
     cfg.executor = "http://127.0.0.1:" + (await launch("execution", "execution"));
     cfg.schedulerUrl = "ws://127.0.0.1:" + (await launch("control")) + "/worker";
     await launch("api");
     const users = await actors(pool, cfg);
+    if (lifecycle) {
+        const { startDevices } = await import("./devices.mjs");
+        devices = await startDevices(cfg, users, write, fail);
+    }
+    cfg.proxy = "http://127.0.0.1:" + (await launch("model", "model")) + "/v1";
     for (let i = 0; i < projectors; i++) await launch("projector" + i);
     for (let i = 0; i < workers; i++) await launch("worker" + i);
     await sleep(2500);
     check();
-    feed = traffic(cfg, users, write, fail);
+    feed = traffic(cfg, users, write, fail, (granted) => children.get("model").send({ granted }));
     const opening = now() + 100,
         start = opening + ramp + warmup * 1000,
         end = start + seconds * 1000;
@@ -292,6 +312,9 @@ try {
         end,
         seed,
     });
+    if (injector) faults = injector.startFault({
+        kind: v.fault, at: start + faultAt * 1000, end, topic, pool, children, launch, stop, write, fail,
+    });
     feed.schedule(opening, start, end);
     let busy = new Map(),
         last = 0,
@@ -317,7 +340,9 @@ try {
         await sleep(Math.max(1, Math.min(250, end - now())));
     }
     clearInterval(timer);
+    await faults?.done;
     feed.tick(busy);
+    devices?.drain();
     children.get("execution").send("drain");
     children.get("model").send("drain");
     await feed.close();
@@ -348,7 +373,7 @@ try {
         "Incomplete primary arrivals",
     );
     assert(
-        final.every((r) => !r.pending && !r.tasks && !r.receipts && r.epoch === "1" && r.turns),
+        final.every((r) => !r.pending && !r.tasks && !r.receipts && (faults ? faults.accepts(r) : r.epoch === "1") && r.turns),
         "Unsettled work or unexpected takeover",
     );
     console.log("Settled", final.length, "Sessions");
@@ -359,6 +384,8 @@ try {
     clearInterval(timer);
     clearInterval(guard);
     if (!failure) await feed?.close().catch(fail);
+    await faults?.close();
+    await devices?.close().catch(fail);
     await Promise.all([...children.keys()].map(stop));
     await close();
     rmSync(scratch, { force: true, recursive: true });

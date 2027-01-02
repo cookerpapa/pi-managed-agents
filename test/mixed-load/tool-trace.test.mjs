@@ -162,3 +162,15 @@ it.each(["local", "admission"])("checks the %s refusal against the completed Tas
     f.post = [];
     expect(() => auditTools({ ...f, dispatchStopped })).toThrow(/missing Guest/);
 });
+
+it("matches SDK calls to gateway decisions by Session and native Task", () => {
+    const f = fixture(["select_environments", "dev__id__measure"]);
+    f.guest.shift();
+    Object.assign(f.guest[0], { device: true, ms: 499 });
+    const hit = { sid: "S", task: 11, decision: "pending" };
+    const rows = [];
+    auditTools({ ...f, delivery: [hit], onMeasurement: (...args) => rows.push(args) });
+    expect(rows).toEqual([[f.guest[0], hit, 33]]);
+    for (const delivery of [[], [hit, hit], [{ ...hit, sid: "wrong" }], [{ ...hit, task: 10 }]])
+        expect(() => auditTools({ ...f, delivery })).toThrow(/device/);
+});

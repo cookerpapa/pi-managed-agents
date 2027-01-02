@@ -13,6 +13,7 @@ const {
     toolTrace,
     rate = 0,
     lateReplies,
+    lifecycle,
     order,
     seed,
     opening,
@@ -218,6 +219,8 @@ for (const role of new Set(sample.map((e) => e.role))) {
         eventLoopP99ms: dist(rows.map((r) => r.lag)),
         poolWaiting: dist(rows.map((r) => r.poolWait ?? 0)),
     };
+    if (role === "api" && lifecycle)
+        roles[role].admissionWaiting = dist(rows.map((r) => r.admissionWait));
     if (role.startsWith("worker")) {
         const last = sample.filter((x) => x.role === role).at(-1);
         Object.assign(roles[role], {
@@ -264,17 +267,21 @@ for (let begin = start; begin < end; begin += 30000) {
 }
 const diagnostic = [];
 const stops = post.filter((e) => e.kind === "stop" && e.status === "requested");
+const actions = new Map(guest.map((g) => [assignments.get(g.key).callId, g]));
 for (const e of publish.filter((p) => p.failed)) {
-    const tools = guest.filter((g) => g.sid === e.sid && g.from <= e.t);
-    const timeout = tools.find((g) => g.ms * pace > 180000 && Math.abs(e.t - g.from - 180000) < 2500);
     const stopped = stops.find((g) => g.sid === e.sid && g.from <= e.t + 5 && e.t - g.from < 5000);
-    diagnostic.push({
-        n: e.failed,
-        age: e.t - start,
-        timeoutMs: timeout && round(e.t - timeout.from),
-        guestPlanned: timeout?.ms,
-        stopMs: stopped && round(e.t - stopped.from),
-    });
+    const errors = e.tools?.filter((r) => r.phase === "result" && r.failed) ?? [];
+    for (const row of errors) {
+        const g = actions.get(row.callId);
+        const timeout = g?.sid === e.sid && g.name === "bash" && g.ms * pace > 180000 &&
+            Math.abs(e.t - g.from - 180000) < 2500;
+        diagnostic.push({
+            n: 1, name: row.name, age: e.t - start,
+            timeoutMs: timeout ? round(e.t - g.from) : undefined,
+            guestPlanned: g?.ms, stopMs: stopped && round(e.t - stopped.from),
+        });
+    }
+    if (e.failed > errors.length) diagnostic.push({ n: e.failed - errors.length, age: e.t - start });
 }
 const arrivalBuckets = [];
 for (let t = start; t < end && rate; t += 10000) {
@@ -300,6 +307,32 @@ const wakeBatch = model.filter((r) => r.burst);
 const burstKeys = new Set(wakeBatch.flatMap((r) => r.calls.map((c) => c.key)));
 const withinBurst = (e) => e.from >= burstAt && e.from < burstAt + 2000;
 const reclaimed = [...resumes].filter(([e, t]) => timed(e) && t < end);
+function lifecycleMetrics(measurements) {
+    const reminders = post.filter((r) => r.kind === "schedule");
+    const handedOff = total(mail.filter((r) => r.source === "schedule" && r.state === "handed_off").map((r) => r.n));
+    assert.equal(handedOff, reminders.length, "Incomplete scheduled delivery");
+    assert(!events.missed?.some((r) => r.kind === "schedule"), "Schedule creation missed");
+    // Only idle deliveries require a new claim. Never match one claim to multiple reminders.
+    const wakes = [];
+    const bySession = Object.groupBy(reminders, (r) => r.sid);
+    for (const [sid, fires] of Object.entries(bySession)) {
+        fires.sort((a, b) => a.fire - b.fire);
+        const turns = claim.filter((c) => c.sid === sid).slice(1);
+        for (const [i, { fire }] of fires.entries()) {
+            const next = turns.find((c) => c.t >= fire && c.t < (fires[i + 1]?.fire ?? end));
+            if (next) wakes.push(next.t - fire);
+        }
+    }
+    const groups = Object.groupBy(measurements, (g) => g.ms);
+    return {
+        scheduled: { handedOff, dueToClaimMs: dist(wakes) },
+        devices: Object.fromEntries(Object.entries(groups).map(([ms, rows]) => [ms, {
+            ...counts(rows.map((r) => r.decision)),
+            actualMs: dist(rows.map((r) => r.actual)),
+            replyToResultAckMs: dist(rows.map((r) => r.result)),
+        }])),
+    };
+}
 const summary = {
     readWidths,
     initial,
@@ -368,7 +401,7 @@ const summary = {
         batch: metric(project, (r) => r.n),
         modelTimerDelay: metric(model, (e) => e.late),
         modelFirst: metric(model, (e) => e.firstAt - e.from),
-        guestTimerDelay: metric(guest, (e) => cost(e) - e.ms * pace),
+        guestTimerDelay: metric(guest, (e) => cost(e) - e.ms * (e.device ? 1 : pace)),
         stop: dist(post.filter((e) => e.kind === "stop").map(cost)),
         firstLiveSnapshot: dist([...firstSnapshots.values()]),
     },
@@ -456,7 +489,16 @@ try {
         if (stats.maxOccupied !== undefined) assert(stats.maxOccupied <= slots, "Worker exceeded its hard limit");
     }
     if (toolTrace === 1) {
-        const audit = auditTools({ model, guest, publish, post, claim, dispatchStopped: events.dispatchStopped });
+        const measurements = [];
+        const audit = auditTools({
+            model, guest, publish, post, claim, dispatchStopped: events.dispatchStopped,
+            delivery: lifecycle ? events.delivery ?? [] : undefined,
+            onMeasurement(g, { decision }, ack) {
+                if (inWindow(g.from) && inWindow(ack) && !g.draining)
+                    measurements.push({ ms: g.ms, actual: cost(g), decision, result: ack - g.t });
+            },
+        });
+        if (lifecycle) summary.lifecycle = lifecycleMetrics(measurements);
         summary.toolAudit = audit;
         assert.equal(audit.proposed, audit.accepted + audit.beforeTask);
         assert.equal(audit.accepted, audit.platform + audit.guest + audit.beforeGuest);

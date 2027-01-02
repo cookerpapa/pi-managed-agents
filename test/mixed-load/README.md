@@ -43,7 +43,9 @@ The report reads individual lines so that one Worker trace can exceed the Node s
 | `--projectors` | Consumers sharing 12 partitions, default two. |
 | `--ramp`, `--warmup`, `--seconds` | Initial admission spread, extra time before measurement, and measurement length in seconds. Defaults are 6, 15 and 180. |
 | `--rate` | With zero, poll every 250 ms to continue idle parents in their existing Sessions. Team parents run one delegation task and can be woken by child mail. A positive rate disables the refills and schedules that many new parent Sessions per second independently of completions. |
-| `--profile` | Isolate chat, inspect, change, build or team. Default population shares are 20%, 30%, 30%, 15% and 5% of initial parents and separately of scheduled arrivals. Child Sessions are additional. |
+| `--lifecycle` | Include paired SDK devices and scheduled continuations. See [the lifecycle mix](#lifecycle-mix). |
+| `--fault`, `--fault-at` | Inject one [isolated failure](FAULTS.md) and use the separate fault report. |
+| `--profile` | Isolate chat, inspect, change, build or team. The device and reminder profiles automatically enable lifecycle support. Default population shares are 20%, 30%, 30%, 15% and 5% of initial parents and separately of scheduled arrivals. Child Sessions are additional. |
 | `--read-widths` | With `--profile inspect`, rotate a comma-separated list of widths from 1 to 32 across Sessions and successive tasks. Without this option the original mixed round sizes and delays apply. |
 | `--history` | `mixed` shuffles the depths independently. `growing` introduces longer histories later to exercise cold opens. The isolated single-profile runs default to growing. |
 | `--seed` | Reproduce profile, generation and command plans. Scheduling, UUIDs, interruption, timing and the number of warm refills vary. |
@@ -51,11 +53,27 @@ The report reads individual lines so that one Worker trace can exceed the Node s
 | `--pace` | Scale simulated delays. Use 1 for measurements. |
 | `--late-replies` | Inject a Guest that can outlive the ordinary command deadline. By default long Bash calls request up to 600 seconds and the simulated provider observes the supplied timeout. |
 
+## Lifecycle mix
+
+```sh
+node test/mixed-load/run.mjs --lifecycle --sessions 512 --workers 4 --slots 160 \
+    --history growing --late-replies --seed baseline --ramp 10 --warmup 20 --seconds 1800 --out /tmp/pma-life
+node --max-old-space-size=13200 test/mixed-load/report.mjs /tmp/pma-life
+```
+
+Initial parents are 30% change, 20% inspect, 15% build, 10% team, 10% personal device, 10% chat and 5% reminder. An idle team parent waits for its children. Reminder Sessions wait for scheduled mail. Counts describe offered work. Check actual running Turns and occupied slots before comparing runs.
+
+Each personal device pairs once through the account API. The driver connects a synthetic sensor via the real Device SDK. The gateway shares the API process with seven general and three admission connections. The model simulator holds the first response until the Session receives its grant. Each new device job selects the sensor before invoking its named action. The action returns 128 bytes after 450, 490, 499, 500, 501, 510, 550, 3000 and 15000 ms in successive calls. These waits use wall time even when `--pace` speeds up the model. The driver releases waits at drain.
+
+The report joins each device execution to a gateway decision and a native Task result by Session and Task ID. `lifecycle.devices` groups by requested delay and counts actual inline and pending decisions. The latency from sensor completion to Worker result ACK includes delivery, any wake, Pi processing and publication. Only complete samples inside the measurement window enter these groups. The integrity checks include warmup and drain.
+
+In windows of at least 15 seconds, each initial reminder Session receives three independent one-off schedules at 20%, 50% and 80% of the measured period. Burst mode suppresses scheduling. The report checks handed-off mail and measures the first new claim after each due time, before the next due time or end of measurement. A busy Turn can adopt a reminder without a new claim.
+
 ## Workload and interpretation
 
 Seeded native histories come from previous Pi tool conversations, copied into each disposable Session before it receives mail. Depths are 0, 4, 14, 30 and 74 prior tool results with shares of 30%, 35%, 20%, 10% and 5%. The model reports input usage using HTTP bytes divided by four, so compactions exercise the real SDK policy with approximate token counts. Simulated thinking adds time before the first output. The model receives the complete request body but does not infer from it. Real model quality, external network latency, sandbox boot time and CPU consumption inside a Guest are outside the test.
 
-The model issues short and long responses, parallel reads, edits, writes, builds, image reads and two child delegations with explicit replies. Steer, follow-up, Stop, timers, history Fork and viewer reconnects are synthetic user actions. Schedules are enabled in windows spanning at least 45 seconds including ramp and warmup. Fork probes create idle branches. The app always accesses the test API on localhost. Roles share the host, and the scheduler and fence publisher share one test process.
+The model issues short and long responses, parallel reads, edits, writes, builds, image reads and two child delegations with explicit replies. Steer, follow-up, Stop, timers, history Fork and viewer reconnects are synthetic user actions. In the default mix, schedules are enabled in windows spanning at least 45 seconds including ramp and warmup. Fork probes create idle branches. A Session selected for timed mail is excluded from these probes so that the driver cannot reopen it between sampling idle state and requesting a Fork. HTTP conflicts still fail the run. The app always accesses the test API on localhost. Roles share the host, and the scheduler and fence publisher share one test process.
 
 At the end the simulator finishes pending operations early and answers new requests immediately so the test can verify settlement. The accelerated drain cannot establish a natural recovery time. Tool duration uses completed samples. Unfinished tool calls are counted separately. Model wait, streaming, Guest execution and Storage time are Session-seconds clipped to the window. Parallel calls within one Session are unioned in each category. Categories can overlap, particularly storage and streaming.
 
