@@ -46,6 +46,9 @@ export function isReplyWait(record: {
 
 export type JobReply = string | { text: string; isError: boolean; image?: ImageContent; details?: ToolExecutionResult["details"]; unavailableDirectory?: WorkspaceChoice };
 
+export type Delivery = { decision: "inline"; reply: Exclude<JobReply, string> }
+    | { decision: "stopped" | "fenced" | "unavailable" | "pending" | "unconfirmed" | "conflict" | "expired" };
+
 function toolResult(reply: JobReply | undefined, missing: string): ToolExecutionResult {
     if (typeof reply === "object" && reply.isError && reply.unavailableDirectory) {
         return {
@@ -64,6 +67,17 @@ function toolResult(reply: JobReply | undefined, missing: string): ToolExecution
     const text = typeof reply === "string" ? reply : reply?.text ?? missing;
     return { output: [{ type: "text", text }], isError: reply === undefined || (typeof reply !== "string" && reply.isError),
         ...(typeof reply === "object" && reply.details !== undefined && { details: reply.details }) };
+}
+
+export async function within<T>(work: Promise<T>, ms: number) {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+        return await Promise.race([work, new Promise<undefined>(resolve => {
+            timer = setTimeout(() => resolve(undefined), ms);
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 export class ToolReplies {
@@ -86,10 +100,22 @@ export class ToolReplies {
         return status;
     }
 
-    async saveSandbox(address: ReplyAddress, owner: string, reply: JobReply): Promise<Accepted> {
+    async deliver(
+        address: ReplyAddress,
+        owner: string,
+        work: Promise<Exclude<JobReply, string>>,
+        track: (job: Promise<unknown>) => void,
+    ): Promise<Delivery> {
+        const reply = await within(work, shortWaitMs);
+        if (reply) return { decision: "inline", reply };
+        track(work.then(result => this.saveDelayed(address, owner, result)));
+        return { decision: "pending" };
+    }
+
+    async saveDelayed(address: ReplyAddress, owner: string, reply: JobReply): Promise<Accepted> {
         const { sessionId, taskId, id, epoch, deadline, commandHash } = address;
         const { rows: [row] } = await this.pool.query<{ status: Accepted }>(
-            "SELECT pma_platform.save_sandbox_reply($1,$2,$3,$4,$5,$6,$7,$8) AS status",
+            "SELECT pma_platform.save_delayed_reply($1,$2,$3,$4,$5,$6,$7,$8) AS status",
             [sessionId, taskId, id, epoch, new Date(deadline!), Buffer.from(commandHash, "hex"), owner, JSON.stringify(reply)],
         );
         if (row.status === "saved" || row.status === "duplicate") this.hints.markReply(sessionId);
@@ -325,23 +351,25 @@ export class SessionJobs {
         context: Context,
         timeoutMs: number | null,
         command: ToolCommand,
-        submit: (request: ToolRequest) => Promise<Admission>,
+        submit: (request: ToolRequest) => Promise<Admission | Delivery>,
     ): Promise<ToolExecutionResult | ToolPark> {
         if (
             timeoutMs !== null &&
             (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || api.now() + timeoutMs > 8.64e15)
         )
             throw new Error("Invalid job timeout");
+        const id = randomUUID();
         const op = await api.memo(
             memo,
             {
-                id: randomUUID(),
+                id,
                 deadline: timeoutMs === null ? null : api.now() + timeoutMs,
                 epoch: this.lease.epoch,
                 commandHash: commandHash(command),
             },
             context,
         );
+        if (command.name === "device" && op.id !== id) return this.receiveOnly(api, context);
         const received = await api.readSignal(ready, op.id, context);
         if (received || (op.deadline !== null && api.now() >= op.deadline)) {
             const { text, remaining } = await this.result(api.taskId, op, !!received);
@@ -352,8 +380,10 @@ export class SessionJobs {
             return toolResult(text, "Timed out waiting for the result. Outcome unknown.");
         }
         const { sessionId, epoch, leaseId } = this.lease;
-        let status: Admission;
+        let status: Admission | Delivery;
         context.abortSignal?.throwIfAborted();
+        if (command.name === "device" && !this.canSend())
+            return toolResult(undefined, "Device dispatch stopped. No command sent.");
         try {
             const sent = submit({ address: { ...op, sessionId, taskId: api.taskId }, epoch, leaseId, command });
             status = await awaitWithContext(sent, context);
@@ -361,6 +391,14 @@ export class SessionJobs {
             context.abortSignal?.throwIfAborted();
             const { text } = await this.result(api.taskId, op);
             return toolResult(text, "Tool delivery was not confirmed. Outcome unknown.");
+        }
+        if (typeof status === "object") {
+            if (status.decision === "inline") return toolResult(status.reply, "");
+            if (status.decision === "pending")
+                return { kind: "sleep", signals: [ready.key(op.id)], until: op.deadline! };
+            if (status.decision === "unconfirmed") return this.receiveOnly(api, context);
+            if (status.decision === "fenced" || status.decision === "stopped") this.onRefusal(status.decision);
+            return toolResult(undefined, "Device admission refused (" + status.decision + "). No command sent.");
         }
         if (status === "fenced" || status === "stopped") {
             this.onRefusal(status);

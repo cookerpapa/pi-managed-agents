@@ -30,6 +30,7 @@ To include the default cloud workspace in the same tool batch, install the BoxLi
 
 | Check | What it verifies |
 |---|---|
+| [Device delivery](fast-delivery.test.ts) | Read-only admission under a Session lock, late and duplicate copies, inline results, delayed delivery over reconnect, Stop and stale permissions |
 | [Environment selection](environments.test.ts) | Two clients, ambiguous calls and mixed rounds, device and cloud copies, cross-gateway approvals and replacement |
 | [Local MCP](local-mcp.test.ts) | Real companion, approval across Worker handoff, revocation, loss before reply, optional reference file operations |
 | [MCP transport](../device-mcp.test.ts) | Concurrent calls, private scratch, malformed replies, timeout, catalog changes and single delivery under SDK retry |

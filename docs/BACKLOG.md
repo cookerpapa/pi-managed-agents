@@ -1,5 +1,7 @@
 # Open work
 
+Exercise [device delivery](adr/0049-device-delivery.md) across hosts with realistic latency, slow responses, clock skew and churn. Track replay memory per gateway and fast results lost during Worker replacement separately from SDK execution counts. The local tests cover late duplicates, missed invalidation, handoff and reconnect.
+
 [Native devices](device-sdk.md) share a delivery contract. Verify a physical Android device on an externally reachable WSS endpoint over mobile data. Confirm the foreground gate across lock, network changes and app switching. The emulator test covers only the in-app calculator and window and battery information.
 
 [Local MCP](device-client.md#local-mcp-over-stdio) supports explicit native service enrollment and Pi search across large catalogs. The reference filesystem tests cover isolated scratch and a temporary host directory. Assess search quality across overlapping device names and consider image results when a target needs visual interaction. No physical device or desktop acceptance is claimed.

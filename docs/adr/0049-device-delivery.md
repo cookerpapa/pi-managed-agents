@@ -1,0 +1,13 @@
+# 49. Return short device calls directly
+
+2027-01-02. Extend [device grants](0043-personal-devices.md) with the [sandbox delivery](0009-sandbox-delivery.md) contract. The device SDK and its wire format stay unchanged.
+
+For ordinary calls the Worker can plan with a matching lease-local selection. Discovery, missing routes, reviews and transfers retain fresh lookups. The gateway makes the decision in one fresh primary read. Check the exact lease and epoch, Stop, user, workspace, selected connection, current grant and policy, deadline, Task and any projected operation. Revocation after that snapshot can race an admitted action. Never redirect it. Ask decisions and file transfers still require atomic consumption or publication checks and keep their existing receipts.
+
+The trusted Worker records one immutable operation in Pi before sending. Recovery only collects a reply. A random connection incarnation belongs to one gateway process. It gives the receiver the binding that sandbox commands obtain through prepared tickets. After the read succeeds, check and consume the operation and Session Task locally in the same synchronous step as the socket send. A rejected stale lease cannot reserve a replacement’s Task. Reject delayed copies through the entire admission window. Expire replay keys only once the original deadline is inadmissible. No durable connection cache or second dispatch service.
+
+For ordinary submissions the private HTTP response may carry an inline reply, a pending decision or an uncertain outcome. Race the device once against 500 ms. Return fast replies directly to Pi. Save a slow reply once with the shared delayed-reply function and wake a parked Turn. An interruption before Pi commits a fast result may leave the outcome unknown. Never resend. A short same-client reconnect on the original gateway may collect a pending reply after checking the new route, original authorization, active Turn, Stop and deadline. Verify the original lease or projected memo for a delayed insert. Already running actions on the original socket can still finish after revocation.
+
+The isolated comparison on deb7c611 used real SDK links and PG. At 5,000 short calls/s with 40 connections, storing both receipts accumulated a queue. Doubling the pool removed it. A fresh read and direct response also sustained 10,000 simulated calls/s with 128 connections over 25 seconds. Simply dropping the waiting row lost results on reconnect.
+
+Drain before replacing the Worker, gateway, sandbox execution role and reply function together. To roll back, drain again and reinstall the previous SQL and matching binaries. Preserve account, grant and device enrollment data.

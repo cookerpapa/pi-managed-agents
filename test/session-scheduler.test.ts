@@ -496,7 +496,7 @@ describe.skipIf(!connectionString)("Session scheduler and fencing", () => {
                         VALUES ($1,42,1,'"pi.tool"','sleeping',false,false,$2)`,
                         [a.sessionId, JSON.stringify({ memos: { "pma.operation": { id: op } } })]);
                     await pool.query(`INSERT INTO pma_platform.tool_operations(session_id,task_id,operation_id,state,content)
-                        VALUES($1,42,$2,'completed','{"kind":"sandbox","result":"ok"}')`, [a.sessionId,op]);
+                        VALUES($1,42,$2,'completed','{"kind":"delayed","result":"ok"}')`, [a.sessionId,op]);
                 } else if (cause === "stop") {
                     expect(await turns.requestStop(a.sessionId, id)).toBe("requested");
                 } else {

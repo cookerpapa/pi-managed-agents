@@ -7,7 +7,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { commandHash, type Admission } from "./tool-executor.ts";
 import { fileClient, type FileService } from "./file-transfer.ts";
 import { deviceRelay, type FileHandler } from "./device-relay.ts";
-import { ToolReplies } from "./tool-replies.ts";
+import { ToolReplies, type Delivery } from "./tool-replies.ts";
+import { admitDevice, collectDeviceReply, deviceSubmissions, type DeviceReceipt } from "./device-admission.ts";
 import { acceptsAction, catalogBytes, decodeActions, validActions, type DeviceAction } from "./device-actions.ts";
 import { deviceCommand, keyHash, validKey, validRequest, type DeviceRequest } from "./device-protocol.ts";
 
@@ -15,9 +16,7 @@ type Reply = { text: string; isError: boolean };
 const lost = { text: "Device result unknown. Inspect before repeating the operation.", isError: true };
 const offline = { text: "Device unavailable. No request sent.", isError: true };
 
-type Pending = {
-    sessionId: string;
-    revision: string;
+type Pending = DeviceReceipt & {
     finish: (value: Reply) => void;
 };
 function deviceReplies(pool: Pool) {
@@ -100,18 +99,9 @@ function deviceReplies(pool: Pool) {
                 if (resumed.has(id)) {
                     if (checking.has(id)) return;
                     checking.add(id);
-                    const live = await pool.query(
-                        `
-                        SELECT FROM pma_platform.device_access v
-                        JOIN pma_platform.tool_operations o ON o.session_id=v.session_id
-                        JOIN pma_platform.turns t ON t.session_id=v.session_id AND t.state IN ('running','queued','sleeping')
-                        WHERE v.session_id=$1 AND v.device_id=$2 AND v.connection_id=$3 AND v.revision=$4
-                        AND o.operation_id=$5 AND o.state='waiting' AND NOT t.stop_requested
-                        AND (o.content->>'deadline')::timestamptz>clock_timestamp()`,
-                        [call.sessionId, deviceId, connectionId, call.revision, id],
-                    );
+                    const live = await collectDeviceReply(pool, call, deviceId, connectionId, id);
                     if (!current()) return;
-                    if (!live.rowCount) return call.finish(lost);
+                    if (!live) return call.finish(lost);
                 }
                 call.finish({ text, isError });
                 if (boot && socket.readyState === WebSocket.OPEN)
@@ -148,8 +138,7 @@ function deviceReplies(pool: Pool) {
                 deadline: number,
                 sessionId: string,
                 revision: string,
-                ticket?: string,
-                signal?: AbortSignal,
+                { ticket, signal, direct }: { ticket?: string; signal?: AbortSignal; direct?: DeviceReceipt["direct"] },
             ): Promise<Reply> {
                 if (
                     !ready ||
@@ -171,7 +160,7 @@ function deviceReplies(pool: Pool) {
                         pending.delete(id);
                         resolve(reply);
                     }
-                    pending.set(id, { sessionId, revision, finish });
+                    pending.set(id, { sessionId, revision, direct, finish });
                     socket.send(
                         JSON.stringify({ type: "run", id, action, args, deadline, connectionId, ticket }),
                         (err) => {
@@ -243,8 +232,7 @@ export async function startDeviceGateway({
                                 deadline,
                                 sessionId,
                                 target.revision,
-                                ticket,
-                                signal,
+                                { ticket, signal },
                             )) ?? offline
                     );
                 } finally {
@@ -263,18 +251,22 @@ export async function startDeviceGateway({
         void task.finally(() => jobs.delete(task));
     }
 
-    async function submit(request: DeviceRequest): Promise<Admission> {
+    const consume = deviceSubmissions();
+    async function submit(request: DeviceRequest): Promise<Admission | Delivery> {
         const { command, epoch, leaseId, address } = request;
         const { name, input, guard } = command.arguments;
         const { sessionId, taskId, id, deadline } = address;
         const tool = deviceCommand(name, input);
+        const original = peers.get(guard.connectionId);
         const file = tool?.action === "upload" || tool?.action === "download";
         const copy = tool?.action === "copy";
+        const direct = !file && !copy && !guard.review;
+        if (direct && !original?.online()) return { decision: "unavailable" };
         const remote = guard.peer && guard.peer.gateway !== gateway ? guard.peer.gateway : undefined;
         if (
             !tool ||
             (tool.action === "invoke" &&
-                !acceptsAction(peers.get(guard.connectionId)?.actions ?? [], String(input.tool), input.arguments)) ||
+                !acceptsAction(original?.actions ?? [], String(input.tool), input.arguments)) ||
             (file && !filesProxy) ||
             copy !== !!guard.peer ||
             (copy && guard.peer?.deviceId !== input.destinationId) ||
@@ -287,6 +279,19 @@ export async function startDeviceGateway({
             commandHash(command) !== address.commandHash
         )
             return "conflict";
+        if (direct) {
+            const decision = await admitDevice(pool, request, tool.action);
+            if (decision !== "allowed") return { decision };
+            if (!original?.online() || peers.get(guard.connectionId) !== original) return { decision: "unavailable" };
+            if (guard.deadline <= Date.now()) return { decision: "expired" };
+            // Only an authorized request can spend a Task. Never await between consumption and send.
+            const refused = consume(address);
+            if (refused) return { decision: refused };
+            const result = original.send(id, tool.action, tool.args, deadline, sessionId, guard.revision, {
+                direct: { address, leaseId },
+            });
+            return replies.deliver(address, leaseId, result, track);
+        }
         const {
             rows: [{ decision }],
         } = await pool.query<{ decision: Admission }>(
@@ -340,7 +345,7 @@ export async function startDeviceGateway({
                         deadline,
                         sessionId,
                         guard.revision,
-                        ticket,
+                        { ticket },
                     ) ?? Promise.resolve(offline);
             track(
                 result.then((reply) => {

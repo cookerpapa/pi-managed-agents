@@ -299,7 +299,7 @@ describe.skipIf(!connectionString)("scheduling progress", () => {
             await writer.query("SET CONSTRAINTS ALL IMMEDIATE");
         };
         const op = [sessionId, randomUUID(), epoch, new Date(Date.now() + 60_000), Buffer.alloc(32), leaseId];
-        const save = () => other.query("SELECT pma_platform.save_sandbox_reply($1,71,$2,$3,$4,$5,$6,'{}') AS decision", op);
+        const save = () => other.query("SELECT pma_platform.save_delayed_reply($1,71,$2,$3,$4,$5,$6,'{}') AS decision", op);
         const close = async () => {
             await Promise.all([writer, other].map(async c => {
                 try { await c.query("ROLLBACK"); } finally { c.release(); }

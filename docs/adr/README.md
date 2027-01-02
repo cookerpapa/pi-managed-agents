@@ -48,3 +48,4 @@
 - [Local stdio MCP as a tool-only device](0046-local-mcp.md)
 - [Opt in to trusted host MCP and discover larger tool catalogs](0047-host-mcp.md)
 - [Native device providers on the existing link](0048-device-providers.md)
+- [Return short device calls directly](0049-device-delivery.md)

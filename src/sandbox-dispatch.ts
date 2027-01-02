@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ResourceManager } from "./resource-manager.ts";
 import type { SessionLease } from "./session-leases.ts";
-import { batchSize, initialBatchSize, lifetimeMs, sandboxClient, type Delivery, type Preparation, type Route } from "./sandbox-protocol.ts";
+import { batchSize, initialBatchSize, lifetimeMs, sandboxClient, type Preparation, type Route } from "./sandbox-protocol.ts";
 import { runGuest, sessionLabel } from "./sandbox-provider.ts";
 import { commandHash, type ToolRequest } from "./tool-executor.ts";
-import { shortWaitMs, type ToolReplies } from "./tool-replies.ts";
+import { within, type Delivery, type ToolReplies } from "./tool-replies.ts";
 import type { WorkspaceChoice } from "./turn-record.ts";
 
 type Batch = { owner: SessionLease; allocation: string; expires: number; activated: boolean };
@@ -43,17 +43,6 @@ const authorizeCommand = `
     LEFT JOIN pi_durable.tasks r ON r.session_id=q.session_id AND r.id=q.task_id
     CROSS JOIN LATERAL (SELECT (pma_platform.native_metadata(r.record) #> '{memos,pma.operation}')::jsonb AS memo) op
 `;
-
-async function within<T>(work: Promise<T>, ms: number) {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-        return await Promise.race([work, new Promise<undefined>(resolve => {
-            timer = setTimeout(() => resolve(undefined), ms);
-        })]);
-    } finally {
-        clearTimeout(timer);
-    }
-}
 
 export function sandboxDispatch(
     manager: ResourceManager,
@@ -176,10 +165,7 @@ export function sandboxDispatch(
             await manager.unavailable(target);
             return { text: "Guest response lost. Outcome unknown. Inspect the workspace before repeating the action.", isError: true };
         });
-        const reply = await within(work, shortWaitMs);
-        if (reply) return { decision: "inline", reply };
-        track(work.then(result => replies.saveSandbox(address, leaseId, result)));
-        return { decision: "pending" };
+        return replies.deliver(address, leaseId, work, track);
     }
     return { prepare, execute };
 }

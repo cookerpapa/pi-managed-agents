@@ -3,7 +3,8 @@ import { once } from "node:events";
 import type { Message, ToolCall } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage as msg, fauxToolCall as call } from "@earendil-works/pi-ai/providers/faux";
 import { getCurrentTools, getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
-import { expect, it } from "vitest";
+import { Pool } from "pg";
+import { expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { devices } from "../../src/device-control.ts";
 import { startDeviceGateway } from "../../src/device-gateway.ts";
@@ -32,7 +33,7 @@ const capture = {
 
 async function instrument(
     clean: AsyncDisposableStack,
-    mode: "ask" | "read",
+    mode: "ask" | "read" | "full",
     framed?: { actions: typeof capture[]; onReply: (send: () => void) => void },
 ) {
     const lab = await openLab(base!);
@@ -87,16 +88,49 @@ async function instrument(
     const state = async () =>
         (await pool.query("SELECT state FROM pma_platform.turns WHERE session_id=$1", [grant.sessionId])).rows[0].state;
     const invalidated = new Set<string>();
-    const worker = () => lab.worker((jobs, lease) => {
-        const extension = deviceTools(pool, network, jobs, lease, lab.transport);
+    const worker = ({ routes = pool, ignoreHints = false } = {}) => lab.worker((jobs, lease) => {
+        const extension = deviceTools(routes, network, jobs, lease, lab.transport);
         return [{ ...extension, invalidateDevice(device:string, version:string) {
-            extension.invalidateDevice?.(device,version);
+            if (!ignoreHints) extension.invalidateDevice?.(device,version);
             invalidated.add(version);
         }}];
     });
     const name = "dev__" + id.replaceAll("-", "") + "__capture";
-    return { id, name, list, action, worker, frames, change, first, connect, state, errors, invalidated };
+    return { id, name, list, action, worker, frames, change, first, connect, state, errors, invalidated, pool };
 }
+
+check("reuses the selected route but rejects a revoked grant even if the Worker misses the hint", async () => {
+    const clean = new AsyncDisposableStack();
+    try {
+        const { id, name, pool, worker, frames, change, list, state, invalidated, errors } = await instrument(clean, "full");
+        const revision = (await list()).devices[0].revision!;
+        // Count only the Worker extension's queries, independently of gateway admission and Pi storage.
+        const routes = new Pool(pool.options);
+        clean.defer(() => routes.end());
+        const reads = vi.spyOn(routes, "query");
+        const sample = (channel: number) => round(call(name, { channel }));
+        let transcript: readonly Message[] = [], lookups = 0;
+        worker({ routes, ignoreHints: true }).faux.setResponses([
+            select(id),
+            sample(1),
+            sample(2),
+            async () => {
+                lookups = reads.mock.calls.length;
+                await change();
+                await expect.poll(() => invalidated.has(revision), poll).toBe(true);
+                return sample(3);
+            },
+            ({ messages }) => { transcript = messages; return msg("End"); },
+        ]);
+        await expect.poll(state, poll).toBe("completed");
+        expect(lookups).toBe(1);
+        const replies = results(transcript, name);
+        expect(replies.map(m => m.isError)).toEqual([false, false, true]);
+        for (const reply of replies.slice(0, 2)) expect(JSON.stringify(reply.content)).toContain("23.5 mV");
+        expect(frames).toEqual([1, 2].map(channel => ({ action: "invoke", args: { tool: "capture", arguments: { channel } } })));
+        expect(errors).toEqual([]);
+    } finally { await clean.disposeAsync(); }
+}, 60000);
 
 check("pins a scope manifest, reviews its arguments and restores its named tool on Worker handoff", async () => {
     const clean = new AsyncDisposableStack();

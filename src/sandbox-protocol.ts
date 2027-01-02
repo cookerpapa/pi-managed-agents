@@ -4,7 +4,7 @@ import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 import type { SessionLease } from "./session-leases.ts";
 import type { Admission, ToolRequest } from "./tool-executor.ts";
-import type { JobReply } from "./tool-replies.ts";
+import type { Delivery } from "./tool-replies.ts";
 
 export const initialBatchSize = 8;
 export const batchSize = 32;
@@ -26,9 +26,6 @@ export const isRoute = (x: unknown): x is Route => Value.Check(routeSchema, x);
 type Refusal = "stopped" | "fenced" | "unavailable";
 export type Preparation = { decision: "ready"; route: Route; numbers: string[] }
     | { decision: Refusal | "preparing" };
-export type Delivery = { decision: "inline"; reply: Exclude<JobReply, string> }
-    | { decision: Refusal | "pending" | "unconfirmed" | "conflict" | "expired" };
-
 const outcomes: Admission[] = ["accepted", "duplicate", "expired", "closed", "conflict", "fenced", "stopped"];
 export function sandboxClient(url: string, secret: string, forwarded = false) {
     const endpoint = new URL(url);

@@ -236,10 +236,10 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
         expect(await turns.park(lease, address.deadline!)).toBe(true);
         expect((await turns.active(a.sessionId))?.state).toBe("sleeping");
         expect((await pool.query("SELECT FROM pma_platform.tool_operations")).rowCount).toBe(0);
-        expect(await replies.saveSandbox({ ...address, id: randomUUID() }, lease.leaseId, "wrong")).toBe("unrecognized");
-        expect(await replies.saveSandbox(address, lease.leaseId, "saved")).toBe("saved");
-        expect(await replies.saveSandbox(address, lease.leaseId, "saved")).toBe("duplicate");
-        expect(await replies.saveSandbox(address, lease.leaseId, "changed")).toBe("conflict");
+        expect(await replies.saveDelayed({ ...address, id: randomUUID() }, lease.leaseId, "wrong")).toBe("unrecognized");
+        expect(await replies.saveDelayed(address, lease.leaseId, "saved")).toBe("saved");
+        expect(await replies.saveDelayed(address, lease.leaseId, "saved")).toBe("duplicate");
+        expect(await replies.saveDelayed(address, lease.leaseId, "changed")).toBe("conflict");
         expect((await turns.active(a.sessionId))?.state).toBe("queued");
         const second = await open((await leases.claimNext())!);
         try {
@@ -251,7 +251,7 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
             await second.harness.waitForIdle(context);
             expect(requests).toHaveLength(1);
             expect(preparations).toBe(1);
-            expect(await replies.saveSandbox(address, lease.leaseId, "late")).toBe("closed");
+            expect(await replies.saveDelayed(address, lease.leaseId, "late")).toBe("closed");
             expect((await pool.query("SELECT FROM pma_platform.tool_operations")).rowCount).toBe(0);
         } finally {
             await second.harness.close(context);
@@ -855,12 +855,12 @@ describe.skipIf(!url)("pressure-driven Turn parking", () => {
                 await mail.accept(a, user("first"));
                 await expect.poll(() => sends.length).toBe(1);
                 const { address, leaseId } = sends[0];
-                if (saved) expect(await replies.saveSandbox(address, leaseId, "saved reply")).toBe("saved");
+                if (saved) expect(await replies.saveDelayed(address, leaseId, "saved reply")).toBe("saved");
                 const turn = (await turns.active(a.sessionId))!;
                 expect(await turns.requestStop(a.sessionId, turn.id)).toBe("requested");
                 await expect.poll(() => turns.active(a.sessionId), { timeout: 15000 }).toBeUndefined();
                 await expect.poll(() => worker.activeSessions).toBe(0);
-                expect(await replies.saveSandbox(address, leaseId, "too late")).toBe("closed");
+                expect(await replies.saveDelayed(address, leaseId, "too late")).toBe("closed");
 
                 // The first transport is still outstanding. The next lease can use the same allocation.
                 await turns.configure(b, { ...agent, workspace });

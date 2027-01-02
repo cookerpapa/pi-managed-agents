@@ -26,9 +26,8 @@ import {
 } from "./device-protocol.ts";
 import { inTransaction } from "./postgres.ts";
 import { activeAgentReader, type TurnClaim } from "./session-leases.ts";
-import { ready, type SessionJobs } from "./tool-replies.ts";
+import { ready, type Delivery, type SessionJobs } from "./tool-replies.ts";
 import type { Admission } from "./tool-executor.ts";
-
 import type { DeviceAction } from "./device-actions.ts";
 import {
     actionName,
@@ -242,7 +241,7 @@ export function deviceTools(
             ctx,
             name === "transfer_file" ? 300000 : 30000,
             { name: "device", arguments: { name: job.name, input: job.input, guard } },
-            async (request) => (await contact(network, guard.gateway, "submit", request)) as Admission,
+            async (request) => (await contact(network, guard.gateway, "submit", request)) as Admission | Delivery,
         );
         if (!result.kind && result.isError) {
             cache.delete(guard.deviceId);
@@ -328,7 +327,11 @@ export function deviceTools(
                         return { block: "Device arguments rejected. Use a relative file path and at most 32 KiB." };
                     const ids = [request.deviceId];
                     if (request.action === "copy") ids.push(String(job.input.destinationId));
-                    const rows = await available(pool, lease, ids);
+                    // Route hints never grant permission. The gateway rechecks every command.
+                    const cached = cache.get(request.deviceId);
+                    const rows = call.name !== "transfer_file" && matches(cached, choice) &&
+                        policy(cached.mode, cached.writable, request.action, cached.development) === "allow"
+                        ? [cached] : await available(pool, lease, ids);
                     const targets: Destination[] = [];
                     let approval = false;
                     for (const id of ids) {
