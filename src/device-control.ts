@@ -10,6 +10,7 @@ type Device = {
     id: string;
     name: string;
     writable: boolean;
+    development: boolean;
     mode: string | null;
     revision: string | null;
     pairing: boolean;
@@ -51,7 +52,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
             const root = input.sessionId ? await family(db, actor, input.sessionId) : null;
             const { rows } = await db.query<Device>(
                 `
-                SELECT d.id,d.name,d.connection_id AS "connectionId",d.gateway_id AS gateway,d.writable,
+                SELECT d.id,d.name,d.connection_id AS "connectionId",d.gateway_id AS gateway,d.writable,d.development,
                     d.pair_until IS NOT NULL AS pairing,g.mode,g.revision,w.name AS "grantedWorkspaceName",
                     (g.device_id IS NOT NULL AND g.workspace_id IS NULL) AS "crossWorkspace"
                 FROM pma_platform.devices d LEFT JOIN pma_platform.device_grants g

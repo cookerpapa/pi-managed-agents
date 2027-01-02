@@ -22,7 +22,7 @@ import { WorkspaceStorage } from "../../src/workspace-storage.ts";
 
 type Extensions = NonNullable<Parameters<typeof startSessionWorker>[0]["sessionExtensions"]>;
 
-export async function openLab(base: string, live?: { agent: AgentSettings; models: ReturnType<typeof createModels> }) {
+export async function openLab(base: string, live?: { agent: AgentSettings; models: ReturnType<typeof createModels> }, development=false) {
     const cleanup = new AsyncDisposableStack();
     const errors: unknown[] = [];
     const onError = (error: unknown) => { errors.push(error); };
@@ -57,13 +57,20 @@ export async function openLab(base: string, live?: { agent: AgentSettings; model
         }
 
         const image = live ? undefined : process.env.PMA_TEST_BOXLITE_IMAGE;
-        async function cloud(image: string) {
+        let files: {url:string;secret:string}|undefined;
+        async function cloud(image?: string) {
             const root = await mkdtemp(join(process.env.PMA_TEST_VOLUME_PARENT ?? tmpdir(), "device-lab-"));
             cleanup.defer(async () => { if (!retain) await rm(root, { recursive: true }); });
             const storage = new WorkspaceStorage({ poolId: id(), root });
             await storage.initialize();
-            const provider = await boxliteProvider({ home: join(root, "runtime"), image, cpus: 1, memoryMib: 512 });
-            const service = await startSandboxService({ pool, provider, storage, secret, backend: "trial", onError });
+            const unavailable=async():Promise<never>=>{throw Error("Unexpected VM request");};
+            const provider = image ? await boxliteProvider({ home: join(root, "runtime"), image, cpus: 1, memoryMib: 512 }) : {
+                create:unavailable,find:unavailable,inspect:unavailable,destroy:unavailable,checkMount:unavailable,
+                execute:unavailable,close:async()=>{},
+            };
+            const fileSecret=id();
+            const service = await startSandboxService({ pool, provider, storage, secret, fileSecret, backend: "trial", onError });
+            files={url:"http://127.0.0.1:"+service.port,secret:fileSecret};
             cleanup.defer(() => service.close());
             cleanup.defer(async () => {
                 if (retain) return;
@@ -83,9 +90,9 @@ export async function openLab(base: string, live?: { agent: AgentSettings; model
                 } while (Date.now() < deadline);
                 throw Error("Unconfirmed BoxLite cleanup, retaining " + db + " and " + root);
             });
-            return sandboxClient("http://127.0.0.1:" + service.port, secret);
+            return image ? sandboxClient("http://127.0.0.1:" + service.port, secret):undefined;
         }
-        const transport = image ? await cloud(image) : undefined;
+        const transport = image || development ? await cloud(image) : undefined;
 
         async function project(brokers: string) {
             const topic = "device-" + id();
@@ -135,7 +142,7 @@ export async function openLab(base: string, live?: { agent: AgentSettings; model
             });
             return { worker, faux };
         }
-        return { pool, errors, grant, worker, send, close: () => cleanup.disposeAsync() };
+        return { pool, errors, grant, worker, send, files, close: () => cleanup.disposeAsync() };
     } catch (error) {
         await cleanup.disposeAsync();
         throw error;

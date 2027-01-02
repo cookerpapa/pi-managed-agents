@@ -23,9 +23,22 @@ By default the folder is mounted read-only. To enable edits, append `--writable`
 
 The device credential is stored in `~/.config/pi-managed-agents/device.json` (0600). Use `--config /absolute/path` on both commands for another file in an owner-controlled directory. Never place it under a shared project. The enrolled endpoint, device, directory identity and write setting are bound together. Changing them requires revoking the old device and pairing again with a new configuration file. The client never overwrites an existing enrollment.
 
+## Optional development mode
+
+Add `--development` when **pairing a new dedicated project** to allow isolated commands, device Skill summaries and binary copies. Combine it with `--writable` for changes. Existing pairings keep their original restrictions. The companion checks the directory owner, permissions and nested mounts again on reconnect and before new mounts. Use a fresh config path for another pairing. Running the client cannot upgrade an enrollment.
+
+This mode also needs Debian system Python 3. Commands can **read every file in the project, including hidden files**, even if the grant is Read Only. Use a clean project without credentials, sockets, external hard links, mount points or sensitive files. A writable command can change any project file, including scripts and Git metadata. Do not execute unreviewed changes on the host. Commands see read-only system binaries and libraries, the client's Node executable, a private temporary directory and the shared project at `/device`. They have no host home, host network, SSH session, admin rights or cloud credentials. This is a shared-kernel boundary with no dedicated CPU, memory or disk quota. Use managed VMs for untrusted tenants.
+
+- Each `device_exec` starts a disposable Guest with `access` set to `read` or `write`. The local mount and the current agent grant must both allow writes. Commands have 20 seconds, up to 32 KiB of terminal text, no shared working directory changes or persistent background process. Project files persist.
+- To advertise a Skill, put `SKILL.md` under `skills/<name>/` in this project. Use a short lowercase ASCII slug with digits or hyphens, matching a literal `name` and a one-line `description` between frontmatter delimiters. On connection the helper examines up to 128 children, without following links. It advertises up to 12 summaries of at most 160 characters from ordinary single-link files up to 32 KiB. No scripts run during discovery. Reconnect after changing the list.
+- `device_upload` copies a local file to the current cloud workspace. `device_download` copies in the other direction. Give both relative paths, including filenames. Parent directories must exist. No overwrite, links on the device or partial publication. A file must fit within 256 MiB and finish within five minutes. The device filesystem must support Linux anonymous temporary files for downloads. Files in use can change as they are read. Use stable sources.
+- On a brief network interruption the same running client can deliver an outstanding result to the same gateway. A restart loses that opportunity. Check an unknown outcome before acting again.
+
 ## What agents can access
 
 The folder is mounted at `/device` inside a private Bubblewrap namespace running the Rust Guest. It must be owned by your account and not writable by group or others. Choose a nonhidden subdirectory under your home directory, `/tmp` or `/var/tmp`. Symlinked roots, nested mounts, the client installation and the config file cannot be shared. No host home, host network, management socket or platform credentials are mounted. Bubblewrap shares the Linux kernel.
+
+The following fixed tools are available for both kinds of enrollment. Their path checks do not restrict commands in development mode.
 
 - `device_bash` accepts only `pwd` and `ls -la` at the root. The listing can show hidden file names.
 - `device_read` accepts ordinary UTF-8 files by relative path. The client rejects hidden path components, symbolic links, hard-linked files and common key file names. This is not a content filter. Do not share secrets.

@@ -12,12 +12,12 @@ import { startDeviceGateway } from "../../src/device-gateway.ts";
 import { deviceTools } from "../../src/device-tools.ts";
 import { openLab } from "./lab.ts";
 
-export async function setup(clean: AsyncDisposableStack, live?: Parameters<typeof openLab>[1], writable = true) {
-    const lab = await openLab(process.env.PMA_TEST_DATABASE_URL!, live);
+export async function setup(clean: AsyncDisposableStack, live?: Parameters<typeof openLab>[1], writable = true, development = false) {
+    const lab = await openLab(process.env.PMA_TEST_DATABASE_URL!, live, development);
     clean.defer(lab.close);
     const { pool, errors, grant } = lab;
     const gateway = "test", secret = randomUUID();
-    const start = (port?: number) => startDeviceGateway({ pool, gateway, secret, port, onError: e => errors.push(e) });
+    const start = (port?: number) => startDeviceGateway({ pool, gateway, secret, port, files: lab.files, onError: e => errors.push(e) });
     let server = await start();
     clean.defer(() => server.close());
     const url = "ws://127.0.0.1:" + server.port + "/v1/device-link";
@@ -32,6 +32,10 @@ export async function setup(clean: AsyncDisposableStack, live?: Parameters<typeo
     await mkdir(dir, { mode: 0o700 });
     const marker = writable ? "test-state" : randomUUID().slice(0, 12);
     await writeFile(join(dir, "report.txt"), marker);
+    if(development){
+        await mkdir(join(dir,"skills/example"),{recursive:true});
+        await writeFile(join(dir,"skills/example/SKILL.md"),"---\nname: example\ndescription: Device demo\n---\nprivate instructions");
+    }
     const config = join(root, "client.json");
     const list = async (root = false) => {
         const data = await action({ action: "list", sessionId: root ? grant.sessionId : null });
@@ -41,8 +45,8 @@ export async function setup(clean: AsyncDisposableStack, live?: Parameters<typeo
     const connection = async () => (await pool.query("SELECT connection_id FROM pma_platform.devices WHERE id=$1", [id])).rows[0]?.connection_id;
     async function connect(pairing: boolean) {
         const old = await connection();
-        const options = pairing ? ["pair", "--id", id, "--url", url, "--directory", dir, ...(writable ? ["--writable"] : [])] : ["run"];
-        const child = spawn(process.execPath, [fileURLToPath(new URL("../../src/device-client.ts", import.meta.url)),
+        const options = pairing ? ["pair", "--id", id, "--url", url, "--directory", dir, ...(writable ? ["--writable"] : []),...(development?["--development"]:[])] : ["run"];
+        const child = spawn(process.execPath, [process.env.PMA_TEST_DEVICE_CLIENT ?? fileURLToPath(new URL("../../src/device-client.ts", import.meta.url)),
             ...options, "--guest", process.env.PMA_TEST_DEVICE_GUEST!, "--config", config],
             { stdio: ["pipe", "ignore", "inherit"], env: {} });
         const exit = once(child, "exit");

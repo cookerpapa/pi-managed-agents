@@ -24,6 +24,16 @@ const text = Type.String({ maxLength: 32768 });
 const path = Type.String({ minLength: 1, maxLength: 4096 });
 const options = { additionalProperties: false };
 export const commands = {
+    device_exec: Type.Object(
+        {
+            deviceId: uuid,
+            command: Type.String({ minLength: 1, maxLength: 16384 }),
+            access: Type.Union([Type.Literal("read"), Type.Literal("write")]),
+        },
+        options,
+    ),
+    device_upload: Type.Object({ deviceId: uuid, path, workspacePath: path }, options),
+    device_download: Type.Object({ deviceId: uuid, path, workspacePath: path }, options),
     device_read: Type.Object({ deviceId: uuid, path }, options),
     device_edit: Type.Object({ deviceId: uuid, path, oldText: Type.String({ minLength: 1 }), newText: text }, options),
     device_write: Type.Object({ deviceId: uuid, path, content: text }, options),
@@ -48,13 +58,23 @@ export function deviceCommand(name: string, args: Record<string, unknown>) {
             .some((component) => !component || component.startsWith("."))
     )
         return;
-    const action = name.slice(7);
+    if (
+        "workspacePath" in rest &&
+        String(rest.workspacePath)
+            .split("/")
+            .some((p) => !p || p === "." || p === "..")
+    )
+        return;
+    const action = name === "device_exec" && "access" in rest && rest.access === "write" ? "exec_write" : name.slice(7);
     if (Buffer.byteLength(JSON.stringify({ action, args: rest })) > 32768) return;
     return { action, deviceId: String(deviceId), args: rest, hash: commandHash({ name, arguments: args }) };
 }
-export function policy(mode: Mode, writable: boolean, action: string) {
+export function policy(mode: Mode, writable: boolean, action: string, development = false) {
     if (action === "read" || action === "bash") return "allow";
-    if (!writable || mode === "read") return "deny";
+    if (!["edit", "write"].includes(action) && !development) return "deny";
+    if (!["exec", "upload"].includes(action) && (!writable || mode === "read")) return "deny";
+    if (mode === "read") return action === "exec" ? "allow" : "deny";
+    if (mode === "auto" && development) return "allow";
     if (mode === "full" || (mode === "auto" && action === "edit")) return "allow";
     return "review";
 }
@@ -113,7 +133,12 @@ export function validRequest(value: unknown): value is DeviceRequest {
     return Value.Check(envelope, value);
 }
 
-export async function contact(network: DeviceNetwork, gateway: string, method: "submit" | "online", body: unknown) {
+export async function contact(
+    network: DeviceNetwork,
+    gateway: string,
+    method: "submit" | "online" | "catalog",
+    body: unknown,
+) {
     if (!Object.hasOwn(network.routes, gateway)) throw Error("Unknown gateway");
     const res = await fetch(network.routes[gateway] + "/private/" + method, {
         method: "POST",
@@ -129,6 +154,7 @@ export async function contact(network: DeviceNetwork, gateway: string, method: "
 export async function connected(
     network: DeviceNetwork,
     devices: { gateway: string | null; connectionId: string | null }[],
+    catalogs?: Map<string, unknown>,
 ) {
     const groups = new Map<string, string[]>();
     const found = new Set<string>();
@@ -141,7 +167,15 @@ export async function connected(
     await Promise.all(
         Array.from(groups, async ([gateway, ids]) => {
             try {
-                const live = await contact(network, gateway, "online", ids);
+                const live = await contact(network, gateway, catalogs ? "catalog" : "online", ids);
+                if (catalogs) {
+                    for (const id of ids)
+                        if (live && Object.hasOwn(live, id)) {
+                            found.add(id);
+                            catalogs.set(id, live[id]);
+                        }
+                    return;
+                }
                 if (Array.isArray(live)) for (const id of live) found.add(id);
             } catch {
                 /* The peer may have retired since the last connection. */

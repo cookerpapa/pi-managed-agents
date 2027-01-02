@@ -1,10 +1,11 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { Client, type Pool } from "pg";
 import { WebSocket, WebSocketServer } from "ws";
 import { commandHash, type Admission } from "./tool-executor.ts";
+import { fileClient, type FileService } from "./file-transfer.ts";
 import { ToolReplies } from "./tool-replies.ts";
 import { deviceCommand, keyHash, validKey, validRequest, type DeviceRequest } from "./device-protocol.ts";
 
@@ -12,63 +13,194 @@ type Reply = { text: string; isError: boolean };
 const lost = { text: "Device result unknown. Inspect before repeating the operation.", isError: true };
 const offline = { text: "Device unavailable. No request sent.", isError: true };
 
-function peer(socket: WebSocket, connectionId: string) {
-    const pending = new Map<string, (value: Reply) => void>();
-    socket.on("error", () => socket.terminate());
-    socket.on("close", () => {
-        for (const finish of pending.values()) finish(lost);
-    });
-    socket.on("message", (frame, binary) => {
-        try {
-            const { id, text, isError } = JSON.parse(frame.toString());
-            if (
-                !binary &&
-                typeof text === "string" &&
-                !text.includes("\0") &&
-                Buffer.byteLength(text) <= 32768 &&
-                typeof isError === "boolean" &&
-                typeof id === "string"
-            ) {
-                pending.get(id)?.({ text, isError });
-                return;
-            }
-        } catch {
-            /* never interpret protocol errors as a completed command */
+type Pending = {
+    sessionId: string;
+    revision: string;
+    finish: (value: Reply) => void;
+};
+function deviceReplies(pool: Pool) {
+    const groups = new Map<string, { connectionId: string; pending: Map<string, Pending> }>();
+    return (
+        socket: WebSocket,
+        connectionId: string,
+        deviceId: string,
+        boot: string | undefined,
+        development: boolean,
+    ) => {
+        const key = deviceId + "/" + (boot ?? connectionId);
+        const pending = groups.get(key)?.pending ?? new Map<string, Pending>();
+        groups.set(key, { connectionId, pending });
+        const current = () => groups.get(key)?.connectionId === connectionId;
+        const resumed = new Set(pending.keys());
+        const checking = new Set<string>();
+        let ready = !development;
+        let skills: unknown[] = [];
+        let tools: string[] = [];
+        let closed = false;
+        let grace: NodeJS.Timeout | undefined;
+        function retire() {
+            if (!current()) return;
+            groups.delete(key);
+            for (const call of pending.values()) call.finish(lost);
         }
-        socket.terminate();
-    });
-    return {
-        socket,
-        send(id: string, action: string, args: Record<string, unknown>, deadline: number): Promise<Reply> {
-            if (socket.readyState !== WebSocket.OPEN || deadline <= Date.now() || pending.size >= 8 || pending.has(id))
-                return Promise.resolve(offline);
-            return new Promise((resolve) => {
-                const timer = setTimeout(() => finish(lost), deadline - Date.now());
-                function finish(result: Reply) {
-                    clearTimeout(timer);
-                    pending.delete(id);
-                    resolve(result);
+        // A reconnect can collect a reply. A run frame always targets its original connection.
+        socket.on("error", () => socket.terminate());
+        socket.on("close", () => {
+            closed = true;
+            if (boot && current() && pending.size) grace = setTimeout(retire, 5000);
+            else retire();
+        });
+        socket.on("message", async (frame, binary) => {
+            if (closed || !current()) return;
+            try {
+                const data = JSON.parse(frame.toString());
+                if (
+                    !binary &&
+                    !ready &&
+                    data.type === "skills" &&
+                    Array.isArray(data.skills) &&
+                    Array.isArray(data.tools) &&
+                    data.tools.length <= 3 &&
+                    data.tools.every((tool: string) => ["python3", "node", "git"].includes(tool)) &&
+                    data.skills.length <= 12 &&
+                    Buffer.byteLength(JSON.stringify(data.skills)) <= 16000 &&
+                    data.skills.every(
+                        (s: Record<string, unknown>) =>
+                            s &&
+                            Object.keys(s).length === 3 &&
+                            typeof s.name === "string" &&
+                            /^[a-z0-9-]{1,63}$/.test(s.name) &&
+                            s.path === "skills/" + s.name + "/SKILL.md" &&
+                            typeof s.description === "string" &&
+                            s.description.length <= 320,
+                    )
+                ) {
+                    ready = true;
+                    skills = data.skills;
+                    tools = data.tools;
+                    return;
                 }
-                pending.set(id, finish);
-                socket.send(JSON.stringify({ type: "run", id, action, args, deadline, connectionId }), (error) => {
-                    if (error) socket.terminate();
+                if (!ready) return socket.terminate();
+                const { id, text, isError } = data;
+                if (
+                    binary ||
+                    typeof id !== "string" ||
+                    typeof text !== "string" ||
+                    text.includes("\0") ||
+                    Buffer.byteLength(text) > 32768 ||
+                    typeof isError !== "boolean"
+                )
+                    return socket.terminate();
+                const call = pending.get(id);
+                if (!call) return;
+                if (resumed.has(id)) {
+                    if (checking.has(id)) return;
+                    checking.add(id);
+                    const live = await pool.query(
+                        `
+                        SELECT FROM pma_platform.device_access v
+                        JOIN pma_platform.tool_operations o ON o.session_id=v.session_id
+                        JOIN pma_platform.turns t ON t.session_id=v.session_id AND t.state IN ('running','queued','sleeping')
+                        WHERE v.session_id=$1 AND v.device_id=$2 AND v.connection_id=$3 AND v.revision=$4
+                        AND o.operation_id=$5 AND o.state='waiting' AND NOT t.stop_requested
+                        AND (o.content->>'deadline')::timestamptz>clock_timestamp()`,
+                        [call.sessionId, deviceId, connectionId, call.revision, id],
+                    );
+                    if (!current()) return;
+                    if (!live.rowCount) return call.finish(lost);
+                }
+                call.finish({ text, isError });
+                if (boot && socket.readyState === WebSocket.OPEN)
+                    socket.send(JSON.stringify({ type: "received", id, connectionId }));
+            } catch {
+                socket.terminate();
+            }
+        });
+        return {
+            socket,
+            collect: [...resumed],
+            online: () => ready && current() && socket.readyState === WebSocket.OPEN,
+            catalog: (files: boolean) => ({
+                os: "linux",
+                cwd: "/device",
+                shell: "bash",
+                development,
+                ...(development ? { tools, transfers: files, skills } : { commands: ["pwd", "ls -la"] }),
+            }),
+            close() {
+                if (grace) clearTimeout(grace);
+                retire();
+            },
+            send(
+                id: string,
+                action: string,
+                args: Record<string, unknown>,
+                deadline: number,
+                sessionId: string,
+                revision: string,
+                ticket?: string,
+            ): Promise<Reply> {
+                if (
+                    !ready || socket.readyState !== WebSocket.OPEN ||
+                    deadline <= Date.now() ||
+                    pending.size >= 8 ||
+                    pending.has(id) ||
+                    !current()
+                )
+                    return Promise.resolve(offline);
+                return new Promise((resolve) => {
+                    const timer = setTimeout(() => finish(lost), deadline - Date.now());
+                    function finish(reply: Reply) {
+                        clearTimeout(timer);
+                        pending.delete(id);
+                        resolve(reply);
+                    }
+                    pending.set(id, { sessionId, revision, finish });
+                    socket.send(
+                        JSON.stringify({ type: "run", id, action, args, deadline, connectionId, ticket }),
+                        (err) => {
+                            if (err) socket.terminate();
+                        },
+                    );
                 });
-            });
-        },
+            },
+        };
     };
 }
-
 type Options = {
     pool: Pool;
+    files?: FileService;
     gateway: string;
     secret: string;
     host?: string;
     port?: number;
     onError?: (error: unknown) => void;
 };
-export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.0.1", port = 0, onError }: Options) {
+export async function startDeviceGateway({
+    pool,
+    files,
+    gateway,
+    secret,
+    host = "127.0.0.1",
+    port = 0,
+    onError,
+}: Options) {
     if (secret.length < 32 || !/^[a-z0-9_-]{1,64}$/.test(gateway)) throw Error("Invalid gateway settings");
     const auth = Buffer.from("Bearer " + secret);
+    const filesProxy = files && fileClient(files);
+    const tickets = new Map<
+        string,
+        {
+            deviceId: string;
+            connectionId: string;
+            sessionId: string;
+            operationId: string;
+            path: string;
+            download: boolean;
+            deadline: number;
+        }
+    >();
+    const peer = deviceReplies(pool);
     const peers = new Map<string, ReturnType<typeof peer>>();
     const replies = new ToolReplies(pool);
     const jobs = new Set<Promise<void>>();
@@ -86,13 +218,15 @@ export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.
         const { name, input, guard } = command.arguments;
         const { sessionId, taskId, id, deadline } = address;
         const tool = deviceCommand(name, input);
+        const copy = tool?.action === "upload" || tool?.action === "download";
         if (
             !tool ||
+            (copy && !filesProxy) ||
             tool.deviceId !== guard.deviceId ||
             tool.hash !== guard.hash ||
             gateway !== guard.gateway ||
             !deadline ||
-            deadline > Date.now() + 60000 ||
+            deadline > Date.now() + (copy ? 310000 : 60000) ||
             commandHash(command) !== address.commandHash
         )
             return "conflict";
@@ -109,20 +243,71 @@ export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.
                 Buffer.from(address.commandHash, "hex"),
                 epoch,
                 leaseId,
-                guard,
+                copy ? { ...guard, workspacePath: input.workspacePath } : guard,
                 tool.action,
             ],
         );
         if (decision === "accepted") {
+            const ticket = copy ? randomBytes(32).toString("base64url") : undefined;
+            if (ticket)
+                tickets.set(ticket, {
+                    deviceId: guard.deviceId,
+                    connectionId: guard.connectionId,
+                    sessionId,
+                    operationId: id,
+                    path: input.workspacePath as string,
+                    download: tool.action === "download",
+                    deadline,
+                });
             const result =
-                peers.get(guard.connectionId)?.send(id, tool.action, tool.args, deadline) ?? Promise.resolve(offline);
-            track(result.then((reply) => replies.accept(address, reply)));
+                peers
+                    .get(guard.connectionId)
+                    ?.send(id, tool.action, tool.args, deadline, sessionId, guard.revision, ticket) ??
+                Promise.resolve(offline);
+            track(
+                result.then((reply) => {
+                    if (ticket) tickets.delete(ticket);
+                    return replies.accept(address, reply);
+                }),
+            );
         }
         return decision;
     }
 
-    // Only /v1/device-link/{uuid} may be proxied externally. Worker and account RPCs stay private.
+    // Only the device link and its one-use file endpoint may be proxied externally.
     const server = createServer(async (req, res) => {
+        if (filesProxy && req.url?.startsWith("/v1/device-link/")) {
+            const key = req.headers.authorization?.match(/^Bearer ([a-zA-Z0-9_-]{43})$/)?.[1];
+            const copy = key && tickets.get(key);
+            if (
+                !copy ||
+                req.url !== "/v1/device-link/" + copy.deviceId + "/file" ||
+                req.headers.origin ||
+                req.method !== (copy.download ? "GET" : "POST") ||
+                copy.deadline <= Date.now() ||
+                peers.get(copy.connectionId)?.socket.readyState !== WebSocket.OPEN
+            ) {
+                res.writeHead(403).end();
+                return;
+            }
+            tickets.delete(key!);
+            const timer = setTimeout(() => res.destroy(), copy.deadline - Date.now());
+            try {
+                await filesProxy(
+                    req,
+                    res,
+                    { sessionId: copy.sessionId, operationId: copy.operationId },
+                    copy.download,
+                    copy.path,
+                );
+            } catch {
+                if (res.headersSent) res.destroy();
+                else res.writeHead(409).end();
+            } finally {
+                clearTimeout(timer);
+            }
+            return;
+        }
         const token = Buffer.from(req.headers.authorization ?? "");
         if (req.method !== "POST" || token.length !== auth.length || !timingSafeEqual(token, auth)) {
             res.writeHead(403).end();
@@ -142,7 +327,14 @@ export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.
             const body = JSON.parse(Buffer.concat(chunks).toString());
             let value: unknown;
             if (req.url === "/private/online" && Array.isArray(body)) {
-                value = body.filter((id) => peers.get(id)?.socket.readyState === WebSocket.OPEN);
+                value = body.filter((id) => peers.get(id)?.online());
+            } else if (req.url === "/private/catalog" && Array.isArray(body)) {
+                value = Object.fromEntries(
+                    body.flatMap((id) => {
+                        const client = peers.get(id);
+                        return client?.online() ? [[id, client.catalog(!!filesProxy)]] : [];
+                    }),
+                );
             } else if (req.url === "/private/submit" && validRequest(body)) {
                 value = await submit(body);
             } else {
@@ -191,6 +383,9 @@ export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.
         const reject = () => stream.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
         const match = /^\/v1\/device-link\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(req.url ?? "");
         const key = req.headers.authorization?.match(/^Bearer ([a-zA-Z0-9_-]{43})$/)?.[1];
+        const development = req.headers["x-pma-development"] === "true";
+        const boot = req.headers["x-pma-boot"];
+        if (boot !== undefined && (typeof boot !== "string" || !validKey.test(boot))) return reject();
         const ticket = req.headers["x-pma-pairing"],
             write = req.headers["x-pma-writable"];
         if (
@@ -210,12 +405,20 @@ export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.
         const connectionId = randomUUID();
         const { rowCount } = await pool.query(
             `
-            UPDATE pma_platform.devices d SET credential_hash=$2,pair_until=NULL,connection_id=$3,gateway_id=$4,writable=$5
+            UPDATE pma_platform.devices d SET credential_hash=$2,pair_until=NULL,connection_id=$3,gateway_id=$4,writable=$5,development=$7
             WHERE d.id=$1 AND EXISTS(SELECT FROM pma_platform.tenant_members m WHERE m.tenant_id=d.tenant_id
                 AND m.user_id=d.user_id AND m.disabled_at IS NULL)
             AND CASE WHEN $6::bytea IS NOT NULL THEN d.pair_until>clock_timestamp() AND d.credential_hash=$6
-                ELSE d.pair_until IS NULL AND d.credential_hash=$2 AND d.writable=$5 END`,
-            [match[1], keyHash(key), connectionId, gateway, write === "true", ticket ? keyHash(ticket) : null],
+                ELSE d.pair_until IS NULL AND d.credential_hash=$2 AND d.writable=$5 AND d.development=$7 END`,
+            [
+                match[1],
+                keyHash(key),
+                connectionId,
+                gateway,
+                write === "true",
+                ticket ? keyHash(ticket) : null,
+                development,
+            ],
         );
         if (!rowCount) {
             reject();
@@ -228,7 +431,7 @@ export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.
             return;
         }
         sockets.handleUpgrade(req, stream, head, (socket) => {
-            const client = peer(socket, connectionId);
+            const client = peer(socket, connectionId, match[1], boot, development);
             peers.set(connectionId, client);
             let alive = true;
             const interval = setInterval(() => {
@@ -243,7 +446,7 @@ export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.
                 clearInterval(interval);
                 peers.delete(connectionId);
             });
-            socket.send(JSON.stringify({ type: "ready", connectionId }));
+            socket.send(JSON.stringify({ type: "ready", connectionId, collect: client.collect }));
         });
     }
     server.on("upgrade", (request, socket, head) => {
@@ -285,7 +488,9 @@ export async function startDeviceGateway({ pool, gateway, secret, host = "127.0.
         async close() {
             closing = true;
             const done = new Promise<void>((resolve) => server.close(() => resolve()));
-            const closed = Array.from(peers.values(), ({ socket }) => {
+            const closed = Array.from(peers.values(), (client) => {
+                const { socket } = client;
+                client.close();
                 const finished = once(socket, "close").catch(() => {});
                 socket.terminate();
                 return finished;

@@ -13,12 +13,23 @@ const access = {
     full: ["完全访问", "在设备开放的范围内允许读写，不逐次询问。"],
 };
 type Mode = keyof typeof access;
+const developmentAccess = {
+    read: "可执行只读命令，包括读取项目隐藏文件。禁止传输和修改项目。",
+    ask: "每条开发命令、文件传输和修改都需要你确认。",
+    auto: "当前自动批准设备范围内的所有操作，效果与完全访问相同。",
+    full: "允许在本地授权范围内执行命令和双向复制文件，不再逐次确认。",
+};
+const actions: Record<string,string> = {
+    write: "写入文件", edit: "编辑文件", exec: "执行命令（项目只读）", exec_write: "执行命令（项目可写）",
+    upload:"复制到云工作区", download:"复制到本机",
+};
 const states = { pairing: "待配对", offline: "离线", online: "在线" };
 type Device = {
     id: string;
     name: string;
     status: keyof typeof states;
     writable: boolean;
+    development: boolean;
     mode: Mode | null;
     crossWorkspace: boolean;
     revision: string | null;
@@ -91,6 +102,7 @@ function Pair({ url, ticket, back }: { url: string; ticket: Invitation; back: ()
             {url.startsWith("ws:") && <p>此地址仅适用于与平台在同一台电脑上配对。</p>}
             <CopyField value={"mkdir -m 700 ~/pma-share && pma-device pair --url " + quote(url) + " --id " + quote(ticket.id) +
                 " --directory ~/pma-share"}/>
+            <small>需要开发工具时，配对命令可加 <code>--development</code>。这会开放隔离的 Bash、文件复制和 Skill 简介。请选不含密钥、套接字和敏感文件的专用目录。</small>
             <strong>2 · 在终端提示时粘贴一次性配对码</strong>
             <p>配对码在 {format(ticket.expiresAt)} 失效。请勿发给助手或他人，关闭后无法再次查看。</p>
             <CopyField value={ticket.token} secret />
@@ -116,7 +128,8 @@ function Grant({ device, catalog, tree, busy, save, cancel }: {
                     {Object.entries(access).map(([id, [label]]) => <option value={id} key={id}>{label}</option>)}
                 </select>
             </label>
-            <small>{access[mode][1]}{!device.writable && mode !== "read" && " 当前设备只读，授权不会解除本地限制。"}</small>
+            {device.development && <small>开发模式 · 命令可以读取整个项目（含隐藏文件），工具结果会发往云端。</small>}
+            <small>{device.development ? developmentAccess[mode] : access[mode][1]}{!device.writable && mode !== "read" && " 当前设备只读，授权不会解除本地限制。"}</small>
             <div className="device-scope">
                 <strong>授权给「<bdi>{root?.title || "会话 " + catalog.rootSessionId!.slice(0, 8)}</bdi>」及全部子助手</strong>
                 <p>已有和未来的子助手都将共享此权限，包括委派和定时任务。读取结果会进入云端会话记录。</p>
@@ -249,7 +262,7 @@ export default function Devices({ base, url, session, tree, version }: {
                             {catalog?.approvals.map(request => (
                                 <div className="device-item review" key={request.id}>
                                     <strong>{label(catalog.devices.find(d => d.id === request.deviceId)?.name, request.deviceId)}
-                                        {request.action === "edit" ? " · 编辑文件" : " · 写入文件"}</strong>
+                                        {" · " + (actions[request.action] ?? request.action)}</strong>
                                     <small>来自 {tree.addresses.get(request.sessionId) || request.sessionId} · {format(request.expiresAt)} 截止</small>
                                     <Proposal request={request} />
                                     <div className="row">
@@ -276,7 +289,7 @@ export default function Devices({ base, url, session, tree, version }: {
                                         <small className={device.status}>{states[device.status]}</small>
                                     </div>
                                     <small>{device.status === "pairing" ? "等待终端连接" :
-                                        (device.writable ? "共享目录可写" : "只读目录") + (id ? device.mode ?
+                                        (device.development ? "开发模式 · " : "") + (device.writable ? "共享目录可写" : "只读目录") + (id ? device.mode ?
                                             " · " + access[device.mode][0] + " · " + (device.crossWorkspace ?
                                                 "跨工作区" : device.grantedWorkspaceName ?? "仅限原工作区") : " · 未授权" : "")}</small>
                                     <div className="row device-actions">

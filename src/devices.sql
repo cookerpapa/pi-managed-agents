@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS pma_platform.devices (
     CHECK (pair_until IS NULL OR connection_id IS NULL),
     FOREIGN KEY(tenant_id,user_id) REFERENCES pma_platform.tenant_members(tenant_id,user_id)
 );
+ALTER TABLE pma_platform.devices ADD COLUMN IF NOT EXISTS development boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS devices_owner ON pma_platform.devices(tenant_id,user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS device_connections ON pma_platform.devices(connection_id) WHERE connection_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS pma_platform.device_grants (
@@ -67,7 +68,7 @@ FOR EACH ROW EXECUTE FUNCTION pma_platform.invalidate_device_reviews();
 -- One indexed root lookup, including grandchildren. Aliases and device IDs never confer access.
 CREATE OR REPLACE VIEW pma_platform.device_access AS
 SELECT s.session_id,s.workspace_id,g.root_session_id,g.revision,g.mode,
-       d.id AS device_id,d.writable,d.name,d.gateway_id,d.connection_id
+       d.id AS device_id,d.writable,d.name,d.gateway_id,d.connection_id,d.development
 FROM pma_platform.sessions s
 LEFT JOIN pma_platform.agent_links a ON a.child_session_id=s.session_id
 JOIN pma_platform.device_grants g ON g.root_session_id=coalesce(a.root_session_id,s.session_id)
@@ -88,7 +89,7 @@ BEGIN
     PERFORM set_config('synchronous_commit','on',true);
     PERFORM 1 FROM pma_platform.session_fencing WHERE session_id=s AND epoch=generation AND NOT epoch_reserved FOR UPDATE;
     IF NOT FOUND THEN RETURN 'fenced'; END IF;
-    SELECT v.mode, d.writable INTO permission FROM pma_platform.device_access v
+    SELECT v.mode, d.writable,d.development,v.workspace_id INTO permission FROM pma_platform.device_access v
         JOIN pma_platform.devices d ON d.id=v.device_id
         JOIN pma_platform.device_grants g ON g.root_session_id=v.root_session_id AND g.device_id=v.device_id
         WHERE v.session_id=s AND d.id=(guard->>'deviceId')::uuid
@@ -97,18 +98,30 @@ BEGIN
             AND (guard->>'deadline')::bigint > extract(epoch FROM clock_timestamp())*1000
         FOR SHARE OF d,g;
     IF NOT FOUND THEN RETURN 'conflict'; END IF;
-    IF action IN ('edit','write') AND (permission.mode='read' OR NOT permission.writable) THEN RETURN 'conflict'; END IF;
-    needs_review:=action IN ('edit','write') AND (permission.mode='ask' OR (permission.mode='auto' AND action='write'));
+    IF action NOT IN ('read','bash','edit','write') AND
+       (NOT permission.development OR action NOT IN ('exec','exec_write','upload','download')) THEN RETURN 'conflict'; END IF;
+    IF action IN ('edit','write','exec_write','download') AND
+       (permission.mode='read' OR NOT permission.writable) THEN RETURN 'conflict'; END IF;
+    IF action='upload' AND permission.mode='read' THEN RETURN 'conflict'; END IF;
+    needs_review:=action NOT IN ('read','bash') AND (permission.mode='ask' OR
+        (permission.mode='auto' AND NOT permission.development AND action='write'));
     IF needs_review IS DISTINCT FROM (guard->>'review')::boolean THEN RETURN 'conflict'; END IF;
     IF needs_review THEN
         IF NOT EXISTS (SELECT FROM pma_platform.turns WHERE session_id=s AND state='running'
             AND lease_id=owner AND lease_until>clock_timestamp() AND NOT stop_requested) THEN RETURN 'fenced'; END IF;
         DELETE FROM pma_platform.tool_operations o WHERE o.session_id=s AND o.task_id=t AND o.state='completed'
-            AND o.operation_id=(guard->>'id')::uuid AND o.content @> guard
+            AND o.operation_id=(guard->>'id')::uuid AND o.content @> (guard-'workspacePath')
             AND o.content->>'kind'='review' AND o.content->'result'='true'::jsonb;
         IF NOT FOUND THEN RETURN 'conflict'; END IF;
     END IF;
     SELECT a.decision INTO decision FROM pma_platform.admit_tool(s,t,op,issued,due,digest,generation,owner) a;
+    IF decision='accepted' AND action IN ('upload','download') THEN
+        UPDATE pma_platform.tool_operations SET content=content||jsonb_build_object('file',
+            jsonb_build_object('workspaceId',permission.workspace_id,'deviceId',guard->>'deviceId',
+                'revision',guard->>'revision','connectionId',guard->>'connectionId',
+                'operation',CASE WHEN action='upload' THEN 'publish' ELSE 'download' END,'path',guard->>'workspacePath'))
+        WHERE session_id=s AND task_id=t AND operation_id=op;
+    END IF;
     RETURN decision;
 END $$;
 

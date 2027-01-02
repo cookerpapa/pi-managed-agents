@@ -14,10 +14,13 @@ export PMA_TEST_DATABASE_URL=postgresql://localhost/pma_test
 npx vitest run test/device-link test/device-client.test.ts test/device-grants.test.ts test/personal-device.test.ts
 ```
 
+To exercise an unpacked release instead of the source companion, point `PMA_TEST_DEVICE_CLIENT` at its client.mjs and `PMA_TEST_DEVICE_GUEST` at its pma-guest. Keep the packaged device-files.py beside client.mjs.
+
 To include the default cloud workspace in the same tool batch, install the BoxLite adapter with `npm ci --prefix runtimes` and point `PMA_TEST_BOXLITE_IMAGE` at a local [Guest image](../../docs/sandboxes.md). For projected writes, set `PMA_TEST_KAFKA_BROKERS` to three dedicated brokers. Use an isolated test network. Each lab uses its own database, unique three-replica topic when Kafka is enabled, and disposable workspace when BoxLite is enabled.
 
 | Check | What it verifies |
 |---|---|
+| [Development](development.test.ts) | Scoped discovery, explicit Skill reads, binary round trip, no overwrite, same-client reply recovery and revocation. Set `PMA_TEST_DEVICE_LARGE=1` to exercise the full 256 MiB transfer boundary |
 | [Worker handoff](trial.test.ts) | Hold a real read in flight during normal drain or forced lease expiry. Count command frames, recover the original report, check that another family in the same workspace cannot discover or use the device. With BoxLite, compare the cloud and device paths before and after handoff. |
 | [Lost reply](trial.test.ts) | Stop the client during a read. A new client uses its saved enrollment and gets a new connection. Only the next independent request reaches it. Revocation blocks the next read. |
 | [Device policy](../device-client.test.ts) | Check file and command boundaries, writable vs read-only exports, directory replacement, enrollment and duplicate operations. |

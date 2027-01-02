@@ -18,6 +18,7 @@ out = Path(sys.argv[1]).resolve()
 os.chdir(root)
 files = {
     "LICENSE": Path("LICENSE").read_bytes(),
+    "device-files.py": Path("src/device-files.py").read_bytes(),
     "README.md": Path("docs/device-client.md").read_bytes(),
     "licenses/pi-env.txt": Path("guest/PI-LICENSE").read_bytes(),
     "licenses/ws.txt": Path("node_modules/ws/LICENSE").read_bytes(),

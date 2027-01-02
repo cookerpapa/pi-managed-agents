@@ -15,6 +15,37 @@ const helper = fileURLToPath(new URL("./workspace-files.py", import.meta.url));
 // Linux O_TMPFILE includes O_DIRECTORY. Node 24 exports only the latter.
 const temporary = 0o20000000 | constants.O_DIRECTORY | constants.O_RDWR | constants.O_NOFOLLOW;
 
+type DeviceAccess = { sessionId: string; operationId: string; path: string; operation: string };
+async function deviceAccess(manager: ResourceManager, ticket: DeviceAccess) {
+    const {
+        rows: [row],
+    } = await manager.options.pool.query<{
+        tenantId: string;
+        userId: string;
+        workspaceId: string;
+        storage_receipt: string | null;
+        storage_pool_id: string | null;
+    }>(
+        `
+        SELECT w.tenant_id AS "tenantId", w.assigned_user_id AS "userId", w.workspace_id AS "workspaceId",
+               w.storage_receipt,w.storage_pool_id
+        FROM pma_platform.tool_operations o
+        JOIN pma_platform.device_access v ON v.session_id=o.session_id
+        JOIN pma_platform.workspaces w ON w.workspace_id=v.workspace_id
+        JOIN pma_platform.turns t ON t.session_id=o.session_id AND t.state IN ('running','sleeping','queued')
+        WHERE o.session_id=$1 AND o.operation_id=$2 AND o.state='waiting' AND o.content->>'kind'='remote'
+          AND NOT t.stop_requested AND (o.content->>'deadline')::timestamptz>clock_timestamp()
+          AND v.development AND v.connection_id IS NOT NULL AND w.deleted_at IS NULL
+          AND o.content->'file'=jsonb_build_object('workspaceId',v.workspace_id,'deviceId',v.device_id,
+            'revision',v.revision,'connectionId',v.connection_id,'operation',$3::text,'path',$4::text)
+    `,
+        [ticket.sessionId, ticket.operationId, ticket.operation, ticket.path],
+    );
+    if (!row) throw new ControlError(404);
+    if (row.storage_pool_id && row.storage_pool_id !== manager.options.storage.poolId) throw new ControlError(503);
+    return row;
+}
+
 async function access(manager: ResourceManager, owner: FileAccess) {
     const { pool, storage } = manager.options;
     const {
@@ -77,19 +108,10 @@ async function operate(
 
 export async function serveFiles(manager: ResourceManager, req: IncomingMessage, res: ServerResponse) {
     const query = new URL(req.url!, "http://localhost").searchParams;
-    const owner = {
-        tenantId: uuid(query.get("tenantId")),
-        userId: uuid(query.get("userId")),
-        workspaceId: uuid(query.get("workspaceId")),
-        loginId: uuid(query.get("loginId")),
-    };
     const path = query.get("path") ?? "",
         operation = query.get("operation");
     const upload = operation === "publish";
-    if (
-        req.method !== (upload ? "POST" : "GET") ||
-        (!upload && operation !== "list" && operation !== "download")
-    )
+    if (req.method !== (upload ? "POST" : "GET") || (!upload && operation !== "list" && operation !== "download"))
         throw new ControlError(405);
     if (
         (!path && operation !== "list") ||
@@ -102,7 +124,23 @@ export async function serveFiles(manager: ResourceManager, req: IncomingMessage,
     if (cursor && (operation !== "list" || Buffer.byteLength(cursor) > 255 || /[\0-\x1f\x7f\\/]/.test(cursor)))
         throw new ControlError(400);
     const length = upload ? uploadSize(req) : 0;
-    const receipt = await access(manager, owner);
+    const ticket = query.has("operationId")
+        ? {
+              sessionId: uuid(query.get("sessionId")),
+              operationId: uuid(query.get("operationId")),
+              operation: operation!,
+              path,
+          }
+        : undefined;
+    const owner = ticket
+        ? await deviceAccess(manager, ticket)
+        : {
+              tenantId: uuid(query.get("tenantId")),
+              userId: uuid(query.get("userId")),
+              workspaceId: uuid(query.get("workspaceId")),
+              loginId: uuid(query.get("loginId")),
+          };
+    const receipt = "loginId" in owner ? await access(manager, owner) : owner.storage_receipt;
     res.setHeader("Content-Type", "application/json");
     if (!upload) {
         if (!receipt) {
@@ -111,15 +149,13 @@ export async function serveFiles(manager: ResourceManager, req: IncomingMessage,
         }
         const volume = await manager.options.storage.volume(owner.workspaceId, receipt);
         const result = await operate(volume.path, operation!, path, cursor, res);
-        return res.end(
-            operation === "list" ? JSON.stringify({ items: result.items, after: result.after }) : undefined,
-        );
+        return res.end(operation === "list" ? JSON.stringify({ items: result.items, after: result.after }) : undefined);
     }
     // Create the staging directory under the same lock as deletion. The transfer is anonymous.
-    const incoming = await manager.withUpload(owner, async volume => {
+    const incoming = await manager.withUpload(owner, async (volume) => {
         if (receipt && receipt !== volume.receipt) throw new ControlError(409);
         const path = join(dirname(volume.path), "incoming");
-        await fs.mkdir(path, { mode: 0o700 }).catch(e => {
+        await fs.mkdir(path, { mode: 0o700 }).catch((e) => {
             if (e.code !== "EEXIST") throw e;
         });
         return { path, receipt: volume.receipt };
@@ -140,7 +176,9 @@ export async function serveFiles(manager: ResourceManager, req: IncomingMessage,
             if (
                 res.destroyed ||
                 current.receipt !== incoming.receipt ||
-                (await access(manager, owner)) !== current.receipt
+                ("loginId" in owner
+                    ? await access(manager, owner)
+                    : (await deviceAccess(manager, ticket!)).storage_receipt) !== current.receipt
             )
                 throw new ControlError(409);
             await operate(current.path, "publish", path, "", res, [file.fd, lock]);

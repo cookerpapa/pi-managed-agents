@@ -313,7 +313,9 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
 } else if (mode === "devices") {
     const { startDeviceGateway } = await import("./device-gateway.ts");
     await migratePostgres(pool);
+    const files = await fileSecret();
     const gateway = await startDeviceGateway({
+        files: files ? { url: required("PMA_FILES_URL"), secret: files } : undefined,
         pool, secret:await gatewaySecret(), gateway:required("PMA_DEVICE_GATEWAY"),
         host:process.env.PMA_DEVICE_HOST, port:positiveInteger("PMA_DEVICE_PORT",8326),
         onError:()=>console.error("Device connection or delivery interrupted"),

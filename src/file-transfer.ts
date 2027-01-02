@@ -26,16 +26,22 @@ export function fileClient({ url, secret }: FileService) {
     )
         throw Error("Invalid private file service endpoint");
 
-    return async (req: IncomingMessage, res: ServerResponse, owner: FileAccess, download: boolean) => {
+    return async (
+        req: IncomingMessage,
+        res: ServerResponse,
+        owner: FileAccess | { sessionId: string; operationId: string },
+        download: boolean,
+        fixedPath?: string,
+    ) => {
         const upload = req.method === "POST";
         if (upload && download) throw new ControlError(405);
         const query = new URL(req.url!, "http://localhost").searchParams;
-        const path = query.get("path") ?? "";
+        const path = fixedPath ?? query.get("path") ?? "";
         const target = new URL("/files", endpoint);
         target.search = new URLSearchParams({
             ...owner,
             path,
-            after: query.get("after") ?? "",
+            after: fixedPath === undefined ? (query.get("after") ?? "") : "",
             operation: upload ? "publish" : download ? "download" : "list",
         }).toString();
         const headers: Record<string, string> = { authorization: "Bearer " + secret };
@@ -61,6 +67,8 @@ export function fileClient({ url, secret }: FileService) {
                 reply.resume();
                 throw new ControlError(code >= 400 && code <= 599 ? code : 503);
             }
+            if (download && fixedPath !== undefined && Number(reply.headers["content-length"]) > maxUpload)
+                throw new ControlError(413);
             res.statusCode = code;
             res.setHeader("X-Content-Type-Options", "nosniff");
             if (download) {

@@ -145,3 +145,107 @@ it.skipIf(!guest)("pairs once, reconnects with the device key and rejects duplic
         await f.close();
     }
 }, 20_000);
+
+it.skipIf(!guest)(
+    "isolates each development command, constrains writes and discovers only shared descriptions",
+    async () => {
+        const f = await fixture();
+        try {
+            await writeFile(f.config, "outside");
+            await mkdir(join(f.directory, "skills/demo"), { recursive: true });
+            await writeFile(
+                join(f.directory, "skills/demo/SKILL.md"),
+                "---\nname: demo\ndescription: Local test\n---\nNot in summary",
+            );
+            await symlink(f.config, join(f.directory, "secret"));
+            const local = await openShare(
+                { directory: f.directory, writable: true, development: true },
+                guest!,
+                f.config,
+            );
+            try {
+                expect((await local.catalog()).skills).toEqual([
+                    { name: "demo", path: "skills/demo/SKILL.md", description: "Local test" },
+                ]);
+                const run = (command: string, access = "read") =>
+                    local.run(access === "read" ? "exec" : "exec_write", { command, access }, Date.now() + 6000);
+                expect(
+                    await run(
+                        "pwd; python3 --version; node --version; test ! -e /home && test ! -e /run/docker.sock && test ! -e secret",
+                    ),
+                ).toMatchObject({ isError: false, text: expect.stringContaining("Python 3") });
+                expect((await run("echo no > marker")).isError).toBe(true);
+                expect((await run("echo yes > marker; echo scratch > /tmp/test", "write")).isError).toBe(false);
+                expect((await run("test ! -e /tmp/test && cat marker")).text.trim()).toBe("yes");
+                expect((await run("echo no > marker")).isError).toBe(true);
+                expect(await readFile(join(f.directory, "marker"), "utf8")).toBe("yes\n");
+                expect(
+                    (await local.run("exec", { command: "touch bad", access: "write" }, Date.now() + 5000)).isError,
+                ).toBe(true);
+            } finally {
+                await local.close();
+            }
+            const ro = await openShare(
+                { directory: f.directory, writable: false, development: true },
+                guest!,
+                f.config,
+            );
+            try {
+                expect(
+                    (await ro.run("exec_write", { command: "touch bad", access: "write" }, Date.now() + 5000)).isError,
+                ).toBe(true);
+            } finally {
+                await ro.close();
+            }
+        } finally {
+            await f.close();
+        }
+    },
+    20000,
+);
+
+it.skipIf(!guest)(
+    "discards a partial binary download and refuses a symlink or a changed export",
+    async () => {
+        const f = await fixture();
+        const { createServer } = await import("node:http");
+        const server = createServer((req, res) => {
+            if (req.url === "/broken") {
+                res.writeHead(200, { "content-length": "8192" });
+                res.write(Buffer.alloc(4096));
+                setTimeout(() => res.destroy(), 40);
+            } else res.end("ok");
+        });
+        server.listen(0, "127.0.0.1");
+        await once(server, "listening");
+        const url = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+        const local = await openShare({ directory: f.directory, writable: true, development: true }, guest!, f.config);
+        try {
+            await symlink(f.root, join(f.directory, "escape"));
+            const copy = async (path: string, endpoint: string) =>
+                local.run("download", { path, workspacePath: "x" }, Date.now() + 4000, {
+                    url: url + endpoint,
+                    token: "dummy",
+                    signal: AbortSignal.timeout(4000),
+                });
+            expect((await copy("bad", "/broken")).isError).toBe(true);
+            await expect(stat(join(f.directory, "bad"))).rejects.toMatchObject({ code: "ENOENT" });
+            expect((await copy("escape/x", "/ok")).isError).toBe(true);
+            await expect(stat(join(f.root, "x"))).rejects.toMatchObject({ code: "ENOENT" });
+            expect((await copy("good", "/ok")).isError).toBe(false);
+            expect(await readFile(join(f.directory, "good"), "utf8")).toBe("ok");
+            await chmod(f.directory, 0o770);
+            await expect(local.catalog()).rejects.toThrow("unsafe ownership");
+            expect((await copy("unsafe", "/ok")).isError).toBe(true);
+            await chmod(f.directory, 0o700);
+            await rename(f.directory, join(f.root, "old"));
+            await expect(local.catalog()).rejects.toThrow();
+            expect((await copy("dest", "/ok")).isError).toBe(true);
+        } finally {
+            server.close();
+            await local.close();
+            await f.close();
+        }
+    },
+    15000,
+);

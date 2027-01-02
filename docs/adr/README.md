@@ -43,3 +43,4 @@
 - [Use available capacity and stop local waits](0041-local-progress.md)
 - [Trial a read-only Debian device alongside a workspace](0042-device-trial.md)
 - [Personal workspaces and explicitly granted devices](0043-personal-devices.md)
+- [Opt in to isolated Debian project execution and file transfers](0044-device-development.md)
