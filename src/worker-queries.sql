@@ -5,6 +5,14 @@ DECLARE
     selected uuid[] := '{}';
     bytes integer := 0;
 BEGIN
+    -- A later arrival is covered by Turn settlement. Every actual reservation rechecks under lock.
+    IF boundary='yield' AND owner IS NOT NULL AND EXISTS (
+        SELECT FROM pma_platform.turns t JOIN pma_platform.session_fencing f USING(session_id)
+        WHERE t.session_id=s AND t.state='running' AND t.lease_id=owner AND t.lease_until>clock_timestamp()
+          AND NOT t.stop_requested AND NOT f.epoch_reserved AND f.retired_at IS NULL
+          AND NOT EXISTS (SELECT FROM pma_platform.user_or_agent_messages WHERE session_id=s AND state='pending')
+    ) THEN RETURN; END IF;
+
     PERFORM set_config('synchronous_commit','on',true);
     IF NOT pma_platform.turn_writer_is_live(s,owner) THEN
         RAISE EXCEPTION 'Lease lost' USING ERRCODE='PMA97';

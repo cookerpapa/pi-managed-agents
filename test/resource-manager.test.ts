@@ -435,6 +435,37 @@ describe.skipIf(!db)("workspace ownership", () => {
         expect(createCount).toBe(1);
     });
 
+    it("publishes through a peer on the same volume without transferring compute authority", async () => {
+        const a = await start();
+        const { target } = await binding(a.turn.id);
+        await service.reconcile(target);
+        const other = peer();
+        const owner = { ...actor, workspaceId: w };
+        const before = await current();
+        const original = await ownership();
+        const held = await uses();
+        try {
+            await other.withUpload(owner, async volume => {
+                expect(volume.receipt).toBe(original.storage_receipt);
+                expect(await storage.lock(w)).toBeFalsy();
+                await writeFile(join(volume.path, "peer.txt"), "visible", { flag: "wx" });
+            });
+            await service.withUpload(owner, async volume => {
+                expect(await readFile(join(volume.path, "peer.txt"), "utf8")).toBe("visible");
+            });
+            await expect(other.withUpload({ ...owner, userId: id() }, async () => {})).rejects.toThrow();
+            expect((await sql("SELECT route FROM pma_platform.bind_workspace($1,null,'peer',$2)", w,id()))[0].route)
+                .toBe("unavailable");
+            await expect(binding(a.turn.id, "peer")).rejects.toMatchObject({ code: "PMA93" });
+            expect(await current()).toEqual(before);
+            expect(await uses()).toEqual(held);
+            expect(createCount).toBe(1);
+            expect(sent).toBe(0);
+        } finally {
+            await other.close();
+        }
+    });
+
     it("only the owning backend can reap a cold reservation after the writer releases its lock", async () => {
         const lock = (await storage.lock(w))!;
         const [{ target }] = await sql(

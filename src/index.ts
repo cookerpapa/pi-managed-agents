@@ -3,7 +3,7 @@ export { openAgentHarness } from "./agent-harness.ts";
 export { forkSession } from "./branch-history.ts";
 export { historyVersion, changeHistory, historyChangeStatus, type HistoryChange, type HistoryReceipt } from "./history-edits.ts";
 export { type AgentIdentity, listAgents } from "./agent-identity.ts";
-export { migratePostgres } from "./postgres.ts";
+export { checkPostgres, migratePostgres } from "./postgres.ts";
 export { PostgresStorage } from "./storage.ts";
 export { agentControl, type AgentControl } from "./agent-control.ts";
 export { executeNextCommand, startPlatformCommands } from "./platform-executor.ts";

@@ -1,5 +1,7 @@
 # Testing Pi Managed Agents
 
+Use `node src/main.ts migrate` before starting CLI roles and `node src/main.ts migrate-metering` before the optional usage consumer. The disposable tests install their own schemas. The [installer checks](../test/storage-command.test.ts) exercise a fresh database and an already-locked business table. The [Turn progress suite](../test/turn-progress.test.ts) covers Stop races, out-of-order expiry and the empty mailbox boundary.
+
 The [Debian device tests](../test/device-link/README.md) cover outbound pairing, family grants, approval, gateway replacement, lease expiry and optional live model discovery.
 
 The [history search comparison](performance/history-search.md) covers frequent hits, misses and matches confined to native metadata.

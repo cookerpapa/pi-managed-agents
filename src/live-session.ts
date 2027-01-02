@@ -98,10 +98,10 @@ class SessionFeed {
         }
         this.omitted = Math.max(this.omitted, frame.omitted);
         const entries = [];
-        for (const { seq, item } of frame.entries) {
+        for (const { seq, item, confirm } of frame.entries) {
             if (this.nextSeq !== undefined && seq < this.nextSeq) continue;
             const bytes = Buffer.byteLength(JSON.stringify(item));
-            this.tail.push({ seq, item, bytes });
+            this.tail.push({ seq, item, bytes, confirm });
             this.tailBytes += bytes;
             while (this.tail.length > historyWindow || this.tailBytes > previewBytes) {
                 const removed = this.tail.shift()!;
@@ -155,10 +155,13 @@ class SessionFeed {
         }
     }
 
-    get gap() { return this.gapThrough; }
+    get pendingSeq() {
+        return this.gapThrough ?? this.tail.find(e => e.confirm && e.seq >= (this.nextSeq ?? 0))?.seq;
+    }
 
     reconcile(rows: Pending[], nextSeq?: number) {
-        const caughtUp = this.gapThrough !== undefined && nextSeq !== undefined && nextSeq > this.gapThrough;
+        const pending = this.pendingSeq;
+        const caughtUp = pending !== undefined && nextSeq !== undefined && nextSeq > pending;
         if (caughtUp || rows.length !== this.pending.length || rows.some((row, i) => {
             const shown = this.pending[i];
             return row.messageId !== shown.messageId || row.mode !== shown.mode || row.editable !== shown.editable;
@@ -269,7 +272,7 @@ export class LiveSessions {
             const batch = viewed.slice(i, i + 256).filter(([id]) => this.feeds.has(id));
             if (!batch.length) continue;
             const feeds = new Map(batch.map(([id]) => [id, this.feeds.get(id)!]));
-            const gaps = batch.filter(([id]) => feeds.get(id)!.gap !== undefined).map(([id]) => id);
+            const gaps = batch.filter(([id]) => feeds.get(id)!.pendingSeq !== undefined).map(([id]) => id);
             const progress = new Map<string, number>();
             if (gaps.length) {
                 const { rows } = await this.pool.query<{ session_id: string; next_seq: string }>(

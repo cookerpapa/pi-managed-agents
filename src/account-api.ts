@@ -60,10 +60,7 @@ export function createAccountServer(
         const cookie = req.headers.cookie ?? "";
         if (path[1] === "auth" && path.length === 3 && method === "POST") {
             const body = await parseBody(req);
-            const logout = path[2] === "logout" ? await auth.authenticate(cookie) : undefined;
-            const reply = await auth.handle(path[2], body, cookie, req.socket.remoteAddress ?? "127.0.0.1");
-            if (reply.ok && logout) await events.revoke(logout.loginId);
-            return reply;
+            return auth.handle(path[2], body, cookie, req.socket.remoteAddress ?? "127.0.0.1");
         }
         const identity = await auth.authenticate(cookie);
         if (!identity) throw new ControlError(401);
@@ -80,9 +77,11 @@ export function createAccountServer(
         if (path[1] !== "tenants" || path.length < 4) throw new ControlError(404);
         const actor = { tenantId: uuid(path[2]), userId: identity.userId };
         if (path.length === 4 && path[3] === "devices" && options.devices) {
-            const sessionId = new URLSearchParams(req.url?.split("?")[1]).get("sessionId");
-            return Response.json(await devices(options.pool, options.devices, actor,
-                method === "GET" ? {action:"list", sessionId} : await parseBody(req)));
+            const query = new URLSearchParams(req.url?.split("?")[1]);
+            const command = method === "GET"
+                ? { action: "list", sessionId: query.get("sessionId"), approvalsOnly: query.get("approvalsOnly") === "1" }
+                : await parseBody(req);
+            return Response.json(await devices(options.pool, options.devices, actor, command));
         }
         if (method === "POST" && path.length === 4 && path[3] === "directory")
             return Response.json(await sessionDirectory(options.pool, actor, await parseBody(req)));

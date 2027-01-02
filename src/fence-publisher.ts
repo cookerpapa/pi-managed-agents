@@ -41,14 +41,14 @@ export function startFencePublisher(options: {
     async function run() {
         while (!abort.signal.aborted) {
             try {
+                // Expiry uses deadline order. Newly reserved IDs can sort before a publication cursor.
+                while (!abort.signal.aborted) {
+                    const { rows } = await options.pool.query("SELECT pma_platform.expire_turn_leases($1) AS count",
+                        [MAX_SESSION_CLAIM_BATCH]);
+                    if (rows[0].count < MAX_SESSION_CLAIM_BATCH) break;
+                }
                 let after: string | undefined;
-                let expiring = true;
-                do {
-                    if (expiring) {
-                        const { rows } = await options.pool.query("SELECT pma_platform.expire_turn_leases($1) AS count",
-                            [MAX_SESSION_CLAIM_BATCH]);
-                        expiring = rows[0].count === MAX_SESSION_CLAIM_BATCH;
-                    }
+                while (!abort.signal.aborted) {
                     const records = await pendingKafkaFences(options.pool, MAX_SESSION_CLAIM_BATCH, options.kafka.topic, after);
                     for (const record of records) {
                         if (abort.signal.aborted) return;
@@ -61,7 +61,7 @@ export function startFencePublisher(options: {
                     }
                     if (records.length < MAX_SESSION_CLAIM_BATCH) break;
                     after = records.at(-1)!.sessionId;
-                } while (!abort.signal.aborted);
+                }
             } catch (error) {
                 if (!abort.signal.aborted) options.onError?.(error);
             }

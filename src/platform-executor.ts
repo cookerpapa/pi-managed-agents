@@ -4,16 +4,11 @@ import { inTransaction } from "./postgres.ts";
 import { manageSchedule } from "./schedules.ts";
 import { ScheduleError } from "./schedule-time.ts";
 
-type Pending = { session_id: string; task_id: string; operation_id: string; content: PlatformOperation };
+type Pending = { session_id: string; task_id: string; operation_id: string; plan: PlatformOperation | null };
 type Result = { text: string; isError: boolean; details?: unknown };
 
-async function execute(db: PoolClient, row: Pending): Promise<Result> {
-    const { session_id: session, task_id: task, operation_id: id, content: op } = row;
-    if (op.tool !== "schedule") {
-        const { rows: [saved] } = await db.query<{ reply: Result }>(
-            "SELECT pma_platform.apply_agent_command($1,$2,$3) AS reply", [session, task, id]);
-        return saved.reply;
-    }
+async function executeSchedule(db: PoolClient, row: Pending, op: PlatformOperation): Promise<Result> {
+    const { session_id: session, operation_id: id } = row;
     await db.query(`
         SELECT FROM pma_platform.tenant_members m JOIN pma_platform.sessions s
           ON (s.tenant_id,s.assigned_user_id)=(m.tenant_id,m.user_id) WHERE s.session_id=$1 FOR SHARE OF m
@@ -39,40 +34,31 @@ type Scan = { after?: [string, string] };
 function claimAndExecute(pool: Pool, scan: Scan): Promise<boolean> {
     return inTransaction(pool, "write", async db => {
         const { rows: [row] } = await db.query<Pending>(`
-            SELECT session_id,task_id,operation_id,content FROM pma_platform.tool_operations
+            SELECT session_id,task_id,operation_id,
+                   CASE WHEN content->>'tool'='schedule' THEN content END AS plan
+            FROM pma_platform.tool_operations
             WHERE state='pending' ${scan.after ? "AND (session_id, task_id) > ($1, $2)" : ""}
             ORDER BY session_id, task_id LIMIT 1 FOR UPDATE SKIP LOCKED
         `, scan.after);
         if (!row) return false;
         scan.after = [row.session_id, row.task_id];
-        await db.query("SET LOCAL lock_timeout='2s'");
-        await db.query("SAVEPOINT command");
+        const address = [row.session_id, row.task_id, row.operation_id];
+        await db.query("SET LOCAL lock_timeout='2s'; SAVEPOINT command");
         let result: Result;
         try {
-            result = await execute(db, row);
+            if (!row.plan) {
+                await db.query(`SELECT pma_platform.finish_platform_command(
+                    $1,$2,$3,pma_platform.apply_agent_command($1,$2,$3)::text)`, address);
+                return true;
+            }
+            result = await executeSchedule(db, row, row.plan);
         } catch (error) {
             const invalid = error instanceof DatabaseError && ["23505", "23514", "PMA07"].includes(error.code ?? "");
             if (!(error instanceof ScheduleError) && !invalid) throw error;
             await db.query("ROLLBACK TO command");
             result = { text: error instanceof ScheduleError ? error.message : "Platform command rejected.", isError: true };
         }
-        // Pair with park and settlement, including after rolling back a rejected mutation.
-        await db.query("SELECT FROM pma_platform.session_fencing WHERE session_id=$1 FOR UPDATE", [row.session_id]);
-        const address = [row.session_id, row.task_id, row.operation_id];
-        const retired = await db.query(`
-            DELETE FROM pma_platform.tool_operations o USING pi_durable.tasks t
-            WHERE o.session_id=$1 AND o.task_id=$2 AND o.operation_id=$3 AND o.state='pending'
-              AND t.session_id=o.session_id AND t.id=o.task_id AND t.status='terminal'
-        `, address);
-        if (retired.rowCount) return true;
-        const saved = await db.query(`
-            UPDATE pma_platform.tool_operations
-            SET state='completed',content=jsonb_build_object('kind','platform','tool',content->>'tool',
-                'commandHash',content->>'commandHash','result',$4::text)
-            WHERE session_id=$1 AND task_id=$2 AND operation_id=$3 AND state='pending'
-            RETURNING pg_notify('pma_turn_ready',json_build_array(json_build_array(session_id,'reply'))::text)
-        `, [...address, JSON.stringify(result)]);
-        if (saved.rowCount !== 1) throw Error("Platform command claim lost");
+        await db.query("SELECT pma_platform.finish_platform_command($1,$2,$3,$4)", [...address, JSON.stringify(result)]);
         return true;
     });
 }

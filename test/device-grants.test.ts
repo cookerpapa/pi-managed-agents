@@ -84,6 +84,27 @@ describe.skipIf(!base)("account device grant boundaries", () => {
         }
     }
 
+    it("reads device lists and approval counts while membership and root rows are locked", async () => {
+        const actor = await account("reader");
+        const { sessionId } = await root(actor, true);
+        const locked = await pool.connect();
+        const reader = new Pool({ ...pool.options, options: "-c lock_timeout=250" });
+        try {
+            await locked.query("BEGIN");
+            await locked.query("SELECT FROM pma_platform.tenant_members FOR UPDATE");
+            await locked.query("SELECT FROM pma_platform.sessions WHERE session_id=$1 FOR UPDATE", [sessionId]);
+            const list = { action: "list", sessionId };
+            expect(await devices(reader, network, actor, list)).toMatchObject({
+                rootSessionId: sessionId, devices: [{ name: "Debian", mode: "full" }],
+            });
+            expect(await devices(reader, network, actor, { ...list, approvalsOnly: true })).toEqual({ approvalCount: 0 });
+        } finally {
+            await locked.query("ROLLBACK");
+            locked.release();
+            await reader.end();
+        }
+    });
+
     it("freezes per-session environment selection for a whole Turn and preserves user choices on upgrade", async () => {
         const owner = await account("owner");
         const { sessionId } = await root(owner);

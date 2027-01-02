@@ -1,4 +1,5 @@
 import { randomUUID as id } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import kafka, { KafkaJS } from "@confluentinc/kafka-javascript";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -50,6 +51,15 @@ it("rejects unexpected fields, unknown versions, mismatched keys and invalid cou
         { ...counts, reasoning: 11 }, { ...counts, cache_write: 15 }, { ...counts, total: 200 }]) {
         expect(usageRows([message({ ...e, usage })], book)[0].pico_usd).toBeUndefined();
     }
+});
+
+it("requires an explicit metering installation before joining Kafka", async () => {
+    const query = vi.fn().mockRejectedValue(Object.assign(Error("missing table"), { code: "42P01" }));
+    const pool = { query } as unknown as Pool;
+    await expect(runMetering({ pool, brokers: "unused", topic: "unknown", book, signal: new AbortController().signal }))
+        .rejects.toThrow("migrate-metering");
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0]).toMatch(/^SELECT .*pma_metering.model_usage LIMIT 0$/);
 });
 
 const url = process.env.PMA_TEST_DATABASE_URL, brokers = process.env.PMA_TEST_KAFKA_BROKERS;
@@ -119,6 +129,26 @@ describe.skipIf(!url)("asynchronous metering", () => {
                 return result.partitions.map(p => Number(p.offset));
             }, { timeout: 18000 }).toEqual([1, 1]);
             expect(await report(pool, e)).toMatchObject([{ attempts: "2", known_tokens: "220" }]);
+
+            // Keep records closer than the idle timeout. A per-message wait would
+            // hold both the first receipt and shutdown until this stream stops.
+            let producing = true;
+            const sparse = (async () => {
+                while (producing) {
+                    await send(0, { ...e, execution_id: id(), request_id: id() });
+                    await wait(50);
+                }
+            })();
+            try {
+                await expect.poll(async () => Number((await report(pool, e))[0].attempts), { timeout: 2500 })
+                    .toBeGreaterThan(2);
+                stop.abort();
+                const closed = await Promise.race([running.then(() => true), wait(2500, false, { ref: false })]);
+                expect(closed).toBe(true);
+            } finally {
+                producing = false;
+                await sparse;
+            }
         } finally {
             stop.abort();
             commit.mockRestore();

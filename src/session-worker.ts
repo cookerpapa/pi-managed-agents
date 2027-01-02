@@ -480,6 +480,7 @@ export function startSessionWorker(options: WorkerOptions) {
             }
             const current = harness;
             const initial = await current.inspect(context);
+            owner.short?.restore(initial.tasks);
             const busy = initial.tasks.length > 0;
             // A cached Harness can change owners. Rebuild only this Turn's view before resuming Pi.
             if (forSelection) {

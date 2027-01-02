@@ -1,30 +1,12 @@
 import type { Pool } from "pg";
+import { replayWindow } from "./device-replay.ts";
 import { policy, type DeviceRequest, type Mode } from "./device-protocol.ts";
 import type { ReplyAddress } from "./tool-replies.ts";
 
-const windowMs = 60_000;
-
-// The original connection dies with this gateway. Keep both keys until every
-// possible copy of the immutable request has expired, even after an inline reply.
 export function deviceSubmissions() {
-    let now = 0;
-    let sweep = 0;
-    const spent = new Map<string, number>();
-    return ({ sessionId, taskId, id, deadline }: ReplyAddress) => {
-        now = Math.max(now, Date.now());
-        if (now >= sweep) {
-            sweep = now + 1000;
-            for (const [key, until] of spent) {
-                if (until > now) break;
-                spent.delete(key);
-            }
-        }
-        const task = sessionId + "/" + taskId;
-        if (spent.has(id) || spent.has(task)) return "unconfirmed";
-        if (!deadline || deadline <= now || deadline > now + windowMs) return "expired";
-        spent.set(id, now + windowMs);
-        spent.set(task, now + windowMs);
-    };
+    const consume = replayWindow();
+    return ({ sessionId, taskId, id, deadline }: ReplyAddress) =>
+        consume(id, deadline, sessionId + "/" + taskId);
 }
 
 type Decision = "allowed" | "unconfirmed" | "fenced" | "stopped" | "conflict" | "expired" | "unavailable";

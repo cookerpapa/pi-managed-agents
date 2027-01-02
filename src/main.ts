@@ -69,7 +69,7 @@ if (mode === "init-storage") {
 
 const databaseUrl = required("PMA_DATABASE_URL");
 const { Pool } = await import("pg");
-const { migratePostgres } = await import("./postgres.ts");
+const { migratePostgres, checkPostgres } = await import("./postgres.ts");
 const sandboxSecret = async () => (await readFile(required("PMA_SANDBOX_SECRET_FILE"), "utf8")).trim();
 const fileSecret = async () => {
     if (!process.env.PMA_FILES_SECRET_FILE) return;
@@ -94,6 +94,17 @@ const pool = new Pool({
 });
 pool.on("error", (error) => console.error(error.message));
 
+if (mode === "migrate" || mode === "migrate-metering") {
+    try {
+        if (mode === "migrate") await migratePostgres(pool);
+        else await (await import("./metering.ts")).installMetering(pool);
+    } finally {
+        await pool.end();
+    }
+    process.exit(0);
+}
+if (mode !== "metering" && mode !== "usage-report") await checkPostgres(pool);
+
 let control: RequestListener | undefined;
 if (process.env.PMA_LIVENESS_PORT) {
     createServer((request, response) => {
@@ -105,7 +116,6 @@ if (process.env.PMA_LIVENESS_PORT) {
 }
 
 if (mode === "accounts" || mode === "create-user" || mode === "create-organization") {
-    await migratePostgres(pool);
     const login=async()=>({
         pool,
         origin:required("PMA_PUBLIC_ORIGIN"),
@@ -152,7 +162,6 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     }
 } else if (mode === "sandbox") {
     const { storage, kind } = await workspaceStorage();
-    await migratePostgres(pool);
     const { startSandboxService }=await import("./sandbox-service.ts");
     const { sandboxPrice } = await import("./sandbox-metering.ts");
     const backend=required("PMA_SANDBOX_BACKEND");
@@ -260,7 +269,6 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         await Promise.all([admin.disconnect(), pool.end()]);
     }
 } else if (mode === "projector") {
-    await migratePostgres(pool);
     const controller = new AbortController();
     const { runKafkaProjector } = await import("./kafka-projector.ts");
     const running = runKafkaProjector({
@@ -278,7 +286,6 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     });
     await running;
 } else if (mode === "scheduler") {
-    await migratePostgres(pool);
     await pool.end();
     const { startWakeScheduler } = await import("./wake-scheduler.ts");
     const scheduler = await startWakeScheduler({
@@ -293,7 +300,6 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     console.log("Worker wake scheduler listening on port " + scheduler.port);
     onShutdown(() => scheduler.close());
 } else if (mode === "fences") {
-    await migratePostgres(pool);
     const { startFencePublisher } = await import("./fence-publisher.ts");
     const { connectKafkaWriter } = await import("./kafka-writer.ts");
     const kafka = await connectKafkaWriter(required("PMA_KAFKA_BROKERS"), required("PMA_KAFKA_TOPIC"), (error) => {
@@ -314,7 +320,6 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     });
 } else if (mode === "devices") {
     const { startDeviceGateway } = await import("./device-gateway.ts");
-    await migratePostgres(pool);
     const files = await fileSecret();
     const admissionPool = new Pool({ ...database, max: admissionConnections, application_name: "pma-device-admission" });
     admissionPool.on("error", (error) => console.error(error.message));
@@ -423,5 +428,5 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         clearTimeout(deadline);
     });
 } else {
-    throw new Error("Expected accounts, sandbox, init-storage, create-user, create-organization, worker, scheduler, fences, projector, metering, usage-report, sandbox-report, retention or history-gc");
+    throw new Error("Expected migrate, migrate-metering, accounts, sandbox, init-storage, create-user, create-organization, worker, scheduler, fences, projector, metering, usage-report, sandbox-report, retention or history-gc");
 }

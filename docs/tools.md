@@ -47,7 +47,7 @@ The following examples show individual tool calls.
 
 The `skill` tool accepts one object per call. For GitHub, supply owner/repository plus an optional directory and ref, or paste a public GitHub tree link. For refs containing a slash, use the separate ref field. No GitHub credentials are sent. A successful remote installation reports the selected commit. Same-scope name collisions are refused. Remove deletes the entire named folder. Old Guest paths can remain cached for several seconds after removal or replacement. Historical prompts and previous tool reads remain in history. They cannot restore a deleted package.
 
-Agents can also clone into a temporary directory with Bash and copy a complete package into the workspace Skill directory. Call `skill` with `action: "refresh"` after manual edits, or after web changes that need to be visible in the current Turn. The next fresh claim picks them up automatically. The manager never runs package scripts. All Agent shell activity stays in Guest.
+Agents can also clone into a temporary directory with Bash and copy a complete package into the workspace Skill directory. Call `skill` with `action: "refresh"` after manual edits, or after web changes that need to be visible in the current Turn. The next fresh claim picks them up automatically. If automatic discovery fails, later model requests on the same lease proceed without that section. An explicit `list` or `refresh`, a successful change by the Agent or a new claim can load it again. The manager never runs package scripts. All Agent shell activity stays in Guest.
 
 ## Workspace MCP access
 

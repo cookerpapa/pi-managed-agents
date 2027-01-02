@@ -42,6 +42,14 @@ BEGIN
         END IF;
     END IF;
     IF a.recheck_id IS NOT NULL THEN RETURN QUERY SELECT 'unavailable',NULL::uuid,NULL::text; RETURN; END IF;
+    -- A file publisher holds the storage lock. Only compute requests need the owning backend.
+    IF t IS NULL AND a.phase='ready' THEN
+        IF NOT EXISTS (SELECT FROM pma_platform.workspaces WHERE workspace_id=w AND storage_pool_id=storage
+                       AND storage_receipt IS NOT NULL AND deleted_at IS NULL) THEN
+            RETURN QUERY SELECT 'unavailable',NULL::uuid,NULL::text; RETURN;
+        END IF;
+        RETURN QUERY SELECT 'guest',a.allocation_id,a.instance_id; RETURN;
+    END IF;
     IF a.backend_id<>backend THEN
         RAISE EXCEPTION 'Workspace owned by another service' USING ERRCODE='PMA93',DETAIL=a.backend_id;
     END IF;

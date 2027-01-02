@@ -105,13 +105,13 @@ For a remote device use a trusted TLS reverse proxy. Forward WebSocket upgrades 
 
 The devices role reserves three of ten PG pool connections for the ordinary admission query. The other seven serve replies, approvals, transfers and route changes. Listening and notification use separate connections. Both pools use the same primary. An embedded gateway accepts a caller-owned `admissionPool` and shares `pool` when omitted. Close the gateway before ending the pools. See the [mixed load comparison](performance/device-links.md#mixed-projection-and-device-admission).
 
-A random connection ID fences routes. A replaced connection is closed on a PG hint; dispatch still checks the current database row and exact socket. The gateway handles heartbeats in memory and conditionally clears up to 256 old routes per statement on disconnect. A stale PG route is not proof of liveness. Listing probes only the gateways of the returned devices. Use supervision to restart a gateway after loss of the database listener.
+The [device SDKs](adr/0051-device-lifetime.md) retain replay protection across reconnects through the original admission window. The window is 60 seconds for ordinary actions and up to 310 seconds for transfers. Late receipts cannot reopen an operation. A random connection ID fences routes. A replaced connection is closed on a PG hint; dispatch still checks the current database row and exact socket. The gateway handles heartbeats in memory and conditionally clears up to 256 old routes per statement on disconnect. A failed disconnect update is retried in the same gateway using the old connection ID. A stale PG route is not proof of liveness. Listing probes only the gateways of the returned devices. Use supervision to restart a gateway after loss of the database listener.
 
 ## API and upgrade
 
 POST `/v1/tenants/{tenant}/sessions/{sessionId}/environment-selection` accepts `{enabled:boolean}` while idle. The devices GET response includes `environmentSelection` and action names and descriptions.
 
-Under `/v1/tenants/{tenant}/devices`, authenticated GET accepts optional `sessionId`. The response includes paired devices, current grant revisions, workspace scope, personal flag and outstanding review requests for the selected tree. POST uses one of the following actions.
+Under `/v1/tenants/{tenant}/devices`, authenticated GET accepts optional `sessionId`. The response includes paired devices, current grant revisions, workspace scope, personal flag and outstanding review requests for the selected tree. With `sessionId` and `approvalsOnly=1`, GET returns only `{approvalCount}` (up to 64, matching the list) and skips gateway probes. Both reads use a read-only snapshot. POST uses one of the following actions.
 
 | Action | Request fields |
 |---|---|

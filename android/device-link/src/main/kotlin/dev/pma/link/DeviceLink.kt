@@ -43,7 +43,8 @@ class DeviceLink internal constructor(
     }
     private val timer = ScheduledThreadPoolExecutor(1) { Thread(it, "device-link").apply { isDaemon = true } }
         .apply { removeOnCancelPolicy = true }
-    private val used = mutableSetOf<String>()
+    private val used = linkedMapOf<String, Long>()
+    private var watermark = 0L
     private val pending = mutableMapOf<String, Job>()
     private var enrollment: Enrollment? = null
     private var pairing: String? = null
@@ -113,14 +114,13 @@ class DeviceLink internal constructor(
                 require(route == connection && uuid.matches(id))
                 when (frame.get("type")) {
                     "run" -> {
-                        remember(id)
+                        require(id !in pending)
                         require(frame.opt("action") == "invoke" && !frame.has("ticket"))
                         val expiry = frame.get("deadline")
                         require(expiry is Long || expiry is Int)
                         invoke(webSocket, route, id, (expiry as Number).toLong(), frame.getJSONObject("args"))
                     }
                     "received" -> {
-                        require(id in used)
                         if (pending[id]?.result != null && pending[id]?.destination == route) pending.remove(id)
                     }
                     else -> error("Unexpected device message")
@@ -140,8 +140,19 @@ class DeviceLink internal constructor(
         try { handle() } catch (_: Exception) { stop(LinkState.FAILED) }
     }
 
-    private fun remember(id: String) {
-        require(used.size < 65536 && used.add(id))
+    // A new socket may collect an old reply. Never give the same invocation a new lifetime.
+    private fun remember(id: String, deadline: Long? = null): Boolean {
+        watermark = maxOf(watermark, System.currentTimeMillis())
+        val entries = used.entries.iterator()
+        while (entries.hasNext()) {
+            if (entries.next().value > watermark) break
+            entries.remove()
+        }
+        require(id !in used)
+        val until = watermark + 60_000
+        if (deadline != null && (deadline <= watermark || deadline > until)) return false
+        used[id] = until
+        return true
     }
 
     private fun ready(route: String, collect: JSONArray) {
@@ -169,11 +180,9 @@ class DeviceLink internal constructor(
         if (connection == route) onState(LinkState.CONNECTED)
     }
 
-    private fun invoke(current: WebSocket, route: String, id: String, expiry: Long, args: JSONObject) {
-        val now = System.currentTimeMillis()
-        val deadline = minOf(expiry, now + 60_000)
+    private fun invoke(current: WebSocket, route: String, id: String, deadline: Long, args: JSONObject) {
         val execute = catalog.resolve(args)
-        if (deadline <= now || execute == null || pending.size >= 8) {
+        if (!remember(id, deadline) || execute == null || pending.size >= 8) {
             reply(id, ToolResult("Device request expired or denied.", true))
             return
         }
@@ -184,7 +193,7 @@ class DeviceLink internal constructor(
                 current === socket && pending[id] === job && job.result == null && System.currentTimeMillis() < deadline
             }
         }
-        job.timeout = timer.schedule({ finish(id, job, unknown, timedOut = true) }, deadline - now, MILLISECONDS)
+        job.timeout = timer.schedule({ finish(id, job, unknown, timedOut = true) }, deadline - System.currentTimeMillis(), MILLISECONDS)
         job.worker = workers.submit {
             val result = try {
                 if (call.isActive()) execute(call) else unknown

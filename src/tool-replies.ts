@@ -1,4 +1,4 @@
-import { platformResult } from "./platform-command.ts";
+import { platformResult, type PlatformOperation } from "./platform-command.ts";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { readImage } from "./read-image.ts";
 import { awaitWithContext, type Context } from "@earendil-works/chord/context";
@@ -9,6 +9,7 @@ import {
     ToolTask,
     type CommitPublication,
     type Harness,
+    type HarnessInspection,
     type TaskId,
     type ToolExecutionApi,
     type ToolExecutionResult,
@@ -135,9 +136,18 @@ function localReply(id: string) {
     return { id, result, resolve, state: "pending" as "pending" | "received" | "parking" };
 }
 
+type ReplyTarget = { id: string; tool?: string };
+type SignalWait = ReplyTarget & { state: "signal" };
+
+function signalWait(record: HarnessInspection["tasks"][number]["record"]): SignalWait | undefined {
+    if (record.kind !== "pi.tool" || record.state.status === "terminal") return;
+    const op = (record.memos?.[memo] ?? record.memos?.["pma.device"]) as ReplyTarget | undefined;
+    if (op) return { state: "signal", id: op.id, tool: op.tool };
+}
+
 /** One lease's waiters. PG retains the reply until Pi commits the terminal Task. */
 export class ShortToolWaits {
-    private readonly calls = new Map<TaskId, ReturnType<typeof localReply>>();
+    private readonly calls = new Map<TaskId, ReturnType<typeof localReply> | SignalWait>();
     private readonly timers = new Set<() => void>();
     private readonly changed: (waiting: boolean) => void;
     private readonly recheck: () => void;
@@ -147,19 +157,35 @@ export class ShortToolWaits {
         this.recheck = recheck;
     }
 
+    get targets(): ReadonlyMap<TaskId, ReplyTarget> { return this.calls; }
+
+    restore(tasks: HarnessInspection["tasks"]) {
+        for (const { record } of tasks) {
+            const target = signalWait(record);
+            if (target) this.calls.set(record.id, target);
+        }
+    }
+
     observe({ changes }: CommitPublication) {
         for (const change of changes) {
             if (change.type !== "task" || change.value.kind !== "pi.tool") continue;
             const task = change.value;
-            if (task.state.status !== "running") {
-                if (this.calls.delete(task.id) && task.state.status === "sleeping") this.recheck();
+            const target = signalWait(task);
+            if (!target) {
+                this.calls.delete(task.id);
                 continue;
             }
+            const prior = this.calls.get(task.id);
             // Pi publishes the memo before execute can submit, even if the callback beats the admission ACK.
-            const op = task.memos?.[memo] as Operation | undefined;
-            const checkpoint = task.state.checkpoint as ToolTaskCheckpoint;
-            if (op && !op.tool && checkpoint.phase === "execute" && checkpoint.replay === "safe" && !checkpoint.wake &&
-                !this.calls.has(task.id)) this.calls.set(task.id, localReply(op.id));
+            if (task.state.status === "running" && !target.tool && task.memos?.[memo]) {
+                const checkpoint = task.state.checkpoint as ToolTaskCheckpoint;
+                if (checkpoint.phase === "execute" && checkpoint.replay === "safe" && !checkpoint.wake) {
+                    if (!prior || prior.state === "signal") this.calls.set(task.id, localReply(target.id));
+                    continue;
+                }
+            }
+            this.calls.set(task.id, target);
+            if (prior && prior.state !== "signal" && task.state.status === "sleeping") this.recheck();
         }
     }
 
@@ -169,7 +195,7 @@ export class ShortToolWaits {
 
     offer(task: TaskId, id: string, body: string | null) {
         const call = this.calls.get(task);
-        if (!call || call.id !== id) return false;
+        if (!call || call.state === "signal" || call.id !== id) return false;
         if (call.state === "pending") {
             if (body === null) this.recheck(); // The query began before memo publication.
             else {
@@ -190,7 +216,7 @@ export class ShortToolWaits {
 
     async wait(api: ToolExecutionApi, op: Operation, signal?: AbortSignal) {
         const call = this.calls.get(api.taskId);
-        if (!call || call.id !== op.id) return;
+        if (!call || call.state === "signal" || call.id !== op.id) return;
         signal?.throwIfAborted();
         if (call.state === "received") return call.result;
         const expire = () => {
@@ -226,22 +252,25 @@ export async function deliverReplies(
     stopping: () => boolean,
     local?: ShortToolWaits,
 ) {
+    // Completed operations remain until Turn settlement. Only Pi's live Tasks can receive a signal.
+    const targets = local?.targets ?? new Map((await harness.inspect(context)).tasks.flatMap(({ record }) => {
+        const target = signalWait(record);
+        return target ? [[record.id, target] as const] : [];
+    }));
+    if (!targets.size || stopping()) return;
     const { rows } = await pool.query<{ task_id: string; operation_id: string; body: string | null }>(
-        `SELECT o.task_id, o.operation_id,
-                CASE WHEN o.operation_id=ANY($2::uuid[]) OR o.content->>'kind'='platform'
-                     THEN o.content->>'result' END AS body
-         FROM pma_platform.tool_operations o WHERE o.session_id=$1 AND o.state='completed'
-            AND NOT EXISTS (SELECT FROM pi_durable.tasks t
-                WHERE t.session_id=o.session_id AND t.id=o.task_id AND t.status='terminal')`,
-        [sessionId, local?.pendingIds() ?? []],
+        `SELECT task_id,operation_id,
+                CASE WHEN operation_id=ANY($3::uuid[]) OR content->>'kind'='platform'
+                     THEN content->>'result' END AS body
+         FROM pma_platform.tool_operations
+         WHERE session_id=$1 AND task_id=ANY($2::bigint[]) AND state='completed'`,
+        [sessionId, [...targets.keys()], local?.pendingIds() ?? []],
     );
     for (const row of rows) {
         if (stopping()) return;
         const id = Number(row.task_id) as TaskId;
-        if (local?.offer(id, row.operation_id, row.body)) continue;
-        const task = await harness.getTask(id, context);
-        const op = (task?.memos?.[memo] ?? task?.memos?.["pma.device"]) as Operation | undefined;
-        if (task?.kind !== "pi.tool" || op?.id !== row.operation_id || stopping()) continue;
+        const op = targets.get(id);
+        if (op?.id !== row.operation_id || local?.offer(id, row.operation_id, row.body)) continue;
         if (op.tool && row.body !== null) await harness.signal(id, platformResult, op.id, row.body, context);
         else if (!op.tool) await harness.signal(id, ready, op.id, true, context);
     }
@@ -267,7 +296,7 @@ export class SessionJobs {
         this.canSend = canSend;
     }
 
-    private async result(id: TaskId, op: Operation, signaled = false) {
+    private async result(id: TaskId, op: Operation | PlatformOperation, signaled = false) {
         if (signaled) {
             const { rows: [hit] } = await this.pool.query<{ result: string }>(
                 "SELECT content->>'result' AS result FROM pma_platform.tool_operations WHERE session_id=$1 AND task_id=$2 AND operation_id=$3 AND state='completed'",
@@ -287,7 +316,7 @@ export class SessionJobs {
                          WHERE session_id=$1 AND task_id=$2 AND operation_id=$3 AND state='completed') AS result,
                        ceil(extract(epoch FROM ($4::timestamptz-clock_timestamp())) * 1000)::float8 AS remaining
             `,
-                [this.lease.sessionId, id, op.id, op.deadline === null ? null : new Date(op.deadline)],
+                [this.lease.sessionId, id, op.id, "deadline" in op && op.deadline !== null ? new Date(op.deadline) : null],
             );
             return {
                 text: row.result === null ? undefined : (JSON.parse(row.result) as JobReply),
@@ -418,7 +447,7 @@ export class SessionJobs {
                 hook(ToolTask, {
                     afterTool: async (_call, result, api, context) => {
                         if (!result.diagnostics?.some((d) => d.code === "aborted")) return;
-                        const op = await api.memo<Operation>(memo, context);
+                        const op = await api.memo<Operation | PlatformOperation>(memo, context);
                         if (!op) return;
                         const { text } = await this.result(api.taskId, op);
                         return toolResult(text, "Stopped waiting. Outcome unknown.");

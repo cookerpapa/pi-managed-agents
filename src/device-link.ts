@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket } from "ws";
+import { replayWindow } from "./device-replay.ts";
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const key = /^[A-Za-z0-9_-]{43}$/;
@@ -59,6 +60,7 @@ async function session(
     signal: AbortSignal,
     boot: string,
     jobs: Map<string, Promise<DeviceResult>>,
+    consume: ReturnType<typeof replayWindow>,
 ) {
     const url = endpoint(options.url, options.id);
     if (signal.aborted) return false;
@@ -98,7 +100,6 @@ async function session(
     });
     socket.on("error", () => {});
     if (local.mode) socket.once("open", () => socket.send(JSON.stringify(catalog)));
-    const used = new Set<string>();
     function report(id: string) {
         const job = jobs.get(id);
         void Promise.resolve(job ?? unknown)
@@ -129,12 +130,12 @@ async function session(
                 current = connectionId;
                 if (local.development) socket.send(JSON.stringify({ type: "skills", ...catalog }));
                 for (const id of collect) {
-                    used.add(id);
+                    consume(id);
                     report(id);
                 }
                 return;
             }
-            if (request.type === "received" && current === connectionId && typeof id === "string" && used.has(id)) {
+            if (request.type === "received" && current === connectionId && typeof id === "string" && uuid.test(id)) {
                 jobs.delete(id);
                 return;
             }
@@ -148,18 +149,17 @@ async function session(
                 typeof args !== "object" ||
                 Array.isArray(args) ||
                 !Number.isSafeInteger(deadline) ||
-                used.has(id) ||
                 jobs.has(id) ||
-                jobs.size >= 8 ||
-                used.size >= 65536
+                jobs.size >= 8
             )
                 return fail();
-            used.add(id);
-            if (deadline <= Date.now()) {
+            const copy = action === "upload" || action === "download";
+            const refused = consume(id, deadline);
+            if (refused === "unconfirmed") return fail();
+            if (refused || (!copy && deadline > Date.now() + 60_000)) {
                 socket.send(JSON.stringify({ id, text: "Request expired", isError: true }));
                 return;
             }
-            const copy = action === "upload" || action === "download";
             if (copy && (!local.development || typeof ticket !== "string" || !key.test(ticket))) return fail();
             const until = local.mode
                 ? deadline
@@ -194,6 +194,7 @@ async function session(
 export async function runLink(options: DeviceOptions, local: DeviceAdapter): Promise<void> {
     const boot = randomBytes(32).toString("base64url");
     const jobs = new Map<string, Promise<DeviceResult>>();
+    const consume = replayWindow(local.development ? 310_000 : 60_000);
     const lifetime = new AbortController();
     const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
     const settings = { ...options };
@@ -207,7 +208,7 @@ export async function runLink(options: DeviceOptions, local: DeviceAdapter): Pro
     try {
         let backoff = 500;
         while (!signal.aborted) {
-            const next = await session(settings, local, token, signal, boot, jobs);
+            const next = await session(settings, local, token, signal, boot, jobs, consume);
             if (!next || signal.aborted) break;
             token = undefined;
             settings.onReconnect?.();

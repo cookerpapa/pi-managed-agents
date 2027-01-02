@@ -163,6 +163,22 @@ it("shares threshold reads, folds concurrent frames into a bounded snapshot and 
         query.mockClear();
         await heartbeat();
         expect(query).toHaveBeenCalledOnce(); // Only the regular mailbox check.
+        const result = { position: 263, type: "toolResult", callId: "c", name: "read", failed: false, text: "" } as const;
+        sinks[1]({ sessionId, seq: 263, omitted: 0, snapshot: false,
+            entries: [{ seq: 263, item: result, confirm: true }] } satisfies Preview);
+        await heartbeat();
+        expect(read).toHaveBeenCalledTimes(4);
+        projected++;
+        read.mockResolvedValue({ ...snapshot, nextSeq: projected,
+            page: { ...snapshot.page, entries: [{ ...result, image: true }] } });
+        await heartbeat();
+        await delay(0);
+        expect(read).toHaveBeenCalledTimes(5);
+        expect(first.at(-1)).toMatchObject({ entries: [{ image: true }], gap: false, preview: [] });
+        expect(second.at(-1)).toEqual(first.at(-1));
+        query.mockClear();
+        await heartbeat();
+        expect(query).toHaveBeenCalledOnce();
     } finally {
         live.close();
         vi.restoreAllMocks();

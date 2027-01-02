@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { Client, type Pool } from "pg";
@@ -453,18 +454,27 @@ export async function startDeviceGateway({
             (async () => {
                 await new Promise((resolve) => setImmediate(resolve));
                 try {
+                    let backoff = 100;
                     while (drops.size) {
                         const batch: string[] = [];
                         for (const key of drops) {
-                            drops.delete(key);
                             batch.push(key);
                             if (batch.length >= 256) break;
                         }
-                        await pool.query(
-                            `UPDATE pma_platform.devices SET connection_id=NULL,gateway_id=NULL
-                        WHERE connection_id=ANY($1::uuid[]) AND gateway_id=$2`,
-                            [batch, gateway],
-                        );
+                        try {
+                            await pool.query(
+                                `UPDATE pma_platform.devices SET connection_id=NULL,gateway_id=NULL
+                                 WHERE connection_id=ANY($1::uuid[]) AND gateway_id=$2`,
+                                [batch, gateway],
+                            );
+                            for (const key of batch) drops.delete(key);
+                            backoff = 100;
+                        } catch (error) {
+                            if (closing) throw error;
+                            onError?.(error);
+                            await delay(backoff);
+                            backoff = Math.min(2000, backoff * 2);
+                        }
                     }
                 } finally {
                     draining = false;

@@ -410,6 +410,44 @@ describe.skipIf(!base)("account and tenant boundaries", () => {
         }
     }, 12_000);
 
+    it("closes both kinds of stream on heartbeat after a missed logout without closing another login", async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        const hints = vi.spyOn(SessionWakeNotifier.prototype, "markMembers").mockImplementation(() => {});
+        try {
+            await listen();
+            const values = credentials("missed_logout");
+            await provisionUser(settings(), values);
+            const old = await login(values);
+            const { tenantId } = (await (await call("me", old)).json()).spaces[0];
+            const prefix = "tenants/" + tenantId + "/sessions";
+            const { sessionId } = await (await call(prefix, old, letter("initial"))).json();
+            const path = prefix + "/" + sessionId;
+            const live = await stream(path + "/events?live=1", old);
+            const stateOnly = await stream(path + "/events", old);
+            expect((await live.next())?.event).toBe("session.state");
+            expect((await live.next())?.event).toBe("session.snapshot");
+            expect((await stateOnly.next())?.event).toBe("session.state");
+
+            // This fixture has a private database. Suppress only the revocation notification.
+            await pool.query("ALTER TABLE pma_auth.session DISABLE TRIGGER revoke_login_streams");
+            const other = await login(values);
+            const watcher = await stream(path + "/events", other);
+            expect((await watcher.next())?.event).toBe("session.state");
+            expect((await call("auth/logout", old, {})).status).toBe(204);
+            expect((await call("me", old)).status).toBe(401);
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(await live.next()).toBeUndefined();
+            expect(await stateOnly.next()).toBeUndefined();
+            await new SessionLeases(pool, 30_000).claimNext();
+            expect((await watcher.next())?.data.state).toBe("running");
+            await watcher.close();
+        } finally {
+            hints.mockRestore();
+            await service.close();
+            vi.useRealTimers();
+        }
+    }, 12_000);
+
     it("allocates a fresh Personal workspace atomically with first mail and reuses it on retries", async () => {
         await listen();
         const { cookie, tenant } = await account("personal_guest");

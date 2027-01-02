@@ -12,6 +12,7 @@ const maxBatchWaitMs = 50;
 const idleReadMs = 100;
 const drainIntervalMs = 10;
 const maxQueued = 4096;
+const stalledBatchMs = 250;
 const batchBytes = 8 * 1024 * 1024;
 const queueBytes = 64 * 1024 * 1024;
 
@@ -54,6 +55,7 @@ type Partition = {
     bytes: number;
     inFlight?: Promise<void>;
     readyAt: number;
+    busySince: number;
 };
 
 export async function runKafkaProjector(options: ProjectorOptions): Promise<void> {
@@ -74,6 +76,7 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
     let failure: unknown;
     const tasks = new Set<Promise<void>>();
     const partitions = new Map<number, Partition>();
+    const paused = new Map<number, Promise<void>>();
     const track = (task: Promise<void>) => {
         tasks.add(task);
         void task.catch((error) => { failure ??= error; }).finally(() => { tasks.delete(task); });
@@ -112,6 +115,12 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
         // One snapshot for the complete offer. Each write still compares and locks its own PG cursor.
         const { pool, topic } = options;
         if (offered.some(item => item.topic !== topic)) throw new Error("Unexpected projection topic");
+        // A seek already handed to the native client can outlive revocation.
+        // Finish it before reusing this consumer for the same partition.
+        if (paused.size) {
+            await Promise.allSettled(offered.map(item => paused.get(item.partition)));
+            if (assignment !== current || options.signal.aborted || failure) return;
+        }
         const positions = await projectionOffsets(pool, topic, offered.map(item => item.partition));
         if (assignment !== current || options.signal.aborted || failure) return;
         const loaded = await Promise.all(offered.map(async ({ partition }) => {
@@ -127,8 +136,10 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
         }));
         if (assignment !== current || options.signal.aborted || failure) return;
         consumer.assign(loaded.map(({ topic, partition, offset }) => ({ topic, partition, offset })));
+        // librdkafka may keep an application pause across unassign/assign.
         for (const { partition, projection } of loaded) {
-            partitions.set(partition, { id: partition, projection, queue: [], bytes: 0, readyAt: 0 });
+            if (paused.delete(partition)) consumer.resume([{ topic, partition }]);
+            partitions.set(partition, { id: partition, projection, queue: [], bytes: 0, readyAt: 0, busySince: 0 });
         }
     }
     function ready(partition: Partition, now: number) {
@@ -139,6 +150,7 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
     async function drain(partition: Partition, generation: number) {
         const current = () => generation === assignment && !failure && !options.signal.aborted;
         do {
+            partition.busySince = performance.now();
             const { batch, bytes } = takeProjectionBatch(partition.queue);
             let attempt = 0;
             for (;;) {
@@ -167,6 +179,17 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
                 }
             }
             partition.bytes -= bytes;
+            if (current() && paused.has(partition.id)) {
+                // The suffix was discarded, so resume only at this committed PG boundary.
+                const offset = Number(partition.projection.nextOffset);
+                if (!Number.isSafeInteger(offset)) throw Error("Invalid Kafka resume offset");
+                const target = { topic: options.topic, partition: partition.id };
+                await new Promise<void>((resolve, reject) =>
+                    consumer.seek({ ...target, offset }, 3000, err => err && current() ? reject(err) : resolve()));
+                if (!current()) return;
+                consumer.resume([target]);
+                paused.delete(partition.id);
+            }
         } while (current() && ready(partition, performance.now()));
     }
 
@@ -205,16 +228,26 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
                 bytes += partition.bytes;
             }
             if (queued >= maxQueued || bytes >= queueBytes) {
+                // A short burst can drain normally. A stalled prefix must not hold the
+                // whole assignment hostage. Keep exactly the batch already in flight.
+                if (partitions.size > 1) for (const p of partitions.values()) {
+                    if (!p.inFlight || !p.queue.length || now - p.busySince < stalledBatchMs) continue;
+                    consumer.pause([{ topic: options.topic, partition: p.id }]);
+                    paused.set(p.id, p.inFlight);
+                    for (const message of p.queue) p.bytes -= message.value?.length ?? 0;
+                    p.queue.length = 0;
+                }
                 await delay(5);
                 continue;
             }
             // The binding applies its timeout to each record. Only block when asking for one.
             const generation = assignment;
-            const count: number = readWasFull || queued > 0 ? readSize : 1;
+            const idle: boolean = !readWasFull && !queued;
+            const count: number = idle ? 1 : Math.min(readSize, maxQueued - queued);
             if (!readWasFull && queued > 0) await delay(waitMs);
             if (options.signal.aborted || failure) break;
             if (generation !== assignment) continue;
-            consumer.setDefaultConsumeTimeout(count === 1 ? idleReadMs : 0);
+            consumer.setDefaultConsumeTimeout(idle ? idleReadMs : 0);
             const messages = await new Promise<Message[]>((resolve, reject) => {
                 consumer.consume(count, (error, records) => error ? reject(error) : resolve(records));
             });
@@ -225,6 +258,7 @@ async function consumeAssignment(options: ProjectorOptions): Promise<void> {
                 const partition = partitions.get(message.partition);
                 if (!partition) throw new Error("Kafka delivered a record outside the loaded assignment");
                 if (!Number.isSafeInteger(message.offset) || message.offset < 0) throw new Error("Invalid Kafka offset");
+                if (paused.has(partition.id)) continue;
                 if (!partition.queue.length) partition.readyAt = readyAt;
                 partition.queue.push(message);
                 partition.bytes += message.value?.length ?? 0;

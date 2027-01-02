@@ -49,16 +49,18 @@ The plugin keeps at most 131,072 trace associations for up to 15 minutes, expiri
 
 Use this optional service for internal estimates. The [consumer](adr/0019-model-metering.md) observes upstream attempts, including retries, failures and compaction. A response might never reach Pi. A gateway failure can leave no observation at all. Session history, user balances and inference authorization are independent.
 
-Use the same image as the Worker. Give the service a PostgreSQL database, access to the dedicated usage topic and a supervisor that restarts it on failure. It initializes only `pma_metering.model_usage` and its indexes. It requires no model key or access to user files. A separate PG database is supported. The installing role needs schema creation rights. Limit reports to trusted operators with read access.
+Use the same image as the Worker. Give the service a PostgreSQL database, access to the dedicated usage topic and a supervisor that restarts it on failure. During deployment, install `pma_metering.model_usage` and its indexes with the separate `migrate-metering` command. A running consumer checks the table before joining its group. It requires no model key or access to user files. A separate PG database is supported. The installing role needs schema creation rights. Limit reports to trusted operators with read access.
 
 ```sh
-# Set PMA_DATABASE_URL and PMA_KAFKA_BROKERS as for the other services.
+# Set PMA_DATABASE_URL for the metering database. Use the installer role once.
+node src/main.ts migrate-metering
+# Start each consumer with its database credentials and PMA_KAFKA_BROKERS.
 export PMA_USAGE_TOPIC=pma-model-usage-v1
 export PMA_METER_PRICES_FILE=/etc/pma/prices.json
 node src/main.ts metering
 ```
 
-Use the gateway's actual topic name. Replicas share group `pma-metering-<topic>`. A new group starts at the earliest retained observation. Each replica writes up to 256 records in one synchronous transaction and then commits the next offset for each affected partition. Scale up to the topic partition count. A failed commit stops the replica. Restarting can replay the batch without duplicating amounts. A malformed record stops consumption before acknowledgement and reports only its partition and offset. Check the producer contract and fix the reader or configuration before resuming. Monitor consumer lag against topic retention and check the gateway's drop counters.
+Use the gateway's actual topic name. Replicas share group `pma-metering-<topic>`. A new group starts at the earliest retained observation. Each replica [waits for the first record](adr/0053-partition-isolation.md), drains immediately available records, writes up to 256 observations in one synchronous transaction and then commits the next offset for each affected partition. Scale up to the topic partition count. A failed commit stops the replica. Restarting can replay the batch without duplicating amounts. A malformed record stops consumption before acknowledgement and reports only its partition and offset. Check the producer contract and fix the reader or configuration before resuming. Monitor consumer lag against topic retention and check the gateway's drop counters.
 
 ### Price file
 

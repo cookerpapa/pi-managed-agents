@@ -173,3 +173,22 @@ BEGIN
     RETURN reply;
 END $$;
 REVOKE ALL ON FUNCTION pma_platform.apply_agent_command(uuid,bigint,uuid) FROM PUBLIC;
+
+-- The caller holds the pending operation lock. A rejected mutation can have
+-- rolled back to its savepoint, so reacquire the Session lock before settlement.
+CREATE OR REPLACE FUNCTION pma_platform.finish_platform_command(s uuid, t bigint, op uuid, reply text)
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM FROM pma_platform.session_fencing WHERE session_id=s FOR UPDATE;
+    DELETE FROM pma_platform.tool_operations o USING pi_durable.tasks task
+        WHERE o.session_id=s AND o.task_id=t AND o.operation_id=op AND o.state='pending'
+          AND task.session_id=s AND task.id=t AND task.status='terminal';
+    IF FOUND THEN RETURN; END IF;
+    UPDATE pma_platform.tool_operations
+        SET state='completed',content=jsonb_build_object('kind','platform','tool',content->>'tool',
+            'commandHash',content->>'commandHash','result',reply)
+        WHERE session_id=s AND task_id=t AND operation_id=op AND state='pending';
+    IF NOT FOUND THEN RAISE EXCEPTION 'Platform command claim lost'; END IF;
+    PERFORM pg_notify('pma_turn_ready',json_build_array(json_build_array(s,'reply'))::text);
+END $$;
+REVOKE ALL ON FUNCTION pma_platform.finish_platform_command(uuid,bigint,uuid,text) FROM PUBLIC;

@@ -1,5 +1,19 @@
 # Scheduling, tools and recovery
 
+## Install before scaling
+
+Use the same release for database installation and application services. Keep the runtime database separate from the optional metering database if desired. Set `PMA_DATABASE_URL` for each command. Supply a migration role that owns the SQL definitions. The corresponding Docker arguments are `migrate` and `migrate-metering`.
+
+```sh
+node src/main.ts migrate
+# Only when collecting usage, with the metering database selected
+node src/main.ts migrate-metering
+```
+
+For an upgrade, suspend ingress and maintenance, drain writers and pending commands, check projection positions, stop the previous applications and run the installers once. Then start the matching roles before opening ingress. No application should be rolling old SQL definitions back by starting up. Platform processes perform a [read-only contract check](adr/0055-release-migration.md) before liveness or assignment. The metering consumer checks only its own table. Embedded applications may use `migratePostgres(pool)` during installation and `checkPostgres(pool)` during startup. Contract mismatch requires the matching release, not a newer instance of an old image.
+
+This release also updates [mail, fences and tool settlement](adr/0052-turn-progress.md), [device and login invalidation](adr/0051-device-lifetime.md), [file publication](adr/0057-pool-publication.md) and a [history cleanup index](adr/0054-history-release-pages.md). Do not downgrade during active work. Restore the preceding SQL and application roles under drain. Existing SDK clients can reconnect, but need a client update for the long-connection fix.
+
 ## Local PostgreSQL sizing
 
 [32gb-dev.conf](../deploy/postgresql/32gb-dev.conf) is the profile used for the [mixed replay](performance/device-links.md#mixed-projection-and-device-admission) on a development host with 32 GiB RAM. It sets 4 GiB of shared buffers, 32 MiB of WAL buffers and a 12 GiB checkpoint target. The target is a soft limit. Check disk headroom and memory for the other roles first. Leave fsync enabled and preserve the application’s synchronous and asynchronous commit boundaries.
@@ -177,6 +191,8 @@ For [grouped tool checkpoints](adr/0040-parallel-tool-commits.md), drain writers
 Run `migratePostgres(pool)` before deploying readers of `pma_platform.native_metadata`. SQL uses the helper only for canonical identifiers and tags. The application decodes the original text. A rejected projection reports its partition, offset range and SQLSTATE without the database detail. Investigate repeated failures at the same cursor and retry from the committed position.
 
 For each partition, PG commits the native rows, effective writer epoch, and next Kafka offset together with `synchronous_commit=off`. The Projector [loads uncached Sessions together](performance/cold-projection.md) and applies consecutive accepted commits with bulk SQL. First bindings are checked before the corresponding native writes. The cache changes only after a confirmed commit. Document creation, copying and retirement follow the native storage path at their original positions in the same transaction. After a disconnect or a partition reassignment, the Projector rereads PG's committed position and resumes there. After a PG process crash, PostgreSQL first recovers its data from WAL, then the Projector reapplies any lost asynchronous tail from Kafka. Retain all records from each partition’s confirmed next offset onwards. For recovery experiments, disable time and size expiry on the test topic.
+
+When multiple partitions share a reader, the [local overload path](adr/0053-partition-isolation.md) can pause a partition after 250 ms without a commit at the global queue threshold. The reader keeps its in-flight batch, discards only the uncommitted suffix and seeks to PG's committed next offset before resuming. Ordinary batches do not pause or seek. Global limits still apply if everything stalls.
 
 ### Session log retention
 

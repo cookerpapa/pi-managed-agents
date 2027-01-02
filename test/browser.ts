@@ -1274,8 +1274,12 @@ try {
         answer(tool("write", { path:"report.txt", content:"新报告" }), { stopReason: "toolUse" }),
         answer("此次写入已取消。"),
     ]);
+    const badge = p.waitForResponse(async response =>
+        response.url().includes("approvalsOnly=1") && response.ok() &&
+        (await response.json().catch(() => undefined))?.approvalCount === 1);
     await send("更新测试报告");
     await p.getByLabel("1 项待审批").waitFor();
+    assert.deepEqual(await (await badge).json(), { approvalCount: 1 });
     await button("设备与审批").click();
     await p.locator(".review code").filter({ hasText: "report.txt" }).waitFor();
     await p.locator(".review pre").filter({ hasText: "新报告" }).waitFor();

@@ -233,8 +233,9 @@ export default function Devices({ base, url, session, active, tree, version }: {
     const [refresh, reload] = useState(0);
     const path = base + "devices";
     const id = session?.sessionId;
-    const count = catalog?.approvals.length ?? 0;
-    const seen = useRef(0);
+    const [badge, updateBadge] = useState<{ id?: string; count: number }>();
+    const count = badge?.id === id ? badge?.count ?? 0 : 0;
+    const seen = useRef<{ id?: string; version: number } | null>(null);
     const reset = () => { add(false); invite(undefined); edit(undefined); remove(undefined); fail(""); };
     const read = () => reload(n => n + 1);
     const close = () => {
@@ -242,18 +243,28 @@ export default function Devices({ base, url, session, active, tree, version }: {
         pending.current = null;
         wait(false);
         reset();
+        set(undefined);
         show(false);
     };
     useEffect(() => {
-        if (!open && (!id || seen.current === version)) return;
+        if (!open && (!id || (seen.current?.id === id && seen.current.version === version))) return;
         const controller = new AbortController();
         const signal = controller.signal;
         let timer: number;
         const load = async () => {
             try {
-                const data = await api<Catalog>(path + (id ? "?sessionId=" + id : ""), undefined, signal);
+                const target = path + (id ? "?sessionId=" + id : "");
+                if (!open) {
+                    const data = await api<{ approvalCount: number }>(target + "&approvalsOnly=1", undefined, signal);
+                    if (signal.aborted) return;
+                    seen.current = { id, version };
+                    updateBadge({ id, count: data.approvalCount });
+                    return;
+                }
+                const data = await api<Catalog>(target, undefined, signal);
                 if (signal.aborted) return;
-                seen.current = version;
+                seen.current = { id, version };
+                updateBadge({ id, count: data.approvals.length });
                 set(data);
                 if (ticket && data.devices.some(d => d.id === ticket.id && d.status !== "pairing")) invite(undefined);
             } catch (error) {

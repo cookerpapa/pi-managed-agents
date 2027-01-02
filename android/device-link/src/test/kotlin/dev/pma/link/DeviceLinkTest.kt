@@ -164,6 +164,28 @@ class DeviceLinkTest {
         assertEquals(1, calls.get())
     }
 
+    @Test fun longConnectionSurvivesManyReceiptsAndLateAcknowledgements() {
+        link().use {
+            it.pair(endpoint, deviceId, ticket)
+            val peer = peers.next()
+            peer.open()
+            peer.ready()
+            peer.received(id())
+            val first = id()
+            repeat(65_537) { i ->
+                val op = if (i == 0) first else id()
+                peer.run(op, deadline = System.currentTimeMillis() + 60_000)
+                assertFalse(peer.reply().getBoolean("isError"))
+                peer.received(op)
+            }
+            assertEquals(65_537, calls.get())
+            assertFalse(peer.stopped)
+            peer.run(first)
+            assertTrue(peer.stopped)
+            assertEquals(65_537, calls.get())
+        }
+    }
+
     @Test fun reconnectOnlyCollectsTheOriginalReply() {
         link().use {
             it.pair(endpoint, deviceId, ticket)

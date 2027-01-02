@@ -1,0 +1,5 @@
+# 55. Install SQL at release time
+
+2027-01-02. Extends [the managed schema](0016-postgres-bootstrap.md). Running the installer on an up-to-date database still takes table locks. A new Projector blocked on devices while holding a lock that delayed mail. Keep DDL in the existing serialized transaction invoked explicitly with the migrate command. Install metering independently with migrate-metering. Preserve the programmatic installers and the existing checks on supported upgrades and active writers.
+
+Publish a contract number as the last function of the platform migration. Increment it for incompatible SQL changes. Each CLI role checks it with one SELECT before opening listeners or taking work. Missing or incompatible contracts fail startup. A check is a release compatibility test, not a catalog repair. Keep the standalone storage initializer independent. On a matched upgrade pause ingress, drain, install SQL once and then start services. During rollback restore the previous functions before restarting older roles. No provider state, credentials or event formats change.

@@ -33,7 +33,14 @@ export async function runMetering(options: {
     pool: Pool; brokers: string; topic: string; book: Book; signal: AbortSignal;
 }) {
     const { pool, brokers, topic, book, signal } = options;
-    await installMetering(pool);
+    // Installing indexes during consumer startup can block other writers.
+    try {
+        await pool.query("SELECT id,event,price,pico_usd,disputed FROM pma_metering.model_usage LIMIT 0");
+    } catch (error) {
+        if (error && typeof error === "object" && "code" in error && (error.code === "42P01" || error.code === "42703"))
+            throw new UsageError("Run migrate-metering before starting the usage consumer");
+        throw error;
+    }
     const { default: kafka } = await import("@confluentinc/kafka-javascript");
     const consumer = new kafka.KafkaConsumer({
         "metadata.broker.list": brokers, "group.id": "pma-metering-" + topic,
@@ -47,12 +54,17 @@ export async function runMetering(options: {
     try {
         await new Promise<void>((resolve, reject) => consumer.connect(undefined, e => e ? reject(e) : resolve()));
         consumer.subscribe([topic]);
-        consumer.setDefaultConsumeTimeout(200);
+        function read(count: number, timeout: number) {
+            consumer.setDefaultConsumeTimeout(timeout);
+            return new Promise<Message[]>((resolve, reject) =>
+                consumer.consume(count, (error, rows) => error ? reject(error) : resolve(rows)));
+        }
         while (!signal.aborted) {
             if (fatal) throw new UsageError("Usage consumer stopped");
-            const batch = await new Promise<Message[]>((resolve, reject) =>
-                consumer.consume(256, (e, records) => e ? reject(e) : resolve(records)));
+            // The binding applies its timeout per record. Do not wait for 255 more arrivals.
+            const batch = await read(1, 200);
             if (!batch.length) continue;
+            if (!signal.aborted) batch.push(...await read(255, 0));
             const disputed = await storeUsage(pool, batch, book);
             if (disputed) console.warn("New conflicting usage identities", disputed);
             const next = new Map<number, number>();

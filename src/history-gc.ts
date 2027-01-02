@@ -124,20 +124,39 @@ async function reclaim(db: PoolClient, sessionId: string, retired: boolean, limi
     return { removed: limit - remaining, drained: remaining > 0 };
 }
 
-/** One short transaction. Share a cursor across a sweep to rotate eligible sources. */
-export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { after?: string }) {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4096) throw new Error("Invalid history collection limit");
-    const after = cursor?.after;
-    const batch = await inTransaction(pool, "write", async (client) => {
-        // A branch released after the snapshot must still pin its pages for this pass.
+type Release = { request_id: string; session_id: string; finished: string; gc_sources: string[] };
+type Page = Map<string, Release[]>;
+
+async function* releasedPages(pool: Pool) {
+    let last: Release | undefined;
+    for (;;) {
+        // Keep microseconds for both pagination and clearing a particular receipt.
+        const { rows }: { rows: Release[] } = await pool.query(`
+            SELECT request_id,session_id,finished_at::text AS finished,gc_sources
+            FROM pma_platform.history_edits
+            WHERE finished_at IS NOT NULL AND cardinality(gc_sources)>0
+              ${last ? "AND (finished_at,request_id,session_id)>($2,$3,$4)" : ""}
+            ORDER BY finished_at,request_id,session_id LIMIT $1`,
+            last ? [batchSize,last.finished,last.request_id,last.session_id] : [batchSize]);
+        if (!rows.length) return;
+        const page: Page = new Map();
+        for (const row of rows) for (const source of row.gc_sources) {
+            const releases = page.get(source);
+            if (releases) releases.push(row);
+            else page.set(source, [row]);
+        }
+        yield page;
+        if (rows.length < batchSize) return;
+        last = rows.at(-1);
+    }
+}
+
+async function collectSource(pool: Pool, page: Page, candidates: string[], limit: number) {
+    return inTransaction(pool, "write", async (client) => {
+        // The page suggests work. Only this snapshot can establish eligibility and references.
         await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-        // Sort before taking any locks. On wrap, false (higher UUIDs) sorts before true.
-        const skipped: string[] = [];
         const candidate = async () => (await client.query<{ session_id: string; retired: boolean; receipts: boolean }>(`
-            SELECT idle.* FROM (
-                SELECT source FROM (${releasedSources}) released WHERE source<>ALL($2::uuid[])
-                ORDER BY CASE WHEN $1::uuid IS NULL THEN random() END, source <= $1, source
-            ) d
+            SELECT idle.* FROM unnest($1::uuid[]) d(source)
             CROSS JOIN LATERAL (
                 SELECT f.session_id,f.retired_at IS NOT NULL AS retired, EXISTS (
                     SELECT FROM pi_durable.submissions WHERE session_id=f.session_id AND status IN ('queued','placed')
@@ -153,55 +172,106 @@ export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { a
                     WHERE session_id=f.session_id AND state IN ('queued','running','sleeping'))
                 FOR UPDATE OF f SKIP LOCKED
             ) idle LIMIT 1
-        `, [after ?? null, skipped])).rows[0];
-        // Bound locks and rescans even if several paused sources have inconsistent native mail.
-        let source: Awaited<ReturnType<typeof candidate>> | undefined = await candidate();
-        while (source && !source.retired && source.receipts && !await pausedMail(client, source.session_id)) {
-            skipped.push(source.session_id);
-            source = skipped.length < 4 ? await candidate() : undefined;
-        }
-        let removed = 0;
-        if (source) {
-            const id = source.session_id;
-            const batch = await reclaim(client, id, source.retired, limit);
-            removed = batch.removed;
-            if (batch.drained) {
-                if (!source.retired) await client.query("SELECT pma_platform.merge_empty_gaps($1)", [id]);
-                await client.query(`UPDATE pma_platform.history_edits SET gc_sources=array_remove(gc_sources,$1)
-                    WHERE finished_at IS NOT NULL AND $1=ANY(gc_sources)`, [id]);
+        `, [candidates.slice(0, batchSize)])).rows[0];
+        for (let attempt = 0; attempt < 4; attempt++) {
+            const source = await candidate();
+            if (!source) {
+                candidates.splice(0, batchSize);
+                break;
             }
+            const id = source.session_id;
+            candidates.splice(0, candidates.indexOf(id) + 1);
+            if (!source.retired && source.receipts && !await pausedMail(client, id)) continue;
+
+            const batch = await reclaim(client, id, source.retired, limit);
+            let cleared = 0;
+            if (batch.drained && batch.removed < limit) {
+                if (!source.retired) await client.query("SELECT pma_platform.merge_empty_gaps($1)", [id]);
+                const keys = page.get(id)!.slice(0, limit - batch.removed);
+                const result = await client.query(`
+                    UPDATE pma_platform.history_edits e SET gc_sources=array_remove(e.gc_sources,$1)
+                    FROM unnest($2::uuid[],$3::uuid[],$4::timestamptz[]) k(request_id,session_id,finished_at)
+                    WHERE (e.request_id,e.session_id,e.finished_at)=(k.request_id,k.session_id,k.finished_at)
+                      AND $1=ANY(e.gc_sources)`, [id, keys.map(k => k.request_id), keys.map(k => k.session_id),
+                        keys.map(k => k.finished)]);
+                cleared = result.rowCount!;
+            }
+            return { id, removed: batch.removed, cleared };
         }
-        const purged = await client.query(
-            `
-            DELETE FROM pma_platform.history_edits WHERE request_id IN (
-                SELECT request_id FROM pma_platform.history_edits WHERE ${receiptExpired}
-                GROUP BY request_id HAVING bool_and(cardinality(gc_sources)=0) LIMIT $1
-            )
-        `,
-            [limit],
-        );
-        return { removed, source: source?.session_id, receipts: purged.rowCount ?? 0 };
     });
-    // The caller owns one cursor per sweep. Advance it only after COMMIT.
-    if (cursor && batch.source) cursor.after = batch.source;
-    return { removed: batch.removed, processed: !!batch.source, receipts: batch.receipts };
+}
+
+// Request members must expire together. An oversized group gets a purge to itself.
+async function purgeReceipts(pool: Pool, limit: number) {
+    return inTransaction(pool, "write", async db => (await db.query(`
+        WITH eligible AS (
+            SELECT request_id, count(*) AS n FROM pma_platform.history_edits
+            GROUP BY request_id
+            HAVING bool_and(finished_at IS NOT NULL AND ${receiptExpired} AND cardinality(gc_sources)=0)
+            ORDER BY request_id LIMIT $1
+        ), budget AS (
+            SELECT request_id,n,sum(n) OVER (ORDER BY request_id) AS total FROM eligible
+        )
+        DELETE FROM pma_platform.history_edits WHERE request_id IN (
+            SELECT request_id FROM budget WHERE total<=$1 OR total=n
+        )`, [limit])).rowCount!);
+}
+
+function rotate(page: Page, after?: string) {
+    const ids = [...page.keys()].sort();
+    const start = after ? ids.findIndex(id => id > after) : Math.floor(Math.random() * ids.length);
+    return start > 0 ? ids.slice(start).concat(ids.slice(0, start)) : ids;
+}
+
+export async function collectHistory(pool: Pool, limit = batchSize, cursor?: { after?: string }) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4096) throw new Error("Invalid history collection limit");
+    for await (const page of releasedPages(pool)) {
+        const candidates = rotate(page, cursor?.after);
+        while (candidates.length) {
+            const batch = await collectSource(pool, page, candidates, limit);
+            if (!batch) continue;
+            if (cursor) cursor.after = batch.id;
+            return { removed: batch.removed, cleared: batch.cleared, processed: true, receipts: 0 };
+        }
+    }
+    return { removed: 0, cleared: 0, processed: false, receipts: await purgeReceipts(pool, limit) };
 }
 
 export async function sweepHistory(pool: Pool, budget?: number, maxMs = 60_000) {
     const deadline = performance.now() + maxMs;
     const maxBatches = budget ?? 1000;
-    // Spend unused row capacity on more small sources, without enlarging a transaction.
     const rowBudget = budget === undefined ? 100 * batchSize : Infinity;
-    const cursor = {};
-    let removed = 0, receipts = 0, batches = 0;
-    while (batches < maxBatches && performance.now() < deadline) {
-        const remaining = rowBudget - Math.max(removed, receipts);
-        if (remaining < 2) break;
-        const batch = await collectHistory(pool, Math.min(batchSize, remaining), cursor);
-        removed += batch.removed;
-        receipts += batch.receipts;
-        if (!batch.processed && !batch.receipts) return { removed, receipts, batches, budgetUsed: false };
+    let removed = 0, cleared = 0, receipts = 0, batches = 0;
+    const capacity = () => Math.min(batchSize, rowBudget - removed - cleared - receipts);
+    const full = () => batches >= maxBatches || performance.now() >= deadline || capacity() < 2;
+    const result = (budgetUsed: boolean) => ({ removed, cleared, receipts, batches, budgetUsed });
+    if (full()) return result(maxBatches > 0);
+    // Give old retries a turn even when a new release backlog fills every sweep.
+    if (maxBatches > 1) {
+        receipts = await purgeReceipts(pool, capacity());
+        if (receipts) batches++;
+    }
+    while (!full()) {
+        const before = removed + cleared;
+        for await (const page of releasedPages(pool)) {
+            const candidates = rotate(page);
+            while (candidates.length) {
+                if (full()) return result(true);
+                const batch = await collectSource(pool, page, candidates, capacity());
+                if (!batch) continue;
+                batches++;
+                removed += batch.removed;
+                cleared += batch.cleared;
+            }
+            if (full()) return result(true);
+        }
+        if (before === removed + cleared) break;
+    }
+    while (!full()) {
+        const n = await purgeReceipts(pool, capacity());
+        if (!n) return result(false);
+        receipts += n;
         batches++;
     }
-    return { removed, receipts, batches, budgetUsed: maxBatches > 0 };
+    return result(true);
 }

@@ -89,6 +89,18 @@ export async function inTransaction<T>(
     }
 }
 
+const runtimeContract = 1;
+
+export async function checkPostgres(pool: Pool): Promise<void> {
+    try {
+        const { rows: [row] } = await pool.query("SELECT pma_platform.runtime_contract() AS version");
+        if (row.version === runtimeContract) return;
+    } catch (error) {
+        if (!["42883", "3F000"].includes((error as { code: string }).code)) throw error;
+    }
+    throw Error("Database contract mismatch. Run node src/main.ts migrate with the matching release.");
+}
+
 export async function migratePostgres(pool: Pool): Promise<void> {
     await inTransaction(pool, "write", async (client) => {
         await client.query("SELECT pg_advisory_xact_lock(795281, 1)");
@@ -173,7 +185,7 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             throw new Error("Unsupported or partial Pi database. See docs/runtime.md before upgrading a pre-tenant installation.");
         }
         if (schema.fresh) {
-            await install("schema", "auth-schema", "tenants", "history-ranges", "turn-leases", "turn-parking");
+            await install("schema", "auth-schema", "tenants", "history-ranges", "turn-leases");
         } else {
             await install("turn-lease-check");
             if (!schema.pause_id) await install("pause-upgrade");
@@ -218,9 +230,12 @@ export async function migratePostgres(pool: Pool): Promise<void> {
         `);
         if (!schema.schedules || !schema.pause_id) await install("schedules");
         if (!schema.tree) await install("agent-tree");
-        await install("native-fields", "turn-locks");
+        await install("native-fields", "turn-locks", "turn-parking");
         if (upgradeCommands || !schema.session_events) await install("turn-stop");
         await install("history-gaps", "history-edits");
+        await client.query(`CREATE INDEX IF NOT EXISTS history_gc_pending
+            ON pma_platform.history_edits(finished_at,request_id,session_id)
+            WHERE finished_at IS NOT NULL AND cardinality(gc_sources)>0`);
         if (schema.fresh) await client.query(`
             CREATE TRIGGER guard_history_link BEFORE UPDATE OR DELETE ON pma_platform.history_links
                 FOR EACH ROW EXECUTE FUNCTION pma_platform.guard_history_link()
@@ -280,7 +295,9 @@ export async function migratePostgres(pool: Pool): Promise<void> {
             DROP FUNCTION IF EXISTS pma_platform.route_agent_result();
             DROP FUNCTION IF EXISTS pma_platform.run_agent_tool(uuid,bigint,jsonb,bigint,uuid,json);
         `);
-        await install("agent-routing", "devices");
+        await install("agent-routing", "devices", "stream-revocation");
         if (schema.fresh) await install("native-projection");
+        await client.query(`CREATE OR REPLACE FUNCTION pma_platform.runtime_contract()
+            RETURNS integer LANGUAGE sql IMMUTABLE AS $$ SELECT ${runtimeContract} $$`);
     });
 }

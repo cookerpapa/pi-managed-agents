@@ -101,19 +101,25 @@ export class SessionEvents {
     private repairing?: Promise<void>;
     private readonly heartbeat = setInterval(() => {
         const viewed: [string, string][] = [];
+        const logins = new Map<string, Viewer[]>();
         for (const [id, group] of this.viewers) {
             this.queueState(id, false);
             let sender: string | undefined;
             for (const viewer of group) {
                 if (viewer.initial) continue;
                 write(viewer, ": keep-alive\n\n");
+                const id = viewer.access.loginId;
+                const peers = logins.get(id);
+                if (peers) peers.push(viewer);
+                else logins.set(id, [viewer]);
                 if (viewer.watchMail && !viewer.res.destroyed && !viewer.res.writableEnded)
                     sender = viewer.access.userId;
             }
             if (sender) viewed.push([id, sender]);
         }
-        if (this.families.size && !this.repairing) {
-            const repairs = [this.reconcileFamilies()];
+        if (logins.size && !this.repairing) {
+            const repairs = [this.checkLogins(logins).catch(() => this.disconnect())];
+            if (this.families.size) repairs.push(this.reconcileFamilies());
             if (viewed.length) repairs.push(this.live.reconcileMail(viewed));
             this.repairing = Promise.allSettled(repairs).then(() => { this.repairing = undefined; });
         }
@@ -375,9 +381,18 @@ export class SessionEvents {
             }
     }
 
-    async revoke(loginId: string) {
-        this.disconnect(loginId);
-        await this.pool.query("SELECT pg_notify('pma_stream_revoked',$1)", [loginId]);
+    private async checkLogins(logins: Map<string, Viewer[]>) {
+        const ids = [...logins.keys()];
+        for (let i = 0; i < ids.length; i += 256) {
+            const batch = ids.slice(i, i + 256);
+            const { rows } = await this.pool.query<{ id: string }>(
+                'SELECT id FROM pma_auth.session WHERE id=ANY($1::uuid[]) AND "expiresAt">clock_timestamp()',
+                [batch],
+            );
+            const live = new Set(rows.map(row => row.id));
+            for (const id of batch)
+                if (!live.has(id)) for (const viewer of logins.get(id)!) viewer.res.end();
+        }
     }
 
     async close() {

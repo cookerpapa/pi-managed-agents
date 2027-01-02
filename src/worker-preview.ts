@@ -13,7 +13,7 @@ export type Preview = {
     sessionId: string;
     seq: number;
     snapshot: boolean;
-    entries: { seq: number; item: TranscriptEntry }[];
+    entries: { seq: number; item: TranscriptEntry; confirm?: true }[];
     draft?: DraftChange;
     omitted: number;
 };
@@ -86,7 +86,13 @@ class LeasePreview {
         for (const change of changes) {
             if (change.type === "entry" && change.value.conversationId === ROOT_CONVERSATION_ID) {
                 const item = displayEntry(change.value, true, false);
-                if (item) added.push({ seq, item });
+                if (item) {
+                    const message = change.value.model?.[0];
+                    const confirm = item.type === "toolResult" && !item.failed &&
+                        (item.name === "preview" || (item.name === "read" && message?.role === "toolResult" &&
+                            message.content[0]?.type === "image"));
+                    added.push({ seq, item, ...(confirm && { confirm: true as const }) });
+                }
             } else if (
                 change.type === "document" &&
                 change.conversationId === ROOT_CONVERSATION_ID &&

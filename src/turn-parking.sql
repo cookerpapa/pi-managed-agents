@@ -1,4 +1,4 @@
-CREATE FUNCTION pma_platform.park_turn(s uuid, generation bigint, owner uuid, due timestamptz)
+CREATE OR REPLACE FUNCTION pma_platform.park_turn(s uuid, generation bigint, owner uuid, due timestamptz)
 RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN
     PERFORM 1 FROM pma_platform.session_fencing
@@ -11,7 +11,7 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION pma_platform.wake_due_turns(batch_size integer) RETURNS integer LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION pma_platform.wake_due_turns(batch_size integer) RETURNS integer LANGUAGE plpgsql AS $$
 DECLARE
     ids uuid[];
     affected integer;
@@ -25,7 +25,6 @@ BEGIN
     UPDATE pma_platform.turns SET state='queued',wake_at=NULL
       WHERE session_id=ANY(ids) AND state='sleeping' AND wake_at<=clock_timestamp();
     GET DIAGNOSTICS affected=ROW_COUNT;
-    IF affected>0 THEN PERFORM pg_notify('pma_turn_ready',''); END IF;
     RETURN affected;
 END
 $$;

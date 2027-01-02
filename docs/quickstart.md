@@ -24,6 +24,14 @@ export PMA_MODEL_ID='your-model-id'
 
 Choose a model ID present in both your endpoint and the pinned Pi catalog. To list the IDs, run `node --input-type=module -e 'import { openaiProvider } from "@earendil-works/pi-ai/providers/openai"; console.log(openaiProvider().getModels().map(m => m.id))'`.
 
+## Install the database
+
+Run the installer once with the release image or checkout. Use the same database for all three services. The installer needs DDL rights. Running roles never repair a missing schema.
+
+```sh
+node src/main.ts migrate
+```
+
 ## Start the three processes
 
 Use the same shell. Wait for the scheduler to print its listening port before starting the other roles.

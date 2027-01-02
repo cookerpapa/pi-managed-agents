@@ -1131,14 +1131,16 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
             INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
             SELECT $1,i,1,i,'{}' FROM generate_series(2,4) i`, [id]);
         expect(await historyGcPlan(pool)).toEqual({ sources: 1, requests: 1 });
-        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 2, receipts: 0 });
-        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 1, receipts: 1 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 2, cleared: 0, receipts: 0 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 1, cleared: 1, receipts: 0 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: true, removed: 0, cleared: 1, receipts: 0 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, cleared: 0, receipts: 1 });
         expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 0 });
-        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 0 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, cleared: 0, receipts: 0 });
         expect((await pool.query("UPDATE pma_platform.history_edits SET finished_at=now()-interval '7 days'")).rowCount).toBe(1);
         expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 1 });
-        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 1 });
-        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, receipts: 0 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, cleared: 0, receipts: 1 });
+        expect(await collectHistory(pool, 2)).toEqual({ processed: false, removed: 0, cleared: 0, receipts: 0 });
     });
 
     it("protects active history and refuses leases on completed Turns during edits and GC", async () => {
@@ -1330,7 +1332,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await writer.publish(records.find((r) => r.sessionId === id)!);
         await flush();
         expect(await historyChangeStatus(pool, id, edit.requestId)).toMatchObject({ state: "pending", sessions: 2 });
-        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, receipts: 0 });
+        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, cleared: 0, receipts: 0 });
         await expect(mail.accept(address(id), user("wait"))).rejects.toThrow("changing");
         const sender = await pool.connect();
         try {
@@ -1477,6 +1479,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         expect(await collectHistory(pool, 2)).toMatchObject({ removed: 2 });
         expect(await compactions(s)).toEqual({ tasks: [8], receipts: [9] });
         expect((await pool.query("SELECT FROM pi_durable.record_ids WHERE session_id=$1", [s])).rowCount).toBe(3);
+        expect(await collectHistory(pool)).toMatchObject({ removed: 0, cleared: 1 });
         expect((await collectHistory(pool)).processed).toBe(false);
     });
 
@@ -1514,9 +1517,51 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         expect(await sweepHistory(pool, undefined, 0)).toMatchObject({ batches: 0, budgetUsed: true });
         expect(await historyBacklog(pool)).toEqual({ sources: 102, requests: 0, oldestReleaseAt: released });
         expect(await sweepHistory(pool, 1)).toMatchObject({ removed: 1, budgetUsed: true });
-        expect(await sweepHistory(pool)).toEqual({ batches: 101, removed: 101, receipts: 0, budgetUsed: false });
+        expect(await sweepHistory(pool)).toEqual({ batches: 101, removed: 101, cleared: 101, receipts: 0, budgetUsed: false });
         expect(await historyBacklog(pool)).toEqual({ sources: 0, requests: 0, oldestReleaseAt: null });
     }, 15_000);
+
+    it("expires an old complete receipt group even if the next source consumes the sweep", async () => {
+        const s = randomUUID();
+        await pool.query("INSERT INTO pma_platform.session_fencing(session_id,retired_at) VALUES ($1,now())", [s]);
+        await pool.query(`
+            INSERT INTO pma_platform.history_edits(request_id,root_session_id,session_id,epoch,next_seq,finished_at,gc_sources)
+            VALUES (gen_random_uuid(),$1,$1,1,1,now(),ARRAY[$1]::uuid[]),
+                   (gen_random_uuid(),$1,$1,1,1,now()-interval '8 days','{}')`, [s]);
+        await pool.query(`INSERT INTO pi_durable.entries(session_id,id,conversation_id,commit_seq,record)
+            SELECT $1,i,1,i,'{}' FROM generate_series(2,2000) i`, [s]);
+        expect(await sweepHistory(pool, 2)).toEqual({
+            removed: 512, receipts: 1, cleared: 0, batches: 2, budgetUsed: true,
+        });
+        expect(await historyGcPlan(pool)).toEqual({ sources: 1, requests: 0 });
+    });
+
+    it("pages a shared source, skips a busy page and charges each cleared marker", async () => {
+        const [a,b] = [randomUUID(),randomUUID()];
+        await pool.query("INSERT INTO pma_platform.session_fencing(session_id,retired_at) VALUES ($1,now()),($2,now())", [a,b]);
+        await pool.query(`
+            INSERT INTO pma_platform.history_edits(request_id,root_session_id,session_id,epoch,next_seq,finished_at,gc_sources)
+            SELECT gen_random_uuid(),s,s,1,1,now(),ARRAY[s] FROM (
+              SELECT $1::uuid s FROM generate_series(1,1025)
+            ) releases`, [a]);
+        await pool.query(`
+            INSERT INTO pma_platform.history_edits(request_id,root_session_id,session_id,epoch,next_seq,finished_at,gc_sources)
+            VALUES(gen_random_uuid(),$1,$1,1,1,now()+interval '1s',ARRAY[$1]::uuid[])`, [b]);
+        const lock = await pool.connect();
+        try {
+            await lock.query("BEGIN");
+            await lock.query(fenceLock, [a]);
+            expect(await sweepHistory(pool)).toMatchObject({ batches: 1, removed: 0, cleared: 1 });
+        } finally {
+            await lock.query("ROLLBACK");
+            lock.release();
+        }
+        expect(await sweepHistory(pool, 1)).toMatchObject({ batches: 1, cleared: 512, budgetUsed: true });
+        const rest = await pool.query("SELECT FROM pma_platform.history_edits WHERE cardinality(gc_sources)>0");
+        expect(rest.rowCount).toBe(513);
+        expect(await sweepHistory(pool)).toMatchObject({ batches: 2, cleared: 513, budgetUsed: false });
+        expect((await historyBacklog(pool)).sources).toBe(0);
+    });
 
     it("rotates history batches across large and small sources, skipping busy rows and wrapping", async () => {
         const ids = [randomUUID(), randomUUID(), randomUUID()].sort();
@@ -1549,9 +1594,9 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         expect(cursor.after).toBe(locked);
         expect(await historyGcPlan(pool)).toEqual({ sources: 1, requests: 0 });
         // Restarting the job discards the cursor, not the remaining work.
-        expect(await sweepHistory(pool, 0)).toEqual({ removed: 0, receipts: 0, batches: 0, budgetUsed: false });
-        expect(await sweepHistory(pool, 1)).toEqual({ removed: 512, receipts: 0, batches: 1, budgetUsed: true });
-        expect(await sweepHistory(pool, 3)).toEqual({ removed: 464, receipts: 0, batches: 1, budgetUsed: false });
+        expect(await sweepHistory(pool, 0)).toEqual({ removed: 0, cleared: 0, receipts: 0, batches: 0, budgetUsed: false });
+        expect(await sweepHistory(pool, 1)).toEqual({ removed: 512, cleared: 0, receipts: 0, batches: 1, budgetUsed: true });
+        expect(await sweepHistory(pool, 3)).toEqual({ removed: 464, cleared: 1, receipts: 0, batches: 1, budgetUsed: false });
         expect(await historyGcPlan(pool)).toEqual({ sources: 0, requests: 0 });
     });
 
@@ -1906,7 +1951,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await writer.publish((await pendingKafkaFences(pool, 1, writer.topic))[0]);
         await flush();
         expect((await historyChangeStatus(pool, id, request.requestId))?.state).toBe("stale");
-        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, receipts: 0 });
+        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, cleared: 0, receipts: 0 });
         expect(await historyVersion(pool, id)).toBeDefined();
         await mail.accept(address(id), user("still here"));
         expect((await turns.active(id))?.state).toBe("queued");
@@ -1941,7 +1986,7 @@ describe.skipIf(!process.env.PMA_TEST_DATABASE_URL)("independently scheduled age
         await collect();
         expect(await changeHistory(pool, root, request)).toMatchObject({ sessions: 3, state: "completed" });
         await pool.query("UPDATE pma_platform.history_edits SET finished_at=now()-interval '8 days'");
-        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, receipts: 3 });
+        expect(await collectHistory(pool)).toEqual({ processed: false, removed: 0, cleared: 0, receipts: 3 });
         expect(await historyChangeStatus(pool, root, request.requestId)).toBeUndefined();
         expect((await listAgents(pool, root)).map((a) => a.name)).toEqual(["early"]);
         expect(await listAgents(pool, later)).toEqual([]);

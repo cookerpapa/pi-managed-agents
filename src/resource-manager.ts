@@ -402,16 +402,15 @@ export class ResourceManager {
         if (!route) return { route: "wait", id: w };
         if (route.route === "wait") return { route: "wait", id: route.target };
         if (route.route === "guest") {
-            const item = await this.load(route.target);
-            if (
-                !item?.storage_receipt ||
-                item.phase !== "ready" ||
-                item.deleted_at ||
-                item.recheck_id ||
-                item.workspace_id !== w ||
-                item.instance_id !== route.instance
-            )
-                throw Error("Workspace unavailable");
+            const { rows: [item] } = await pool.query<{ storage_receipt: string }>(
+                `SELECT w.storage_receipt FROM pma_platform.workspaces w
+                 JOIN pma_platform.workspace_allocations a USING (workspace_id)
+                 WHERE w.workspace_id=$1 AND w.storage_pool_id=$2 AND w.deleted_at IS NULL
+                   AND w.tenant_id=$3 AND w.assigned_user_id=$4 AND a.allocation_id=$5 AND a.instance_id=$6
+                   AND a.phase='ready' AND a.recheck_id IS NULL`,
+                [w, storage.poolId, owner.tenantId, owner.userId, route.target, route.instance],
+            );
+            if (!item?.storage_receipt) throw Error("Workspace unavailable");
             return { route: "publish", volume: await storage.volume(w, item.storage_receipt) };
         }
         if (route.route !== "direct" && route.route !== "initialize") throw Error("Workspace unavailable");

@@ -86,6 +86,36 @@ it("rejects expired, malformed or duplicate requests and keeps provider failures
     }
 });
 
+it("keeps a long link open without evicting replay protection on receipt", async () => {
+    const clean = new AsyncDisposableStack();
+    try {
+        let calls = 0;
+        const { peer, running, request, submit } = await connect(clean, {
+            ...instrument,
+            callTool() {
+                calls++;
+                return { text: "ok", isError: false };
+            },
+        });
+        const first = request({ deadline: Date.now() + 60_000 });
+        const ack = (id: string) => peer.send(JSON.stringify({ type: "received", connectionId: first.connectionId, id }));
+        ack(randomUUID()); // A late acknowledgement can outlive its reply.
+        for (let i = 0; i < 65_537; i++) {
+            const frame = i ? request() : first;
+            const result = await submit(frame);
+            if (result.id !== frame.id || result.isError) throw Error("Invalid device reply");
+            ack(frame.id);
+        }
+        expect(calls).toBe(65_537);
+        const rejected = expect(running).rejects.toThrow("operation failed");
+        peer.send(JSON.stringify(first));
+        await rejected;
+        expect(calls).toBe(65_537);
+    } finally {
+        await clean.disposeAsync();
+    }
+}, 60_000);
+
 it("signals an in-flight native provider on explicit stop", async () => {
     const clean = new AsyncDisposableStack();
     try {

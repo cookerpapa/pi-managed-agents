@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import type { Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage as msg, fauxToolCall as call } from "@earendil-works/pi-ai/providers/faux";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { instrument } from "../../examples/instrument.ts";
 import { devices } from "../../src/device-control.ts";
 import { startDeviceGateway } from "../../src/device-gateway.ts";
@@ -103,6 +103,7 @@ it.skipIf(!base)(
             ]);
             const approval = async () => (await list()).approvals[0];
             await expect.poll(approval, poll).toMatchObject({ deviceId: id, action: "invoke" });
+            expect(await request({ action: "list", sessionId, approvalsOnly: true })).toEqual({ approvalCount: 1 });
             expect(calls).toEqual([]);
             await request({ action: "decide", id: (await approval()).id, allow: true });
             await expect.poll(() => calls.length, poll).toBe(1);
@@ -131,3 +132,39 @@ it.skipIf(!base)(
     },
     45000,
 );
+
+it.skipIf(!base)("retries a failed disconnect update without needing another socket event", async () => {
+    const clean = new AsyncDisposableStack();
+    try {
+        const lab = await openLab(base!);
+        clean.defer(lab.close);
+        const { pool, grant } = lab;
+        const errors: unknown[] = [];
+        const secret = randomUUID();
+        const gateway = await startDeviceGateway({ pool, gateway: "sdk", secret, onError: e => errors.push(e) });
+        clean.defer(() => gateway.close());
+        const network = { secret, routes: { sdk: "http://127.0.0.1:" + gateway.port } };
+        const pair = await devices(pool, network, grant, { action: "pair", name: "Probe" });
+        if (!("token" in pair)) throw Error("Missing invitation");
+        let ready = false;
+        const stop = new AbortController();
+        const running = runDevice({
+            url: "ws://127.0.0.1:" + gateway.port + "/v1/device-link", id: pair.id, pairingToken: pair.token,
+            credential: randomBytes(32).toString("base64url"), signal: stop.signal, onReady: () => { ready = true; },
+        }, instrument);
+        clean.defer(async () => { stop.abort(); await running; });
+        await expect.poll(() => ready, poll).toBe(true);
+        const failure = Error("PG temporarily unavailable");
+        const query = vi.spyOn(pool, "query").mockRejectedValueOnce(failure);
+        clean.defer(() => query.mockRestore());
+        stop.abort();
+        await running;
+        await expect.poll(() => errors, poll).toContain(failure);
+        expect(query.mock.calls[0][0]).toContain("UPDATE pma_platform.devices SET connection_id=NULL");
+        await expect.poll(async () => (await pool.query(
+            "SELECT connection_id FROM pma_platform.devices WHERE id=$1", [pair.id],
+        )).rows[0].connection_id, poll).toBeNull();
+    } finally {
+        await clean.disposeAsync();
+    }
+}, 20000);

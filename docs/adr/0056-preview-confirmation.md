@@ -1,0 +1,3 @@
+# 56. Refresh confirmed media in a quiet Turn
+
+A Worker can preview the text of an image read or an application result before PG has committed its link. Mark only those rows in the existing private preview. Keep them under the same tail bounds. The Session API includes the earliest such position in the existing batched gap check. When PG has passed it, use the authorized transcript snapshot for the link. A new lease clears the preview. No extra timer, public field, per-entry notification or durable receipt. Upgrade the Worker and API together. Older readers can wait until the next ordinary snapshot.

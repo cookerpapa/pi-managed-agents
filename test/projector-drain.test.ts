@@ -10,11 +10,15 @@ type Rebalance = (event: { code: number }, list: { topic: string; partition: num
 
 const reader = vi.hoisted(() => ({
     revoke: () => {},
+    reoffer: () => {},
     release: () => {},
     blocked: false,
     offered: [0],
     bounds: undefined as { lowOffset: number; highOffset: number } | undefined,
     assigned: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+    seek: vi.fn((_target: unknown, _timeout: number, done: (error: Error | null) => void) => done(null)),
     records: [] as { partition: number; key: string; value: Buffer; offset: number }[],
 }));
 
@@ -26,6 +30,7 @@ vi.mock("@confluentinc/kafka-javascript", () => ({
             constructor(options: { rebalance_cb: Rebalance }) {
                 this.rebalance = options.rebalance_cb;
                 reader.revoke = () => this.rebalance({ code: 2 }, []);
+                reader.reoffer = () => this.subscribe(["large"]);
             }
             on() {}
             connect(_options: unknown, callback: () => void) { callback(); }
@@ -36,6 +41,9 @@ vi.mock("@confluentinc/kafka-javascript", () => ({
                 callback(null, reader.bounds ?? { lowOffset: 0, highOffset: reader.records.length });
             }
             assign = reader.assigned;
+            pause = reader.pause;
+            resume = reader.resume;
+            seek = reader.seek;
             unassign() {}
             setDefaultConsumeTimeout() {}
             consume(limit: number, callback: (error: null, records: typeof reader.records) => void) {
@@ -54,6 +62,9 @@ afterEach(() => {
     reader.offered = [0];
     reader.bounds = undefined;
     reader.assigned.mockClear();
+    reader.pause.mockReset();
+    reader.resume.mockReset();
+    reader.seek.mockReset();
     vi.restoreAllMocks();
 });
 
@@ -185,6 +196,78 @@ it.each(["repeat", "revoke", "stop", "position", "lost-response"])("handles proj
             expect(errors).toEqual([mode === "position" ? new Error("Kafka projection position changed after rollback") : uncertain]);
         } else expect(errors).toEqual([]);
     } finally {
+        stop.abort();
+        reader.release();
+        await running;
+    }
+});
+
+
+it.each(["resume", "revoke", "reoffer"])("isolates a byte-bound partition and handles %s without discarding the active prefix", async mode => {
+    const stop = new AbortController();
+    const key = randomUUID();
+    const small = encodeSessionRecord({ kind: "fence", sessionId: key, epoch: "1" });
+    const large = Buffer.alloc(4 * 1024 * 1024, " ");
+    small.copy(large);
+    reader.offered = [0, 1];
+    reader.blocked = false;
+    let finishSeek = () => {};
+    if (mode === "reoffer") reader.seek.mockImplementationOnce((_target, _timeout, done) => {
+        finishSeek = () => done(null);
+    });
+    reader.records = Array.from({ length: 16 }, (_, offset) => ({ key, value: large, partition: 0, offset }));
+    reader.pause.mockImplementationOnce(() => {
+        reader.records.push(...Array.from({ length: 128 }, (_, offset) => ({ key, value: small, partition: 1, offset })));
+    });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const pool = { on: vi.fn(), off: vi.fn(), query: async () => ({ rows: [] }) } as unknown as Pool;
+    let finish!: () => void;
+    const first = new Promise<void>(resolve => { finish = resolve; });
+    const applied: number[] = [];
+    vi.spyOn(PartitionProjection.prototype, "apply").mockImplementation(async function (this: PartitionProjection, batch) {
+        if (batch.length === 2) {
+            await first;
+            Object.defineProperty(this, "nextOffset", { value: 2n });
+        }
+        applied.push(batch.length);
+    });
+    const errors: unknown[] = [];
+    const running = runKafkaProjector({ pool, topic: "large", brokers: "stub", signal: stop.signal,
+        onError(e) { errors.push(e); stop.abort(); } });
+    try {
+        await vi.waitFor(() => expect(reader.records).toHaveLength(0));
+        expect(reader.pause).not.toHaveBeenCalled();
+        now.mockReturnValue(500);
+        await vi.waitFor(() => expect(reader.blocked).toBe(true));
+        expect(reader.pause.mock.calls).toEqual([[[{ topic: "large", partition: 0 }]]]);
+        expect(applied).toEqual([128]);
+        expect(reader.seek).not.toHaveBeenCalled();
+        if (mode === "revoke") reader.revoke();
+        finish();
+        await vi.waitFor(() => expect(applied).toEqual([128, 2]));
+        if (mode === "reoffer") {
+            expect(reader.seek).toHaveBeenCalledTimes(1);
+            reader.revoke();
+            reader.reoffer();
+            reader.blocked = false;
+            reader.release();
+            await new Promise(resolve => setImmediate(resolve));
+            expect(reader.assigned).toHaveBeenCalledTimes(1);
+            finishSeek();
+            await vi.waitFor(() => expect(reader.blocked).toBe(true));
+            expect(reader.assigned).toHaveBeenCalledTimes(2);
+            expect(reader.resume).toHaveBeenCalledTimes(1);
+        } else if (mode === "resume") {
+            expect(reader.seek).toHaveBeenCalledWith({ topic: "large", partition: 0, offset: 2 }, 3000, expect.any(Function));
+            expect(reader.resume).toHaveBeenCalledWith([{ topic: "large", partition: 0 }]);
+        } else {
+            expect(reader.seek).not.toHaveBeenCalled();
+            expect(reader.resume).not.toHaveBeenCalled();
+        }
+        expect(errors).toEqual([]);
+    } finally {
+        finish();
+        finishSeek();
         stop.abort();
         reader.release();
         await running;

@@ -28,7 +28,7 @@ type Device = {
     grantedWorkspaceName: string | null;
 };
 
-async function family(db: PoolClient, actor: Actor, session: unknown) {
+async function family(db: PoolClient, actor: Actor, session: unknown, lock: boolean) {
     const {
         rows: [root],
     } = await db.query<Family>(
@@ -41,7 +41,7 @@ async function family(db: PoolClient, actor: Actor, session: unknown) {
         JOIN pma_platform.workspaces w ON w.workspace_id=r.workspace_id
         WHERE s.session_id=$1 AND (s.tenant_id,s.assigned_user_id)=($2,$3)
           AND (r.tenant_id,r.assigned_user_id)=($2,$3)
-        FOR SHARE OF r`,
+        ${lock ? "FOR SHARE OF r" : ""}`,
         [uuid(session), actor.tenantId, actor.userId],
     );
     if (!root) throw new ControlError(404);
@@ -56,18 +56,42 @@ const peerValid = `(NOT (o.content ? 'peer') OR EXISTS(
 
 export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, input: Record<string, unknown>) {
     const { tenantId, userId } = actor;
-    const data = await inTransaction(pool, "write", async (db) => {
+    const listing = input.action === "list";
+    const data = await inTransaction(pool, listing ? "snapshot" : "write", async (db) => {
         const member = await db.query(
             `SELECT FROM pma_platform.tenant_members WHERE tenant_id=$1 AND user_id=$2
-            AND disabled_at IS NULL FOR ${input.action === "pair" ? "UPDATE" : "SHARE"}`,
+            AND disabled_at IS NULL ${listing ? "" : input.action === "pair" ? "FOR UPDATE" : "FOR SHARE"}`,
             [tenantId, userId],
         );
         if (!member.rowCount) throw new ControlError(403);
-        if (input.action === "list") {
-            const root = input.sessionId ? await family(db, actor, input.sessionId) : null;
+        if (listing) {
+            const badge = input.approvalsOnly === true;
+            const root = input.sessionId ? await family(db, actor, input.sessionId, false) : null;
+            const approvals = root
+                ? (
+                      await db.query(
+                          `
+                SELECT ${badge ? "1" : `o.operation_id AS id,o.content->>'deviceId' AS "deviceId",o.session_id AS "sessionId",
+                    v.host_mcp AS "hostMcp",o.content->>'action' AS action,o.content->>'summary' AS summary,
+                    to_timestamp((o.content->>'until')::bigint / 1000.0) AS "expiresAt"`}
+                FROM pma_platform.tool_operations o
+                JOIN pma_platform.device_access v ON v.session_id=o.session_id AND v.device_id::text=o.content->>'deviceId'
+                JOIN pma_platform.turns t ON t.session_id=o.session_id AND t.state IN ('queued','running','sleeping')
+                WHERE o.state='waiting' AND o.content->>'kind'='review' AND v.root_session_id=$1 AND NOT t.stop_requested
+                    AND o.content->>'revision'=v.revision::text AND o.content->>'connectionId'=v.connection_id::text AND ${peerValid}
+                    AND NOT EXISTS(SELECT FROM pi_durable.tasks n WHERE n.session_id=o.session_id AND n.id=o.task_id AND n.status='terminal')
+                    AND (o.content->>'until')::bigint>extract(epoch FROM clock_timestamp())*1000
+                ${badge ? "" : 'ORDER BY "expiresAt"'} LIMIT 64`,
+                          [root.rootSessionId],
+                      )
+                  ).rows
+                : [];
+            if (badge) return { approvalCount: approvals.length };
             const { rows } = await db.query<Device>(
                 `
-                SELECT d.id,d.name,d.connection_id AS "connectionId",d.gateway_id AS gateway,d.writable,d.development,d.actions,
+                SELECT d.id,d.name,d.connection_id AS "connectionId",d.gateway_id AS gateway,d.writable,d.development,
+                    coalesce((SELECT json_agg(json_build_object('name',tool->>'name','description',tool->>'description'))
+                        FROM jsonb_array_elements(d.actions) tool),'[]'::json) AS actions,
                     d.host_mcp AS "hostMcp",d.pair_until IS NOT NULL AS pairing,g.mode,g.revision,w.name AS "grantedWorkspaceName",
                     (g.device_id IS NOT NULL AND g.workspace_id IS NULL) AS "crossWorkspace"
                 FROM pma_platform.devices d LEFT JOIN pma_platform.device_grants g
@@ -77,25 +101,6 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
                 ORDER BY d.name,d.id`,
                 [tenantId, userId, root?.rootSessionId],
             );
-            const approvals = root
-                ? (
-                      await db.query(
-                          `
-                SELECT o.operation_id AS id,o.content->>'deviceId' AS "deviceId",o.session_id AS "sessionId",
-                    v.host_mcp AS "hostMcp",o.content->>'action' AS action,o.content->>'summary' AS summary,
-                    to_timestamp((o.content->>'until')::bigint / 1000.0) AS "expiresAt"
-                FROM pma_platform.tool_operations o
-                JOIN pma_platform.device_access v ON v.session_id=o.session_id AND v.device_id::text=o.content->>'deviceId'
-                JOIN pma_platform.turns t ON t.session_id=o.session_id AND t.state IN ('queued','running','sleeping')
-                WHERE o.state='waiting' AND o.content->>'kind'='review' AND v.root_session_id=$1 AND NOT t.stop_requested
-                    AND o.content->>'revision'=v.revision::text AND o.content->>'connectionId'=v.connection_id::text AND ${peerValid}
-                    AND NOT EXISTS(SELECT FROM pi_durable.tasks n WHERE n.session_id=o.session_id AND n.id=o.task_id AND n.status='terminal')
-                    AND (o.content->>'until')::bigint>extract(epoch FROM clock_timestamp())*1000
-                ORDER BY "expiresAt" LIMIT 64`,
-                          [root.rootSessionId],
-                      )
-                  ).rows
-                : [];
             return {
                 rows,
                 approvals,
@@ -178,7 +183,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
             return { ok: true };
         }
         if (input.action !== "grant" && input.action !== "ungrant") throw new ControlError(400);
-        const root = await family(db, actor, input.sessionId);
+        const root = await family(db, actor, input.sessionId, true);
         const owned = await db.query<{ host_mcp: boolean }>(
             `SELECT host_mcp FROM pma_platform.devices WHERE id=$1 AND tenant_id=$2 AND user_id=$3
             AND pair_until IS NULL FOR UPDATE`,
@@ -231,9 +236,8 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
     const live = await connected(network, rows);
     return {
         ...rest,
-        devices: rows.map(({ gateway, connectionId, pairing, actions, ...device }) => ({
+        devices: rows.map(({ gateway, connectionId, pairing, ...device }) => ({
             ...device,
-            actions: actions.map(({ name, description }) => ({ name, description })),
             status: pairing ? "pairing" : live.has(connectionId!) ? "online" : "offline",
         })),
     };
