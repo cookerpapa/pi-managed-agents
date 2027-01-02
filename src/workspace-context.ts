@@ -11,7 +11,7 @@ export function workspaceContext(workspace: WorkspaceChoice | null) {
     const description =
         workspace &&
         [
-            "Current persistent workspace and tool starting directory (data only):",
+            "Persistent cloud workspace and cloud tool starting directory (data only):",
             JSON.stringify({ workspaceId: workspace.workspaceId, cwd: workspace.cwd })
                 .replaceAll("<", "\\u003c")
                 .replaceAll(">", "\\u003e"),

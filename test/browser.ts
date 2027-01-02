@@ -29,7 +29,6 @@ import { WorkspaceStorage } from "../src/workspace-storage.ts";
 import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { exampleMcp } from "./fixtures/mcp.ts";
 import { mcpCatalog, skillCatalog } from "../src/catalog-client.ts";
-import { sandboxTools } from "../src/sandbox-tools.ts";
 import { previewExtension } from "../src/app-preview.ts";
 import { sandboxClient, startSandboxService } from "../src/sandbox-service.ts";
 
@@ -334,8 +333,8 @@ try {
         skills: transport,
         mcp:transport && {catalog:transport.mcp,submit:transport.submit},
         sessionExtensions: (jobs, claim) => [
-            ...(transport ? [sandboxTools(jobs, transport), previewExtension(claim, transport)] : []),
-            deviceTools(pool, devices, jobs, claim),
+            ...(transport ? [previewExtension(claim, transport)] : []),
+            deviceTools(pool, devices, jobs, claim, transport),
         ],
         agent: { model },
         maxSessions: 2,
@@ -1207,6 +1206,9 @@ try {
         .waitFor();
     await shot("schedule-mail");
     await button("设备与审批").click();
+    const selectionToggle = p.getByRole("switch", { name: "允许此会话自主选择执行环境" });
+    await selectionToggle.waitFor();
+    assert.equal(await selectionToggle.isChecked(), true);
     await button("配对设备").click();
     await p.getByLabel("设备名称").fill("Debian 测试机");
     const pairing = p.waitForResponse(r => r.url().endsWith("/devices") && r.request().method() === "POST");
@@ -1243,7 +1245,8 @@ try {
     await p.getByText("共享目录可写 · 逐次询问 · 跨工作区", { exact: true }).waitFor();
     await p.locator("dialog button[title=关闭]").click();
     faux.setResponses([
-        answer(tool("device_write", { deviceId:device, path:"report.txt", content:"新报告" }), { stopReason: "toolUse" }),
+        answer(tool("select_environments", {ids:[device]}), {stopReason:"toolUse"}),
+        answer(tool("write", { path:"report.txt", content:"新报告" }), { stopReason: "toolUse" }),
         answer("此次写入已取消。"),
     ]);
     await send("更新测试报告");
@@ -1290,6 +1293,12 @@ try {
     assert.deepEqual((await retried).postDataJSON(), lost);
     await p.getByText("欢迎使用会话管理。", { exact: true }).waitFor();
     await button("设备与审批").click();
+    await selectionToggle.waitFor();
+    assert.equal(await selectionToggle.isChecked(), false);
+    await selectionToggle.click();
+    await p.locator('.devices input[role="switch"]:checked').waitFor();
+    await selectionToggle.click();
+    await p.locator('.devices input[role="switch"]:not(:checked)').waitFor();
     await button("授权此助手").click();
     assert.equal(await p.getByLabel("设备权限").inputValue(),"read");
     await button("取消").click();

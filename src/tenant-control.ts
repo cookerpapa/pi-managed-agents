@@ -126,8 +126,8 @@ async function send(
         const w = personal ? await personalWorkspace(db, actor) : await workspace(db, actor, body);
         await db.query(
             `INSERT INTO pma_platform.sessions
-            (session_id,tenant_id,assigned_user_id,desired_agent,workspace_id,cwd,personal,schedule_enabled)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$7)`,
+            (session_id,tenant_id,assigned_user_id,desired_agent,workspace_id,cwd,personal,schedule_enabled,environment_selection)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$7)`,
             [sessionId, tenantId, userId, agent, w.id, w.cwd, personal],
         );
     } else {
@@ -502,6 +502,19 @@ export class TenantControl {
                 return historyAction(db, actor, sessionId, operation, body);
             await ownSession(db, actor, sessionId);
             if (operation === "schedules") return manageSchedule(db, sessionId, body);
+            if (operation === "environment-selection") {
+                if (typeof body.enabled !== "boolean" || Object.keys(body).length !== 1) throw new ControlError(400);
+                const updated = await db.query(
+                    `UPDATE pma_platform.sessions SET environment_selection=$2
+                     WHERE session_id=$1 AND NOT EXISTS (
+                        SELECT FROM pma_platform.turns WHERE session_id=$1 AND state IN ('queued','running','sleeping'))
+                     RETURNING pg_notify('pma_approval_changed',coalesce((
+                        SELECT root_session_id FROM pma_platform.agent_links WHERE child_session_id=$1),$1)::text)`,
+                    [sessionId, body.enabled],
+                );
+                if (!updated.rowCount) throw new ControlError(409);
+                return { environmentSelection: body.enabled };
+            }
             if (operation === "schedule-access") {
                 if (typeof body.enabled !== "boolean" || Object.keys(body).length !== 1) throw new ControlError(400);
                 const changed = await db.query(

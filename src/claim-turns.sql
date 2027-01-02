@@ -4,7 +4,7 @@ CREATE OR REPLACE FUNCTION pma_platform.claim_turns(
     id uuid, session_id uuid, state text, workspace_snapshot jsonb, stop_requested boolean,
     continued_from uuid, wake_at timestamptz, epoch bigint, lease_id uuid,
     projected_next_seq bigint, tenant_id uuid, assigned_user_id uuid, agent_path text, manual_compaction boolean,
-    schedule_enabled boolean
+    schedule_enabled boolean, environment_selection boolean
 ) LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     kafka boolean := binding <> 'postgres';
@@ -68,7 +68,8 @@ BEGIN
 
     FOR candidate IN
         WITH eligible AS MATERIALIZED (
-            SELECT t.id,q.pos,f.epoch,h.next_seq,a.tenant_id,a.assigned_user_id,a.schedule_enabled,pma_platform.available(a) AS allowed
+            SELECT t.id,q.pos,f.epoch,h.next_seq,a.tenant_id,a.assigned_user_id,a.schedule_enabled,
+                   a.environment_selection,pma_platform.available(a) AS allowed
             FROM unnest(chosen) WITH ORDINALITY q(s,pos)
             JOIN pma_platform.session_fencing f ON f.session_id=q.s
             JOIN pma_platform.turns t ON t.session_id=q.s AND t.state='queued'
@@ -78,7 +79,7 @@ BEGIN
               AND (CASE WHEN kafka THEN f.epoch>0 ELSE f.kafka_partition IS NULL END)
         ), started AS (
             UPDATE pma_platform.turns t SET state='running' FROM eligible e WHERE t.id=e.id
-            RETURNING t.*,e.pos,e.epoch,e.next_seq,e.tenant_id,e.assigned_user_id,e.schedule_enabled,e.allowed
+            RETURNING t.*,e.pos,e.epoch,e.next_seq,e.tenant_id,e.assigned_user_id,e.schedule_enabled,e.environment_selection,e.allowed
         ) SELECT * FROM started ORDER BY pos
     LOOP
         IF candidate.tenant_id IS NOT NULL AND NOT candidate.allowed AND NOT candidate.stop_requested THEN
@@ -88,6 +89,6 @@ BEGIN
         RETURN QUERY SELECT candidate.id,candidate.session_id,candidate.state,candidate.workspace_snapshot,
             candidate.stop_requested,candidate.continued_from,candidate.wake_at,candidate.epoch,candidate.lease_id,
             candidate.next_seq,candidate.tenant_id,candidate.assigned_user_id,pma_platform.agent_path(candidate.session_id),
-            candidate.manual_compaction,candidate.schedule_enabled;
+            candidate.manual_compaction,candidate.schedule_enabled,candidate.environment_selection;
     END LOOP;
 END $$;

@@ -78,18 +78,54 @@ describe.skipIf(!base)("account device grant boundaries", () => {
             await delivery.start(context, false);
             harness.resume();
             await harness.waitForIdle(context);
+            return lease;
         } finally {
             await harness.close(context);
         }
     }
 
+    it("freezes per-session environment selection for a whole Turn and preserves user choices on upgrade", async () => {
+        const owner = await account("owner");
+        const { sessionId } = await root(owner);
+        const endpoint = ["sessions", sessionId, "environment-selection"];
+        const set = (enabled: boolean) => api.request(owner, "POST", endpoint, { enabled });
+        const list = () => control(owner, { action: "list", sessionId });
+        const grants = await access();
+        await expect(list()).resolves.toMatchObject({ environmentSelection: false });
+        await expect(set(true)).rejects.toMatchObject({ status: 409 });
+        await expect(run(sessionId)).resolves.toMatchObject({ environmentSelection: false });
+
+        const personal = await root(owner, true);
+        await expect(run(personal.sessionId)).resolves.toMatchObject({ environmentSelection: true });
+        await pool.query("ALTER TABLE pma_platform.sessions DROP COLUMN environment_selection");
+        await migratePostgres(pool);
+        await expect(list()).resolves.toMatchObject({ environmentSelection: false });
+        await expect(control(owner, { action: "list", sessionId: personal.sessionId }))
+            .resolves.toMatchObject({ environmentSelection: true });
+        await expect(api.request(owner, "POST", endpoint, { enabled: "yes" })).rejects.toMatchObject({ status: 400 });
+        await expect(set(true)).resolves.toEqual({ environmentSelection: true });
+        await api.request(owner, "POST", ["sessions", personal.sessionId, "environment-selection"], { enabled: false });
+        await migratePostgres(pool);
+        await expect(list()).resolves.toMatchObject({ environmentSelection: true });
+        await expect(control(owner, { action: "list", sessionId: personal.sessionId }))
+            .resolves.toMatchObject({ environmentSelection: false });
+        expect((await access()).filter(g => g.session_id === sessionId)).toEqual(grants);
+
+        await api.request(owner, "POST", ["sessions", sessionId, "messages"], {
+            requestKey: randomUUID(), mode: "steer", content: "next Turn",
+        });
+        const [claim] = await new SessionLeases(pool, 30000).claimBatch(1);
+        expect(claim).toMatchObject({ sessionId, environmentSelection: true, scheduleEnabled: false });
+        await expect(set(false)).rejects.toMatchObject({ status: 409 });
+    }, 15000);
+
     it("shares a Personal grant down the tree, isolates a fork and invalidates stale updates", async () => {
         const owner = await account("alice");
         const grant = await root(owner, true);
         const [{ revision }] = await access();
-        await run(grant.sessionId, "branch");
+        await expect(run(grant.sessionId, "branch")).resolves.toMatchObject({ environmentSelection: true });
         const [child] = await listAgents(pool, grant.sessionId);
-        await run(child.sessionId, "fresh");
+        await expect(run(child.sessionId, "fresh")).resolves.toMatchObject({ environmentSelection: false });
         const leaf = (await listAgents(pool, grant.sessionId)).find(a => a.parentSessionId === child.sessionId)!;
         await run(leaf.sessionId);
         const fork = randomUUID();
@@ -99,9 +135,13 @@ describe.skipIf(!base)("account device grant boundaries", () => {
         expect(await access()).toEqual(members.map(session_id => ({session_id, mode: "full", revision})));
         expect((await pool.query("SELECT FROM pma_platform.device_grants")).rowCount).toBe(1);
         await expect(control(owner, { action: "list", sessionId: fork })).resolves
-            .toMatchObject({ devices: [{ mode: null, revision: null }] });
+            .toMatchObject({ environmentSelection: false, devices: [{ mode: null, revision: null }] });
         await expect(control(owner, { action: "list", sessionId: leaf.sessionId })).resolves
-            .toMatchObject({ rootSessionId: grant.sessionId, personal: true, devices: [{ mode: "full", revision }] });
+            .toMatchObject({ rootSessionId: grant.sessionId, personal: true, environmentSelection: false,
+                devices: [{ mode: "full", revision }] });
+        await api.request(owner, "POST", ["sessions", leaf.sessionId, "environment-selection"], { enabled: true });
+        await expect(control(owner, { action: "list", sessionId: child.sessionId })).resolves
+            .toMatchObject({ environmentSelection: false });
 
         const change = { ...grant, sessionId: leaf.sessionId, revision, mode: "read" };
         await control(owner, change);
@@ -140,6 +180,8 @@ describe.skipIf(!base)("account device grant boundaries", () => {
         expect(await access()).toMatchObject([{ session_id: grant.sessionId, mode: "read" }]);
         for (const other of [admin, bob]) {
             await expect(control(other, { action: "list" })).resolves.toMatchObject({ devices: [] });
+            await expect(api.request(other, "POST", ["sessions", grant.sessionId, "environment-selection"],
+                { enabled: true })).rejects.toMatchObject({ status: 404 });
             await expect(control(other, { ...grant, mode: "full" })).rejects.toMatchObject({ status: 404 });
             const sessionId = randomUUID();
             const [home] = await api.request(other, "GET", ["workspaces"], {});

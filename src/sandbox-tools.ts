@@ -1,4 +1,5 @@
-import { defineExtension, defineTool, type LiveState } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import { defineExtension, defineTool, type LiveState, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { DEFAULT_IMAGE_LIMITS, imageLimits } from "@earendil-works/pi-durable/tools";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -8,7 +9,7 @@ import { workspaceChannel, type WorkspaceTransport } from "./sandbox-protocol.ts
 import type { ToolCommand, ToolRequest } from "./tool-executor.ts";
 
 const path = Type.String({ minLength: 1, maxLength: 4096 });
-const parameters = {
+export const workspaceParameters = {
     bash: Type.Object(
         {
             command: Type.String({ minLength: 1 }),
@@ -36,11 +37,12 @@ const descriptions = {
     write: "Write a UTF-8 file, creating parent directories. Replaces an existing file.",
     edit: "Replace exactly one occurrence of oldText with newText in a UTF-8 file.",
 };
-const names = Object.keys(parameters) as (keyof typeof parameters)[];
+export type WorkspaceTool = keyof typeof workspaceParameters;
+export const workspaceNames = Object.keys(workspaceParameters) as WorkspaceTool[];
 
 export function deferWorkspaceProgress(live: LiveState | undefined): boolean {
     return !!live?.tools?.length && !live.generation && !live.compactions?.length && !live.nestedTools?.length &&
-        live.tools.every(slot => !slot.unoffered && Object.hasOwn(parameters, slot.name));
+        live.tools.every(slot => !slot.unoffered && Object.hasOwn(workspaceParameters, slot.name));
 }
 
 const uuid = Type.String({ pattern: "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$" });
@@ -95,46 +97,51 @@ export function isToolRequest(value: unknown): value is ToolRequest {
     }
     return (
         address.deadline <= Date.now() + 720000 &&
-        names.some((name) => name === command.name && Value.Check(parameters[name], command.arguments)) &&
+        workspaceNames.some((name) => name === command.name && Value.Check(workspaceParameters[name], command.arguments)) &&
         Buffer.byteLength(JSON.stringify(command)) <= 80000
     );
 }
 
-export function sandboxTools(jobs: SessionJobs, transport: WorkspaceTransport) {
+export function workspaceExecutor(jobs: SessionJobs, transport: WorkspaceTransport) {
     const channel = workspaceChannel(transport);
+    return async (name: WorkspaceTool, args: Record<string, unknown>, api: ToolExecutionApi, ctx: Context) => {
+        const command: ToolCommand = { name, arguments: args };
+        if (name === "read") {
+            const ref = (await api.agent(ctx)).model;
+            const limits = imageLimits(ref && api.models.getModel(ref.provider, ref.modelId));
+            command.imageLimits = {
+                maxWidth: Math.min(limits.maxWidth, DEFAULT_IMAGE_LIMITS.maxWidth),
+                maxHeight: Math.min(limits.maxHeight, DEFAULT_IMAGE_LIMITS.maxHeight),
+                maxBytes: Math.min(limits.maxBytes, DEFAULT_IMAGE_LIMITS.maxBytes),
+            };
+        }
+        if (Buffer.byteLength(JSON.stringify(command)) > 80000)
+            return {
+                output: [
+                    {
+                        type: "text" as const,
+                        text: "Tool input exceeds 80,000 bytes. Use smaller edits.",
+                    },
+                ],
+                isError: true,
+            };
+        const seconds = "timeout" in args ? Number(args.timeout ?? 120) : 120;
+        return jobs.workspace(api, ctx, (seconds + 60) * 1000, command, channel);
+    };
+}
+
+export function sandboxTools(jobs: SessionJobs, transport: WorkspaceTransport) {
+    const run = workspaceExecutor(jobs, transport);
     return defineExtension({
         name: "pma-workspace",
-        tools: names.map((name) =>
+        tools: workspaceNames.map((name) =>
             defineTool({
                 name,
                 description: descriptions[name],
-                parameters: parameters[name],
+                parameters: workspaceParameters[name],
                 outputLimits: { retain: name === "bash" ? "tail" : "head" },
                 replay: "safe",
-                async execute(args, api, ctx) {
-                    const command: ToolCommand = { name, arguments: args };
-                    if (name === "read") {
-                        const ref = (await api.agent(ctx)).model;
-                        const limits = imageLimits(ref && api.models.getModel(ref.provider, ref.modelId));
-                        command.imageLimits = {
-                            maxWidth: Math.min(limits.maxWidth, DEFAULT_IMAGE_LIMITS.maxWidth),
-                            maxHeight: Math.min(limits.maxHeight, DEFAULT_IMAGE_LIMITS.maxHeight),
-                            maxBytes: Math.min(limits.maxBytes, DEFAULT_IMAGE_LIMITS.maxBytes),
-                        };
-                    }
-                    if (Buffer.byteLength(JSON.stringify(command)) > 80000)
-                        return {
-                            output: [
-                                {
-                                    type: "text" as const,
-                                    text: "Tool input exceeds 80,000 bytes. Use smaller edits.",
-                                },
-                            ],
-                            isError: true,
-                        };
-                    const seconds = "timeout" in args ? Number(args.timeout ?? 120) : 120;
-                    return jobs.workspace(api, ctx, (seconds + 60) * 1000, command, channel);
-                },
+                execute: (args, api, ctx) => run(name, args, api, ctx),
             }),
         ),
     });

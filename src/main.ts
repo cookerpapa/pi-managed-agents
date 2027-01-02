@@ -316,7 +316,7 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
     const files = await fileSecret();
     const gateway = await startDeviceGateway({
         files: files ? { url: required("PMA_FILES_URL"), secret: files } : undefined,
-        pool, secret:await gatewaySecret(), gateway:required("PMA_DEVICE_GATEWAY"),
+        pool, secret:await gatewaySecret(), gateway:required("PMA_DEVICE_GATEWAY"), routes:(await deviceNetwork())?.routes,
         host:process.env.PMA_DEVICE_HOST, port:positiveInteger("PMA_DEVICE_PORT",8326),
         onError:()=>console.error("Device connection or delivery interrupted"),
     });
@@ -380,8 +380,8 @@ if (mode === "accounts" || mode === "create-user" || mode === "create-organizati
         mcp: process.env.PMA_MCP_ENABLED==="true" && endpoint && token && sandbox
             ? { submit: sandbox.submit, catalog: (await import("./catalog-client.ts")).mcpCatalog(endpoint, token) } : undefined,
         sessionExtensions:sandbox || network ? (jobs, lease)=>[
-            ...(sandbox ? [sandboxTools(jobs,sandbox)] : []),
-            ...(network && lease.managed ? [deviceTools(pool, network, jobs, lease)] : []),
+            ...(lease.managed && (network || lease.environmentSelection) ? [deviceTools(pool, network, jobs, lease, sandbox)]
+                : sandbox ? [sandboxTools(jobs, sandbox)] : []),
             ...(sandbox && process.env.PMA_PREVIEW_ENABLED === "true" && lease.managed ? [previewExtension(lease,sandbox)] : []),
         ] : undefined,
         pool,

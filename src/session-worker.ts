@@ -8,6 +8,7 @@ import type { Pool } from "pg";
 import { WebSocket } from "ws";
 import type { KafkaWriter } from "./kafka-writer.ts";
 import { KafkaSessionStorage, REFRESH_GROWTH_BYTES } from "./kafka-storage.ts";
+import { EnvironmentDoc, selected, type Selection, type SessionExtension } from "./environment-selection.ts";
 import { workspaceContext } from "./workspace-context.ts";
 import { deferWorkspaceProgress } from "./sandbox-tools.ts";
 import { openAgentHarness } from "./agent-harness.ts";
@@ -56,7 +57,7 @@ type WorkerOptions = {
     extensions?: readonly Extension[];
     skills?: SkillAccess;
     mcp?: McpAccess;
-    sessionExtensions?: (jobs: SessionJobs, claim: TurnClaim) => readonly Extension[];
+    sessionExtensions?: (jobs: SessionJobs, claim: TurnClaim) => readonly SessionExtension[];
     underMemoryPressure?: () => boolean;
     sampleLoad?: () => Load;
     memoryCheckMs?: number;
@@ -74,6 +75,7 @@ type OwnedSession = PressureSlot & {
     stop: boolean;
     reply: boolean;
     settlementHint?: boolean;
+    invalidateDevice?: SessionExtension["invalidateDevice"];
     deferProgress?: boolean;
     short?: ShortToolWaits;
     closeInputs?: () => void;
@@ -438,7 +440,11 @@ export function startSessionWorker(options: WorkerOptions) {
             const discovery = lease.managed && (options.skills || options.mcp) ? new AbortController() : undefined;
             const catalogSignal = discovery && AbortSignal.any([discovery.signal, abort.signal]);
             if (lease.managed && options.skills) registry.install(skillExtension(options.skills, lease, jobs, catalogSignal));
-            for (const extension of options.sessionExtensions?.(jobs, lease) ?? []) registry.install(extension);
+            const extensions = options.sessionExtensions?.(jobs, lease) ?? [];
+            for (const extension of extensions) registry.install(extension);
+            const targets = extensions.find(x => x.forSelection);
+            const forSelection = targets?.forSelection;
+            owner.invalidateDevice = targets?.invalidateDevice;
             for (const extension of options.extensions ?? []) registry.install(extension);
             const delivery = createPlatformMailDelivery(mailbox, lease.sessionId, () => harness!, lease, mailHints,
                 abort.signal, deliveryFailed, kafkaStorage?.beginReservedDelivery.bind(kafkaStorage), async conversationId => ({
@@ -475,6 +481,8 @@ export function startSessionWorker(options: WorkerOptions) {
             const current = harness;
             const initial = await current.inspect(context);
             const busy = initial.tasks.length > 0;
+            // A cached Harness can change owners. Rebuild only this Turn's view before resuming Pi.
+            if (forSelection) registry.install(forSelection(await selected(current, lease.turn.id, context)));
             if (busy && agent.scheduleEnabled === false)
                 installScheduleReceipts(registry, storage, agent, initial.tasks);
             if (!busy && !owner.stop && await cancelIdleSummaries(current, initial.submissions, context)) {
@@ -502,8 +510,11 @@ export function startSessionWorker(options: WorkerOptions) {
                     delivery.observe(publication);
                     owner.short?.observe(publication);
                     for (const change of publication.changes) {
-                        if (change.type === "document" && change.conversationId === ROOT_CONVERSATION_ID &&
-                            change.record.kind === LiveDoc.definition.kind) {
+                        if (change.type !== "document" || change.conversationId !== ROOT_CONVERSATION_ID) continue;
+                        if (forSelection && change.record.kind === EnvironmentDoc.definition.kind && change.kind !== "retire") {
+                            registry!.install(forSelection(change.value as Selection));
+                        }
+                        if (change.record.kind === LiveDoc.definition.kind) {
                             owner.deferProgress = deferWorkspaceProgress(change.kind === "retire" ? undefined : change.value as LiveState);
                         }
                     }
@@ -780,6 +791,11 @@ export function startSessionWorker(options: WorkerOptions) {
                     if (connection.readyState===WebSocket.OPEN) connection.send("reclaimed");
                     offer();
                 });
+                return;
+            }
+            if (kind.startsWith("environment:")) {
+                const [,id,device,retired] = kind.split(":");
+                sessions.get(id)?.invalidateDevice?.(device,retired);
                 return;
             }
             if (kind.startsWith("session:")) {

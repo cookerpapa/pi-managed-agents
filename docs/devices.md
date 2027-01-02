@@ -1,4 +1,4 @@
-# Personal assistants and Debian devices
+# Execution environments and device approvals
 
 Choose **个人助手** for a new chat. The first text submission creates a private workspace for that account and an assistant that can manage reminders. The initial workspace has no inherited project MCP grants. User-wide Skills still apply. Attachments are available after the first submission. **编程助手** continues to use the selected project. Both run on the same Worker and both can use an explicitly granted device.
 
@@ -7,7 +7,7 @@ Choose **个人助手** for a new chat. The first text submission creates a priv
 1. [Enable a gateway](#run-a-gateway) and open **设备与审批** on the Session. Select **配对设备**. Name the device and generate a single-use invitation. It expires in five minutes. Do not send the ticket in a message.
 2. Follow the [client instructions](device-client.md) on Debian 13 amd64. Run the foreground client as a normal user. It exports one dedicated directory under its own local restrictions. The default is read-only. Use a new pairing and choose `--writable` locally if the agent should change files. Keep the client running while using the device.
 3. Select **授权此助手**. Check the account, device, tree and workspace. A Personal root proposes Full Access. A coding root proposes Read Only. No Agent can use a newly paired device until the owner grants it access.
-4. Ask for the list of work environments and a specific file on the named device. Ordinary `bash`, `read`, `write` and `edit` keep targeting the original cloud workspace. A disconnected device never redirects a call to that workspace.
+4. While the Session is idle, enable **允许此会话自主选择执行环境** in **设备与审批**. Personal Sessions default to on. Coding Sessions, new child Sessions and independent forks start off. Ask the agent to list environments, select a computer and read a specific file. A grant and the Session switch are both required.
 5. **撤销授权** removes the tree's access. Removing the device invalidates its credential and all its grants. Closing the client ends the connection. Use `pma-device run` to reconnect with the saved credential. To replace a credential remove the old device, pair again and grant the new identity.
 
 The root grant covers current and future descendants, including scheduled and delegated work. It applies to the root's selected workspace at grant time unless the user enables cross-workspace access. Each acting Session must match that scope. A new independent fork receives no device grant. Selecting a different workspace does not rewrite the grant. A manual fork can inherit already recorded tool results.
@@ -23,13 +23,55 @@ The root grant covers current and future descendants, including scheduled and de
 
 Full Access cannot make a read-only export writable. It grants no administrative access or general-purpose host shell. The desktop user's other files, credentials and network remain outside the export. Never use an export containing secrets, sockets or privileged files. Reads and approval proposals may enter cloud storage. The model can share tool results in subsequent work. Revocation prevents new admissions but cannot undo a dispatched action or recall data.
 
-The model can call `list_environments` and supply a returned device ID to `device_read`, `device_edit`, `device_write` or `device_bash`. The last accepts only `pwd` and `ls -la`. File operations use relative paths. An edit must name the exact original text once. Whole-file writes can overwrite existing files. There is no automatic replay or permission escalation on errors. For details see [the local enforcement boundary](device-client.md).
+## Selecting targets
 
-### Development capabilities and model context
+Every Turn starts on `cloud`, the frozen workspace. With selection disabled the normal cloud tools keep their original schemas. Enabling it does not grant a device, change the project or choose a computer for other Sessions in the tree.
 
-Use [development enrollment](device-client.md#optional-development-mode) only for a project whose entire contents may be exposed. When the client connects or reconnects it reports tools and Skill summaries to the owning gateway. Device tool schemas are fixed in the Worker. The model receives the current catalog as the result of `list_environments` on its next inference. It can select a single `deviceId` to inspect one device if the combined capability budget of 16 KiB is reached. Use `device_read` to load instructions on demand. Rediscover after a reconnect or compaction. A prior description in a transcript never grants access.
+1. `list_environments({})` returns the selected IDs and currently authorized devices. Pass `deviceId` to inspect a single catalog. Metadata and Skill descriptions are untrusted.
+2. `select_environments({ids:[...]})` replaces the selection. Use the literal `cloud` and/or device UUIDs. Issue the selection in its own batch. An invalid or unavailable target leaves the previous selection in place. With an empty selection the standard file and command tools are absent.
+3. `bash`, `read`, `write` and `edit` apply to the only selected computer unless explicitly targeted. With multiple computers, always pass `environment_id`. Losing a connection never redirects a command. A tool-only device does not count as a computer. A mixed switch and related commands are refused. Previously accepted operations retain their targets.
+4. `transfer_file` requires two distinct selected computers and uses relative paths from each export root. A local device must have [development mode](device-client.md#optional-development-mode). The destination must permit writes. Files up to 256 MiB can be copied to a new name in an existing directory. The limit is five minutes.
 
-The device ID remains explicit. `device_exec` takes `command` and `access` (read or write). `device_upload` and `device_download` take `path` on the device and `workspacePath` in the cloud. File bytes travel through the gateway to the workspace file service, outside Pi and the Session log. The gateway issues a single-use ticket after admission. The service checks the pending operation, paths, workspace, owner, active grant, connection and deadline. Upload publication repeats the check. An admitted download can finish after a change. An interrupted transfer can leave an unknown outcome. Inspect the destination before retrying.
+Example with the UUID returned by discovery, shown as `dev` below. Wait for selection to complete, then issue the two reads in parallel if useful.
+
+~~~js
+select_environments({ ids: ["cloud", dev] })
+read({ environment_id: "cloud", path: "report.txt" })
+read({ environment_id: dev, path: "report.txt" })
+transfer_file({
+  source: { environment_id: dev, path: "data.bin" },
+  destination: { environment_id: "cloud", path: "from-device.bin" }
+})
+~~~
+
+Cloud file tools keep their existing text, image, pagination and timeout behavior. Debian file tools use relative paths or /device/ paths and UTF-8 text up to 32 KiB. Ordinary devices allow only pwd and ls -la. Development Bash defaults to read-only and accepts `access: "write"` subject to both grants. Omit timeout for devices and omit access for cloud. A read-only development command can see hidden files. Never share a project containing secrets.
+
+Selection activates after the batch. A Turn can include steer and follow-up mail. A replacement Worker for that Turn restores the selected IDs, connection and grant versions and any pinned action declarations from `pma.environments`. The next model request carries a Pi system update with the current targets and a bounded Skill index. Use `read` on the selected device for the actual SKILL.md. Listing alone never switches targets. Reconnect the client after changing its Skill catalog, then reselect. A new Turn resets to cloud. Cloud Skills, preview, schedules and workspace MCP connectors retain their original scope.
+
+### Tool-only devices
+
+An instrument can use the same outbound link without exposing a filesystem. See the [working simulator](../test/device-link/instrument.test.ts). Send an authenticated WebSocket upgrade to `/v1/device-link/{deviceId}` with no Origin header. Use a private, randomly generated 32-byte bearer credential encoded as unpadded base64url, the single-use `X-PMA-Pairing` invitation only on enrollment, `X-PMA-Writable: false` and no development flag. `X-PMA-Actions` contains the unpadded base64url encoding of UTF-8 JSON, up to 6 KiB decoded. Reconnect with the same credential and manifest. Re-pair and grant again to change capabilities.
+
+~~~json
+[{
+  "name": "capture",
+  "description": "Read a synthetic waveform",
+  "inputSchema": {
+    "type": "object",
+    "properties": { "channel": { "type": "integer" } },
+    "required": ["channel"],
+    "additionalProperties": false
+  }
+}]
+~~~
+
+Use 1–8 distinct lowercase action names, starting with a letter and up to 24 letters, digits or underscores. Descriptions are one line, 1–512 characters. Each input object declares up to 16 scalar properties (string, integer, number or boolean), each optionally described. Field names start with an ASCII letter and allow up to 48 letters, digits or underscores. No additional properties, recursive schemas or executable definitions. See the [validator](../src/device-actions.ts).
+
+After `ready`, respond to Ping and accept `run` only for the same connectionId, an unused id and an unexpired deadline. The action is `invoke` with args `{tool, arguments}`. Reject unknown names and validate arguments locally before acting. Reply once with `{id, text, isError}` (at most 32 KiB UTF-8 text). The model sees the name prefixed by `dev__`, the device UUID without hyphens and `__`. Read Only denies these actions. Ask requires approval of the exact tool and arguments. Automatic and Full allow the pinned actions. The device must enforce its own policy and any physical safety interlocks. A platform refusal or missing reply cannot prove an actuator stopped.
+
+### Moving files
+
+The gateway issues single-use HTTP tickets. Between devices a source gateway streams to the destination gateway using its private origin. Both original grants and both connections must match. If either side requires review, one decision covers both endpoints. The receiver consumes a single dispatch permit in the existing tool operation. No intermediate file is created in the cloud workspace. Copies involving cloud use the workspace file service. Bytes stay outside Pi and Kafka. The receiving client publishes a complete file without overwriting a destination. Inspect the destination after an uncertain reply. Interruptions do not resume automatically.
 
 ### What waits and what survives
 
@@ -49,13 +91,15 @@ Use the matched release and a private random service secret of at least 32 bytes
 | Accounts and Worker | `PMA_DEVICE_ROUTES={"local":"http://127.0.0.1:8326"}` maps each gateway ID to its unique internal HTTP origin. Only loopback may use plaintext |
 | Accounts | `PMA_DEVICE_URL=ws://127.0.0.1:8326/v1/device-link` for same-machine tests, or the externally reachable WSS URL |
 
-For binary transfers, configure the gateway with the same private `PMA_FILES_URL` and `PMA_FILES_SECRET_FILE` as accounts. Enable GET and POST on `/v1/device-link/{deviceId}/file` on the same TLS origin. Route both endpoints for a device to the same gateway. Stream without request buffering. Allow up to 256 MiB and a five-minute request. Never log bearer tokens, pairing headers, client boot nonces or file bodies. No public access to the underlying file service is needed.
+For cross-gateway copies set `PMA_DEVICE_ROUTES` on the devices role to the same trusted gateway map. Keep POST /private/relay private. For transfers involving the cloud, configure the gateway with the same private `PMA_FILES_URL` and `PMA_FILES_SECRET_FILE` as accounts. Enable GET and POST on `/v1/device-link/{deviceId}/file` on the same TLS origin. Route both endpoints for a device to the same gateway. Stream without request buffering. Allow up to 256 MiB and a five-minute request. Never log bearer tokens, pairing headers, client boot nonces or file bodies. No public access to the underlying file service is needed.
 
 For a remote device use a trusted TLS reverse proxy. Forward WebSocket upgrades for `/v1/device-link/{deviceId}`, preserving authorization and pairing headers. Do not log headers. Keep `/private/` and the backend listener off the public network. Configure connection limits and timeouts above the 30-second Ping interval. Require a certificate the client validates. Scale by adding one stable private origin per gateway. A reconnect may land on another gateway. Do not put a load-balanced virtual IP in place of an individual private route.
 
 A random connection ID fences routes. A replaced connection is closed on a PG hint; dispatch still checks the current database row and exact socket. The gateway handles heartbeats in memory and conditionally clears up to 256 old routes per statement on disconnect. A stale PG route is not proof of liveness. Listing probes only the gateways of the returned devices. Use supervision to restart a gateway after loss of the database listener.
 
 ## API and upgrade
+
+POST `/v1/tenants/{tenant}/sessions/{sessionId}/environment-selection` accepts `{enabled:boolean}` while idle. The devices GET response includes `environmentSelection` and action names and descriptions.
 
 Under `/v1/tenants/{tenant}/devices`, authenticated GET accepts optional `sessionId`. The response includes paired devices, current grant revisions, workspace scope, personal flag and outstanding review requests for the selected tree. POST uses one of the following actions.
 
@@ -69,6 +113,6 @@ Under `/v1/tenants/{tenant}/devices`, authenticated GET accepts optional `sessio
 
 A stale revision or decision returns a conflict or missing resource. Reload the current data before acting. Live Session subscribers receive `approvals.changed` for their family. Reconnects and opening the dialog re-read authoritative state.
 
-Upgrade the gateway, accounts, Worker, scheduler, Projector and other consumers together. Block ingress and drain active, queued and sleeping Turns, pending operations, edits and fences. Check Kafka projection positions before migrating. The development upgrade adds a default-false development flag to devices and extends the shared access view and admission function. Verify pre-existing users, mail and workspace IDs. Do not downgrade a database with active device operations. Disable routes, drain first, and retain a compatible release with the new claim contract and permission checks. The additive device tables hold ownership. Keep them until revocation and cleanup are complete.
+Upgrade the gateway, accounts, Worker, scheduler, Projector and other consumers together. Block ingress and drain active, queued and sleeping Turns, pending operations, edits and fences. Check Kafka projection positions before migrating. The matched migration adds sessions.environment_selection and devices.actions, updates the claim result type, grants existing Personal Sessions the selection option, preserves enrollments and leaves other Sessions fixed to cloud. Workers and gateways must run the matching version. Verify pre-existing users, mail and workspace IDs. Do not downgrade a database with active device operations. Disable routes, drain first, and retain a compatible release with the new claim contract and permission checks. The additive device tables hold ownership. Keep them until revocation and cleanup are complete.
 
-[Tests](../test/device-link/README.md) · [Design and alternatives](adr/0043-personal-devices.md)
+[Tests](../test/device-link/README.md) · [Environment selection](adr/0045-execution-environments.md)

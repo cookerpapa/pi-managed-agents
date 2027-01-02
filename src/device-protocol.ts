@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import { actionArguments, actionName } from "./device-actions.ts";
 import { commandHash, type ToolRequest } from "./tool-executor.ts";
 
 export type DeviceNetwork = { routes: Record<string, string>; secret: string };
@@ -16,6 +17,7 @@ export type Guard = Destination & {
     deadline: number;
     hash: string;
     review: boolean;
+    peer?: Destination;
 };
 export const keyHash = (s: string) => createHash("sha256").update(s).digest();
 export const validKey = /^[A-Za-z0-9_-]{43}$/;
@@ -24,6 +26,7 @@ const text = Type.String({ maxLength: 32768 });
 const path = Type.String({ minLength: 1, maxLength: 4096 });
 const options = { additionalProperties: false };
 export const commands = {
+    device_invoke: Type.Object({ deviceId: uuid, tool: actionName, arguments: actionArguments }, options),
     device_exec: Type.Object(
         {
             deviceId: uuid,
@@ -32,6 +35,7 @@ export const commands = {
         },
         options,
     ),
+    device_copy: Type.Object({ deviceId: uuid, path, destinationId: uuid, destinationPath: path }, options),
     device_upload: Type.Object({ deviceId: uuid, path, workspacePath: path }, options),
     device_download: Type.Object({ deviceId: uuid, path, workspacePath: path }, options),
     device_read: Type.Object({ deviceId: uuid, path }, options),
@@ -45,12 +49,8 @@ export const commands = {
 export function deviceCommand(name: string, args: Record<string, unknown>) {
     if (!Object.hasOwn(commands, name) || !Value.Check(commands[name as keyof typeof commands], args)) return;
     const { deviceId, ...rest } = args;
-    if (
-        Object.values(rest).some(
-            (val) => typeof val !== "string" || val.includes("\0") || Buffer.from(val).toString() !== val,
-        )
-    )
-        return;
+    const values = "arguments" in rest ? Object.values(rest.arguments) : Object.values(rest);
+    if (values.some((v) => typeof v === "string" && (v.includes("\0") || Buffer.from(v).toString() !== v))) return;
     if (
         "path" in rest &&
         String(rest.path)
@@ -65,14 +65,21 @@ export function deviceCommand(name: string, args: Record<string, unknown>) {
             .some((p) => !p || p === "." || p === "..")
     )
         return;
+    if (
+        "destinationId" in rest &&
+        (rest.destinationId === deviceId ||
+            rest.destinationPath.split("/").some((part) => !part || part.startsWith(".")))
+    )
+        return;
     const action = name === "device_exec" && "access" in rest && rest.access === "write" ? "exec_write" : name.slice(7);
     if (Buffer.byteLength(JSON.stringify({ action, args: rest })) > 32768) return;
     return { action, deviceId: String(deviceId), args: rest, hash: commandHash({ name, arguments: args }) };
 }
 export function policy(mode: Mode, writable: boolean, action: string, development = false) {
+    if (action === "invoke") return mode === "read" ? "deny" : mode === "ask" ? "review" : "allow";
     if (action === "read" || action === "bash") return "allow";
     if (!["edit", "write"].includes(action) && !development) return "deny";
-    if (!["exec", "upload"].includes(action) && (!writable || mode === "read")) return "deny";
+    if (!["exec", "upload", "copy"].includes(action) && (!writable || mode === "read")) return "deny";
     if (mode === "read") return action === "exec" ? "allow" : "deny";
     if (mode === "auto" && development) return "allow";
     if (mode === "full" || (mode === "auto" && action === "edit")) return "allow";
@@ -110,6 +117,17 @@ const envelope = Type.Object(
                                 deadline: time,
                                 hash,
                                 review: Type.Boolean(),
+                                peer: Type.Optional(
+                                    Type.Object(
+                                        {
+                                            deviceId: uuid,
+                                            connectionId: uuid,
+                                            gateway: Type.String(),
+                                            revision: uuid,
+                                        },
+                                        options,
+                                    ),
+                                ),
                                 deviceId: uuid,
                                 gateway: Type.String(),
                                 revision: uuid,

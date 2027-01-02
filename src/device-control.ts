@@ -5,12 +5,19 @@ import { connected, keyHash, type DeviceNetwork } from "./device-protocol.ts";
 import { inTransaction } from "./postgres.ts";
 
 type Actor = { tenantId: string; userId: string };
-type Family = { rootSessionId: string; workspaceId: string; workspaceName: string; personal: boolean };
+type Family = {
+    rootSessionId: string;
+    workspaceId: string;
+    workspaceName: string;
+    personal: boolean;
+    environmentSelection: boolean;
+};
 type Device = {
     id: string;
     name: string;
     writable: boolean;
     development: boolean;
+    actions: { name: string; description: string }[];
     mode: string | null;
     revision: string | null;
     pairing: boolean;
@@ -25,7 +32,8 @@ async function family(db: PoolClient, actor: Actor, session: unknown) {
         rows: [root],
     } = await db.query<Family>(
         `
-        SELECT r.session_id AS "rootSessionId",r.workspace_id AS "workspaceId",w.name AS "workspaceName",r.personal
+        SELECT r.session_id AS "rootSessionId",r.workspace_id AS "workspaceId",w.name AS "workspaceName",r.personal,
+            s.environment_selection AS "environmentSelection"
         FROM pma_platform.sessions s
         LEFT JOIN pma_platform.agent_links a ON a.child_session_id=s.session_id
         JOIN pma_platform.sessions r ON r.session_id=coalesce(a.root_session_id,s.session_id)
@@ -38,6 +46,12 @@ async function family(db: PoolClient, actor: Actor, session: unknown) {
     if (!root) throw new ControlError(404);
     return root;
 }
+
+const peerValid = `(NOT (o.content ? 'peer') OR EXISTS(
+    SELECT FROM pma_platform.device_access peer WHERE peer.session_id=o.session_id
+    AND peer.device_id=(o.content#>>'{peer,deviceId}')::uuid
+    AND peer.revision=(o.content#>>'{peer,revision}')::uuid
+    AND peer.connection_id=(o.content#>>'{peer,connectionId}')::uuid))`;
 
 export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, input: Record<string, unknown>) {
     const { tenantId, userId } = actor;
@@ -52,7 +66,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
             const root = input.sessionId ? await family(db, actor, input.sessionId) : null;
             const { rows } = await db.query<Device>(
                 `
-                SELECT d.id,d.name,d.connection_id AS "connectionId",d.gateway_id AS gateway,d.writable,d.development,
+                SELECT d.id,d.name,d.connection_id AS "connectionId",d.gateway_id AS gateway,d.writable,d.development,d.actions,
                     d.pair_until IS NOT NULL AS pairing,g.mode,g.revision,w.name AS "grantedWorkspaceName",
                     (g.device_id IS NOT NULL AND g.workspace_id IS NULL) AS "crossWorkspace"
                 FROM pma_platform.devices d LEFT JOIN pma_platform.device_grants g
@@ -73,7 +87,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
                 JOIN pma_platform.device_access v ON v.session_id=o.session_id AND v.device_id::text=o.content->>'deviceId'
                 JOIN pma_platform.turns t ON t.session_id=o.session_id AND t.state IN ('queued','running','sleeping')
                 WHERE o.state='waiting' AND o.content->>'kind'='review' AND v.root_session_id=$1 AND NOT t.stop_requested
-                    AND o.content->>'revision'=v.revision::text AND o.content->>'connectionId'=v.connection_id::text
+                    AND o.content->>'revision'=v.revision::text AND o.content->>'connectionId'=v.connection_id::text AND ${peerValid}
                     AND NOT EXISTS(SELECT FROM pi_durable.tasks n WHERE n.session_id=o.session_id AND n.id=o.task_id AND n.status='terminal')
                     AND (o.content->>'until')::bigint>extract(epoch FROM clock_timestamp())*1000
                 ORDER BY "expiresAt" LIMIT 64`,
@@ -86,6 +100,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
                 approvals,
                 rootSessionId: root?.rootSessionId ?? null,
                 personal: root?.personal ?? false,
+                environmentSelection: root?.environmentSelection ?? false,
                 workspaceId: root?.workspaceId ?? null,
                 workspaceName: root?.workspaceName ?? null,
             };
@@ -137,7 +152,7 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
                 WHERE o.session_id=$1 AND o.operation_id=$2 AND o.state='waiting' AND o.content->>'kind'='review'
                 AND o.session_id=t.session_id AND t.state IN ('queued','running','sleeping') AND NOT t.stop_requested
                 AND v.session_id=o.session_id AND v.device_id::text=o.content->>'deviceId'
-                AND v.revision::text=o.content->>'revision' AND v.connection_id::text=o.content->>'connectionId'
+                AND v.revision::text=o.content->>'revision' AND v.connection_id::text=o.content->>'connectionId' AND ${peerValid}
                 AND (o.content->>'until')::bigint>extract(epoch FROM clock_timestamp())*1000
                 AND NOT EXISTS(SELECT FROM pi_durable.tasks n WHERE n.session_id=o.session_id AND n.id=o.task_id AND n.status='terminal')
                 RETURNING pg_notify('pma_turn_ready',json_build_array(json_build_array(o.session_id,'reply'))::text),
@@ -213,8 +228,9 @@ export async function devices(pool: Pool, network: DeviceNetwork, actor: Actor, 
     const live = await connected(network, rows);
     return {
         ...rest,
-        devices: rows.map(({ gateway, connectionId, pairing, ...device }) => ({
+        devices: rows.map(({ gateway, connectionId, pairing, actions, ...device }) => ({
             ...device,
+            actions: actions.map(({ name, description }) => ({ name, description })),
             status: pairing ? "pairing" : live.has(connectionId!) ? "online" : "offline",
         })),
     };

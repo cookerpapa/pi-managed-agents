@@ -134,7 +134,7 @@ export async function startWakeScheduler(options: {
     }
 
     function routeOwnerHint(payload: string): void {
-        if (payload.startsWith("stop:") || payload.startsWith("session:")) {
+        if (payload.startsWith("stop:") || payload.startsWith("session:") || payload.startsWith("environment:")) {
             const owner = owners.get(payload.split(":")[1]);
             for (const socket of owner?.sockets ?? []) if (socket.readyState === WebSocket.OPEN) send(socket, payload);
             return;

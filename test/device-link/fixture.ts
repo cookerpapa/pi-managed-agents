@@ -58,7 +58,7 @@ export async function setup(clean: AsyncDisposableStack, live?: Parameters<typeo
         return { child, exit };
     }
     const { child, exit } = await connect(true);
-    const client = () => lab.worker((jobs, lease) => [deviceTools(pool, network, jobs, lease)]);
+    const client = () => lab.worker((jobs, lease) => [deviceTools(pool, network, jobs, lease, lab.transport)]);
     const enable = async (mode: string) => {
         const { devices } = await list(true);
         await action({ action: "grant", sessionId: grant.sessionId, id, revision: devices[0].revision, mode,

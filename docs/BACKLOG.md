@@ -1,6 +1,6 @@
 # Open work
 
-[Personal devices](devices.md) have an opt-in Debian client. Repeat the WSS test on two physical hosts behind a production TLS ingress. Measure reconnection bursts, per-connection memory and active commands together. Exercise [development enrollment](adr/0044-device-development.md) across TLS ingress, especially gateway routing during transfers and the five-second same-process recovery window. Test filesystem support and resource isolation before expanding beyond dedicated projects. Independent enrollment and device revocation stay separate from chat Stop.
+[Multiple execution environments](devices.md) now support selected cloud and Debian file targets, named actions on tool-only devices and direct copies between devices. Exercise calls and interrupted transfers on two physical hosts behind a TLS ingress. Measure change-notification fanout for large agent trees, upload backpressure and reconnect storms. Validate device-specific safety controls with a real instrument before using its actions. The integration suite uses a simulated instrument and independent local client processes.
 
 In the multi-host trial, [separate idle Harness eviction from placement misses](performance/idle-harness.md). Measure time from the previous Turn's release to the next message, remote PG bytes, claim transactions and user-visible latency before changing cache limits or warm routing.
 

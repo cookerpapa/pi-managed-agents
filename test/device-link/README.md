@@ -11,7 +11,7 @@ npm ci
 cargo build --locked --release --manifest-path guest/Cargo.toml
 export PMA_TEST_DEVICE_GUEST="$PWD/guest/target/release/pma-guest"
 export PMA_TEST_DATABASE_URL=postgresql://localhost/pma_test
-npx vitest run test/device-link test/device-client.test.ts test/device-grants.test.ts test/personal-device.test.ts
+npx vitest run test/device-link test/device-client.test.ts test/device-grants.test.ts test/personal-device.test.ts test/device-actions.test.ts test/device-relay.test.ts test/environment-routing.test.ts
 ```
 
 To exercise an unpacked release instead of the source companion, point `PMA_TEST_DEVICE_CLIENT` at its client.mjs and `PMA_TEST_DEVICE_GUEST` at its pma-guest. Keep the packaged device-files.py beside client.mjs.
@@ -20,6 +20,8 @@ To include the default cloud workspace in the same tool batch, install the BoxLi
 
 | Check | What it verifies |
 |---|---|
+| [Environment selection](environments.test.ts) | Two clients, ambiguous calls and mixed rounds, device and cloud copies, cross-gateway approvals and replacement |
+| [Tool-only device](instrument.test.ts) | Named actions, fixed manifest, grant changes, handoff, zero computers and an implicit cloud computer alongside an instrument |
 | [Development](development.test.ts) | Scoped discovery, explicit Skill reads, binary round trip, no overwrite, same-client reply recovery and revocation. Set `PMA_TEST_DEVICE_LARGE=1` to exercise the full 256 MiB transfer boundary |
 | [Worker handoff](trial.test.ts) | Hold a real read in flight during normal drain or forced lease expiry. Count command frames, recover the original report, check that another family in the same workspace cannot discover or use the device. With BoxLite, compare the cloud and device paths before and after handoff. |
 | [Lost reply](trial.test.ts) | Stop the client during a read. A new client uses its saved enrollment and gets a new connection. Only the next independent request reaches it. Revocation blocks the next read. |

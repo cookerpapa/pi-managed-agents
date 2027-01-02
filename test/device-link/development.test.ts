@@ -18,23 +18,26 @@ check(
             const { lab, client, id: deviceId, enable, state, dir } = await setup(clean, undefined, true, true);
             const data = randomBytes(process.env.PMA_TEST_DEVICE_LARGE ? 256 * 1024 * 1024 : 1048576 + 19);
             await writeFile(join(dir, "source"), data);
-            await lab.send("Check this development device");
+            await lab.send("Check this development device", undefined, true);
             await enable("auto");
             const { faux } = client();
-            const input = { deviceId, path: "source", workspacePath: "report.bin" };
+            const local=(path:string)=>({environment_id:deviceId,path});
+            const cloud={environment_id:"cloud",path:"report.bin"};
+            const copy=(source:typeof cloud,destination:typeof cloud)=>msg(call("transfer_file",{source,destination}),tool);
             let answers: string[] = [],
                 errors: boolean[] = [];
             faux.setResponses([
                 msg(call("list_environments", {}), tool),
-                msg(call("device_exec", { deviceId, command: "python3 --version", access: "read" }), tool),
-                msg(call("device_upload", input), tool),
-                msg(call("device_upload", input), tool),
-                msg(call("device_download", { ...input, path: "dest" }), tool),
-                msg(call("device_download", { ...input, path: "report.txt" }), tool),
-                msg(call("device_read", { deviceId, path: "skills/example/SKILL.md" }), tool),
+                msg(call("select_environments",{ids:["cloud",deviceId]}),tool),
+                msg(call("bash", { environment_id:deviceId, command: "python3 --version", access: "read" }), tool),
+                copy(local("source"),cloud),
+                copy(local("source"),cloud),
+                copy(cloud,local("dest")),
+                copy(cloud,local("report.txt")),
+                msg(call("read",local("skills/example/SKILL.md")),tool),
                 ({ messages }) => {
                     for (const m of messages)
-                        if (m.role === "toolResult") {
+                        if (m.role === "toolResult" && m.toolName!=="select_environments") {
                             answers.push(JSON.stringify(m.content));
                             errors.push(m.isError);
                         }
@@ -75,7 +78,7 @@ check(
                 connection,
                 action,
             } = await setup(clean, undefined, true, true);
-            await lab.send("Try a command");
+            await lab.send("Try a command", undefined, true);
             await enable("ask");
             const old = await connection();
             const sends = vi.spyOn(WebSocket.prototype, "send");
@@ -83,9 +86,9 @@ check(
             const { faux } = client();
             let answers: string[] = [];
             faux.setResponses([
+                msg(call("select_environments",{ids:[deviceId]}),tool),
                 msg(
-                    call("device_exec", {
-                        deviceId,
+                    call("bash", {
                         command: "echo once >> pending; sleep 1; echo recovered",
                         access: "write",
                     }),
@@ -119,8 +122,8 @@ check(
                 }, poll)
                 .toBe(true);
             await expect.poll(state, poll).toBe("completed");
-            expect(answers[0]).toContain("recovered");
-            expect(answers[1]).toContain("Reconnected skill");
+            expect(answers[1]).toContain("recovered");
+            expect(answers[2]).toContain("Reconnected skill");
             expect(runs()).toHaveLength(1);
             expect(await readFile(join(dir, "pending"), "utf8")).toBe("once\n");
             expect(lab.errors).toEqual([]);
@@ -137,16 +140,16 @@ check(
         const clean = new AsyncDisposableStack();
         try {
             const { lab, client, id: deviceId, enable, state, dir } = await setup(clean, undefined, true, true);
-            await lab.send("Test stale reply");
+            await lab.send("Test stale reply", undefined, true);
             await enable("full");
             const sends = vi.spyOn(WebSocket.prototype, "send");
             clean.defer(() => sends.mockRestore());
             const { faux } = client();
             let reply = "";
             faux.setResponses([
+                msg(call("select_environments",{ids:[deviceId]}),tool),
                 msg(
-                    call("device_exec", {
-                        deviceId,
+                    call("bash", {
                         command: "echo once > pending; sleep 1; echo retired-output",
                         access: "write",
                     }),

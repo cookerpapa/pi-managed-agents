@@ -14,6 +14,7 @@ import { setup } from "./device-link/fixture.ts";
 const base = process.env.PMA_TEST_DATABASE_URL, guest = process.env.PMA_TEST_DEVICE_GUEST;
 const poll = {timeout:15000};
 const tool = {stopReason:"toolUse" as const};
+const select=(id:string)=>msg(call("select_environments",{ids:[id]}),tool);
 
 it.skipIf(!base || !guest)("keeps an enrolled Linux export across a gateway restart and admits the exact reviewed write after Worker handoff",async()=>{
     const clean=new AsyncDisposableStack();
@@ -26,11 +27,11 @@ it.skipIf(!base || !guest)("keeps an enrolled Linux export across a gateway rest
         await env.restart();
         await expect.poll(async()=>(await list()).devices[0]?.status,poll).toBe("online");
         expect(await connection()).not.toBe(peer);
-        await lab.send("Use the explicitly granted report");
+        await lab.send("Use the explicitly granted report", undefined, true);
         await enable("ask");
         const first=client();
-        const request={deviceId:id,path:"report.txt",content:"changed once"};
-        first.faux.setResponses([msg(call("device_write",request),tool)]);
+        const request={path:"report.txt",content:"changed once"};
+        first.faux.setResponses([select(id),msg(call("write",request),tool)]);
         const pending=async()=>(await list(true)).approvals[0];
         await expect.poll(pending,poll).toMatchObject({action:"write",deviceId:id});
         expect(JSON.parse((await pending()).summary)).toEqual({path:"report.txt",content:"changed once"});
@@ -45,7 +46,7 @@ it.skipIf(!base || !guest)("keeps an enrolled Linux export across a gateway rest
         const second=client();
         let result="";
         second.faux.setResponses([
-            msg(call("device_read",{deviceId:id,path:"report.txt"}),tool),
+            msg(call("read",{path:"report.txt"}),tool),
             ({messages})=>{result=JSON.stringify(messages.filter(m=>m.role==="toolResult"));return msg("done");},
         ]);
         await expect.poll(state,poll).toBe("completed");
@@ -62,20 +63,23 @@ it.skipIf(!base || !guest)("checks rule, read, full and revocation on a live Wor
     const clean=new AsyncDisposableStack();
     try {
         const {lab,dir,client,enable,id,list,state}=await setup(clean);
-        await lab.send("Exercise policy changes");
+        await lab.send("Exercise policy changes", undefined, true);
         await enable("full");
         const {faux}=client();
         let results:boolean[]=[];
-        const write=()=>msg(call("device_write",{deviceId:id,path:"report.txt",content:"first"}),tool);
+        const write=()=>msg(call("write",{path:"report.txt",content:"first"}),tool);
         faux.setResponses([
+            select(id),write(),
+            async()=>{await enable("read");return select(id);},
             write(),
-            async()=>{await enable("read");return write();},
             async()=>{
-                await enable("auto");
-                return msg(call("device_edit",{deviceId:id,path:"report.txt",oldText:"first",newText:"second"}),tool);
+                await enable("auto");return select(id);
+            },
+            ()=>{
+                return msg(call("edit",{path:"report.txt",oldText:"first",newText:"second"}),tool);
             },
             write(),
-            ({messages})=>{results=messages.filter(m=>m.role==="toolResult").map(m=>m.isError);return msg("done");},
+            ({messages})=>{results=messages.filter(m=>m.role==="toolResult").filter(m=>m.toolName!=="select_environments").map(m=>m.isError);return msg("done");},
         ]);
         await expect.poll(async()=>(await list(true)).approvals.length,poll).toBe(1);
         await enable("read");
@@ -114,7 +118,7 @@ it.skipIf(!base)("rejects stale pairing, approval and disconnect when an enrolle
         const firstId=JSON.parse((await once(first,"message"))[0].toString()).connectionId;
         await expect(once(dial("new",pair.token),"open")).rejects.toThrow("401");
         await expect(once(dial("new",undefined,randomBytes(32).toString("base64url")),"open")).rejects.toThrow("401");
-        await lab.send("Write a file");
+        await lab.send("Write a file", undefined, true);
         const list=async()=>{
             const data=await control({action:"list",sessionId:grant.sessionId});
             if (!("devices" in data)) throw Error("Missing catalog");
@@ -122,14 +126,16 @@ it.skipIf(!base)("rejects stale pairing, approval and disconnect when an enrolle
         };
         await control({action:"grant",id:pair.id,sessionId:grant.sessionId,workspaceId:grant.workspaceId,
             crossWorkspace:false,revision:null,mode:"ask"});
-        const {worker,faux}=lab.worker((jobs,claim)=>[deviceTools(pool,network,jobs,claim)]);
+        const {worker,faux}=lab.worker((jobs,claim)=>[deviceTools(pool,network,jobs,claim,lab.transport)]);
         const received:string[]=[];
         first.on("message",()=>received.push("old"));
         let results:boolean[]=[];
         faux.setResponses([
-            msg(call("device_write",{deviceId:pair.id,path:"old.txt",content:"never issue"}),tool),
-            msg(call("device_read",{deviceId:pair.id,path:"fresh.txt"}),tool),
-            ({messages})=>{results=messages.filter(m=>m.role==="toolResult").map(m=>m.isError);return msg("done");},
+            select(pair.id),
+            msg(call("write",{path:"old.txt",content:"never issue"}),tool),
+            select(pair.id),
+            msg(call("read",{path:"fresh.txt"}),tool),
+            ({messages})=>{results=messages.filter(m=>m.role==="toolResult").filter(m=>m.toolName!=="select_environments").map(m=>m.isError);return msg("done");},
         ]);
         await expect.poll(()=>worker.reclaimableSlots,poll).toBe(1);
         const question=(await list()).approvals[0];
@@ -156,3 +162,40 @@ it.skipIf(!base)("rejects stale pairing, approval and disconnect when an enrolle
         expect(errors).toEqual([]);
     } finally {await clean.disposeAsync();}
 }, 45000);
+
+it.skipIf(!base || !guest)("cannot route a device write to cloud when the successor lacks gateway settings",async()=>{
+    const clean=new AsyncDisposableStack();
+    try {
+        const {lab,id,dir,client,enable,state,list,action}=await setup(clean);
+        await lab.send("Change my device file",undefined,true);
+        await enable("ask");
+        const first=client();
+        first.faux.setResponses([
+            select(id),
+            msg(call("write",{path:"report.txt",content:"new content"}),tool),
+        ]);
+        await expect.poll(async()=>(await list(true)).approvals[0],poll).toMatchObject({action:"write"});
+        const question=(await list(true)).approvals[0];
+        await expect.poll(()=>first.worker.reclaimableSlots,poll).toBe(1);
+        expect(await first.worker.stop(3000)).toBe(true);
+        await expect.poll(state,poll).toBe("sleeping");
+        await action({action:"decide",id:question.id,allow:true});
+        await expect.poll(state,poll).toBe("queued");
+        let contacted=0;
+        const forbidden=async():Promise<never>=>{contacted++;throw Error("Unexpected cloud dispatch");};
+        const next=lab.worker((jobs,lease)=>[deviceTools(lab.pool,undefined,jobs,lease,{prepare:forbidden,execute:forbidden})]);
+        let replies:boolean[]=[];
+        next.faux.setResponses([
+            msg(call("write",{path:"report.txt",content:"second attempt"}),tool),
+            ({messages})=>{
+                replies=messages.filter(m=>m.role==="toolResult").filter(m=>m.toolName==="write").map(m=>m.isError);
+                return msg("Unavailable");
+            },
+        ]);
+        await expect.poll(state,poll).toBe("completed");
+        expect(replies).toEqual([true,true]);
+        expect(contacted).toBe(0);
+        expect(await readFile(join(dir,"report.txt"),"utf8")).toBe("test-state");
+        expect(lab.errors).toEqual([]);
+    } finally {await clean.disposeAsync();}
+},60000);

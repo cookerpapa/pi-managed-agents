@@ -821,7 +821,7 @@ export function Chat({
                 <span className="fill" />
                 {deviceUrl !== undefined && (
                     <Suspense fallback={null}>
-                        <Devices base={base} url={deviceUrl} session={session} tree={tree} version={live.approvalsVersion} />
+                        <Devices base={base} url={deviceUrl} session={session} active={active} tree={tree} version={live.approvalsVersion} />
                     </Suspense>
                 )}
                 {mcpEnabled && name && (

@@ -84,6 +84,10 @@ dialog:has(.devices) {
 }
 .device-field code { flex: 1; min-width: 0; }
 .device-field button { color: var(--accent); padding: 3px; }
+.device-info { border-radius: 10px; padding: 10px 12px; background: var(--paper); }
+.device-info summary { cursor: pointer; }
+.device-info code { display: block; margin-top: 6px; user-select: text; }
+.device-pair details { margin: 10px 0 14px; }
 .device-scope { border-top: 1px solid var(--edge); padding-top: 15px; }
 .device-scope label {
     display: flex;

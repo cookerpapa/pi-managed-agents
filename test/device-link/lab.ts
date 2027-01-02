@@ -15,7 +15,6 @@ import { migratePostgres, startSessionWorker, startWakeScheduler } from "../../s
 import { runKafkaProjector } from "../../src/kafka-projector.ts";
 import { connectKafkaWriter } from "../../src/kafka-writer.ts";
 import { sandboxClient, startSandboxService } from "../../src/sandbox-service.ts";
-import { sandboxTools } from "../../src/sandbox-tools.ts";
 import { SessionWakeNotifier } from "../../src/session-wake-notifier.ts";
 import { TenantControl } from "../../src/tenant-control.ts";
 import { WorkspaceStorage } from "../../src/workspace-storage.ts";
@@ -50,10 +49,15 @@ export async function openLab(base: string, live?: { agent: AgentSettings; model
         const api = new TenantControl(pool, { agent }, wake);
         const tenantId: string = (await api.spaces(userId))[0].tenantId;
         const owner = { tenantId, userId };
-        const { workspaceId }: { workspaceId: string } = await api.request(owner, "POST", ["workspaces"], { name: "Trial" });
+        let { workspaceId }: { workspaceId: string } = await api.request(owner, "POST", ["workspaces"], { name: "Trial" });
         const grant = { ...owner, workspaceId, sessionId: id() };
-        async function send(content: string, sessionId: string = grant.sessionId) {
-            await api.request(owner, "POST", ["sessions"], { content, sessionId, workspaceId, requestKey: id(), mode: "steer" });
+        async function send(content: string, sessionId: string = grant.sessionId, personal = false) {
+            await api.request(owner, "POST", ["sessions"], { content, sessionId,
+                ...(personal ? {personal:true} : {workspaceId}), requestKey: id(), mode: "steer" });
+            if (personal && sessionId === grant.sessionId) {
+                workspaceId = (await pool.query("SELECT workspace_id FROM pma_platform.sessions WHERE session_id=$1",[sessionId])).rows[0].workspace_id;
+                grant.workspaceId = workspaceId;
+            }
         }
 
         const image = live ? undefined : process.env.PMA_TEST_BOXLITE_IMAGE;
@@ -124,10 +128,7 @@ export async function openLab(base: string, live?: { agent: AgentSettings; model
             const worker = startSessionWorker({
                 pool, models, agent, secret, kafka, maxSessions: 1, leaseMs: 30_000, onError,
                 schedulerUrl: "ws://127.0.0.1:" + scheduler.port + "/worker",
-                sessionExtensions: (jobs, lease) => [
-                    ...(transport ? [sandboxTools(jobs, transport)] : []),
-                    ...extensions(jobs, lease),
-                ],
+                sessionExtensions: extensions,
             });
             const stop = worker.stop;
             let stopped: Promise<boolean> | undefined;
@@ -142,7 +143,7 @@ export async function openLab(base: string, live?: { agent: AgentSettings; model
             });
             return { worker, faux };
         }
-        return { pool, errors, grant, worker, send, files, close: () => cleanup.disposeAsync() };
+        return { pool, errors, grant, worker, send, files, transport, close: () => cleanup.disposeAsync() };
     } catch (error) {
         await cleanup.disposeAsync();
         throw error;
