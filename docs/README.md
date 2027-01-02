@@ -19,6 +19,7 @@
 | Compare cold handoffs and grouped writes | [Sandbox handoff and projection timing](performance/wait-and-replay.md) |
 | Measure the benefit of reusing a Worker | [Idle Harness reuse and claim routing](performance/idle-harness.md) |
 | Compare batch claims and cold queue progress | [Cache-aware batch claim experiments](performance/claim-affinity.md) |
+| Compare recovery latency and Worker expansion | [Projector catch-up and Worker admission](performance/catch-up-and-admission.md) |
 | Investigate projection lag | [WAL placement, checkpoints and partition queues](performance/wal-placement.md) |
 | Run integration checks or reproduce benchmarks | [Testing](testing.md) · [Mixed workload](../test/mixed-load/README.md) · [Lifecycle and recovery results](performance/lifecycle-mix.md) |
 
