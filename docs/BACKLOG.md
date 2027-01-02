@@ -30,7 +30,7 @@ Check [Cube retirement](adr/0035-cube-deletion.md) with an actual Cubelet losing
 
 Measure the [preparation budget](adr/0034-sandbox-budget.md) under sustained cold bursts across hosts. Track slot saturation, time from expiry to physical deletion and reply latency separately. Verify the [pause migration](adr/0032-pause-cleanup.md) on the source deployment before cutover.
 
-Watch staggered viewer joins before changing snapshot fanout. Keep the existing native order for previously accepted steers when testing recovery against a new Pi version.
+Measure time to confirmed links for staggered viewers under slow projection. The [heartbeat check](adr/0056-preview-confirmation.md) now covers media evicted from the preview buffer. Keep the existing native order for previously accepted steers when testing recovery against a new Pi version.
 
 The [December runtime study](performance/runtime-study.md) measured five open questions without changing the runtime. Follow up on them independently.
 

@@ -186,6 +186,84 @@ it("shares threshold reads, folds concurrent frames into a bounded snapshot and 
     }
 });
 
+it("confirms media evicted from the live tail without polling ordinary bursts", async () => {
+    const actor = { userId: uuid(), tenantId: uuid() }, sessionId = uuid();
+    let leaseId = uuid(), nextSeq = 1;
+    const sinks: ((frame: unknown) => void)[] = [];
+    vi.spyOn(LiveConnections.prototype, "subscribe").mockImplementation((_url, _lease, receive) => {
+        sinks.push(receive);
+        return () => {};
+    });
+    const image = { position: 1, type: "toolResult", callId: "i", name: "read", text: "", failed: false } as const;
+    const app = { ...image, position: 51, callId: "a", name: "preview" };
+    const read = vi.spyOn(transcript, "transcriptPage").mockImplementation(async () => ({
+        leaseId, nextSeq, lastAnswer: 0,
+        page: { sessionId, revision: "1/" + nextSeq, pending: [], before: null,
+            entries: nextSeq === 2 ? [{ ...image, image: true as const }] :
+                nextSeq === 52 ? [{ ...app, application: { title: "App", port: 5173 } }] : [] },
+    }));
+    const db = new Pool();
+    const query = vi.spyOn(db, "query").mockImplementation((async (sql: string) => ({
+        rows: sql.includes("next_seq") ? [{ session_id: sessionId, next_seq: String(nextSeq) }] : [],
+    })) as never);
+    const live = new LiveSessions(db, { schedulerUrl: "ws://scheduler", secret: uuid() });
+    const frames: { entries: TranscriptEntry[] }[] = [];
+    const leave = live.subscribe(actor, sessionId, leaseId, raw => {
+        if (raw.startsWith("event: session.snapshot")) frames.push(JSON.parse(raw.split("data: ")[1]));
+    }, () => { throw Error("Feed failed"); });
+    const heartbeat = async () => {
+        query.mockClear();
+        await live.reconcileMail([[sessionId, actor.userId]]);
+        await delay(0);
+    };
+    const send = (seq: number, entries: Preview["entries"], snapshot = false) =>
+        sinks[1]({ sessionId, seq, entries, snapshot, omitted: Math.max(0, seq - 50) } satisfies Preview);
+    try {
+        sinks[0]("ws://worker");
+        send(0, [], true);
+        await delay(0);
+        send(1, [{ seq: 1, item: image, confirm: true }]);
+        for (let seq = 2; seq <= 50; seq++)
+            send(seq, [{ seq, item: { type: "input", source: "user", text: "ok", position: seq } }]);
+        send(51, [{ seq: 51, item: app, confirm: true }]);
+        await heartbeat();
+        expect(read).toHaveBeenCalledOnce();
+        nextSeq = 2;
+        await heartbeat();
+        expect(frames.at(-1)?.entries[0]).toMatchObject({ image: true });
+        nextSeq = 52;
+        await heartbeat();
+        expect(frames.at(-1)?.entries[0]).toMatchObject({ application: { port: 5173 } });
+        send(50, [{ seq: 50, item: image, confirm: true }]);
+        for (let seq = 52; seq <= 102; seq++)
+            send(seq, [{ seq, item: { type: "input", source: "user", text: "ok", position: seq } }]);
+        await heartbeat();
+        expect(query).toHaveBeenCalledOnce();
+        // An oversized frame triggers a snapshot. Its gap ends later than the evicted image.
+        send(103, [{ seq: 103, item: { ...image, position: 103 }, confirm: true }]);
+        send(104, [{ seq: 104, item: { type: "input", source: "user", text: "x".repeat(4 * 1024 * 1024), position: 104 } }]);
+        await delay(0);
+        const snapshots = frames.length;
+        nextSeq = 104;
+        await heartbeat();
+        expect(frames).toHaveLength(snapshots + 1);
+
+        send(105, [{ seq: 105, item: { ...app, position: 105 }, confirm: true }]);
+        leaseId = uuid();
+        live.changed(sessionId);
+        await delay(0);
+        await heartbeat();
+        expect(query).toHaveBeenCalledOnce();
+        leave();
+        await heartbeat();
+        expect(query).not.toHaveBeenCalled();
+    } finally {
+        live.close();
+        vi.restoreAllMocks();
+        await db.end();
+    }
+});
+
 it("discards an in-flight snapshot when a joining viewer has observed a new lease", async () => {
     const actor = { userId: uuid(), tenantId: uuid() }, sessionId = uuid(), leaseId = uuid();
     const db = new Pool();

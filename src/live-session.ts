@@ -34,6 +34,7 @@ class SessionFeed {
     private sentBytes = 0;
     private omitted = 0;
     private gapThrough?: number;
+    private mediaSeq?: number;
     private draft = "";
     private seq = -1;
     private reading = false;
@@ -63,6 +64,7 @@ class SessionFeed {
         this.tailBytes = 0;
         this.omitted = 0;
         this.gapThrough = undefined;
+        this.mediaSeq = undefined;
         this.route = undefined;
         const links = this.links;
         if (!lease || !links) return;
@@ -100,6 +102,8 @@ class SessionFeed {
         const entries = [];
         for (const { seq, item, confirm } of frame.entries) {
             if (this.nextSeq !== undefined && seq < this.nextSeq) continue;
+            // Viewers can still show a provisional link after its row leaves this bounded tail.
+            if (confirm) this.mediaSeq ??= seq;
             const bytes = Buffer.byteLength(JSON.stringify(item));
             this.tail.push({ seq, item, bytes, confirm });
             this.tailBytes += bytes;
@@ -156,7 +160,8 @@ class SessionFeed {
     }
 
     get pendingSeq() {
-        return this.gapThrough ?? this.tail.find(e => e.confirm && e.seq >= (this.nextSeq ?? 0))?.seq;
+        if (this.mediaSeq === undefined) return this.gapThrough;
+        return this.gapThrough === undefined ? this.mediaSeq : Math.min(this.mediaSeq, this.gapThrough);
     }
 
     reconcile(rows: Pending[], nextSeq?: number) {
@@ -200,6 +205,8 @@ class SessionFeed {
         // instead of forcing another read on every addition to a full tail.
         const gap = this.omitted >= nextSeq;
         this.gapThrough = gap ? this.omitted : undefined;
+        if (this.mediaSeq === undefined || this.mediaSeq < nextSeq)
+            this.mediaSeq = visible.find(e => e.confirm)?.seq;
         this.sentEntries = gap ? 0 : preview.length;
         this.sentBytes = gap ? 0 : visible.reduce((sum, row) => sum + row.bytes, 0);
         const shown = new Set(preview.flatMap((e) => (e.type === "input" && e.messageId ? [e.messageId] : [])));
